@@ -4,11 +4,11 @@
 The work was organised around five objectives.
 
 \begin{itemize}
-\item Build a trading framework that can backtest a strategy on tick data with the same costs as the broker. The same strategy must also run inside cTrader, both in its backtesting tab and on a live account. The system that is tested and the system that is deployed are then the same code.
-\item Implement DDPG in this framework. The observation is built from past prices and technical indicators. The action is continuous and is read as a signed position size.
-\item Train and evaluate one agent for each of the seven major currency pairs, over the same period and with the same cost model. Any difference between pairs then comes from the instrument and not from the setup.
-\item Find out whether the performance comes from the policy or from exposure to the movement of the underlying currency pair.
-\item Combine the seven agents into a single equal-weight portfolio and measure how it behaves. A trader would run the agents together and not one at a time. The behaviour of the combination cannot be read from the seven results taken one by one.
+\item Build a trading framework that backtests a strategy on tick data with the broker's costs. The same strategy must also run inside cTrader, in its backtesting tab and on a live account, so the tested and the deployed system are the same code.
+\item Implement DDPG in this framework. The observation is built from past prices and technical indicators, and the continuous action is read as a signed position size.
+\item Train and evaluate one agent for each of the seven major currency pairs over the same period and cost model, so any difference between pairs comes from the instrument and not from the setup.
+\item Test whether the returns come from the policy or from exposure to the underlying pair's movement.
+\item Combine the seven agents into a single equal-weight portfolio, as a trader would run them, and measure its behaviour. This cannot be read from the seven separate results.
 \end{itemize}
 
-The first objective supports the other three. A result from a simplified simulator cannot be trusted or deployed. The framework was therefore built first, and the learning experiments were run on it.
+The first objective supports the other four, because a result from a simplified simulator cannot be trusted or deployed. The framework was therefore built first.
