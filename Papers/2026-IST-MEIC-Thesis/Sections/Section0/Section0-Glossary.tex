@@ -5,7 +5,7 @@
 \newglossaryentry{alpha}
 {
     name=alpha,
-    description={The part of a strategy's mean return that its exposure to the market does not explain, taken from the regression of the strategy's returns on the market's returns}
+    description={The part of a strategy's mean return that its exposure to the market does not explain}
 }
 \newglossaryentry{ask}
 {
@@ -25,12 +25,12 @@
 \newglossaryentry{base}
 {
     name=base currency,
-    description={The first currency of a pair, the one being bought or sold; the pair's price is the amount of quote currency one unit of it costs}
+    description={The first currency of a pair, the one bought or sold, priced in units of the quote currency}
 }
 \newglossaryentry{beta}
 {
     name=beta,
-    description={The sensitivity of a strategy's return to the market's return, the slope of the regression of one on the other}
+    description={The sensitivity of a strategy's return to the market's return, the slope of their regression}
 }
 \newglossaryentry{bid}
 {
@@ -85,17 +85,22 @@
 \newglossaryentry{netting}
 {
     name=netting account,
-    description={An account that holds at most one position per instrument, so an opposite order reduces, closes or reverses it}
+    description={An account with one position per instrument, which an opposite order reduces or reverses}
 }
 \newglossaryentry{pip}
 {
     name=pip,
-    description={The fourth decimal place of most currency pair prices, and the second for pairs quoted in Japanese yen}
+    description={The fourth decimal of most currency pair prices, and the second for pairs quoted in yen}
 }
 \newglossaryentry{quote}
 {
     name=quote currency,
     description={The second currency of a pair, in which the price is expressed}
+}
+\newglossaryentry{rawspread}
+{
+    name=raw-spread account,
+    description={An account quoting the interbank spread with no markup, plus a commission per lot traded}
 }
 \newglossaryentry{sharpe}
 {
@@ -122,6 +127,11 @@
     name=swap,
     description={The interest charged or paid for holding a position past the daily rollover time}
 }
+\newglossaryentry{swapfree}
+{
+    name=swap-free account,
+    description={An account that charges no swap on positions held overnight}
+}
 \newglossaryentry{tick}
 {
     name=tick,
@@ -129,7 +139,7 @@
 }
 \newglossaryentry{walkforward}
 {
-    name=walk-forward analysis,
-    description={An evaluation in which a model is trained on one period and scored on the following one, repeated as the periods move forward in time}
+    name=walk-forward validation,
+    description={An evaluation that trains on one period, scores on the next and repeats as time moves forward}
 }
 \glsaddall

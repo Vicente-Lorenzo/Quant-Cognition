@@ -118,7 +118,7 @@
 % Front matter headings (Abstract, Resumo, Contents, lists, Acronyms, Glossary, Bibliography,
 % Acknowledgments): the template's layout with less space above and below the title
 \makeatletter
-\def\@makeschapterhead#1{\vspace*{25\p@}{\parindent \z@ \raggedright \normalfont \interlinepenalty\@M \Huge \bfseries #1\par\nobreak \vskip 16\p@}}
+\def\@makeschapterhead#1{\vspace*{25\p@}{\parindent \z@ \parskip \z@ \raggedright \normalfont \interlinepenalty\@M \Huge \bfseries #1\par\nobreak \vskip 16\p@}}
 \renewenvironment{acknowledgments}{\vspace*{25\p@}{\parindent \z@ \raggedright \normalfont \hspace*{0\p@}\Huge\bfseries \tlangAcknowledgments \par\nobreak \vskip 16\p@}}{\clearpage \thispagestyle{empty} \cleardoublepage}
 % Keywords and Palavras Chave: the template's block, spaced like the other front matter headings
 \renewenvironment{keywords}{\par\vspace{25\p@}{\parindent \z@ \raggedright \normalfont \hspace*{0\p@}\huge\bfseries Keywords \par\nobreak \vskip 16\p@}}{\par}
@@ -169,7 +169,7 @@
 	\addtolength{\headheight}{2pt}
 }
 \setcounter{secnumdepth} {5}
-\setcounter{tocdepth} {5}
+\setcounter{tocdepth} {1}
 \renewcommand{\thesubsubsection}{\thesubsection.\Alph{subsubsection}}
 %
 % -----------------------------------------------------------------------------
@@ -208,8 +208,8 @@
 }
 \makeatletter
 \def\@makechapterhead#1{%
-  \vspace*{50\p@}%
-  {\parindent \z@ \raggedright \normalfont
+  \vspace*{-30\p@}%
+  {\parindent \z@ \parskip \z@ \raggedright \normalfont
     {\chapnumfont\ifnum \c@secnumdepth >\m@ne
         \raggedleft\bfseries \thechapter
         \par\nobreak
