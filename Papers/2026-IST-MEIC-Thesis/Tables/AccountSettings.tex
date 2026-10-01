@@ -2,19 +2,19 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption[Account and cost settings of every experiment: a raw-spread, swap-free USD account with the recorded spread and 3.5 USD per lot per side]{Account and cost settings of every experiment, in training and in every evaluation. They give values to the rules of \Cref{Tables:CostModel}.}
+\caption[Account and cost settings of every experiment: a raw-spread, swap-free USD account with the recorded spread and 3.5 USD per lot per side]{Account and cost settings of every evaluation, and of training except that one arm trains without the commission and the threshold. They give values to the rules of \Cref{Tables:CostModel}.}
 \label{Tables:AccountSettings}
 \begin{tabularx}{\textwidth}{@{}llX@{}}
 \toprule
 \textbf{Setting} & \textbf{Value} & \textbf{Meaning} \\
 \midrule
-Account type & Raw spread, swap-free & An account that a retail client can open, with the interbank spread and no charge for overnight financing \\
+Account type & Raw spread, swap-free & An account that a retail client can open, with the interbank spread and no swap \\
 \addlinespace
 Spread & Recorded & The bid-ask difference at the moment of each trade, read from the tick tape and not assumed \\
 \addlinespace
 Commission & 3.5 USD per lot per side & $3.5$ US dollars per standard lot of $100{,}000$ units per side, or $7$ per round turn, each fill rounded half up to the cent \\
 \addlinespace
-Swap & 0 & The rate a swap-free account charges, so not an approximation \\
+Swap & 0 & No swap on a swap-free account; holding fees are not modelled \\
 \addlinespace
 Account currency & USD & Profit and loss converted at the rate of the conversion pair at the instant of the fill \\
 \addlinespace
@@ -26,7 +26,7 @@ Position mode & Netting & One net position per pair, not separate hedged positio
 \addlinespace
 Risk per position & 1\% & The reference risk $\rho$ of \Cref{Equation:PositionSizing}, the same for every pair; also run at $0.25\%$ and $0.5\%$ \\
 \addlinespace
-Stop distance & 1.5 ATR & The distance $k \cdot A$ that sets the reference volume \\
+Sizing distance & 1.5 ATR & The distance $k \cdot A$ that sets the reference volume \\
 \addlinespace
 Decisions & Once per day & The decision key of \Cref{Equation:DecisionKey} \\
 \addlinespace

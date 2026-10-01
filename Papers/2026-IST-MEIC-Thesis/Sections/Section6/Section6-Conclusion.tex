@@ -2,11 +2,9 @@
 \fancychapter{Conclusion}
 \label{Chapter:Conclusion}
 
-The aim of this work was to find out whether one deep reinforcement learning design gives a profitable policy with controlled risk on all seven major currency pairs. The design was trained separately for each pair and was otherwise not changed, and it was charged the same costs that a real account pays.
+The aim of this work was to find out whether one deep reinforcement learning design gives a profitable policy with controlled risk on all seven major currency pairs. The design was trained separately on each pair, in one of two arms that differ only in whether the commission and the rebalance threshold were part of training, and it was otherwise not changed. Every model was evaluated under the costs that a real account pays.
 
-The answer is largely yes. A model that passes every gate was found for all seven pairs, on most of them its return comes from its policy and not from the drift of its pair, and the seven models together form a portfolio with much lower risk than any of them.
-The conditions attached to this answer are as much a part of the result as the answer itself.
-% CAMPAIGN: revisit when every model is final
+The answer is a qualified yes. A model that passes all nine gates was found for all seven pairs. All seven are profitable over the walk-forward years and over the full period, and on every one most of the return comes from its policy and not from the drift of its pair. In the held-out year 2025, \ResultTestPositive{} of the seven made money. Combined with equal weights, the seven models returned \ResultPortfolioWalkForward{} over the walk-forward years, \ResultTestMean{} in 2025 and \ResultPortfolioReturn{} over the full period, with a maximum drawdown of \ResultPortfolioDrawdown{} against a mean of \ResultMeanDrawdown{} for the single models. The answer comes with conditions, which the sections below set out.
 
 \input{Sections/Section6/Section6.1-Summary}
 
@@ -14,4 +12,4 @@ The conditions attached to this answer are as much a part of the result as the a
 
 \input{Sections/Section6/Section6.3-FutureWork}
 
-Some reported returns suggest that deep reinforcement learning for currency trading is a solved problem. Its out-of-sample record suggests that it leads nowhere. Neither view is correct. This work shows that the main difficulty is not in the learning algorithm. It is in the environment the agent is trained in, in the costs it is charged, and most of all in deciding which of many trained models to trust. The selection results made the size of that last problem visible: on five of the seven pairs, the seed with the highest return was one that had to be rejected.
+Some published returns suggest that deep reinforcement learning for currency trading is a solved problem, and its weak out-of-sample record suggests that it does not work. The results of this work support neither view. This work shows that the main difficulty is not in the learning algorithm. It is in the environment the agent is trained in, in the costs it is charged, and most of all in deciding which of many trained models to trust. The selection results made the size of that last problem visible: on \ResultRejectedAbove{} of the seven pairs, a seed that returned more than the delivered model had to be rejected.

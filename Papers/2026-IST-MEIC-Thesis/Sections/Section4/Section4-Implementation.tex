@@ -2,9 +2,9 @@
 \fancychapter{Implementation}
 \label{Chapter:Implementation}
 
-\Cref{Chapter:RelatedWork} showed what the reviewed literature leaves open. This chapter describes what was built to address it: the environment the agent trades in, what trading in it costs, and the agent itself. It explains how each part works. \Cref{Chapter:ExperimentalResults} then describes the data, the procedure that trains and chooses one model for each currency pair, and the results.
+\Cref{Chapter:RelatedWork} showed what the reviewed literature leaves open. This chapter describes what was built to address it: the environment the agent trades in, what trading in it costs, and the agent itself. \Cref{Chapter:ExperimentalResults} then describes the data, the procedure that trains and chooses one model for each currency pair, and the results.
 
-The chapter starts with an overview of the whole system in two pages, so that the detail that follows can be placed in it. The sections then follow the order of the system. The agent cannot be described without its environment, because the environment gives the agent its observations and charges it for its actions. No number the agent produces means anything unless that environment is accurate. So the execution engine comes first, then the cost of trading, and then the agent.
+The chapter starts with an overview of the whole system, so that each later section can be placed in it. The sections then follow the order of the system. The agent cannot be described without its environment, because the environment gives the agent its observations and charges it for its actions. The agent's results are only as accurate as that environment. So the execution engine comes first, then the cost of trading, and then the agent.
 
 \input{Sections/Section4/Section4.1-Overview}
 
@@ -16,5 +16,4 @@ The chapter starts with an overview of the whole system in two pages, so that th
 
 The engine, the cost model and the agent described here are the same for all seven pairs. There is one architecture, one observation and one reward, and only the seed and the training arm of \Cref{Section:ExperimentalProcedure} differ from pair to pair. This is what makes the results comparable across pairs.
 
-It also makes the results falsifiable, because they can show the design to be wrong. A design that is tuned on one instrument until it works can always be made to work on that instrument. Its results then cannot tell a real strategy apart from a description of that instrument's past prices. When the same design is applied to seven instruments, a failure on any of them shows in the results. The results in \Cref{Chapter:ExperimentalResults} include a pair on which the design works much less well than on the others.
-% CAMPAIGN: NZD/USD today; revisit if a better NZD/USD model is found
+It also makes the results falsifiable. A design tuned on one instrument until it works fits that instrument's past prices, and its results cannot tell a real strategy apart from that fit. A design applied unchanged to seven instruments can fail on any of them, and such a failure shows in the results. The results in \Cref{Chapter:ExperimentalResults} include a pair on which the design works much less well than on the others.

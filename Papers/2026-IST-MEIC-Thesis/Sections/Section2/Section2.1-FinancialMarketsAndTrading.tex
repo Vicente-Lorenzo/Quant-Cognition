@@ -15,7 +15,7 @@ Trading a currency pair means buying one currency and selling the other at the s
 
 A position is the exposure a trader holds in a pair, the amount bought or sold and not yet closed. A long position gains when the pair rises and loses when it falls, and a short position does the opposite. A currency pair is a ratio between two currencies, so short selling is as natural as buying and, unlike in equity markets, needs no borrowing. Positions are opened and closed with orders. A market order is executed at once, at the current price. A limit order is executed only at a given price or better. A stop order is executed once the price passes a given level. Two orders are often attached to an open position. A stop loss closes it when the loss reaches a chosen level, and a take profit when the gain does.
 
-Forex is a decentralised, worldwide market with no single exchange. Trades are handled instead by a network of market makers and brokers. The market makers are mainly banks, and the market between them is the interbank market. Interbank trades are large, and most are made by institutions such as multinational companies and large hedge funds. Retail traders take part through brokers, who have access to that network and act as intermediaries. Market makers and brokers always quote two prices: the bid price, at which they will buy the pair, and the ask price, at which they will sell it. The difference is the spread. One might expect a market with no central venue to be poorly regulated, but competition between market makers keeps their quotes close together and spreads narrow \cite{donnelly_art_2019}.
+Forex is a decentralised, worldwide market with no single exchange. Trades are handled instead by a network of market makers and brokers. The market makers are mainly banks, and the market between them is the interbank market. Banks trade large amounts with each other and with clients such as multinational companies and large hedge funds. Retail traders take part through brokers, who have access to that network and act as intermediaries. Market makers and brokers always quote two prices: the bid price, at which they will buy the pair, and the ask price, at which they will sell it. The difference is the spread. One might expect a market with no central venue to have scattered prices, but competition between market makers keeps their quotes close together and spreads narrow \cite{donnelly_art_2019}.
 
 Traders look at prices on charts, and the candlestick chart is the standard type. Each candlestick, named after its candle-like shape with a wick at both ends, shows how the price moved over a period, from minutes to years: the opening price (O), the highest price (H), the lowest price (L) and the closing price (C) of that period (see \Cref{Figure:CandlestickChart}). Its colour shows the direction of the move, a lighter shade when the price went up and a darker one when it went down, so traders see the direction of the market at a glance. Candlestick charts do not show volume (V), which is normally drawn separately below the price. A tick is a single update of the quoted price, published whenever a market maker changes its bid or its ask. Without a central venue there is no consolidated record of traded size, so brokers report tick volume instead, the number of quote updates in the period. This work uses tick volume throughout \cite{rhoads_candlestick_2022}.
 
@@ -36,7 +36,7 @@ Trading costs are large compared with the profit a single position can make. Thr
 V = q \cdot p
 \end{equation}
 
-The \textbf{spread} is the first cost, an implicit one paid through the price. A position is opened at the ask and closed at the bid, so a round trip, opening and then closing, crosses the spread once. For a position of volume $q$, the cost is
+The \textbf{spread} is the first cost, an implicit one paid through the price. A long position is opened at the ask and closed at the bid, and a short one the reverse, so a round trip crosses the spread once. For a position of volume $q$, the cost is
 
 \begin{equation}
 C_{spread} = (p_{ask} - p_{bid}) \cdot q
@@ -45,10 +45,10 @@ C_{spread} = (p_{ask} - p_{bid}) \cdot q
 
 The spread is not constant. It widens when liquidity falls, around economic releases and at the daily rollover, so a strategy tested with a fixed spread is tested on a market that does not exist in practice.
 
-The \textbf{commission} is the second cost, an explicit one. Some accounts quote the raw interbank spread, and on them the broker makes its money through a commission on the traded volume instead of a wider spread. If the commission is given as a number of points $c$ and $s_{point}$ is the size of one point, the cost of a position of volume $q$ is
+The \textbf{commission} is the second cost, an explicit one. Some accounts quote the raw interbank spread, and on them the broker makes its money through a commission on the traded volume instead of a wider spread. If the commission is an amount $c_{lot}$ per standard lot on each side, a round trip of volume $q$ costs
 
 \begin{equation}
-C_{commission} = c \cdot s_{point} \cdot q
+C_{commission} = 2 \cdot c_{lot} \cdot \frac{q}{100{,}000}
 \label{Equation:CommissionCost}
 \end{equation}
 
@@ -60,7 +60,7 @@ The \textbf{swap}, or overnight financing, is the third cost. It comes from the 
 M = \frac{V}{L}
 \end{equation}
 
-Leverage does not change the profit or loss of a position, only the capital set aside for it, so it affects the account's return but not the trade's. These costs differ between types of account, so choosing the account is part of designing a strategy. A raw-spread account quotes the interbank spread with no markup, which makes the total cost of a position lower. It also makes the cost explicit, which is more useful: the implicit part is reduced to the market spread, and the rest is a published rate. An account that is both raw-spread and swap-free suits a strategy that holds positions for days. Such a strategy pays the spread and the commission only a few times per position, but would otherwise pay financing for every night it stays open. This work is evaluated on such an account. The spread and the commission are therefore the only costs applied. The financing cost is exactly zero and need not be estimated.
+Leverage does not change the profit or loss of a position, only the capital set aside for it, so it affects the account's return but not the trade's. These costs differ between types of account, so choosing the account is part of designing a strategy. A raw-spread account quotes the interbank spread with no markup. This makes the cost explicit, which is useful: the implicit part is reduced to the market spread, and the rest is a published rate. An account that is both raw-spread and swap-free suits a strategy that holds positions for days. Such a strategy pays the spread and the commission only a few times per position, but would otherwise pay financing for every night it stays open. This work is evaluated on such an account. The spread and the commission are therefore the only costs applied. The financing cost is exactly zero and need not be estimated.
 
 \subsection{Financial Analysis: Main Types and Formulas}
 
@@ -102,7 +102,7 @@ R_{annual} = (1 + R)^{\frac{365 \cdot 86400}{\Delta t}} - 1
 \label{Equation:AnnualizedReturn}
 \end{equation}
 
-Risk is measured in two ways. The first is volatility, the standard deviation of returns, annualised by the rate at which the strategy trades. The second is drawdown, the distance at any moment between the current equity and the highest equity reached so far:
+Risk is measured in two ways. The first is volatility, the standard deviation of returns, annualised by the square root of the number of return periods in a year. The second is drawdown, the distance at any moment between the current equity and the highest equity reached so far:
 
 \begin{equation}
 D(t) = \frac{E(t) - \max_{s \leq t} E(s)}{\max_{s \leq t} E(s)}
@@ -116,7 +116,7 @@ The maximum drawdown is the worst value of $D(t)$ over the period, the largest l
 \label{Equation:RiskRatio}
 \end{equation}
 
-The \textbf{Sharpe ratio} \cite{sharpe_sharpe_1994} uses the annualised volatility, so it penalises upward and downward moves equally. The \textbf{Sortino ratio} \cite{sortino_performance_1994} uses the downside volatility instead, computed from negative returns only, on the argument that an investor does not mind upside variability. The \textbf{Calmar ratio} uses the maximum drawdown, so it measures return against the worst loss suffered. The \textbf{Sterling ratio} uses the mean drawdown, which makes it less sensitive to a single bad period and closer to what holding the strategy is like on a typical day. The Calmar and Sterling ratios both have several definitions in the literature, and those used here follow \cite{bacon_practical_2023}. The mean drawdown is by construction smaller than the maximum, so for a strategy with a positive excess return the Sterling ratio is the larger of the two. When the excess return is negative, the order is reversed.
+The \textbf{Sharpe ratio} \cite{sharpe_sharpe_1994} uses the annualised volatility, so it penalises upward and downward moves equally. The \textbf{Sortino ratio} \cite{sortino_performance_1994} uses the downside volatility instead, computed from negative returns only, on the argument that an investor does not mind upside variability. The \textbf{Calmar ratio} uses the maximum drawdown, so it measures return against the worst loss suffered. The \textbf{Sterling ratio} uses the mean drawdown, which makes it less sensitive to a single bad period and closer to what holding the strategy is like on a typical day. The Calmar and Sterling ratios both have several definitions in the literature \cite{bacon_practical_2023}, and the Sterling ratio is often defined on the average of the largest drawdowns. The mean drawdown is by construction smaller than the maximum, so for a strategy with a positive excess return the Sterling ratio is the larger of the two. When the excess return is negative, the order is reversed.
 
 \subsection{Algorithmic and Quantitative Trading}
 

@@ -2,7 +2,7 @@
 \section{The Portfolio: Seven Models Combined}
 \label{Section:Portfolio}
 
-A trader would not run just one of these agents. They would run all seven. For a portfolio, what matters is not only what each component returns, but also whether the components lose money at the same time.
+A trader would run all seven agents, not one. For a portfolio, what matters is not only what each component returns, but also whether the components lose money at the same time.
 
 The seven models are combined by giving each one a seventh of the capital at the start of the period, with no rebalancing afterwards. With $E_p(t)$ the equity of pair $p$ at time $t$, the portfolio is
 
@@ -11,21 +11,21 @@ V(t) = \frac{1}{7} \sum_{p} \frac{E_p(t)}{E_p(0)}
 \label{Equation:Portfolio}
 \end{equation}
 
-By construction, the total return of such a portfolio is the mean of its components. The interesting part is therefore the risk, and not the return. \Cref{Tables:Portfolio} compares the portfolio with the average of the seven models taken separately, and with holding the US 500 index over the same period.
+By construction, the total return of such a portfolio is the mean of its components. What combining changes is therefore the risk, not the return. \Cref{Tables:Portfolio} compares the portfolio with the average of the seven models taken separately, and with holding the US 500 index.
 
 \input{Tables/Campaign/Portfolio}
 
-\Cref{Figure:PortfolioEquity} plots the portfolio against its components and against the index. The portfolio returned \ResultPortfolioReturn{} over the eleven years, \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models taken separately, and its Sharpe ratio \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. Every risk-adjusted ratio in \Cref{Tables:Portfolio} is about twice as high or more. The portfolio gives the same return with less than half of the worst loss. % CAMPAIGN: portfolio figures are placeholders until every model is final
-It also did better than the US 500 index, which returned \ResultBenchmarkReturn{} with a maximum drawdown of \ResultBenchmarkDrawdown{} and a Sharpe ratio of \ResultBenchmarkSharpe{}: the portfolio earned more, with a smaller worst loss and a higher ratio of return to risk on every measure but one. The exception is the Sterling ratio, which divides by the average drawdown instead of the worst one. The index spent less time far below its peak than the portfolio did, so on that measure it remains ahead. % CAMPAIGN: the comparison with the index depends on the final portfolio
+\Cref{Figure:PortfolioEquity} plots the portfolio against its components and against the index. The portfolio returned \ResultPortfolioReturn{} over the eleven years, \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models taken separately, and its Sharpe ratio \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. Every risk-adjusted ratio in \Cref{Tables:Portfolio} is about twice as high or more. The portfolio gives the same return with less than half of the worst loss.
+The broker's history of the US 500 index starts on 15 December 2015, so the comparison with the index uses a portfolio started on that day. Over that window the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}, and the index returned \ResultBenchmarkReturn{}, with \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{}. The portfolio earned more, with a smaller worst loss and a higher ratio of return to risk on every measure but one. The exception is the Sterling ratio, which divides by the average drawdown instead of the worst one. The average drawdown of the index was smaller than that of the portfolio, so on that measure the index remains ahead.
 
 \begin{figure}[htb!]
 \centering
 \includegraphics[width=\textwidth]{Images/Campaign/PortfolioEquity.pdf}
-\caption[Equal-weight portfolio of the seven models against its components and against the US 500 index, on a logarithmic scale]{The equal-weight portfolio against its seven components and against the US 500 index, all rebased to 100, on a logarithmic scale. The portfolio is smoother than any component because the components do not fall together.}
+\caption[Equal-weight portfolio of the seven models against its components and against the US 500 index, on a logarithmic scale]{The equal-weight portfolio against its seven components and against the US 500 index from 15 December 2015, each rebased to 100 at its first value, on a logarithmic scale. The portfolio is smoother than any component because the components do not fall together.}
 \label{Figure:PortfolioEquity}
 \end{figure}
 
-\Cref{Figure:Correlation} shows the reason. The mean correlation between the daily returns of two models is \ResultCorrelation{}, so on average the models are close to independent. No pair of models has a correlation above $+0.26$, the highest being between AUD/USD and NZD/USD, and five of the twenty-one pairings are negative. This is not an obvious result. The seven models were trained by the same procedure on seven instruments that are themselves correlated, since all of them have the US dollar on one side. Even so, their profits and losses come at different times. Each model learned the timing of its own market, so the models share a method but not a position. % CAMPAIGN: the correlation figures depend on the final models
+\Cref{Figure:Correlation} shows the reason. The mean correlation between the daily returns of two models is \ResultCorrelation{}, so on average the models are close to uncorrelated. No pair of models has a correlation above $\ResultCorrelationMax$, the highest being between \ResultCorrelationMaxPairs{}, and \ResultCorrelationNegative{} of the twenty-one pairings are negative. This was not expected. The seven models were trained by the same procedure on seven instruments that are themselves correlated, since all of them have the US dollar on one side. Even so, their profits and losses come at different times. Each model learned the timing of its own pair.
 
 \begin{figure}[htb!]
 \centering
@@ -34,8 +34,7 @@ It also did better than the US 500 index, which returned \ResultBenchmarkReturn{
 \label{Figure:Correlation}
 \end{figure}
 
-\Cref{Figure:PortfolioDrawdown} shows the same result as drawdowns, the distance of each equity curve below its own highest point. Each of the seven models spends long periods well below its peak, and at its worst between about half and seven tenths below it. The portfolio stays much closer to its peak, and its falls are shorter, because when one model is falling the others are rarely falling at the same time. Its deepest fall, \ResultPortfolioDrawdown{}, is also shallower than that of the US 500 index over the same years.
-% CAMPAIGN: the portfolio drawdown is a placeholder until every model is final
+\Cref{Figure:PortfolioDrawdown} shows the same result as drawdowns, the distance of each equity curve below its own highest point. Each of the seven models spends long periods well below its peak, and at its worst between about $43\%$ and $69\%$ below it. The portfolio stays much closer to its peak, and its falls are shorter, because when one model is falling the others are rarely falling at the same time. Its deepest fall, \ResultPortfolioDrawdown{}, is also shallower than that of the US 500 index, \ResultBenchmarkDrawdown{} from December 2015.
 
 \begin{figure}[htb!]
 \centering
@@ -44,4 +43,4 @@ It also did better than the US 500 index, which returned \ResultBenchmarkReturn{
 \label{Figure:PortfolioDrawdown}
 \end{figure}
 
-Two limits apply to this result. The portfolio is measured on the full period, which contains the training years of every delivered model, so it shares the in-sample character of \Cref{Section:PairResults}. In the held-out year its return is the mean of its components, \ResultTestMean{}. And diversification has a limit that a correlation measured over eleven years does not show. The seven pairs share the US dollar, so an event that moves the dollar against all seven currencies at once can make several of the models lose at the same time, for one shared reason. An average then does what it should do when its components fall together: it falls with them. The main finding is less affected by these limits. The correlation between the models depends on when they hold their positions, not on how much they earn, and choosing seeds by their gates does not make them uncorrelated. Models trained by one procedure on the seven majors lose money at different times, and that alone makes their combination much safer than any of them. % CAMPAIGN: held-out mean is a placeholder until every model is final
+Two limits apply to this result. The portfolio is measured on the full period, which contains the training years of every delivered model, so it shares the in-sample character of \Cref{Section:PairResults}. The same equal weights give \ResultPortfolioWalkForward{} over the walk-forward years, combining the seven chained walk-forward runs, and \ResultTestMean{} in the held-out year, combining the seven 2025 runs that each start from 10,000. And diversification has a limit that a correlation measured over eleven years does not show. The seven pairs share the US dollar, so an event that moves the dollar against all seven currencies at once can make several of the models lose at the same time, for one shared reason. When the components fall together, the portfolio falls with them. The main finding is less affected by these limits. The correlation between the models depends on when they hold their positions, not on how much they earn, and choosing seeds by their gates does not make them uncorrelated. Models trained by one procedure on the seven majors lose money at different times, and that alone gives their combination a much smaller drawdown than any one of them.

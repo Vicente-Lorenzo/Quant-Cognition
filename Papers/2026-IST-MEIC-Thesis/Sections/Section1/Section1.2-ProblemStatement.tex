@@ -5,6 +5,6 @@ Most published work on deep reinforcement learning for trading uses equity marke
 
 This work asks whether a single deep reinforcement learning design produces a profitable and risk-controlled policy on all seven major currency pairs. The design is trained separately for each pair, otherwise unchanged, and evaluated with the costs of a swap-free raw-spread retail account.
 
-A model adjusted until it does well on one pair may only describe that pair's past prices, and its results alone cannot tell this apart from a strategy \cite{bailey_pseudo-mathematics_2014}. Such a result will not hold on all seven pairs, so the same design applied to every pair shows the difference.
+A model adjusted until it does well on one pair may only describe that pair's past prices, and its results alone cannot tell this apart from a real trading rule \cite{bailey_pseudo-mathematics_2014}. Such a result is unlikely to hold on all seven pairs, so applying the same design to every pair helps to tell the two apart.
 
 Answering this question also needs an execution environment close to a real broker. None was available, and building one took a large part of this work (\Cref{Chapter:Implementation}).

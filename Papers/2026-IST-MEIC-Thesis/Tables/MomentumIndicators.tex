@@ -16,9 +16,9 @@ Price Acceleration & $\text{PA}_t = \frac{\text{Short Linear Regression Coeffici
 \addlinespace
 Relative Strength Index & $\text{RSI}(N)_t = 100 - \frac{100}{1 + \frac{\text{Average Gain}_t}{\text{Average Loss}_t}}$ & [0, 100] \\
 \addlinespace
-& $\text{Average Gain}_t = \frac{1}{N}\sum_{i=1}^{N} \max(\text{Price}_i - \text{Price}_{i-1}, 0)$ & \\
+& $\text{Average Gain}_t = \frac{1}{N}\sum_{i=t-N+1}^{t} \max(\text{Price}_i - \text{Price}_{i-1}, 0)$ & \\
 \addlinespace
-& $\text{Average Loss}_t = \frac{1}{N}\sum_{i=1}^{N} \max(\text{Price}_{i-1} - \text{Price}_i, 0)$ & \\
+& $\text{Average Loss}_t = \frac{1}{N}\sum_{i=t-N+1}^{t} \max(\text{Price}_{i-1} - \text{Price}_i, 0)$ & \\
 \addlinespace
 Aroon Oscillator & $\text{Aroon}(N)_t = \text{Aroon Up}(N)_t - \text{Aroon Down}(N)_t$ & [-100, 100] \\
 \addlinespace
@@ -32,7 +32,7 @@ Commodity Channel Index & $\text{CCI}(N)_t = \frac{\text{TP}_t - \text{SMA}_\tex
 \addlinespace
 & $\text{TP}_t = \frac{\text{High}_t + \text{Low}_t + \text{Close}_t}{3}$ & \\
 \addlinespace
-& $\text{Mean Deviation}(N)_t = \frac{1}{N}\sum_{i=1}^{N} |\text{TP}_i - \text{SMA}_\text{TP}(N)_t|$ & \\
+& $\text{Mean Deviation}(N)_t = \frac{1}{N}\sum_{i=t-N+1}^{t} |\text{TP}_i - \text{SMA}_\text{TP}(N)_t|$ & \\
 \addlinespace
 Moving Average Convergence Divergence & $\text{MACD}_t = \text{EMA}(N_{\text{short}})_t - \text{EMA}(N_{\text{long}})_t $ & - \\
 \addlinespace

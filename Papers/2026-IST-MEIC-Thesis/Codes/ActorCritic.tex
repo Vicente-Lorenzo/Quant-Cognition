@@ -10,7 +10,7 @@ Initialise state $s$\;
     Sample $a' \sim \pi(\cdot \mid s'; \theta^{(n)})$\;
     Compute the TD error: $\delta \gets r + \gamma Q(s', a'; w^{(n)}) - Q(s, a; w^{(n)})$\;
     Update $w$: $w^{(n+1)} \gets w^{(n)} + \beta^w \delta \nabla_w Q(s, a; w^{(n)})$\;
-    Update $\theta$: $\theta^{(n+1)} \gets \theta^{(n)} + \beta^\theta \delta \nabla_\theta \ln \pi(a \mid s; \theta^{(n)})$\;
+    Update $\theta$: $\theta^{(n+1)} \gets \theta^{(n)} + \beta^\theta Q(s, a; w^{(n)}) \nabla_\theta \ln \pi(a \mid s; \theta^{(n)})$\;
     $s \gets s'$\;
 }
 \caption{Actor-Critic \cite{sutton_reinforcement_2018}.}
