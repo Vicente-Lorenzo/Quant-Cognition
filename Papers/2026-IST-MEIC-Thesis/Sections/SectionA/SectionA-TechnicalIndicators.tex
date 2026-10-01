@@ -2,6 +2,15 @@
 \chapter{Technical Indicators}
 \label{Appendix:TechnicalIndicators}
 
+This appendix lists the technical indicators in common use, in four groups, with their formulas and ranges. The framework implements the moving average family and its crossovers, the Rate of Change, the Moving Average Convergence Divergence, the Average True Range, the Realised Volatility and the Efficiency Ratio, and sixteen instances of them form the observation of the agent, listed in \Cref{Tables:Observation}. \Cref{Figure:Indicators} shows those sixteen on one year of USD/JPY, in the form of \Cref{Equation:VolatilityFeatures,Equation:TrendFeatures}, before the standardisation of \Cref{Equation:Normalisation}. The distances to the slow moving averages reach a few hundred average true ranges, because the true range is measured on hourly bars. This is why every feature that is not bounded by construction is standardised before the agent sees it.
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/Indicators.pdf}
+\caption[The sixteen indicators of the observation on USD/JPY in 2022, as the agent receives them before standardisation]{The sixteen indicators of the observation on USD/JPY in 2022. From top: the close with the seven simple moving averages; the five momentum features, each Rate of Change divided by the volatility expected over its lookback; the distance of the close to each moving average in average true ranges; and the volatility and efficiency features.}
+\label{Figure:Indicators}
+\end{figure}
+
 \input{Tables/TrendIndicators}
 \input{Tables/MomentumIndicators}
 \input{Tables/VolumeIndicators}

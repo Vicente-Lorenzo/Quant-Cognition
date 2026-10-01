@@ -34,4 +34,14 @@ It also did better than the US 500 index, which returned \ResultBenchmarkReturn{
 \label{Figure:Correlation}
 \end{figure}
 
+\Cref{Figure:PortfolioDrawdown} shows the same result as drawdowns, the distance of each equity curve below its own highest point. Each of the seven models spends long periods well below its peak, and at its worst between about half and seven tenths below it. The portfolio stays much closer to its peak, and its falls are shorter, because when one model is falling the others are rarely falling at the same time. Its deepest fall, \ResultPortfolioDrawdown{}, is also shallower than that of the US 500 index over the same years.
+% CAMPAIGN: the portfolio drawdown is a placeholder until every model is final
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/PortfolioDrawdown.pdf}
+\caption[Drawdown of the equal-weight portfolio against its seven components and the US 500 index, 2015 to 2025]{Drawdown from the highest equity reached so far, in per cent, for the equal-weight portfolio, its seven components and the US 500 index, on daily closing equity.}
+\label{Figure:PortfolioDrawdown}
+\end{figure}
+
 Two limits apply to this result. The portfolio is measured on the full period, which contains the training years of every delivered model, so it shares the in-sample character of \Cref{Section:PairResults}. In the held-out year its return is the mean of its components, \ResultTestMean{}. And diversification has a limit that a correlation measured over eleven years does not show. The seven pairs share the US dollar, so an event that moves the dollar against all seven currencies at once can make several of the models lose at the same time, for one shared reason. An average then does what it should do when its components fall together: it falls with them. The main finding is less affected by these limits. The correlation between the models depends on when they hold their positions, not on how much they earn, and choosing seeds by their gates does not make them uncorrelated. Models trained by one procedure on the seven majors lose money at different times, and that alone makes their combination much safer than any of them. % CAMPAIGN: held-out mean is a placeholder until every model is final

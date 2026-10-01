@@ -2,9 +2,11 @@
 \fancychapter{Conclusion}
 \label{Chapter:Conclusion}
 
-The aim of this work was to find out whether one deep reinforcement learning design gives a profitable policy with controlled risk on all seven major currency pairs. The design was trained separately for each instrument and was otherwise not changed. The evaluation charged the same costs that a real account charges.
+The aim of this work was to find out whether one deep reinforcement learning design gives a profitable policy with controlled risk on all seven major currency pairs. The design was trained separately for each pair and was otherwise not changed, and it was charged the same costs that a real account pays.
 
-The answer is yes, but with conditions. These conditions are as much a part of the result as the answer itself.
+The answer is largely yes. A model that passes every gate was found for all seven pairs, on most of them its return comes from its policy and not from the drift of its pair, and the seven models together form a portfolio with much lower risk than any of them.
+The conditions attached to this answer are as much a part of the result as the answer itself.
+% CAMPAIGN: revisit when every model is final
 
 \input{Sections/Section6/Section6.1-Summary}
 
@@ -12,4 +14,4 @@ The answer is yes, but with conditions. These conditions are as much a part of t
 
 \input{Sections/Section6/Section6.3-FutureWork}
 
-Some reported returns suggest that deep reinforcement learning for currency trading is a solved problem. Its out-of-sample record suggests that it leads nowhere. Neither view is correct. This work shows that the main difficulty is not in the learning algorithm. It is in the environment the agent is trained in and in the costs it is charged. Most of all, it is in a careful and strict way of deciding which of many trained models to trust. Six of the seven agents produced returns that still hold after a decomposition into policy and market exposure. For all seven pairs, the candidate that looked best on return did not pass this test.
+Some reported returns suggest that deep reinforcement learning for currency trading is a solved problem. Its out-of-sample record suggests that it leads nowhere. Neither view is correct. This work shows that the main difficulty is not in the learning algorithm. It is in the environment the agent is trained in, in the costs it is charged, and most of all in deciding which of many trained models to trust. The selection results made the size of that last problem visible: on five of the seven pairs, the seed with the highest return was one that had to be rejected.
