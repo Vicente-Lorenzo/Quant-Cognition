@@ -1,0 +1,15 @@
+% !TEX root = ../../Main.tex
+\subsection{Summary}
+\label{Section:Summary}
+
+This work built a trading framework, an agent and an evaluation procedure.
+
+The framework runs one strategy implementation in an offline backtest over stored ticks, in the cTrader backtesting tab and on a live account. Its execution engine steps through every tick and charges the spread and commission of a raw-spread, swap-free account. Against cTrader's own backtester it opens every position at the same time and on the same side, and closes $93\%$ to $99.6\%$ of them at the same time. Its learning engine trains many seeds in parallel on one shared copy of about $1.6$ billion ticks and gives the same weights however the run is executed.
+
+The agent observes 38 dimensionless values every hour and once a day outputs one continuous action that sets the direction and the size of its position. Two changes to the published algorithm matter most. The reward is scale-sensitive, because a scale-invariant reward gives no gradient towards a position large enough to matter. The actor's pre-activation is penalised, because without the penalty the policy saturates at $+1$ or $-1$ and collapses to a constant action.
+
+The procedure trains each pair with an anchored walk-forward, so every year from 2018 to 2024 is traded by a model that never trained on it. A seed is kept only if it passes nine gates on return and behaviour, because ranking on return alone does not work.
+
+Four findings lie behind the results, and they are more likely than the numbers to carry over to other problems. First, the agents use the continuous action mostly to choose a direction, and they hold that direction at close to full size. Most of the variation in position size comes from the volatility-based risk rule, not from the action. Second, most models lose on more positions than they win, and they make money because their winners are larger than their losers. This is the profile of trend following. Third, on \ResultRejectedAbove{} of the seven pairs a seed that failed a gate returned more than the delivered model, often with positions timed no better than chance. A model chosen by return alone often owes its return to the drift of its pair. Fourth, costs are large even on a raw-spread account. Spread and commission took about a third of the profit before costs. The models paid more than the average spread, mostly because the first decision of each week fell at the Sunday market open, when the spread is widest. On the GBP/USD model, the daily decision and the rebalance threshold were worth more than the whole commission. \Cref{Tables:Findings} lists these findings with the others of \Cref{Section:ExperimentalResults}.
+
+\input{Tables/Findings}

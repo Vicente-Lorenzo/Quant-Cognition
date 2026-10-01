@@ -1,0 +1,29 @@
+% !TEX root = ../../Main.tex
+\subsection{Trading Cost: Charges and Conversion}
+\label{Section:TradingCost}
+
+A backtest result holds only for the costs it was run under. This section gives the rules by which the engine charges the spread, the commission and the swap of \Cref{Section:Background}, and converts profit and loss into the account currency. \Cref{Tables:AccountSettings} gives the values used in the experiments.
+
+\paragraph{Spread}
+A buy fills at the ask and a sell at the bid quoted at the instant of the fill, so the spread is paid by construction. The spread is read and not assumed, because it changes by a large factor across months and hours of the day (\Cref{Section:DataModel}). It widens when liquidity falls and around the events that move prices, which are the moments when a model is most likely to act. A constant spread therefore charges the wrong amount, with an error that follows the strategy's own activity and makes the strategy look better.
+
+\paragraph{Commission}
+A raw-spread account charges a fixed amount $c_{lot}$ in the account currency per standard lot of $100{,}000$ units, on each side of a trade. A fill of volume $q$ pays
+\begin{equation}
+C_{fill} = \operatorname{round}_{0.01}\!\left( c_{lot} \cdot \frac{q}{100{,}000} \right)
+\label{Equation:FillCommission}
+\end{equation}
+rounded half up to the cent, as the live broker does. A partial close pays its own commission and its share of the opening commission. A minimum commission is charged wherever the broker has one.
+
+\paragraph{Swap}
+The swap is charged once a day at the roll time of the pair's contract, and tripled on one day of the week. The account is swap-free, so no swap is charged. Some brokers charge a fixed holding fee instead on a swap-free position held for more than a few days. The engine does not model it (\Cref{Section:Limitations}).
+
+\paragraph{Currency conversion}
+An amount in currency $X$ is converted into the account currency $Y$ through the pair that joins them directly, at the rate quoted at the instant of the fill. The amount is multiplied by the price if the pair is quoted as $X/Y$, and divided by it if the pair is quoted as $Y/X$. A long position of $100{,}000$ USD/JPY opened at $140.00$ and closed at $141.00$ gains $100{,}000$ Japanese yen, which in a US dollar account is
+\begin{equation}
+100{,}000 \times (141.00 - 140.00) \; / \; 141.00 = 709.22 \text{ USD}
+\label{Equation:ConversionExample}
+\end{equation}
+The same rule gives the rate $x$ of the position sizing in \Cref{Section:AgentDesign}.
+
+The returns in this article are net of the spread actually quoted and of a real commission schedule. They cannot be compared directly with results obtained on bar closes with a fixed spread or none.

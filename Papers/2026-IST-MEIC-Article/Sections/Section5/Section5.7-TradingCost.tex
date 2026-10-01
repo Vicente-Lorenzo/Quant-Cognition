@@ -1,0 +1,35 @@
+% !TEX root = ../../Main.tex
+\subsection{Trading Cost: Measured Charges}
+\label{Section:ExperimentalTradingCost}
+
+Every result in this article is net of the spread quoted at the moment of each trade and of the commission of \Cref{Tables:AccountSettings}, and the engine records both charges for every trade. \Cref{Tables:Costs} and \Cref{Figure:CostWaterfall} give, for each model over the full period, the profit before costs, the spread and the commission it paid, and the net result.
+
+\input{Tables/Campaign/Costs}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/CostWaterfall.pdf}
+\Description{Stacked bar chart with one bar per pair showing the profit before costs, split into the net result kept, the commission and the spread. A label above each bar gives the share of the profit before costs that went to costs, from about a fifth to about a half.}
+\caption[Profit before costs of each model and how much of it went to the spread and to the commission]{Profit before costs of each model over the full period, split into what the account kept, the commission and the spread. The label gives the share of the profit before costs that went to the two charges together.}
+\label{Figure:CostWaterfall}
+\end{figure*}
+
+Across the seven models, spread and commission together took about a third of the profit before costs. The share ranges from about a fifth on EUR/USD and GBP/USD to close to a half on NZD/USD, USD/CAD and USD/CHF. The commission of $3.5$ US dollars per lot per side costs about $7$ points per round turn on a pair quoted in US dollars. The spread is therefore the larger charge on every pair except EUR/USD, where the models paid $5.9$ points. The cost share falls as the profit per position rises, because the charges depend on how often and how much a position changes, not on what it earns. GBP/USD made $265$ US dollars per position on average and lost $20.9\%$ of its profit before costs. USD/CAD made $57$ and lost $47.5\%$. The gates and the composite score therefore reward long holding periods directly.
+
+The models paid more than the average spread of the market. On EUR/USD the volume-weighted spread paid was $5.9$ points, against $3.4$ points over every tick of the period, while the median trade paid $3.0$ points. The difference comes from a minority of fills at moments when the spread was several times wider than usual. \Cref{Figure:SpreadWeek} shows that on every pair between about half and three quarters of the spread paid above the model's median was paid on Sunday evening, at the weekly market open, when the spread is at its widest. The decision key of \Cref{Section:ExperimentalProcedure} is a calendar date, so the first hour of the week is a new day, and the agent takes a decision, and often trades, at the most expensive moment of the week. Moving that first decision a few hours later is one of the simplest ways to lower the cost (\Cref{Section:FutureWork}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/SpreadWeek.pdf}
+\Description{Horizontal stacked bars, one per pair, splitting the spread paid above each model's median spread into the Sunday market open, the weekday rollover and the rest of the week. The Sunday open is the largest part on every pair, between about half and three quarters.}
+\caption[When the models paid more than their usual spread: most of the extra cost falls at the Sunday market open]{When the models paid more than their usual spread. For each model, the spread paid above its median spread, weighted by volume, split by the time of the week of the fill. The weekly opening of the market on Sunday evening accounts for most of it on every pair.}
+\label{Figure:SpreadWeek}
+\end{figure*}
+
+\Cref{Tables:Costs} has no swap column, because the account is swap-free and no overnight financing is charged. Some brokers charge a fixed fee on swap-free positions held beyond a few days, which is not modelled here. \Cref{Section:Limitations} reports what the broker's swap would have cost.
+
+\Cref{Tables:Deployment} isolates the two deployment decisions on the delivered GBP/USD model, with the same weights in every row. The decision frequency matters more than any other setting. Allowed to act every hour instead of once a day, the model returns $+27.8\%$ instead of $+384.8\%$ before commission, and loses $8.7\%$ once the commission is charged. An hourly decision changes the position on hourly noise, and every change pays the spread and the commission. The rebalance threshold is worth more than the commission costs. Without the threshold, the commission removes $121$ percentage points, from $+384.8\%$ to $+264.1\%$. With the threshold, the return under the commission rises to $+506.6\%$, and the number of trades falls from $19{,}898$ to $2{,}364$. This is higher than the return without either, because the threshold also saves most of the spread: $19{,}435$ US dollars without it, about $8{,}900$ with it.
+
+\input{Tables/Deployment}
+
+A study that tested the same policies on bar closes with no spread and no commission would have reported a profit close to the before-costs column of \Cref{Tables:Costs}, about $45\%$ more than the accounts kept.

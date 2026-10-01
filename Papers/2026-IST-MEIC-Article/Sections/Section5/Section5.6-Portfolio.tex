@@ -1,0 +1,38 @@
+% !TEX root = ../../Main.tex
+\subsection{Portfolio: Seven Models Combined}
+\label{Section:Portfolio}
+
+A trader would run all seven agents together, so it matters whether they lose money at the same time. Each model receives a seventh of the capital at the start of the period, with no rebalancing afterwards. With $E_p(t)$ the equity of pair $p$ at time $t$, the portfolio is
+
+\begin{equation}
+V(t) = \frac{1}{7} \sum_{p} \frac{E_p(t)}{E_p(0)}
+\label{Equation:Portfolio}
+\end{equation}
+
+The total return of such a portfolio is the mean of its components, so the effect of combining is on risk. \Cref{Tables:Portfolio} compares the portfolio with the average of the seven models taken separately and with holding the US 500 index, and \Cref{Figure:PortfolioEquity} plots the equity curves.
+
+\input{Tables/Campaign/Portfolio}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/PortfolioEquity.pdf}
+\Description{Line chart on a logarithmic scale from 2015 to 2025. The equal-weight portfolio is a thick black line that rises steadily, the seven models are thin grey lines that fan out around it, and the US 500 is a gold line that starts in December 2015.}
+\caption[Equal-weight portfolio of the seven models against its components and against the US 500 index, on a logarithmic scale]{The equal-weight portfolio against its seven components and against the US 500 index from 15 December 2015, each rebased to 100 at its first value, on a logarithmic scale. The portfolio is smoother than any component because the components do not fall together.}
+\label{Figure:PortfolioEquity}
+\end{figure*}
+
+Over the full period, 2015 to 2025, the portfolio returned \ResultPortfolioReturn{}, or \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models, and its Sharpe ratio was \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. Every risk-adjusted ratio in \Cref{Tables:Portfolio} is about twice as high or more. The full period contains the training years of every delivered model, so this result shares the in-sample character of \Cref{Section:PairResults}. The same equal weights give \ResultPortfolioWalkForward{} over the walk-forward years, combining the seven chained walk-forward runs, and \ResultTestMean{} in the held-out year, combining the seven 2025 runs that each start from 10,000.
+
+The broker's history of the US 500 index starts on 15 December 2015, so the comparison with the index uses a portfolio started on that day. Over that window the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}. The index returned \ResultBenchmarkReturn{}, with \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{}. The portfolio was ahead on every ratio of return to risk except the Sterling ratio, which divides by the average drawdown instead of the worst one. The index had the smaller average drawdown. \Cref{Figure:RiskReturn} places the models, their pairs, the portfolio and the index on one chart of return against drawdown. Every model earned more than holding its pair, at the cost of a deeper drawdown, and the portfolio earned about as much as its components on average at less than half their drawdown.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{Images/Campaign/RiskReturn.pdf}
+\Description{Scatter chart of annualised return against maximum drawdown. Hollow circles for holding each pair sit near zero return, arrows lead from them to the seven models at higher return and deeper drawdown, a star marks the portfolio at high return and low drawdown, and a square marks the US 500. Dashed lines mark constant Calmar ratios.}
+\caption[Annualised return against maximum drawdown for the seven models, their pairs, the portfolio and the US 500, 2015 to 2025]{Annualised return against maximum drawdown over the full period, 2015 to 2025, and for the US 500 index from 15 December 2015, where the broker's history of the index starts. Each arrow goes from holding a pair to the model trained on it. The dashed lines mark a constant Calmar ratio, the annualised return divided by the maximum drawdown.}
+\label{Figure:RiskReturn}
+\end{figure*}
+
+The lower risk comes from the low correlation between the models. The mean correlation between the daily returns of two models is \ResultCorrelation{}. No pairing is above $\ResultCorrelationMax$, the highest being between \ResultCorrelationMaxPairs{}, and \ResultCorrelationNegative{} of the \ResultCorrelationPairings{} pairings are negative. This was not expected, since the seven models were trained by the same procedure on seven pairs that all have the US dollar on one side. Even so, each model learned the timing of its own pair, and their profits and losses come at different times. The correlation depends on when the models hold their positions, not on how much they earn, so the in-sample character of the full period affects it less.
+
+Diversification also has a limit that a correlation measured over eleven years does not show. An event that moves the US dollar against all seven currencies at once can make several models lose at the same time, for one shared reason. When the components fall together, the portfolio falls with them.

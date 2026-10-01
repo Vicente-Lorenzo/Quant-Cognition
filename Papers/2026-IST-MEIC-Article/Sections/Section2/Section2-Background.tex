@@ -1,0 +1,83 @@
+% !TEX root = ../../Main.tex
+\section{Background}
+\label{Section:Background}
+
+This work uses two fields. Trading gives the market, its costs and the performance measures. Reinforcement learning gives the algorithm.
+
+\subsection{Forex: Trading and Costs}
+
+Trading a currency pair means buying one currency and selling the other. This work trades the seven major pairs, EUR/USD, USD/JPY, GBP/USD, AUD/USD, USD/CHF, NZD/USD and USD/CAD, each with the US dollar on one side. A long position gains when the pair rises and a short position gains when it falls. Selling needs no borrowing. There is no central exchange. Retail traders reach the banks that make the market through brokers, who quote a bid, at which they buy, and an ask, at which they sell \citep{donnelly_art_2019}. A tick is one update of either quote. No central venue records traded size, so tick volume, the number of updates in a period, is used instead \citep{rhoads_candlestick_2022}. Size is given in units of the base currency, the first of the pair, and one standard lot is $100{,}000$ units. A pip is the fourth decimal of the quote, or the second for pairs quoted in yen, and a point is a tenth of a pip.
+
+Three costs apply. The \textbf{spread} is an implicit cost. A long position opens at the ask and closes at the bid, and a short one does the reverse, so a round trip of volume $q$ crosses the spread once:
+\begin{equation}
+C_{spread} = (p_{ask} - p_{bid}) \cdot q
+\label{Equation:SpreadCost}
+\end{equation}
+The spread widens when liquidity falls, around economic releases and at the daily rollover. A strategy tested with a fixed spread is tested on a market that does not exist. The \textbf{commission} is an explicit cost. A raw-spread account quotes the interbank spread with no markup and charges an amount $c_{lot}$ per standard lot on each side, so a round trip costs
+\begin{equation}
+C_{commission} = 2 \cdot c_{lot} \cdot \frac{q}{100{,}000}
+\label{Equation:CommissionCost}
+\end{equation}
+The \textbf{swap} comes from the interest rate differential between the two currencies. It is charged or credited on a position still open at the daily rollover, and multiplied on one day of the week to cover the weekend. A swap-free account removes it. \textbf{Leverage} sets only the margin. A position of notional value $V$ at leverage $L$ needs a margin of $V / L$, so leverage changes the account's return but not the trade's profit or loss. This work is evaluated on a raw-spread, swap-free account, so the spread and the commission are the only costs charged.
+
+\subsection{Reinforcement Learning: Actor-Critic and DDPG}
+
+In reinforcement learning an agent observes a state $S_t$ and chooses an action $A_t$. The environment returns a reward $R_{t+1}$ and a new state $S_{t+1}$ \citep{sutton_reinforcement_2018}. In a Markov decision process the next state depends only on the current state and action. The agent seeks a policy $\pi$ that maximises the discounted return $\sum_{k=0}^{\infty} \gamma^k R_{t+k+1}$, where $\gamma$ sets how much later rewards count. The Q-function $Q^{\pi}(s, a)$ is the expected return of action $a$ in state $s$ under $\pi$. It satisfies the Bellman equation
+\begin{equation}
+\begin{split}
+Q^{\pi}(s, a) = \sum_{s'} P(s' | s, a) \Big[ & R(s, a, s') \\
+& + \gamma \sum_{a'} \pi(a' | s') \, Q^{\pi}(s', a') \Big]
+\end{split}
+\end{equation}
+A price series is not Markovian. Technical indicators put enough of the recent history into the state for the property to hold approximately.
+
+Value-based methods act by comparing the values of all actions, so they need a discrete action set. Policy-based methods optimise the policy directly and extend to continuous actions. Actor-critic methods combine the two. The actor is the policy, and the critic estimates its value, which makes the actor's updates stable \citep{sutton_reinforcement_2018}. In deep reinforcement learning both are neural networks. The Deep Q-Network \citep{mnih_human-level_2015} made such training stable with two mechanisms. A target network, a delayed copy of the value network, computes the learning targets. Experience replay stores past transitions and samples mini-batches from them at random.
+
+DDPG \citep{lillicrap_continuous_2015} is a model-free, off-policy actor-critic method for continuous actions that uses both mechanisms. The actor $\mu(s | \theta^{\mu})$ maps a state to one action, and the critic $Q(s, a | \theta^{Q})$ estimates its value. The target actor $\mu'$ and target critic $Q'$ are delayed copies of them. On a mini-batch of $N$ transitions, the critic minimises the squared error against a target built from the reward and the value of the next state:
+\begin{equation}
+y_i = r_i + \gamma \, Q'\!\left(s_{i+1}, \mu'(s_{i+1} | \theta^{\mu'}) \,\middle|\, \theta^{Q'}\right)
+\label{Equation:DDPGTarget}
+\end{equation}
+\begin{equation}
+L = \frac{1}{N} \sum_{i} \left( y_i - Q(s_i, a_i | \theta^{Q}) \right)^2
+\label{Equation:DDPGCriticLoss}
+\end{equation}
+The actor follows the deterministic policy gradient. The action is continuous, so the critic has a gradient with respect to it, and the chain rule carries that gradient to the parameters of the actor:
+\begin{equation}
+\begin{split}
+\nabla_{\theta^{\mu}} J \approx \frac{1}{N} \sum_{i} \, & \nabla_{a} Q(s, a | \theta^{Q}) \big|_{s = s_i,\, a = \mu(s_i)} \\
+& \cdot \nabla_{\theta^{\mu}} \mu(s | \theta^{\mu}) \big|_{s_i}
+\end{split}
+\label{Equation:DeterministicPolicyGradient}
+\end{equation}
+After every update the target networks move a small fraction $\tau \ll 1$ towards the trained ones, which keeps the learning targets almost stationary:
+\begin{equation}
+\theta' \leftarrow \tau \theta + (1 - \tau) \theta'
+\label{Equation:SoftUpdate}
+\end{equation}
+The policy is deterministic, so it does not explore by itself. During training a noise process is added to the action, $a_t = \mu(s_t | \theta^{\mu}) + \mathcal{N}_t$. The original work uses an Ornstein-Uhlenbeck process, which gives noise correlated in time:
+\begin{equation}
+\mathcal{N}_{t+1} = \mathcal{N}_t - \theta \, \mathcal{N}_t + \sigma \, \varepsilon_t
+\label{Equation:OrnsteinUhlenbeck}
+\end{equation}
+Here $\varepsilon_t$ is standard normal, and this work keeps the original $\theta = 0.15$ and $\sigma = 0.2$. DDPG has no general guarantee of convergence. It is sensitive to its hyperparameters and to the random seed, and a non-stationary, partly observable market makes this worse. \Cref{Section:ExperimentalResults} therefore reports how the results vary across seeds, not a single run.
+
+\subsection{Performance: Returns, Risk and Ratios}
+\label{Section:PerformanceMeasurement}
+
+The measures are defined on the equity $E$ of the account over time. They apply without change to a portfolio, on its combined equity. The total return $R = (E_{final} - E_{initial}) / E_{initial}$ is annualised over a duration $\Delta t$ in seconds:
+\begin{equation}
+R_{annual} = (1 + R)^{\frac{365 \cdot 86400}{\Delta t}} - 1
+\label{Equation:AnnualizedReturn}
+\end{equation}
+Volatility is the standard deviation of returns, annualised by the square root of the number of return periods in a year. Drawdown is the distance from the highest equity reached so far:
+\begin{equation}
+D(t) = \frac{E(t) - \max_{s \leq t} E(s)}{\max_{s \leq t} E(s)}
+\label{Equation:Drawdown}
+\end{equation}
+The maximum drawdown is the worst value of $D(t)$, the largest loss from a peak. The mean drawdown is its average. Four ratios divide the annualised return above the risk-free rate $R_f$ by a measure of risk, in absolute value:
+\begin{equation}
+\text{Ratio} = \frac{R_{annual} - R_f}{\left| \text{risk} \right|}
+\label{Equation:RiskRatio}
+\end{equation}
+The \textbf{Sharpe ratio} \citep{sharpe_sharpe_1994} uses the annualised volatility. The \textbf{Sortino ratio} \citep{sortino_performance_1994} uses the downside volatility, computed from negative returns only. The \textbf{Calmar ratio} uses the maximum drawdown. The \textbf{Sterling ratio} uses the mean drawdown, which makes it less sensitive to a single bad period. Both of the last two have several definitions in the literature \citep{bacon_practical_2023}. The mean drawdown is smaller than the maximum, so for a positive excess return the Sterling ratio is the larger of the two.

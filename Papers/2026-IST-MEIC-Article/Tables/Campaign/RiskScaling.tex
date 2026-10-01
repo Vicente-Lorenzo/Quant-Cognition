@@ -1,0 +1,21 @@
+% !TEX root = ../../Main.tex
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption[The same models at 0.25, 0.5 and 1 per cent risk per position: return, drawdown and Sharpe ratio]{The same weights at three risk levels. The exposure feature is normalised by the sizer, so the policy sees the same inputs and only the position size changes. Drawdown falls about three times at a quarter of the risk, and the Sharpe ratio is lower at a quarter of the risk on every model.}
+\label{Tables:RiskScaling}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Pair} & \textbf{0.25\% Return} & \textbf{Max DD} & \textbf{Sharpe} & \textbf{0.5\% Return} & \textbf{Max DD} & \textbf{Sharpe} & \textbf{1\% Return} & \textbf{Max DD} & \textbf{Sharpe} \\
+\midrule
+AUD/USD & $+69.0\%$ & 14.8\% & 0.601 & $+161.3\%$ & 28.2\% & 0.585 & $+472.7\%$ & 49.7\% & 0.625 \\
+EUR/USD & $+88.5\%$ & 12.8\% & 0.594 & $+215.1\%$ & 25.0\% & 0.586 & $+718.0\%$ & 44.5\% & 0.652 \\
+GBP/USD & $+69.7\%$ & 12.8\% & 0.505 & $+170.1\%$ & 27.3\% & 0.519 & $+506.6\%$ & 49.2\% & 0.591 \\
+NZD/USD & $+25.5\%$ & 15.1\% & 0.265 & $+50.8\%$ & 27.0\% & 0.289 & $+113.0\%$ & 49.2\% & 0.371 \\
+USD/CAD & $+52.3\%$ & 24.7\% & 0.433 & $+129.9\%$ & 42.8\% & 0.473 & $+255.6\%$ & 70.4\% & 0.486 \\
+USD/CHF & $+48.0\%$ & 18.3\% & 0.418 & $+102.2\%$ & 33.6\% & 0.427 & $+270.3\%$ & 57.8\% & 0.497 \\
+USD/JPY & $+96.7\%$ & 20.9\% & 0.655 & $+246.3\%$ & 39.6\% & 0.652 & $+812.9\%$ & 65.0\% & 0.694 \\
+\bottomrule
+\end{tabular}
+\end{table*}

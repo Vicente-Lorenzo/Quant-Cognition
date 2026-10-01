@@ -1,0 +1,11 @@
+% !TEX root = ../../Main.tex
+\subsection{Future Work}
+\label{Section:FutureWork}
+
+The first step is a forward evaluation. The delivered models would be fixed and traded on the period after the end of the data, which no part of the procedure has seen. This would give the first out-of-sample estimate of the design in the strict sense, and the framework already keeps the market data current for it. The same study should report the outcomes of the whole pool of trained seeds, and where each delivered model falls among them.
+
+The second step is to move the first decision of each week away from the market open, where the models pay most of their spread above the median (\Cref{Section:ExperimentalTradingCost}). Taking that decision a few hours later, or skipping the risk rule's adjustments in the first hours of the week and at the daily rollover, should lower the cost of every model without retraining it.
+
+The third step is a reward that keeps more of the size of each equity move. A smaller scale factor, a wider clip or a reward computed over the whole day before clipping would show whether the continuous action can learn position sizing beyond the risk rule.
+
+Five further directions follow from what the agents did. The portfolio could weight the models by risk or by their correlations instead of equally. A recurrent or attention-based encoder could read a window of past data instead of one point in time. A neutral zone in the action would let a model stay flat in a market without direction. The engine already trades indices, so the design can be tested on other asset classes. Last, a long live deployment would test the execution assumptions with real orders.

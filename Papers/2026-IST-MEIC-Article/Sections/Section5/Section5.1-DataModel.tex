@@ -1,0 +1,19 @@
+% !TEX root = ../../Main.tex
+\subsection{Data Model: Ticks, Bars and Spreads}
+\label{Section:DataModel}
+
+The experiments use the seven major currency pairs: AUD/USD, EUR/USD, GBP/USD, NZD/USD, USD/CAD, USD/CHF and USD/JPY. Every quote the broker published for them from January 2014 to December 2025 was downloaded from its cTrader servers through the connection of \Cref{Section:ExecutionEngine}. This is the tick history that cTrader's own charts and backtester read, with no third-party data vendor in between. The record holds about $1.6$ billion quotes, fifty to seventy-five thousand per pair on an average trading day.
+
+The experiments trade from January 2015 to December 2025, and 2014 only warms up the indicators. The slowest indicator is a moving average over $5{,}040$ hourly bars, about ten months of trading, so every window starts with indicators computed from the data before it.
+
+The period from 11 to 25 January 2016 is missing from all seven pairs. The broker's server returns no ticks for those days, so the gap cannot be repaired. It is the same for every pair, and it lies in the training years of every fold, never in a validation year or the held-out year.
+
+The spread matters most for the costs. \Cref{Figure:SpreadOverTime} plots its mean by month and by hour of the day. For EUR/USD, the most liquid pair, the monthly mean goes from $0.77$ to $13.00$ points, a factor of seventeen. USD/CHF reaches $37.82$ points in January 2015, when the Swiss National Bank removed its floor against the euro. On every pair, the widest month is about five times the narrowest or more. Within the day, the spread is close to its minimum for most hours and several times wider at the rollover, around 21:00 to 22:00 UTC. A model evaluated at a fixed spread is therefore evaluated at costs that differ from the real ones in most months and at most hours.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{Images/SpreadOverTime.pdf}
+\Description{Seven rows of line charts, one per currency pair. The left panel of each row shows the mean spread by month from 2015 to 2025, which falls over the period with spikes in some months. The right panel shows the mean spread by hour of the day, flat for most hours with a sharp peak at 21:00 UTC marked in red.}
+\caption[Mean spread of the seven major pairs by month and by hour of the day, computed from every tick]{Mean spread in points of the seven major pairs, computed from every tick. Left: by month, 2015 to 2025. Right: by hour of the day, in UTC. The rollover, marked in red, is the hour with the widest spread on every pair.}
+\label{Figure:SpreadOverTime}
+\end{figure*}

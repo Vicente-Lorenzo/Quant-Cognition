@@ -1,0 +1,15 @@
+% !TEX root = ../../Main.tex
+\section{Implementation}
+\label{Section:Implementation}
+
+This section describes what was built: the environment the agent trades in, what trading in it costs, and the agent itself. The environment gives the agent its observations and charges it for its actions, so the agent's results are only as accurate as the environment, and the execution engine and the costs come first. \Cref{Section:ExperimentalResults} then describes the data, the procedure that chooses one model for each pair, and the results.
+
+\input{Sections/Section4/Section4.1-Overview}
+
+\input{Sections/Section4/Section4.2-ExecutionEngine}
+
+\input{Sections/Section4/Section4.3-TradingCost}
+
+\input{Sections/Section4/Section4.4-AgentDesign}
+
+The engine, the cost model and the agent are the same for all seven pairs, and only the seed and the training arm of \Cref{Section:ExperimentalProcedure} differ from pair to pair, so the results of \Cref{Section:ExperimentalResults} can be compared across pairs.
