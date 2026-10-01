@@ -1,0 +1,63 @@
+% !TEX root = ../../Main.tex
+\section{Overview: Components and Workflow}
+\label{Section:Overview}
+
+This work builds a trading system that trains one DDPG agent for each of the seven major currency pairs. It evaluates each agent on eleven years of quotes, under the costs of an account that a retail trader can open. \Cref{Figure:Overview} shows the parts of the system, and the list below states what each part does. The numbers in the figure match the numbers of the list.
+
+\begin{figure}[htb!]
+\centering
+\begin{tikzpicture}[
+  node distance=9mm and 13mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, text width=33mm, minimum height=12mm, inner sep=3pt},
+  num/.style={circle, draw, fill=white, inner sep=0.8pt, font=\scriptsize\bfseries, minimum size=4mm},
+  group/.style={font=\scriptsize\itshape, align=center},
+  flow/.style={-stealth, semithick},
+  lbl/.style={font=\scriptsize, midway}
+]
+\node[box] (data) {Broker quotes\\\scriptsize every tick since 2014};
+\node[box, below=of data] (tape) {Tick database\\\scriptsize bars built when needed};
+\node[box, below=of tape] (engine) {Execution engine\\\scriptsize backtesting and learning};
+\node[box, below=of engine] (costs) {Trading cost\\\scriptsize spread, commission, swap,\\conversion to US dollars};
+\node[box, right=of engine] (agent) {Agent\\\scriptsize 38 features $\rightarrow$ action $a$};
+\node[box, above=of agent] (ddpg) {Learning algorithm\\\scriptsize DDPG, log-return reward};
+\node[box, right=of ddpg] (train) {Training and selection\\\scriptsize walk-forward, seeds, gates};
+\node[box, right=of agent] (deploy) {Delivered model\\\scriptsize cTrader backtest and live};
+\node[group, above=3mm of data] {Execution engine and trading cost\\\Cref{Section:ExecutionEngine,Section:TradingCost}};
+\node[group] at (agent |- data.north) [above=3mm] {Agent design\\\Cref{Section:AgentDesign}};
+\node[group] at (deploy |- data.north) [above=3mm] {Procedure\\\Cref{Section:ExperimentalProcedure}};
+\node[num] at (data.north west) {1};
+\node[num] at (tape.north west) {2};
+\node[num] at (engine.north west) {3};
+\node[num] at (engine.south west) {4};
+\node[num] at (costs.north west) {5};
+\node[num] at (agent.north east) {6};
+\node[num] at (ddpg.north west) {7};
+\node[num] at (train.north west) {8};
+\node[num] at (deploy.north west) {9};
+\draw[flow] (data) -- (tape);
+\draw[flow] (tape) -- (engine);
+\draw[flow] (costs) -- node[lbl, right] {every fill} (engine);
+\draw[flow] ([yshift=2mm]engine.east) -- node[lbl, above] {observation} ([yshift=2mm]agent.west);
+\draw[flow] ([yshift=-2mm]agent.west) -- node[lbl, below] {action} ([yshift=-2mm]engine.east);
+\draw[flow] ([xshift=-3mm]agent.north) -- node[lbl, left] {experience} ([xshift=-3mm]ddpg.south);
+\draw[flow] ([xshift=3mm]ddpg.south) -- node[lbl, right] {weights} ([xshift=3mm]agent.north);
+\draw[flow] (ddpg) -- node[lbl, above] {per fold} (train);
+\draw[flow] (train) -- node[lbl, right] {one per pair} (deploy);
+\end{tikzpicture}
+\caption[Overview of the system: data, execution engine and costs, agent, and the procedure that trains and delivers one model per pair]{Overview of the system. The numbers match the list of \Cref{Section:Overview}. The left column is the environment, the middle column the agent, and the right column the procedure that trains many agents and delivers one model for each pair.}
+\label{Figure:Overview}
+\end{figure}
+
+\begin{enumerate}[leftmargin=*, itemsep=2pt, topsep=4pt]
+\item \textbf{Market data.} Every quote that the broker published since January 2014 is downloaded from its servers, for the 28 pairs of the eight major currencies, and the record is kept current. This is about 1.6 billion quotes for the seven pairs used here.
+\item \textbf{Tick database.} The quotes are stored in one compressed database table. Bars of any timeframe are built from them when a run needs them, so there is only one copy of the prices, and the path of the price inside every bar is kept.
+\item \textbf{Backtesting engine.} The engine walks through the quotes in the order they arrived. It fills every order at the bid or the ask of the quote at that instant, and it follows the rules of cTrader, the platform the strategy trades on. \Cref{Section:ExperimentalProcedure} compares the two.
+\item \textbf{Learning engine.} Training runs on the same engine. Many seeds train in parallel and share one copy of the data in memory, and a run gives the same weights whether its seeds run one after the other or in parallel.
+\item \textbf{Trading cost.} Every fill pays the spread quoted at that instant and the commission of a raw-spread account. The account is swap-free, so no overnight financing is charged. Profit and loss are converted into US dollars at the rate quoted at the instant of each fill.
+\item \textbf{Agent.} Every hour the agent reads $38$ values built from sixteen technical indicators, none of which is a raw price, and once a day it returns one number $a$ between $-1$ and $1$. The sign of $a$ is the direction of the position, and its size is the fraction of a position whose risk is fixed at $1\%$ of the balance.
+\item \textbf{Learning algorithm.} The agent learns with DDPG as it was published. The reward is the scaled log return of the account, and six changes make the algorithm train on this problem.
+\item \textbf{Training and selection.} Each pair is trained with an anchored walk-forward, with seven folds that validate on the years 2018 to 2024. The year 2025 is held out. Many seeds are trained for each pair, and nine gates and a composite score choose one model.
+\item \textbf{Deployment.} The chosen weights run without change inside cTrader, in its backtesting tab and on a live account. A rebalance threshold skips position changes too small to pay for their own costs.
+\end{enumerate}
+
+Three ideas connect these parts. The system that is tested is the system that is deployed, because the same strategy code runs in all three places. The costs are the costs of a real account, charged on every fill, in training as well as in evaluation. And one design is applied without change to seven instruments, so that a result on one pair can be compared with the result on another. The rest of this chapter describes the first seven parts in detail. \Cref{Chapter:ExperimentalResults} describes the data, the procedure of the last two parts, and what the agents did.

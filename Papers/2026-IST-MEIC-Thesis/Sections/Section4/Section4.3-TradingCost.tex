@@ -1,0 +1,41 @@
+% !TEX root = ../../Main.tex
+\section{Theoretical Trading Cost: Charges and Conversion}
+\label{Section:TradingCost}
+
+A trading strategy is only as good as the costs it is tested under. \Cref{Chapter:Background} defined the three costs of trading currencies: the spread, the commission and the swap. This section states how the engine charges each of them, and how a profit or loss in the quote currency of a pair becomes an amount in the currency of the account. It gives the rules and not the values. \Cref{Section:ExperimentalProcedure} gives the values of the account used in the experiments, and \Cref{Section:ExperimentalTradingCost} what the costs came to. \Cref{Tables:CostModel} summarises the rules.
+
+\input{Tables/CostModel}
+
+\subsection{Spread: Read from the Quotes}
+
+The spread is charged by construction, as part of every fill, and is not deducted afterwards. A buy is filled at the ask and a sell at the bid, both read from the tick tape at the instant of the fill. The ask is above the mid price by half the spread and the bid is below it by half the spread. A position opened at the ask and closed at the bid therefore pays half of the spread at each end, and the round trip crosses the spread exactly once, as in \Cref{Equation:SpreadCost}. The engine also records the spread of each position separately, as the spread quoted at the moment it was opened multiplied by its volume, so that the cost of the spread can be reported beside the profit it reduced.
+
+The choice to read the spread from the quotes, instead of assuming a value for it, matters because the spread is not stable. It changes by a large factor from one month to another and from one hour of the day to another, as \Cref{Section:DataModel} measures. The pattern of this variation matters more than its size. Spreads widen when liquidity falls and around the events that move prices. These are the moments when a model trained on an average spread is most likely to act. A strategy charged a constant spread is therefore charged the wrong amount, and the error is correlated with its own trading activity. The error also goes in the direction that makes the strategy look better.
+
+\subsection{Commission: Per Lot and Per Side}
+
+On a raw-spread account the broker charges a commission on the traded volume. It is a fixed amount in the account currency per standard lot of $100{,}000$ units, charged on each side of a trade, once when a position is opened and once when it is closed. With $c$ the amount per lot and $q$ the volume of a fill, the commission of that fill is
+\begin{equation}
+C_{fill} = \operatorname{round}_{0.01}\!\left( c \cdot \frac{q}{100{,}000} \right)
+\label{Equation:FillCommission}
+\end{equation}
+rounded half up to the cent, as the live broker does. The rule is the same for every pair, because the amount is set in the account currency. When a position is closed in parts, each closing fill pays its own commission, and it takes its share of the commission paid when the position was opened. Some instruments also have a minimum commission per side, and the engine charges it wherever the broker does.
+
+\subsection{Swap and Account Type}
+
+The swap is charged once per day, at the roll time set in the contract of the pair, on every position still open at that moment. On one day of the week the charge is tripled to cover the weekend. Each night's charge is rounded to the cent. A swap-free account charges no swap at all. On such an account the rate is zero by contract, so a swap of zero is exact and not an approximation, however long a position is held.
+
+The account type therefore decides the split of the costs. A raw-spread account pays the market spread and a published commission. A standard account pays no commission and a wider spread instead, so the same trades pay a similar total, split in a different way. A swap-free account removes the third cost completely, which suits a strategy that holds its positions for days. Such a strategy pays the spread and the commission only a few times per position, but it would otherwise pay financing for every night it stays open.
+
+\subsection{Currency Conversion: Into the Account Currency}
+
+A position earns or loses money in the quote currency of its pair, the second currency. The account keeps its balance in one currency, so every amount is converted when it is booked. The rule is the platform's. An amount in currency $X$ is converted into the account currency $A$ through the pair that joins them directly. If that pair is quoted as $X/A$, the amount is multiplied by its price. If it is quoted as $A/X$, the amount is divided by its price. The rate is read from the tick tape of that pair at the instant of the fill, so a conversion never uses a stale or an averaged rate.
+
+For example, a long position of $100{,}000$ USD/JPY opened at $140.00$ and closed at $141.00$ gains $100{,}000$ Japanese yen. The account is in US dollars and the pair is quoted as $A/X$, so the gain is divided by the rate at the close:
+\begin{equation}
+100{,}000 \times (141.00 - 140.00) \; / \; 141.00 = 709.22 \text{ USD}
+\label{Equation:ConversionExample}
+\end{equation}
+The same rule gives the rate $x$ that the position sizing of \Cref{Section:AgentDesign} uses, so a position risks the same fraction of the balance on every pair, whatever currency the pair is quoted in. Every major account currency has a direct pair to every currency of the seven major pairs, among the $28$ pairs the database holds.
+
+Two consequences follow for how the results of \Cref{Chapter:ExperimentalResults} must be read. First, the returns reported in this work are net of the spread actually quoted and of a real commission schedule. They are therefore lower than the same policy would show on bar closes with a fixed spread or with no spread, and they cannot be compared directly with results obtained in that way. Second, because the account is swap-free, no financing cost is estimated or left out. A strategy that holds positions over many nights is charged exactly what such an account would charge it.
