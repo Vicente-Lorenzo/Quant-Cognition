@@ -4,3 +4,4 @@ $pdf_mode = 1;
 $pdflatex = 'pdflatex -interaction=nonstopmode -file-line-error -synctex=1 %O %S';
 $pdf_previewer = '"" "C:/Users/Admin/AppData/Local/SumatraPDF/SumatraPDF.exe" -reuse-instance %O %S';
 $pdf_update_method = 0;
+$jobname = 'Thesis';
