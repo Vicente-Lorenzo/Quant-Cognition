@@ -2,17 +2,19 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Summary of the performance metrics used in this work.}
+\caption[Performance metrics used in this work and what each one measures]{Summary of the performance metrics used in this work.}
 \label{Tables:PerformanceMetrics}
 \begin{tabularx}{\textwidth}{@{}lX@{}}
 \toprule
 \textbf{Metric} & \textbf{Description} \\
 \midrule
-Net Profit & Total profit or loss \\
+Net Profit and Return & Total profit or loss, and the same as a fraction of the starting balance \\
+\addlinespace
+Annualised Return & The return converted to a yearly rate, so windows of different length can be compared \\
 \addlinespace
 Profit Factor & Ratio of gross profit to gross loss \\
 \addlinespace
-Commission and Swap & Costs that reduce net profit \\
+Spread, Commission and Swap & Costs that reduce net profit \\
 \addlinespace
 Max Balance and Equity Drawdown & Largest losses observed \\
 \addlinespace
@@ -24,7 +26,9 @@ Largest Winning and Losing Trades & How large single gains or losses can be \\
 \addlinespace
 Average Trade & Average result per trade, a measure of trading efficiency \\
 \addlinespace
-Sharpe Ratio and Sortino Ratio & Risk-adjusted return \\
+Sharpe Ratio and Sortino Ratio & Return against total volatility and against downside volatility \\
+\addlinespace
+Calmar Ratio and Sterling Ratio & Return against the maximum drawdown and against the mean drawdown \\
 \bottomrule
 \end{tabularx}
 \end{table}

@@ -2,14 +2,14 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Hyperparameters compared with the original Deep Deterministic Policy Gradient \cite{lillicrap_continuous_2015}. Three values were changed and five mechanisms were added. The rest are the published values.}
+\caption[Hyperparameters of this work compared with the original DDPG, with the reason for each change]{Hyperparameters compared with the original Deep Deterministic Policy Gradient \cite{lillicrap_continuous_2015}. Three values were changed and seven mechanisms were added. The rest are the published values.}
 \label{Tables:Hyperparameters}
 \begin{tabularx}{\textwidth}{@{}llll X@{}}
 \toprule
 \textbf{Parameter} & \textbf{Original} & \textbf{This work} & \textbf{Status} & \textbf{Reason for the difference} \\
 \midrule
 Actor hidden layers & $400 \times 300$ & $64 \times 32$ & Changed & Noisy, non-stationary series supports less capacity \\
-Discount factor $\gamma$ & $0.99$ & $0.9995$ & Changed & Horizon matched to the holding period, months and not days \\
+Discount factor $\gamma$ & $0.99$ & $0.9995$ & Changed & Horizon of about two thousand daily decisions, close to the whole training window \\
 Hidden normalisation & Batch & Layer & Changed & Inference on one observation must match training on batches \\
 \addlinespace
 Actor learning rate & $10^{-4}$ & $10^{-4}$ & Unchanged & \\
@@ -26,6 +26,8 @@ Warmup transitions & --- & $3{,}000$ & Added & First updates drawn from a varied
 Actor penalty $\beta$ & --- & $0.001$ & Added & Prevents saturation of the output tangent and collapse to a constant action \\
 Reward scale $\lambda$ & --- & $1{,}000$ & Added & Raises an hourly log return above the critic's approximation error \\
 Reward clip $c$ & --- & $1$ & Added & Numerical safeguard; limits the raw log return to $\pm 0.1\%$ \\
+Decision step & --- & one day & Added & One transition per trading day; its reward is the sum of the hourly rewards \\
+Mirrored episodes & --- & every second & Added & Data augmentation: as many falling markets as rising ones \\
 \bottomrule
 \end{tabularx}
 \end{table}

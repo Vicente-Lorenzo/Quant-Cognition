@@ -2,17 +2,17 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Parts of the composite selection score of \Cref{Equation:Composite}. The three groups have equal weight, so return makes up one ninth of the total and does not dominate it. The ratios are those defined in \Cref{Section:PerformanceMeasurement}.}
+\caption[Metrics of the composite score that ranks the admissible seeds, in three groups of equal weight: money, safety and behaviour]{Parts of the composite selection score of \Cref{Equation:Composite}. The three groups have equal weight, so no single metric dominates. The ratios are those defined in \Cref{Section:PerformanceMeasurement}.}
 \label{Tables:Composite}
 \begin{tabularx}{\textwidth}{@{}lX@{}}
 \toprule
-\textbf{Group} & \textbf{Metrics, each used as a percentile rank within the candidate pool} \\
+\textbf{Group} & \textbf{Metrics, each used as a percentile rank within the pool of admissible seeds} \\
 \midrule
-Money & Annualised return, Calmar ratio, Sterling ratio \\
+Money & Return in the held-out year, annualised return over the validation years, annualised return over the full period, Calmar ratio over the full period \\ % HELD-OUT SELECTION: the held-out return is one input of the composite
 \addlinespace
-Safety & Sharpe ratio, Sortino ratio, inverse maximum drawdown, inverse downside volatility \\
+Safety & Sharpe ratio, Sortino ratio, Sterling ratio and inverse maximum drawdown, all over the full period \\
 \addlinespace
-Behaviour & Two-sidedness (the weaker exposure side as a fraction of half), regime edge over the model's own rotation null, mean holding period, longest holding period \\
+Behaviour & Two-sidedness (the weaker side's share of the time in the market), regime edge over the rotation null, mean holding period, sizing correlation, inverse absolute beta \\
 \bottomrule
 \end{tabularx}
 \end{table}

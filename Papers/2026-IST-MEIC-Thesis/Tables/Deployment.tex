@@ -2,16 +2,19 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Effect of the two deployment decisions, measured on one EUR/USD model over the full window with nothing retrained. All four rows use the same weights with different execution settings, so the differences are attributable to the deployment layer alone. This model comes from before the seven-pair campaign and is used here only to isolate the effect of each decision.}
+\caption[Effect of the decision frequency and the rebalance threshold on one delivered model, with and without commission]{Effect of the two deployment decisions, measured on the delivered GBP/USD model over the full window with nothing retrained. All rows use the same weights with different execution settings, so the differences are attributable to the deployment layer alone. The spread is charged in every row. The model was trained with daily decisions and the threshold, so the hourly rows use it outside the setting it learned in.}
 \label{Tables:Deployment}
-\begin{tabular}{@{}llrrrr@{}}
+\begin{tabular}{@{}llrrrrr@{}}
 \toprule
-\textbf{Frequency} & \textbf{Threshold} & \textbf{Commission} & \textbf{Return} & \textbf{Sharpe} & \textbf{Max drawdown} \\
+\textbf{Frequency} & \textbf{Threshold} & \textbf{Commission} & \textbf{Return} & \textbf{Sharpe} & \textbf{Max drawdown} & \textbf{Trades} \\
 \midrule
-Daily & --- & none & $+42.48\%$ & $0.319$ & $24.4\%$ \\
-Hourly & --- & none & $-38.57\%$ & $-0.308$ & $50.5\%$ \\
-Hourly & --- & 3.5 points & $-64.70\%$ & $-0.732$ & $70.5\%$ \\
-Daily & $0.20$ & 3.5 points & $+34.02\%$ & $0.275$ & $23.5\%$ \\
+Daily & $0.20$ & 3.5 USD & $+506.6\%$ & $0.591$ & $49.2\%$ & 2,364 \\
+Daily & --- & 3.5 USD & $+264.1\%$ & $0.490$ & $50.6\%$ & 19,898 \\
+Daily & --- & none & $+384.8\%$ & $0.551$ & $48.1\%$ & 20,461 \\
+\midrule
+Hourly & --- & none & $+27.8\%$ & $0.269$ & $66.9\%$ & 19,621 \\
+Hourly & --- & 3.5 USD & $-8.7\%$ & $0.198$ & $68.8\%$ & 18,944 \\
+Hourly & $0.20$ & 3.5 USD & $+66.5\%$ & $0.332$ & $64.8\%$ & 3,361 \\
 \bottomrule
 \end{tabular}
 \end{table}
