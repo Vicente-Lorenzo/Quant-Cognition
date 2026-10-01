@@ -1,0 +1,33 @@
+% !TEX root = ../../Main.tex
+\section{Overview: Questions and Studies}
+\label{Section:ResultsOverview}
+
+The chapter is organised around the questions a reader would ask of a trading system, in the order in which the answers depend on each other. \Cref{Tables:Studies} lists them. The first two sections describe the test environment: the data, and the procedure that trains the agents, chooses one model for each pair and evaluates it under the costs of a real account. The next four sections are the studies. The first follows one model trade by trade, so that the reader sees what an agent does before reading any average. The second reports how the seven models performed over time. The third compares how they trade and where their return comes from, and the fourth combines them into a portfolio. The chapter ends with the costs the models paid and with the designs that did not work.
+
+\begin{table}[htb!]
+\centering
+\footnotesize
+\caption[Structure of the chapter: the question each section answers and its main evidence]{Structure of the chapter. Each section answers one question, and the later sections use the answers of the earlier ones.}
+\label{Tables:Studies}
+\begin{tabularx}{\textwidth}{@{}l X X@{}}
+\toprule
+\textbf{Section} & \textbf{Question} & \textbf{Main evidence} \\
+\midrule
+\Cref{Section:DataModel} & What data is the system trained and evaluated on? & Ticks, bars and spreads of the seven pairs \\
+\addlinespace
+\Cref{Section:ExperimentalProcedure} & How is one model trained, chosen and evaluated for each pair, and can the engine be trusted? & Walk-forward folds, gates, account settings, comparison with cTrader \\
+\addlinespace
+\Cref{Section:SinglePair} & What does one model actually do? & Six episodes of the USD/JPY model, with every entry and exit \\
+\addlinespace
+\Cref{Section:OverTime} & How did the seven models perform, year by year and over the whole period? & Walk-forward years, the held-out year 2025 and the full period \\
+\addlinespace
+\Cref{Section:AcrossPairs} & How does each model trade, where does its return come from, and is it stable? & Trading activity, action sizes, alpha and beta, starting balance and risk level \\
+\addlinespace
+\Cref{Section:Portfolio} & What does a trader running all seven models get? & Equal-weight portfolio, correlation between models \\
+\addlinespace
+\Cref{Section:ExperimentalTradingCost} & What did trading cost, and what did the deployment decisions save? & Spread and commission per pair, decision frequency and threshold \\
+\addlinespace
+\Cref{Section:NegativeResult} & Which designs failed, and why? & Earlier procedures and rewards \\
+\bottomrule
+\end{tabularx}
+\end{table}

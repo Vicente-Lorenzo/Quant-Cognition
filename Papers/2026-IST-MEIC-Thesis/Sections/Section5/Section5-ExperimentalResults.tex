@@ -2,30 +2,25 @@
 \fancychapter{Experimental Results}
 \label{Chapter:ExperimentalResults}
 
-This chapter reports the results of the design of \Cref{Chapter:Implementation}. Seven agents were trained, one for each major currency pair. Each agent was evaluated over eleven years under the cost model of \Cref{Tables:CostModel}. Every figure below comes from a stored run that can be opened again. The analysis was computed again from those runs. It was not copied from the training logs.
+This chapter reports what the system of \Cref{Chapter:Implementation} did on the seven major currency pairs. It first describes the data and the procedure that trains, chooses and evaluates one model for each pair, and then reports the results as four studies, from one pair traded in detail to the seven models combined. Every figure below comes from a stored run that can be opened again, and every table is generated from those runs by the same script.
 
-The order of this chapter was chosen on purpose. The returns come first. Then come the checks that decide whether those returns mean anything, then the year that was held back, and last the result of running the seven agents together.
+\input{Sections/Section5/Section5.1-Overview}
 
-\input{Sections/Section5/Section5.1-EvaluationProtocol}
+\input{Sections/Section5/Section5.2-DataModel}
 
-\input{Sections/Section5/Section5.2-Benchmarks}
+\input{Sections/Section5/Section5.3-ExperimentalProcedure}
 
-\input{Sections/Section5/Section5.3-PairResults}
+\input{Sections/Section5/Section5.4-SinglePair}
 
-\input{Sections/Section5/Section5.4-TradingBehaviour}
+\input{Sections/Section5/Section5.5-OverTime}
 
-\input{Sections/Section5/Section5.5-PathRobustness}
+\input{Sections/Section5/Section5.6-AcrossPairs}
 
-\input{Sections/Section5/Section5.6-AlphaBeta}
+\input{Sections/Section5/Section5.7-Portfolio}
 
-\input{Sections/Section5/Section5.7-StatisticalScreening}
+\input{Sections/Section5/Section5.8-TradingCost}
 
-\input{Sections/Section5/Section5.8-OutOfSample}
+\input{Sections/Section5/Section5.9-WhatDidNotWork}
 
-\input{Sections/Section5/Section5.9-NegativeResult}
-
-\input{Sections/Section5/Section5.10-Portfolio}
-
-Two results matter most. First, six of the seven agents produced positive alpha against their own market. Three of those did so with a market sensitivity close to zero, and this is what separates a trading strategy from leveraged market exposure. Second, the seven agents combined behave better than any of them alone, because their returns are close to uncorrelated.
-
-On the other hand, the held-out year is negative, and the selection is not corrected for multiple testing. \Cref{Chapter:Conclusion} sets out what these two facts allow this work to claim and what they do not.
+The results support three claims. The design produces, for every one of the seven pairs, a model that passes every gate and trades with the behaviour of a trend follower. On most pairs the return of that model comes mainly from its timing and not from the drift of its pair. And the seven models, trained by one procedure, lose money at different times, so their combination is much safer than any one of them. The results also show the limits of these claims: the returns come with large drawdowns at the reference risk, a large part of them is earned in a few years, and on one pair the model does little more than hold a position in the pair. \Cref{Chapter:Conclusion} sets out what these results allow this work to claim and what they do not.
+% CAMPAIGN: the last sentence describes NZD/USD today; revisit if its model changes

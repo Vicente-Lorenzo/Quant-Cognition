@@ -1,0 +1,95 @@
+% !TEX root = ../../Main.tex
+\section{Performance Over Time: Three Evaluation Windows}
+\label{Section:OverTime}
+
+This study reports how the seven delivered models performed, on the three kinds of window of \Cref{Section:ExperimentalProcedure}. The walk-forward years, 2018 to 2024, are each traded by the model of their own fold. The held-out year, 2025, is traded by the delivered model and is out-of-sample for every model. The full period, 2015 to 2025, is also traded by the delivered model and contains its training years, so it is a record of behaviour and not an estimate of future performance. Before these results, the study reports how many trained seeds passed the gates, because every number of a delivered model is the number of a model that was chosen.
+
+\subsection{Selection Outcome: Seeds Passing the Gates}
+\label{Section:Selection}
+
+\ResultSeeds{} seeds were trained and evaluated across the seven pairs. \Cref{Tables:Funnel} shows how many of them pass each gate of \Cref{Tables:Gates}. % CAMPAIGN: counts grow while the campaign runs
+
+\input{Tables/Campaign/Funnel}
+
+The gates remove different seeds, and no single gate explains the result. Most seeds pass the validation gates, the holding gate and the gate that checks the last fold still trades. Fewer pass the gates on the full period, and the fewest pass the regime gate, which asks whether the positions are timed better than the same positions rotated in time. Only a small fraction of the seeds pass all nine gates, and every pair has at least one that does.
+
+The same selection shows why return alone is a poor way to choose a model. \Cref{Tables:Rejected} gives, for each pair, the rejected seed with the highest return over the full period, and why it failed. On five of the seven pairs that seed returned more than the delivered model, and it still failed a gate. On USD/CAD and USD/CHF it failed the regime gate, with permutation $p$-values of $0.93$ and $0.97$: its positions were timed no better than the same positions shifted in time, and its return came from following the drift of the pair. On AUD/USD the best rejected seed was timed well but did not size its positions with the strength of the trend. Three of the five rejected seeds that returned more than their delivered model failed on timing, one on sizing and one on the walk-forward years. A campaign that ranked seeds by return would have delivered these models, and on three of the five pairs it would have delivered a model whose return came from the drift of its pair. % CAMPAIGN: the table and these counts change as seeds are added
+
+\input{Tables/Campaign/Rejected}
+
+The two training arms of \Cref{Section:ExperimentalProcedure} give similar results. \ResultArmCSeeds{} seeds were trained without costs and \ResultArmCPass{} of them pass all nine gates. \ResultArmDSeeds{} were trained with costs and the rebalance threshold, and \ResultArmDPass{} of them pass all nine gates. The mean number of gates passed is \ResultArmCGates{} and \ResultArmDGates{}. Charging the costs in training does not make the agent worse, and it may make it slightly better, but the difference is too small to separate from chance at these sample sizes. % CAMPAIGN: generated counts
+
+These counts also limit the statistical claims of the chapter. Each delivered model was chosen from between ten and eighty seeds of its pair. With that many draws, a permutation $p$-value near $0.05$ is close to what chance alone gives to the best of them. The regime $p$-values of the delivered models lie between $0.007$ and $0.055$, and none of them would pass a strict correction for the number of seeds tried, which multiplies each $p$-value by the size of its pool. The permutation test is therefore used here as a screen that rejects bad models. It is not used as a claim that the delivered models are statistically significant. % CAMPAIGN: p-value range and pool sizes change as seeds are added
+
+\subsection{Walk-Forward Years: 2018 to 2024}
+
+The walk-forward years are the longest record in this work that no model was trained on. Each year from 2018 to 2024 is traded by the model of its own fold, which was trained on every earlier year since 2015 and never on the year itself. \Cref{Tables:WalkForward} gives the return of each year, their mean, the seven years chained together, and the pair's own move chained over the same years.
+
+\input{Tables/Campaign/WalkForward}
+
+The validation years are not free from selection. They chose the checkpoint of each fold, and the validation gates rejected seeds whose mean was negative or whose chained return was below the pair's. The table is therefore a record of models that passed those gates. What it adds is the shape of the result: how the return is spread over the years, and whether it comes from one year or from several.
+
+The return is spread unevenly, and every model has losing years. On USD/CAD, USD/CHF, GBP/USD and USD/JPY, between four and six of the seven years are positive. Each of these four models also has at least one year with a large loss: USD/CAD and USD/CHF both lose close to forty per cent in 2024, and USD/CHF also lost $36.2\%$ in 2018. A single large year carries much of the chained result of GBP/USD, $+69.3\%$ in 2024, and of USD/JPY, $+116.6\%$ in 2022. This is the pattern of a trend-following system, which earns most of its return in a few years with strong moves and gives some of it back in the years between them. A return of exactly zero in a year means that the model of that fold did not trade in its validation year. The gates require only the model of the last fold to trade, so an earlier fold whose model stayed out of the market counts as a flat year.
+% CAMPAIGN: the zero years belong to the EUR/USD, AUD/USD and GBP/USD rows today
+
+\Cref{Figure:YearlyExcess} shows each year against the pair itself. A positive cell is a year in which the model did better than holding the pair. The last column is the held-out year, traded by the delivered model.
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/YearlyExcess.pdf}
+\caption[Yearly return of each model minus the move of its own pair, over the walk-forward years and the held-out year]{Yearly return of each model minus the move of its own pair, in percentage points. The years from 2018 to 2024 are traded by the model of their own fold. The last column, after the vertical line, is the held-out year, traded by the delivered model.}
+\label{Figure:YearlyExcess}
+\end{figure}
+
+Most cells are positive, and the negative ones do not cluster in one year across pairs. The models that lose against their pair do so in different years. This matters for \Cref{Section:Portfolio}, because a set of models that lose in different years is safer together than any of them alone.
+
+\subsection{The Held-Out Year: 2025}
+
+The year 2025 is out-of-sample for every model: no fold trained or validated on it. \Cref{Tables:TestYear} gives the delivered models in 2025, next to 2024, the validation year of their last fold, and next to the full period.
+
+\input{Tables/Campaign/TestYear}
+
+The held-out year was an unusual year for these models. The dollar fell against all seven currencies. EUR/USD rose $13.5\%$, its second-largest move of the eleven years, and USD/CHF fell $12.7\%$, its largest. The delivered models were trained on 2015 to 2023, years in which the dollar strengthened against six of the seven currencies, the Swiss franc being the exception. A model that learned the direction of its training years instead of a trading rule would have lost money in 2025. The mirrored episodes of \Cref{Section:ExperimentalProcedure} were introduced against exactly this risk.
+
+The size of the result differs a lot between pairs. USD/JPY returned $+26.6\%$ while its pair was flat, and GBP/USD $+13.3\%$ against $+7.6\%$ for the pair. USD/CHF returned $+3.3\%$ while its pair fell $12.7\%$, and USD/CAD returned $+0.4\%$ while its pair fell $4.5\%$. EUR/USD returned \ResultEURUSDTest{}, AUD/USD \ResultAUDUSDTest{} and NZD/USD \ResultNZDUSDTest{}, and the seven together \ResultTestMean{}. The US 500 index rose $16.7\%$ in the same year, so only USD/JPY did better than an investor holding equities. % CAMPAIGN: EUR/USD, AUD/USD, NZD/USD and the mean are placeholders until their models are final
+
+The comparison with 2024 is informative. For USD/CAD and USD/CHF, 2024 was the worst validation year and 2025 is a small gain. For GBP/USD, 2024 was the best year and 2025 is a moderate gain. A strong validation year is therefore no guide to the next year, and a weak one is no sign that the model has stopped working. This agrees with the pattern of the walk-forward years: the return of these models comes in uneven years. One year is also a small sample, and no conclusion about a single model should be drawn from it beyond the obvious one: the year was profitable or it was not.
+
+\subsection{The Full Period: 2015 to 2025}
+\label{Section:PairResults}
+
+The full period is traded by the delivered model of each pair, the model of its last fold. That model was trained on 2015 to 2023, so nine of the eleven years are its own training data. The full period is therefore not an estimate of future performance. It is the longest record of how each model trades, and it is the window on which the behaviour gates, the costs and the alpha and beta decomposition are measured. \Cref{Tables:PairResults} gives the result for each pair and \Cref{Tables:Benchmark} compares it with the pair itself and with the US 500 index.
+
+\input{Tables/Campaign/PairResults}
+
+\input{Tables/Campaign/Benchmark}
+
+Every model finishes the period with a profit, and every model finishes above its own pair. The return from the reference balance goes from \ResultFullMin{} to \ResultFullMax{}. On GBP/USD, USD/CAD, USD/CHF and USD/JPY it goes from $+255.6\%$ on USD/CAD to $+812.9\%$ on USD/JPY, with between seven and nine of the eleven years positive. % CAMPAIGN: the range over the seven pairs is a placeholder until every model is final
+The pairs themselves did much less. Five of the seven pairs lost value over the eleven years, between $2.9\%$ for EUR/USD and $26.2\%$ for NZD/USD. Only USD/CAD, $+18.2\%$, and USD/JPY, $+30.8\%$, rose. Part of each model's return therefore came from a falling market and part from a rising one, and \Cref{Section:AcrossPairs} separates the two.
+
+The returns come with large drawdowns. At the reference risk of $1\%$ per position, the maximum drawdown of the models is between about fifty and seventy per cent. An account that falls by half needs to double to recover, so these figures matter more than the total return. They are a consequence of the risk level and not of the policy. The same weights at a quarter of the risk keep a similar Sharpe ratio, a little lower, with drawdowns about three times smaller, as \Cref{Section:AcrossPairs} shows. The Sharpe ratios are the better summary of the policies, because they do not depend on the risk level. They lie between \ResultSharpeMin{} and \ResultSharpeMax{}.
+% CAMPAIGN: the Sharpe range is a placeholder until every model is final; the drawdown range covers the seven current models
+The two ratios based on drawdown also show why return alone does not rank models. GBP/USD returned less than USD/JPY, $+506.6\%$ against $+812.9\%$, but its Calmar ratio is higher, $0.362$ against $0.342$, because its worst loss was smaller.
+
+\Cref{Figure:PairEquityA,Figure:PairEquityB,Figure:PairEquityC} plot each model against its pair and against the US 500 index. The shaded bands mark the validation years of the folds, and the last band is the held-out year.
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/PairEquityA.pdf}
+\caption[AUD/USD, EUR/USD and GBP/USD models against buying and holding each pair and against the US 500 index, 2015 to 2025]{AUD/USD, EUR/USD and GBP/USD against buying and holding the same pair and against the US 500 index, rebased to 100. The shaded bands mark the validation years and the held-out year. All three pairs finish below their starting level.}
+\label{Figure:PairEquityA}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/PairEquityB.pdf}
+\caption[NZD/USD, USD/CAD and USD/CHF models against buying and holding each pair and against the US 500 index, 2015 to 2025]{NZD/USD, USD/CAD and USD/CHF against buying and holding the same pair and against the US 500 index, rebased to 100. USD/CAD is the only one of the three pairs that rises over the period.}
+\label{Figure:PairEquityB}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/PairEquityC.pdf}
+\caption[USD/JPY model against buying and holding the pair and against the US 500 index, 2015 to 2025]{USD/JPY against buying and holding the pair and against the US 500 index, rebased to 100.}
+\label{Figure:PairEquityC}
+\end{figure}
