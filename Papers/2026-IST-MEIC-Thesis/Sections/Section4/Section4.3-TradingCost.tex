@@ -19,7 +19,7 @@ On a raw-spread account the broker charges a commission on the traded volume. It
 C_{fill} = \operatorname{round}_{0.01}\!\left( c_{lot} \cdot \frac{q}{100{,}000} \right)
 \label{Equation:FillCommission}
 \end{equation}
-rounded half up to the cent, as the live broker does. The rule is the same for every pair, because the amount is set in the account currency. When a position is closed in parts, each closing fill pays its own commission, and it is charged its share of the commission paid when the position was opened. Some instruments also have a minimum commission per side, and the engine charges it wherever the broker does.
+rounded half up to the cent, as the live broker does. The rule is the same for every pair, because the amount is set in the account currency. When a position is closed in parts, each closing fill pays its own commission and takes the opening commission of the fills it closes, the oldest first. Some instruments also have a minimum commission per side, and the engine charges it wherever the broker does.
 
 \subsection{Swap and Account Type}
 
@@ -36,6 +36,6 @@ For example, a long position of $100{,}000$ USD/JPY opened at $140.00$ and close
 100{,}000 \times (141.00 - 140.00) \; / \; 141.00 = 709.22 \text{ USD}
 \label{Equation:ConversionExample}
 \end{equation}
-The same rule gives the rate $x$ that the position sizing of \Cref{Section:AgentDesign} uses, so a position risks the same fraction of the balance on every pair, whatever currency the pair is quoted in. Every major account currency has a direct pair to every currency of the seven major pairs, among the $28$ pairs the database holds.
+The same rule gives the rate $x$ that the position sizing of \Cref{Section:AgentDesign} uses, so a position risks the same fraction of the balance on every pair, whatever currency the pair is quoted in.
 
 Two consequences follow for how the results of \Cref{Chapter:ExperimentalResults} must be read. First, the returns reported in this work are net of the spread actually quoted and of a real commission schedule. They are therefore lower than the same policy would show without costs, and they cannot be compared directly with results obtained on bar closes with a fixed spread or none. Second, because the account is swap-free, no swap is charged, however long a position is held.

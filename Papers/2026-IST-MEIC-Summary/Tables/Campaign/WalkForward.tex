@@ -1,0 +1,21 @@
+% !TEX root = ../../Main.tex
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption[Walk-forward validation: yearly return of each fold's model from 2018 to 2024 against its pair]{Walk-forward validation. Each year is scored by the model of its own fold, trained on every year before it from 2015 and never on the year itself; Chained chains the seven years and Pair chains the pair's own moves over them.}
+\label{Tables:WalkForward}
+\begin{tabular}{lrrrrrrrrrr}
+\toprule
+\rowcolor{TableHead}\textbf{Pair} & \textbf{2018} & \textbf{2019} & \textbf{2020} & \textbf{2021} & \textbf{2022} & \textbf{2023} & \textbf{2024} & \textbf{Mean} & \textbf{Chained} & \textbf{Pair} \\
+\midrule
+AUD/USD & \cellcolor{Gain!21}$+34.8\%$ & \cellcolor{Loss!16}$-27.5\%$ & \cellcolor{Gain!11}$+17.9\%$ & \cellcolor{Loss!8}$-13.0\%$ & \cellcolor{Gain!19}$+31.2\%$ & \cellcolor{Gain!3}$+5.4\%$ & \cellcolor{Gain!1}$+1.8\%$ & \Gain{$+7.2\%$} & \Gain{$+41.2\%$} & \Loss{$-20.9\%$} \\
+EUR/USD & \cellcolor{Gain!15}$+24.7\%$ & $+0.0\%$ & \cellcolor{Gain!22}$+36.3\%$ & \cellcolor{Loss!18}$-30.2\%$ & \cellcolor{Loss!12}$-20.6\%$ & \cellcolor{Gain!11}$+18.5\%$ & \cellcolor{Loss!4}$-7.4\%$ & \Gain{$+3.0\%$} & \Gain{$+3.3\%$} & \Loss{$-14.1\%$} \\
+GBP/USD & \cellcolor{Loss!1}$-1.9\%$ & $+0.0\%$ & \cellcolor{Gain!2}$+3.2\%$ & \cellcolor{Gain!11}$+18.8\%$ & \cellcolor{Gain!4}$+6.7\%$ & \cellcolor{Loss!8}$-13.2\%$ & \cellcolor{Gain!30}$+69.3\%$ & \Gain{$+11.8\%$} & \Gain{$+88.6\%$} & \Loss{$-7.5\%$} \\
+NZD/USD & \cellcolor{Loss!1}$-0.7\%$ & \cellcolor{Gain!30}$+61.9\%$ & \cellcolor{Loss!6}$-9.8\%$ & \cellcolor{Loss!6}$-9.7\%$ & \cellcolor{Gain!11}$+18.5\%$ & \cellcolor{Gain!15}$+25.5\%$ & \cellcolor{Gain!9}$+14.6\%$ & \Gain{$+14.3\%$} & \Gain{$+123.4\%$} & \Loss{$-21.4\%$} \\
+USD/CAD & \cellcolor{Gain!27}$+44.8\%$ & \cellcolor{Gain!1}$+1.3\%$ & \cellcolor{Gain!4}$+7.1\%$ & \cellcolor{Gain!13}$+21.7\%$ & \cellcolor{Gain!21}$+34.2\%$ & \cellcolor{Gain!16}$+27.5\%$ & \cellcolor{Loss!24}$-39.3\%$ & \Gain{$+13.9\%$} & \Gain{$+98.7\%$} & \Gain{$+14.6\%$} \\
+USD/CHF & \cellcolor{Loss!22}$-36.2\%$ & \cellcolor{Gain!24}$+39.7\%$ & \cellcolor{Gain!30}$+66.0\%$ & \cellcolor{Gain!2}$+3.3\%$ & \cellcolor{Gain!26}$+43.7\%$ & \cellcolor{Gain!1}$+0.7\%$ & \cellcolor{Loss!23}$-38.0\%$ & \Gain{$+11.3\%$} & \Gain{$+37.2\%$} & \Loss{$-6.6\%$} \\
+USD/JPY & \cellcolor{Loss!4}$-7.1\%$ & \cellcolor{Loss!19}$-32.0\%$ & \cellcolor{Gain!30}$+54.9\%$ & \cellcolor{Loss!1}$-1.7\%$ & \cellcolor{Gain!30}$+116.6\%$ & \cellcolor{Gain!6}$+10.5\%$ & \cellcolor{Gain!9}$+15.5\%$ & \Gain{$+22.4\%$} & \Gain{$+166.0\%$} & \Gain{$+39.3\%$} \\
+\bottomrule
+\end{tabular}
+\end{table*}

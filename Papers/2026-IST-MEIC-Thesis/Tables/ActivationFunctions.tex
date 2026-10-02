@@ -2,17 +2,17 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Summary of the most common Activation Functions \cite{goodfellow_deep_2016}.}
+\caption{Summary of the most common activation functions \cite{goodfellow_deep_2016}.}
 \label{Tables:ActivationFunctions}
-\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\begin{tabularx}{\textwidth}{lXl}
 \toprule
-\textbf{Activation Function} & \textbf{Formula} & \textbf{Description} \\
+\rowcolor{TableHead}\textbf{Activation Function} & \textbf{Formula} & \textbf{Description} \\
 \midrule
 Linear & \( a(x) = x \) & Suitable for regression tasks. \\
 \addlinespace
-Sigmoid & \( \sigma(x) = \frac{1}{1 + e^{-x}} \) & Maps inputs to (0, 1), for binary classification. \\
+Sigmoid & \( \sigma(x) = \frac{1}{1 + e^{-x}} \) & Maps inputs to $(0, 1)$, for binary classification. \\
 \addlinespace
-Hyperbolic Tangent & \( \tanh(x) = \frac{e^{x} - e^{-x}}{e^{x} + e^{-x}} \) & Maps inputs to (-1, 1), with stronger gradients than sigmoid. \\
+Hyperbolic Tangent & \( \tanh(x) = \frac{e^{x} - e^{-x}}{e^{x} + e^{-x}} \) & Maps inputs to $(-1, 1)$, with stronger gradients than sigmoid. \\
 \addlinespace
 ReLU & \( \text{ReLU}(x) = \max(0, x) \) & Leads to sparse activation, helps gradient flow. \\
 \addlinespace

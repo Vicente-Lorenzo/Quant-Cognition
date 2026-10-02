@@ -1,0 +1,17 @@
+% !TEX root = ../../Main.tex
+\subsection{Trading Cost and Rejected Designs}
+\label{Section:ExperimentalTradingCost}
+
+Across the seven models the spread and the commission took about thirty per cent of the profit before costs, from about a fifth on EUR/USD and GBP/USD to about a half on NZD/USD, USD/CAD and USD/CHF (\Cref{Figure:CostWaterfall}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\textwidth]{Images/Campaign/CostWaterfall.pdf}
+\Description{Stacked bar chart with one bar per pair showing the profit before costs, split into the net result kept, the commission and the spread. A label above each bar gives the share of the profit before costs that went to costs, from about a fifth to about a half.}
+\caption[Profit before costs and what went to spread and commission]{Profit before costs of each model over the full period, split into what the account kept, the commission and the spread, with the share that went to costs.}
+\label{Figure:CostWaterfall}
+\end{figure*}
+
+The models paid more than the average spread, mostly because the first decision of each week falls at the Sunday market open, when the spread is widest. The daily decision and the rebalance threshold were each worth more than the commission. On the GBP/USD model, hourly decisions lost $8.7\%$ under the commission, where daily decisions without the threshold made $+264.1\%$, and the threshold raised this to $+506.6\%$ while cutting the trades from $19{,}898$ to $2{,}364$.
+
+Earlier designs explain the final one. A single split chose its seed on its result over the whole window, training years included. Rolling folds that continued from the previous fold's weights collapsed to holding one side of the market. A scale-invariant reward shrank the positions to about $3\%$ of the size available. An earlier AUD/USD model that returned $+142.6\%$ was withdrawn when its positions proved no better timed than the same positions shifted in time, which led to the regime gate.

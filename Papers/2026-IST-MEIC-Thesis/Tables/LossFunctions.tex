@@ -2,15 +2,15 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Summary of the most common Loss Functions \cite{goodfellow_deep_2016}.}
+\caption{Summary of the most common loss functions \cite{goodfellow_deep_2016}.}
 \label{Tables:LossFunctions}
-\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\begin{tabularx}{\textwidth}{lXl}
 \toprule
-\textbf{Loss Function} & \textbf{Formula} & \textbf{Application} \\
+\rowcolor{TableHead}\textbf{Loss Function} & \textbf{Formula} & \textbf{Application} \\
 \midrule
 Mean Squared Error (MSE) & \( \frac{1}{n} \sum_{i=1}^n (y_i - \hat{y}_i)^2 \) & Regression \\
 \addlinespace
-Negative Log-Likelihood (Cross-Entropy) & \( -\sum_{i=1}^n y_i \log(\hat{y}_i) \) & Classification \\
+Negative Log-Likelihood (Cross-Entropy) & \( -\frac{1}{n} \sum_{i=1}^n \sum_{k=1}^K y_{ik} \log(\hat{y}_{ik}) \) & Classification \\
 \bottomrule
 \end{tabularx}
 \end{table}

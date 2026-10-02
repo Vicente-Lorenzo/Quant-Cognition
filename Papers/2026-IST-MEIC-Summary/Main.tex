@@ -1,0 +1,147 @@
+%%
+%% Main document of the extended summary
+%% Structure follows the ACM Large 2-Column Format template (acmart, acmtog),
+%% renamed from acmtog.tex as its notice requires.
+%% !TEX root = ./Main.tex
+%%
+%% Commands for TeXCount
+%TC:macro \cite [option:text,text]
+%TC:macro \citep [option:text,text]
+%TC:macro \citet [option:text,text]
+%TC:envir table 0 1
+%TC:envir table* 0 1
+%TC:envir tabular [ignore] word
+%TC:envir displaymath 0 word
+%TC:envir math 0 word
+%TC:envir comment 0 0
+%%
+\PassOptionsToPackage{table}{xcolor}
+%\documentclass[acmtog]{acmart}
+\documentclass[acmtog,nonacm]{acmart}
+%%
+%% \BibTeX command to typeset BibTeX logo in the docs
+\AtBeginDocument{%
+  \providecommand\BibTeX{{%
+    Bib\TeX}}}
+
+%% Rights management information, completed when the rights form is filled in
+%\setcopyright{acmlicensed}
+%\copyrightyear{2026}
+%\acmYear{2026}
+%\acmDOI{TODO}
+
+%% Journal article information, completed on acceptance
+%\acmJournal{TOG}
+%\acmVolume{TODO}
+%\acmNumber{TODO}
+%\acmArticle{TODO}
+%\acmMonth{10}
+
+%% Citations in the author-year style of the template
+\citestyle{acmauthoryear}
+
+%% Packages and commands of this article
+\input{Preamble}
+
+%% Keep the e-mail address of the author's contact information unbroken
+\hyphenation{vicente}
+
+%%
+%% end of the preamble, start of the body of the document source.
+\begin{document}
+
+%%
+%% Title, with a short title for the page headers
+\title[Deep Reinforcement Learning for Forex Trading]{Deep Reinforcement Learning applied to Forex Market: Deep Deterministic Policy Gradient Trading System}
+
+%%
+%% Author and affiliation
+\author{Vicente Aser Marques Rebelo Castillo Lorenzo}
+\affiliation{%
+  \institution{Instituto Superior T\'{e}cnico, Universidade de Lisboa}
+  \city{Lisbon}
+  \country{Portugal}}
+\email{vicente.aser.lorenzo@gmail.com}
+
+\renewcommand{\shortauthors}{Lorenzo}
+
+%%
+%% Abstract
+\begin{abstract}
+  \input{Sections/Section0/Section0-Abstract}
+\end{abstract}
+
+%%
+%% ACM Computing Classification System concepts
+\begin{CCSXML}
+<ccs2012>
+ <concept>
+  <concept_id>10010147.10010257.10010258.10010261</concept_id>
+  <concept_desc>Computing methodologies~Reinforcement learning</concept_desc>
+  <concept_significance>500</concept_significance>
+ </concept>
+ <concept>
+  <concept_id>10010147.10010257.10010293.10010294</concept_id>
+  <concept_desc>Computing methodologies~Neural networks</concept_desc>
+  <concept_significance>300</concept_significance>
+ </concept>
+ <concept>
+  <concept_id>10010405.10010455.10010460</concept_id>
+  <concept_desc>Applied computing~Economics</concept_desc>
+  <concept_significance>300</concept_significance>
+ </concept>
+ <concept>
+  <concept_id>10010147.10010341</concept_id>
+  <concept_desc>Computing methodologies~Modeling and simulation</concept_desc>
+  <concept_significance>100</concept_significance>
+ </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Computing methodologies~Reinforcement learning}
+\ccsdesc[300]{Computing methodologies~Neural networks}
+\ccsdesc[300]{Applied computing~Economics}
+\ccsdesc[100]{Computing methodologies~Modeling and simulation}
+
+%%
+%% Keywords
+\keywords{Forex Trading, Deep Reinforcement Learning, Deep Deterministic Policy Gradient, Backtesting, Transaction Costs, Walk-Forward Validation}
+
+\received{6 October 2026}
+%\received[revised]{TODO}
+%\received[accepted]{TODO}
+
+%%
+%% This command processes the author and affiliation and title
+%% information and builds the first part of the formatted document.
+\maketitle
+
+\input{Sections/Section1/Section1-Introduction}
+
+\input{Sections/Section2/Section2-BackgroundAndRelatedWork}
+
+\input{Sections/Section3/Section3-Implementation}
+
+\input{Sections/Section4/Section4-ExperimentalResults}
+
+\input{Sections/Section5/Section5-Conclusion}
+
+%%
+%% Acknowledgments
+\begin{acks}
+\input{Sections/Section0/Section0-Acknowledgements}
+\end{acks}
+
+\section*{Ethics and Privacy Statement}
+
+\input{Sections/Section0/Section0-Ethics}
+
+%%
+%% Bibliography
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{Bibliography}
+
+\end{document}
+\endinput
+%%
+%% End of file `Main.tex'.

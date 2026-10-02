@@ -55,6 +55,19 @@
 \definecolor{chaptergrey}{rgb}{0.6,0.6,0.6}
 %
 % -----------------------------------------------------------------------------
+% Table colours: a tinted header, alternating rows, and gains in blue and
+% losses in red, as in the figures
+% -----------------------------------------------------------------------------
+\usepackage{etoolbox}
+\definecolor{TableHead}{HTML}{DCE5F2}
+\definecolor{TableStripe}{HTML}{EBEFF5}
+\definecolor{Gain}{HTML}{2F6FD6}
+\definecolor{Loss}{HTML}{D64545}
+\newcommand{\Gain}[1]{\textcolor{Gain!80!black}{#1}}
+\newcommand{\Loss}[1]{\textcolor{Loss!85!black}{#1}}
+\AtBeginEnvironment{table}{\rowcolors{2}{TableStripe}{}}
+%
+% -----------------------------------------------------------------------------
 % Line spacing
 % -----------------------------------------------------------------------------
 \usepackage{setspace}

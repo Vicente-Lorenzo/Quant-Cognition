@@ -5,9 +5,9 @@
 \setlength{\tabcolsep}{4pt}
 \caption[The engine against cTrader's backtester on five reference runs: every position opens at the same time, 93 to 99.6 per cent close at the same time]{The engine against cTrader's own backtester on five reference runs of a test strategy that uses every position action. Positions are matched on opening time and side. Net is the result of the closed trades in the account currency; speed is the whole run, reading the data included.}
 \label{Tables:EngineValidation}
-\begin{tabular}{@{}lllrrrrrr@{}}
+\begin{tabular}{lllrrrrrr}
 \toprule
-\textbf{Instrument} & \textbf{Bars} & \textbf{Account} & \textbf{Positions} & \textbf{Same open} & \textbf{Same close} & \textbf{cTrader net} & \textbf{Engine net} & \textbf{Faster} \\
+\rowcolor{TableHead}\textbf{Instrument} & \textbf{Bars} & \textbf{Account} & \textbf{Positions} & \textbf{Same open} & \textbf{Same close} & \textbf{cTrader net} & \textbf{Engine net} & \textbf{Faster} \\
 \midrule
 EUR/USD 2023 & Hourly & EUR & 908 & 100\% & 93.2\% & $-3{,}543.65$ & $-3{,}558.12$ & $6.7\times$ \\
 EUR/USD 2023 & Hourly & USD & 908 & 100\% & 93.1\% & $-3{,}483.67$ & $-3{,}567.31$ & $6.7\times$ \\

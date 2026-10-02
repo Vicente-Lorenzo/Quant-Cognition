@@ -1,0 +1,102 @@
+% !TEX root = ../../Main.tex
+\section{Implementation}
+\label{Section:Implementation}
+
+The system trains one DDPG agent for each of the seven major pairs and evaluates it on eleven years of quotes, under the costs of an account that a retail trader can open. \Cref{Figure:Overview} shows its parts, numbered as in the list below.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=7mm and 13mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, text width=33mm, minimum height=11mm, inner sep=3pt},
+  num/.style={circle, draw, fill=white, inner sep=0.8pt, font=\scriptsize\bfseries, minimum size=4mm},
+  group/.style={font=\scriptsize\itshape, align=center},
+  flow/.style={-stealth, semithick},
+  lbl/.style={font=\scriptsize, midway}
+]
+\node[box] (data) {Broker quotes\\\scriptsize every tick since 2014};
+\node[box, below=of data] (tape) {Tick database\\\scriptsize bars built when needed};
+\node[box, below=of tape] (engine) {Execution engine\\\scriptsize backtesting and learning};
+\node[box, below=of engine] (costs) {Trading cost\\\scriptsize spread, commission, swap,\\conversion to US dollars};
+\node[box, right=of engine] (agent) {Agent\\\scriptsize 38 features $\rightarrow$ action $a$};
+\node[box, above=of agent] (ddpg) {Learning algorithm\\\scriptsize DDPG, log-return reward};
+\node[box, right=of ddpg] (train) {Training and selection\\\scriptsize walk-forward, seeds, gates};
+\node[box, right=of agent] (deploy) {Delivered model\\\scriptsize cTrader backtest and live};
+\node[group, above=3mm of data] {Execution engine and trading cost\\\Cref{Section:ExecutionEngine,Section:TradingCost}};
+\node[group] at (agent |- data.north) [above=3mm] {Agent design\\\Cref{Section:AgentDesign}};
+\node[group] at (deploy |- data.north) [above=3mm] {Procedure\\\Cref{Section:ExperimentalProcedure}};
+\node[num] at (data.north west) {1};
+\node[num] at (tape.north west) {2};
+\node[num] at (engine.north west) {3};
+\node[num] at (engine.south west) {4};
+\node[num] at (costs.north west) {5};
+\node[num] at (agent.north east) {6};
+\node[num] at (ddpg.north west) {7};
+\node[num] at (train.north west) {8};
+\node[num] at (deploy.north west) {9};
+\draw[flow] (data) -- (tape);
+\draw[flow] (tape) -- (engine);
+\draw[flow] (costs) -- node[lbl, right] {every fill} (engine);
+\draw[flow] ([yshift=2mm]engine.east) -- node[lbl, above] {observation} ([yshift=2mm]agent.west);
+\draw[flow] ([yshift=-2mm]agent.west) -- node[lbl, below] {action} ([yshift=-2mm]engine.east);
+\draw[flow] ([xshift=-3mm]agent.north) -- node[lbl, left] {experience} ([xshift=-3mm]ddpg.south);
+\draw[flow] ([xshift=3mm]ddpg.south) -- node[lbl, right] {weights} ([xshift=3mm]agent.north);
+\draw[flow] (ddpg) -- node[lbl, above] {per fold} (train);
+\draw[flow] (train) -- node[lbl, right] {one per pair} (deploy);
+\end{tikzpicture}
+\Description{Block diagram in three columns. The left column runs from broker quotes to the tick database, the execution engine and the trading cost. The middle column holds the agent and the learning algorithm, which exchange observations, actions, experience and weights with the engine. The right column holds training and selection and the delivered model.}
+\caption[Overview of the system]{Overview of the system. The left column is the environment, the middle column the agent, and the right column the procedure that trains many agents and delivers one model for each pair.}
+\label{Figure:Overview}
+\end{figure*}
+
+\begin{enumerate}
+\item \textbf{Market data.} Every quote the broker's servers hold since January 2014, about $1.6$ billion for the seven pairs.
+\item \textbf{Tick database.} One compressed table of bids and asks, from which bars are built when a run needs them.
+\item \textbf{Backtesting engine.} Walks the quotes in the order they arrived and fills every order at the bid or the ask of that instant.
+\item \textbf{Learning engine.} Trains many seeds in parallel on the same engine and one shared copy of the data.
+\item \textbf{Trading cost.} The quoted spread and the commission on every fill, and conversion to US dollars at the rate of that instant.
+\item \textbf{Agent.} Reads $38$ values every hour and once a day returns an action $a \in [-1, 1]$.
+\item \textbf{Learning algorithm.} DDPG with seven documented changes and a log-return reward.
+\item \textbf{Training and selection.} An anchored walk-forward per pair, many seeds, nine gates and a composite score.
+\item \textbf{Deployment.} The chosen weights run unchanged in the platform's backtester or on a live account.
+\end{enumerate}
+
+\subsection{Execution Engine: Environment and Validation}
+\label{Section:ExecutionEngine}
+
+The strategy and the models are written in Python. The broker, \citet{noauthor_cfd_nodate}, offers the cTrader platform, which runs strategies as cBots written in C\#. A cBot and the Python library exchange updates and actions through shared memory, one request and one response at a time, so the same class with the same weights runs offline on stored quotes, in cTrader's backtesting tab and on a live account. This removes a common cause of a gap between a backtest and live trading: two implementations of the strategy that have drifted apart.
+
+The engine advances on ticks, because a bar hides whether its high or its low came first, and that sequence decides whether a stop or a target was reached first and which spread was paid. A buy fills at the ask and a sell at the bid. The account is in netting mode, with one position per pair, and a position still open at the end of a window is closed at its last tick and pays its closing costs. Bars follow the broker's trading day, and on EUR/USD they equal the broker's own bars from one minute to one day. For learning, one seed needs $140$ backtests in sequence, so seeds run in parallel. A seed fixes the initialisation, the exploration noise and the replay sampling, and gives the same weights however it is run.
+
+The engine was validated against cTrader's own backtester. Five reference runs on three currency pairs and one index were made in the platform and offline, with a test strategy that opens, reduces, increases and reverses positions and closes them by stop loss and take profit. Every position opens at the same time and on the same side in both engines, and $93\%$ to $99.6\%$ also close at the same time. On the four currency runs the net results of the closed trades differ by $0.95$ to $83.64$ units of the account currency, on runs of about five hundred to a thousand positions, and the offline engine is $6.7$ to $35$ times faster.
+
+\subsection{Trading Cost: Spread, Commission and Swap}
+\label{Section:TradingCost}
+
+The spread is paid by construction, because every fill takes the bid or the ask quoted at that instant. It is read and not assumed: on EUR/USD its monthly mean ranges from $0.77$ to $13.00$ points, and on every pair it is several times wider at the daily rollover. A raw-spread account charges a fixed $c_{lot}$ per standard lot of $100{,}000$ units on each side, here $3.5$ US dollars, so a fill of volume $q$ pays
+\begin{equation}
+C_{fill} = \operatorname{round}_{0.01}\!\left( c_{lot} \cdot q / 100{,}000 \right)
+\label{Equation:FillCommission}
+\end{equation}
+rounded half up to the cent, as the live broker does. The account is swap-free, so no overnight financing is charged; a holding fee that some brokers charge on such accounts is not modelled. Every amount is converted into US dollars at the rate quoted at the instant of the fill.
+
+\subsection{Agent Design: Observation, Action and Reward}
+\label{Section:AgentDesign}
+
+\paragraph{Observation} The agent reads $38$ values at each hourly bar, none of them a raw price. Twenty-three come from sixteen technical indicators: volatility as a fraction of the price, the fast realised volatility and its ratio to the slow one, the efficiency ratio, momentum over five lookbacks scaled by the move expected over each, and the distance of the close from seven moving averages and their slope, both in average true ranges. The other fifteen give the calendar as sine and cosine pairs, the position held, and the last bar's returns, volume and spread. Eighteen of the values are standardised with an exponentially weighted z-score whose mean and variance stop at the previous bar, so no observation uses future data; the others are bounded or already scaled.
+
+\paragraph{Action} The agent outputs one value $a \in [-1, 1]$. Its sign is the direction and its magnitude the fraction of a reference volume to hold, so one decision sets both. With balance $B$, risk $\rho = 1\%$, sizing distance $k = 1.5$, hourly average true range $A$ and conversion rate $x$ into US dollars, the reference volume $V_{ref}$ is the volume that loses $\rho B$ if the price moves $k A$ against it:
+\begin{equation}
+V_{target} = a \cdot V_{ref}, \qquad V_{ref} = \frac{\rho \, B}{k \, A \, x}
+\label{Equation:PositionSizing}
+\end{equation}
+so the position shrinks on its own when volatility rises. No stop order is placed.
+
+\paragraph{Reward} The reward at each hourly step is the log return of equity, scaled and clipped:
+\begin{equation}
+r_t = \operatorname{clip}\!\left(\lambda \ln\!\frac{E_t}{E_{t-1}},\; -c,\; +c\right), \qquad \lambda = 1000,\; c = 1
+\label{Equation:Reward}
+\end{equation}
+The agent acts once per calendar day, so a transition sums the hourly rewards of one day. On the delivered models the clip binds on \ResultClipMin{}\% to \ResultClipMax{}\% of the hourly steps, so the agent learns mostly the direction of each equity move and little of its size. Scale-invariant rewards such as the differential Sharpe ratio of \citet{moody_learning_2001} give no gradient towards larger positions, and with them the policy shrank to about $3\%$ of the size available.
+
+\paragraph{Changes to DDPG} The agent differs from the published algorithm in seven ways: (1) the observation and reward above; (2) hidden layers of $64$ and $32$ units instead of $400$ and $300$; (3) a discount factor of $0.9995$ per daily decision instead of $0.99$, a horizon of about six and a half years; (4) layer normalisation instead of batch normalisation; (5) gradient-norm clipping at $1$; (6) a penalty $\beta = 0.001$ on the actor's pre-activation, which keeps the output from saturating at $\pm 1$; and (7) a warmup of $3{,}000$ random actions at the start of each fold, before learning starts. Every other value is the published one.

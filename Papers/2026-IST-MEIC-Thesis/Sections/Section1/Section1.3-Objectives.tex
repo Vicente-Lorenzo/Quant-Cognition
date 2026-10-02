@@ -6,7 +6,7 @@ The work was organised around five objectives.
 \begin{itemize}
 \item Build a trading framework that backtests a strategy on tick data with the broker's costs. The same strategy must also run inside cTrader, in its backtesting tab and on a live account, so the tested and the deployed system are the same code.
 \item Implement DDPG in this framework. The observation is built from past prices and technical indicators, and the continuous action is read as a signed position size.
-\item Train and evaluate one agent for each of the seven major currency pairs over the same period and cost model, so any difference between pairs comes from the instrument and not from the setup.
+\item Train and evaluate one agent for each of the seven major currency pairs over the same period and with the same evaluation costs, so that the results of different pairs can be compared.
 \item Test whether the returns come from the policy or from exposure to the underlying pair's movement.
 \item Combine the seven agents into a single equal-weight portfolio, as a trader would run them, and measure its behaviour. This cannot be read from the seven separate results.
 \end{itemize}

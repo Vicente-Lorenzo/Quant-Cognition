@@ -4,6 +4,7 @@
 % Prof. Rui Santos Cruz)
 % !TEX root = ./Main.tex
 % #############################################################################
+\PassOptionsToPackage{table}{xcolor}
 \documentclass[defaultstyle,10pt,Helvetica,twoside,openright]{Thesis}
 \input{Preamble}
 % #############################################################################
@@ -119,7 +120,10 @@
 \addcontentsline{toc}{chapter}{Bibliography}
 \bibliographystyle{IEEEtran}
 \normalem
+\begingroup
+\renewcommand{\baselinestretch}{1.2}\selectfont
 \bibliography{./Bibliography}
+\endgroup
 \ULforem
 %
 % -----------------------------------------------------------------------------

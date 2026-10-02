@@ -1,7 +1,7 @@
 % !TEX root = ../Main.tex
 \begin{algorithm}[htb!]
 \DontPrintSemicolon
-\KwRequire{$\pi(a \mid s; \theta)$: a differentiable policy, $Q(s, a; w)$: a differentiable $Q$-function, $N$: number of iterations and learning rates $\beta^\theta > 0$ and $\beta^w > 0$}
+\KwRequire{$\pi(a \mid s; \theta)$: a differentiable policy, $Q(s, a; w)$: a differentiable $Q$-function, $N$: number of iterations, $\gamma$: discount factor, and learning rates $\beta^\theta > 0$ and $\beta^w > 0$}
 Initialise policy parameter $\theta^{(0)}$ and $Q$-function parameter $w^{(0)}$\;
 Initialise state $s$\;
 \For{$n = 0, 1, \ldots, N - 1$}{

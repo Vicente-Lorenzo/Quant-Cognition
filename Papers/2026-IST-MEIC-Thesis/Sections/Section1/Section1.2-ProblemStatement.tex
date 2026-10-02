@@ -1,7 +1,7 @@
 % !TEX root = ../../Main.tex
 \section{Problem Statement}
 
-Most published work on deep reinforcement learning for trading uses equity markets, daily bars and a single instrument over a few years \cite{hambly_recent_2023, fischer_reinforcement_2018, alameer_reinforcement_2022}. Currency studies normally use a discrete action space \cite{carapuco_reinforcement_2018, huang_financial_2018, rundo_deep_2019}. Studies report costs differently: some charge both explicit and implicit costs, and others leave the spread fixed or out \cite{pricope_deep_2021}. Two questions are therefore open: whether one design works on several instruments instead of being fitted to one, and whether its performance holds under realistic costs.
+Most published work on deep reinforcement learning for trading uses equity markets, daily bars and a single instrument \cite{hambly_recent_2023, fischer_reinforcement_2018, alameer_reinforcement_2022}. Currency studies normally use a discrete action space \cite{carapuco_reinforcement_2018, huang_financial_2018, rundo_deep_2019}. Studies report costs differently: some charge both explicit and implicit costs, and others leave the spread fixed or out \cite{pricope_deep_2021}. Two questions are therefore open: whether one design works on several instruments instead of being fitted to one, and whether its performance holds under realistic costs.
 
 This work asks whether a single deep reinforcement learning design produces a profitable and risk-controlled policy on all seven major currency pairs. The design is trained separately for each pair, otherwise unchanged, and evaluated with the costs of a swap-free raw-spread retail account.
 

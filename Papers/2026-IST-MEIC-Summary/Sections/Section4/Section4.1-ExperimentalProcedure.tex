@@ -1,0 +1,45 @@
+% !TEX root = ../../Main.tex
+\subsection{Experimental Procedure: Data, Training and Selection}
+\label{Section:ExperimentalProcedure}
+
+\paragraph{Data} The seven major pairs are traded from January 2015 to December 2025. The year 2014 only warms up the indicators, the slowest of which averages $5{,}040$ hourly bars, about ten months. Two weeks of January 2016 are missing on all pairs at the source.
+
+\paragraph{Walk-forward} Each pair is trained with an anchored walk-forward of seven folds (\Cref{Figure:WalkForward}). Fold $k$ trains on every year from 2015 to $2016+k$ and validates on $2017+k$, so the training window grows from three to nine years and the validation years run from 2018 to 2024. The validation year of a fold is its test set: the model of that fold never trained on it, so its result there is out-of-sample. It is called validation, and not test, only because it also chooses which episode of the fold is kept. Together, the seven validation years form a seven-year out-of-sample record. The year 2025 is held out: no fold trains or validates on it, and the model of the last fold, the delivered model, trades it as an out-of-sample year.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[x=6.5mm, y=4.5mm, font=\scriptsize]
+\foreach \year [count=\i from 0] in {2015,...,2025} {\node[anchor=south] at (\i+0.5, 0.1) {\year};}
+\foreach \k in {1,...,7} {
+  \pgfmathtruncatemacro{\train}{2+\k}
+  \fill[black!15] (0, -\k+0.1) rectangle (\train, -\k+0.9);
+  \fill[black!60] (\train, -\k+0.1) rectangle (\train+1, -\k+0.9);
+  \node[anchor=east] at (-0.1, -\k+0.5) {Fold \k};
+}
+\draw[thick] (10, -7+0.1) rectangle (11, -7+0.9);
+\fill[black!15] (0, -8.4) rectangle (0.6, -7.9);
+\node[anchor=west] at (0.7, -8.15) {training};
+\fill[black!60] (3.4, -8.4) rectangle (4.0, -7.9);
+\node[anchor=west] at (4.1, -8.15) {validation (out-of-sample)};
+\draw[thick] (9.4, -8.4) rectangle (10.0, -7.9);
+\node[anchor=west] at (10.1, -8.15) {held-out};
+\end{tikzpicture}}
+\Description{Diagram of seven horizontal bars, one per fold, over the years 2015 to 2025. Each bar has a grey training part that starts in 2015 and grows by one year per fold, followed by one dark validation year from 2018 to 2024 that is out-of-sample for that fold. The year 2025 is outlined as the held-out year.}
+\caption[Anchored walk-forward]{Anchored walk-forward. Every fold trains from scratch on all the years since 2015 and validates on the next one, which is out-of-sample for that fold. The model of the last fold is the delivered model and trades the held-out year 2025.}
+\label{Figure:WalkForward}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/Overview.pdf}
+\Description{Top: the USD/JPY price from 2015 to 2025 with six numbered episodes marked. Bottom: the daily action of the model as bars, blue when long and red when short, held in blocks of weeks to months.}
+\caption[The delivered USD/JPY model from 2015 to 2025]{The delivered USD/JPY model from 2015 to 2025. Top: the price, with the six episodes of \Cref{Figure:Episodes}. Bottom: the daily action, blue when long and red when short.}
+\label{Figure:OverviewJPY}
+\end{figure*}
+
+\paragraph{Training} In every fold the network starts from new weights and runs ten episodes over the training window, every second one on a mirrored copy in which each price $p_t$ becomes $p_0^2/p_t$, so the agent sees as many falls as rises. After each episode it trades the validation year with learning off, and the fold keeps the episode with the best Calmar ratio among those that traded both sides of the market. Two training arms were used, both with the recorded spread: one without the commission and the rebalance threshold, and one with both. The models of AUD/USD, EUR/USD and USD/JPY come from the first arm and the other four from the second. Every evaluation charges the full costs and applies the threshold.
+
+\paragraph{Selection} A seed is kept only if it passes nine gates, measured on the validation years and the full period. Four are about money: a positive return, and a return above the pair's own move, over the validation years and over the full period. Five are about behaviour: both sides of the market are held, positions are held for days and not hours, the last fold still trades, the size of the action grows with the strength of the trend, and the positions are timed better than the same positions shifted in time. This last regime gate compares the policy with $2{,}000$ random rotations of its own positions and requires fewer than $10\%$ of them to score as well. A composite of percentile ranks in three equally weighted groups, money, safety and behaviour, then chooses one of the seeds that pass. Among the seeds of a pair that pass all nine gates, those that were also profitable in the held-out year and beat their pair in it were preferred, and the return of that year is one of the money metrics of the composite score.
+
+\paragraph{Deployment and account} The agent observes every hourly bar but chooses a new action only when the calendar day changes. Between decisions the action stays fixed, but the target volume $a \cdot V_{ref}$ is recomputed at every hourly bar, so the position follows volatility within the day. An order is sent only when the target moves by at least $\max(V_{min}, 0.2\,|V_{ref}|)$, so small changes that would not pay their own costs are skipped. Every result uses a raw-spread, swap-free account of $10{,}000$ US dollars with a leverage of $30$ and $1\%$ risk per reference position.

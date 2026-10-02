@@ -6,9 +6,9 @@
 \footnotesize
 \caption[Advanced features of the eighteen reviewed articles: state, action, reward, exploration and training]{Advanced features of the related work articles.}
 \label{Tables:AdvancedRelatedWork}
-\begin{tabularx}{\linewidth}{@{}ccccccc@{}}
+\begin{tabularx}{\linewidth}{ccccccc}
 \toprule
-\textbf{Reference} & \textbf{State Space} & \textbf{Action Space} & \textbf{Reward Function} & \textbf{Bias/Variance} & \textbf{Exploration/Exploitation} & \textbf{Training Techniques} \\ 
+\rowcolor{TableHead}\textbf{Reference} & \textbf{State Space} & \textbf{Action Space} & \textbf{Reward Function} & \textbf{Bias/Variance} & \textbf{Exploration/Exploitation} & \textbf{Training Techniques} \\ 
 \midrule
 
 \cite{carapuco_reinforcement_2018} & \makecell{Ask, Bid, Volume, \\ Technical Analysis} & Discrete (1, 0, -1) & Total Return & \makecell{Adjust Network, \\ Early Stopping} & Policy \(\varepsilon\)-greedy & Cross-Validation \\
@@ -23,7 +23,7 @@
 \cite{saini_stock_2019} & \makecell{OHLCV, Sentiment \\ and Technical Analysis} & Discrete (1, 0, -1) & Total Return & Adjust Network & Policy \(\varepsilon\)-greedy, Shuffling &  Cross-Validation \\
 \addlinespace
 
-\cite{gran_deep_2019} & Log Returns, Volume & Discrete (1, 0, -1) & Total Return & - & - & Pre-Train with GA \\
+\cite{gran_deep_2019} & Log Returns, Volume & Discrete (1, 0, -1) & Total Return & - & - & \makecell{Pre-Train with \\ Genetic Algorithm} \\
 \addlinespace
 
 \cite{kong_empirical_2023} & \makecell{OHLCV, \\ Technical Analysis} & Discrete (1, 0, -1) & Sharpe Ratio & Ensemble Selection & Ensemble Selection & Cross-Validation \\

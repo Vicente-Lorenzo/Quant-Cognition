@@ -25,7 +25,7 @@ The framework is written in two languages. The strategy logic, the learning mode
 \node[wide, below=of platform] (cbot) {Connector cBot\\\scriptsize C\# / .NET};
 \node[narrow, right=14mm of cbot] (bridge) {Shared memory\\\scriptsize updates $\rightarrow$\\\scriptsize $\leftarrow$ actions};
 \node[wide, right=14mm of bridge] (library) {Python library};
-\node[narrow, above=8mm of library] (market) {Market abstractions\\\scriptsize ticks, bars, indicators};
+\node[narrow, above=8mm of library] (market) {Market\\abstractions\\\scriptsize ticks, bars, indicators};
 \node[narrow, above=8mm of market] (strategy) {Strategy\\\scriptsize DDPG agent};
 \node[narrow, below=8mm of library] (portfolio) {Portfolio\\\scriptsize orders, positions, costs};
 \node[wide, below=14mm of cbot] (database) {Market database\\\scriptsize PostgreSQL, quote level};
@@ -41,7 +41,7 @@ The framework is written in two languages. The strategy logic, the learning mode
 \draw[flow] (platform.east) to[out=0, in=90] (bridge.north);
 \draw[flow] (broker.west) -| (download.north);
 \draw[flow] (download) -- (database);
-\draw[dashflow] (database) -| (library);
+\draw[dashflow] (database.east) -| ([xshift=2mm]library.south west);
 \node[lbl, below=1mm of database] {offline replay bypasses the platform};
 \end{tikzpicture}}
 \caption[Framework architecture: one strategy receives the same updates from a live account, from cTrader's backtester or from the stored tick database]{Framework architecture. The strategy receives updates and returns actions. It does not know whether the updates come from a live account, from the platform's own backtester or from the stored quote database, which a download service fills from the broker's servers.}
@@ -62,7 +62,7 @@ The execution engine advances on ticks, not on bar closes. A position opened dur
 
 The engine follows the rules of the platform it was built against. A market order is filled at the ask if it buys and at the bid if it sells, at the quote of that instant. A stop loss fires at the first tick at or beyond its level and is filled at that tick's price, and a take profit fires at the first tick that reaches its level and is filled at the level. The account works in netting mode: it holds one net position per pair, so an opposite order larger than the position held closes it and opens the other side in a single fill. When a position is reduced, the closing volume is taken from its oldest fills first, as the broker does. Each closing deal therefore has the entry price of the fills it consumed, while the position keeps the exact average price of all its fills. A position still open at the end of a window is closed at the last tick of the window and pays its closing costs, so no result depends on a position that was never closed.
 
-The account is marked at every bar close and at the highs and lows inside each bar, each side at the price it would close at, so a drawdown inside a bar is not missed. When a position changes inside a bar, the engine splits the bar at that tick, so every part of the bar is marked with the position that was actually held in it. Walking every tick of eleven years would be slow, so the engine first asks, from the extremes of each bar, whether any order, stop or target could be reached inside it. It walks the ticks of a bar only when the answer is yes. The result is identical to walking every tick, and an eleven-year run takes seconds. The same engine is used in training and in every evaluation.
+The account is marked at every bar close and at the highs and lows inside each bar, each side at the price it would close at, so a drawdown inside a bar is not missed. When a position changes inside a bar, the engine splits the bar at that tick, so every part of the bar is marked with the position that was actually held in it. Walking every tick of eleven years would be slow, so the engine first asks, from the extremes of each bar, whether any order, stop or target could be reached inside it. It walks the ticks of a bar only when the answer is yes. The result is identical to walking every tick, and an eleven-year run of the agent takes about a minute and a half. The same engine is used in training and in every evaluation.
 
 \subsection{Learning Engine: Walk-Forward Training at Scale}
 

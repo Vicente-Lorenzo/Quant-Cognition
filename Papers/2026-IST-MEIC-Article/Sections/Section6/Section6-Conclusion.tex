@@ -2,14 +2,4 @@
 \section{Conclusion}
 \label{Section:Conclusion}
 
-The aim of this work was to find out whether one deep reinforcement learning design gives a profitable policy with controlled risk on all seven major currency pairs. The design was trained separately on each pair, in one of two arms that differ only in whether the commission and the rebalance threshold were part of training, and it was otherwise not changed. Every model was evaluated under the costs that a real account pays.
-
-The answer is a qualified yes. A model that passes all nine gates was found for every pair. All seven are profitable over the walk-forward years and over the full period, and on every one most of the return comes from its policy and not from the drift of its pair. In the held-out year, \ResultTestPositive{} of the seven made money. Combined with equal weights, the seven models returned \ResultPortfolioWalkForward{} over the walk-forward years, \ResultTestMean{} in the held-out year and \ResultPortfolioReturn{} over the full period. The portfolio's maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the single models. The conditions on this answer are the limitations in \Cref{Section:Limitations}.
-
-\input{Sections/Section6/Section6.1-Summary}
-
-\input{Sections/Section6/Section6.2-Limitations}
-
-\input{Sections/Section6/Section6.3-FutureWork}
-
-Some published returns suggest that deep reinforcement learning for currency trading is a solved problem, and its weak out-of-sample record suggests that it does not work. The results of this work support neither view. The main difficulty is not in the learning algorithm. It is in the environment the agent is trained in, in the costs it is charged and most of all in deciding which of many trained models to trust. The selection results show the size of that last problem: on \ResultRejectedAbove{} of the seven pairs, a seed that returned more than the delivered model had to be rejected.
+TODO

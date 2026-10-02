@@ -2,11 +2,11 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption{Summary of frequently used Trend Technical Indicators \cite{jansen_machine_2020}.}
+\caption{Summary of frequently used trend indicators \cite{jansen_machine_2020}.}
 \label{Tables:TrendIndicators}
-\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\begin{tabularx}{\textwidth}{lXl}
 \toprule
-\textbf{Indicator Name} & \textbf{Formula} & \textbf{Range} \\
+\rowcolor{TableHead}\textbf{Indicator Name} & \textbf{Formula} & \textbf{Range} \\
 \midrule
 Simple Moving Average & $\text{SMA}(N)_t = \frac{1}{N} \sum_{i=1}^{N} \text{Price}_{t-N+i}$ & - \\
 \addlinespace
@@ -14,7 +14,7 @@ Exponential Moving Average & $\text{EMA}(N)_t = \frac{2}{N+1} \times \text{Price
 \addlinespace
 Weighted Moving Average & $\text{WMA}(N)_t = \frac{2}{N \times (N + 1)} \sum_{i=1}^{N} i \times \text{Price}_{t-N+i}$ & - \\
 \addlinespace
-Double Exponential Moving Average & $\text{DEMA}(N)_t = 2 \times \text{EMA}(N)_t - \text{EMA}_2(N)_t$ & - \\
+Double Exponential Moving Average & $\text{DEMA}(N)_t = 2 \times \text{EMA}(N)_t - \text{EMA}_2(N)_t$, with $\text{EMA}_k$ the EMA applied $k$ times & - \\
 \addlinespace
 Triple Exponential Moving Average & $\text{TEMA}(N)_t = 3 \times [\text{EMA}(N)_t - \text{EMA}_2(N)_t] + \text{EMA}_3(N)_t$ & - \\
 \addlinespace

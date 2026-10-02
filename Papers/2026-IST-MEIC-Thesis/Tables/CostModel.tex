@@ -4,9 +4,9 @@
 \footnotesize
 \caption[How the engine charges each cost: the spread from the quotes, the commission per lot and side, the swap at the roll, conversion at the fill]{How the engine charges each cost of trading. The table states the rules; the values of the account used in the experiments are given in \Cref{Tables:AccountSettings}.}
 \label{Tables:CostModel}
-\begin{tabularx}{\textwidth}{@{}lX X@{}}
+\begin{tabularx}{\textwidth}{lX X}
 \toprule
-\textbf{Cost} & \textbf{Rule in the engine} & \textbf{Why} \\
+\rowcolor{TableHead}\textbf{Cost} & \textbf{Rule in the engine} & \textbf{Why} \\
 \midrule
 Spread & A buy fills at the ask and a sell at the bid of the quote at the instant of the fill & The spread is paid by construction, at its real size at that moment \\
 \addlinespace

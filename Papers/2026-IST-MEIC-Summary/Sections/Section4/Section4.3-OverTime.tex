@@ -1,0 +1,23 @@
+% !TEX root = ../../Main.tex
+\subsection{Case Study 2: Performance Over Time}
+\label{Section:OverTime}
+
+The second case study measures the seven models on three windows: the walk-forward years, each traded by the model of its fold, which never trained on it; the held-out year, traded by the delivered model; and the full period.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.75\textwidth]{Images/Campaign/YearlyExcess.pdf}
+\Description{Heat map with the seven pairs as rows and the years 2018 to 2025 as columns. Each cell gives the model's return minus the pair's move in percentage points, blue when positive and red when negative. Most cells are blue, and the last column is the held-out year.}
+\caption[Yearly return minus the move of the pair]{Yearly return of each model minus the move of its own pair, in percentage points. The years 2018 to 2024 are out-of-sample for the model of their fold; the last column is the held-out year.}
+\label{Figure:YearlyExcess}
+\end{figure*}
+
+\input{Tables/Campaign/TestYear}
+
+\paragraph{Selection outcome} \ResultSeeds{} seeds were trained, and each delivered model was chosen from between \ResultPoolMin{} and \ResultPoolMax{} seeds of its pair. On \ResultRejectedAbove{} of the seven pairs a seed that failed a gate returned more over the full period than the delivered model: on two of them its positions were timed no better than chance, on one its timing failed the regime gate by a small margin, and on the other two its size did not follow the trend. The regime $p$-values of the delivered models lie between \ResultRegimeMin{} and \ResultRegimeMax{}. Among $K$ seeds with no edge, the smallest $p$-value is about $1/(K+1)$ on average, from about $0.09$ to $0.002$ for these pools, so the gate is a screen against bad models and not a claim of statistical significance.
+
+\paragraph{Walk-forward years} Chained over 2018 to 2024, every model is profitable and above its pair, from \ResultStitchedMin{} to \ResultStitchedMax{}. The return comes in uneven years: one strong year carries much of the result of GBP/USD ($+69.3\%$ in 2024) and USD/JPY ($+116.6\%$ in 2022), while USD/CAD and USD/CHF lose close to forty per cent in 2024. \Cref{Figure:YearlyExcess} shows that in most years a model beat its pair, and that the years in which models fall behind differ from pair to pair.
+
+\paragraph{Held-out year} In 2025 the dollar fell against all seven currencies, the reverse of most training years. All seven models were profitable and beat their pair, from \ResultTestMin{} on USD/CAD, whose pair fell $4.5\%$, to \ResultTestMax{} on AUD/USD, whose pair rose $7.7\%$. The mean was \ResultTestMean{}, against $+16.7\%$ for the US 500. \Cref{Tables:TestYear} gives each model in 2025 next to 2024, the last validation year, and the full period: a strong validation year was no guide to the next one.
+
+\paragraph{Full period} Over 2015 to 2025 every model is profitable and above its pair, from \ResultFullMin{} on NZD/USD to \ResultFullMax{} on USD/JPY, with seven to nine of the eleven years positive, although five of the seven pairs fell. At the reference risk of $1\%$ the maximum drawdowns are large, \ResultReferenceDrawdownMin{} to \ResultReferenceDrawdownMax{}, and the Sharpe ratios range from \ResultSharpeMin{} to \ResultSharpeMax{}. The full period includes the training years of the delivered models, so it describes how they trade and is not an estimate of future returns.

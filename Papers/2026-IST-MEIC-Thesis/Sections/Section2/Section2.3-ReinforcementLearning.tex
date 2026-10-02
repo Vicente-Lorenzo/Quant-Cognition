@@ -15,11 +15,11 @@ The agent and its environment interact through states, actions and rewards. Afte
 \begin{figure}[htb!]
 \centering
 \includegraphics[width=0.6\textwidth]{Images/AgentEnvironment.png}
-\caption{Interaction between the agent and the environment in Reinforcement Learning \cite{sutton_reinforcement_2018}.}
+\caption{Interaction between the agent and the environment in reinforcement learning \cite{sutton_reinforcement_2018}.}
 \label{Figure:AgentEnvironment}
 \end{figure}
 
-The goal of the agent is to maximise the return, the discounted sum of the rewards it collects from time \( t \) onwards \cite{sutton_reinforcement_2018}:
+The goal of the agent is to maximise the expected return, the discounted sum of the rewards it collects from time \( t \) onwards \cite{sutton_reinforcement_2018}:
 
 \begin{equation}
 R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \ldots = \sum_{k=0}^{\infty} \gamma^k R_{t+k+1}
@@ -27,7 +27,7 @@ R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \ldots = \sum_{k=0}^{\infty} \gamm
 
 Here, the discount factor \( \gamma \) sets how much future rewards count compared with immediate ones. A policy \( \pi \) decides the actions of the agent. It can be deterministic, giving one action for each state, or stochastic, giving a probability distribution over actions. A main difficulty in RL is the balance between exploration, trying new actions to find out their effects, and exploitation, choosing actions known to give a high reward. A common approach is the \(\varepsilon\)-greedy policy, which usually picks the best-known action but sometimes a random one \cite{sutton_reinforcement_2018}, and therefore needs a discrete set of actions to pick from. When the action is continuous, as in this work, exploration instead adds noise to the action the policy returns, as \Cref{Section:DeepReinforcementLearning} describes with the algorithm that uses it.
 
-RL is built on the MDP, defined by the tuple \( (S, A, P, R, \gamma) \). Here, \( S \) is the set of all possible states of the environment and \( A \) the set of actions the agent can take. \( P \) is the transition probability of moving from state \( s_t \) to state \( s_{t+1} \) after taking action \( a \). \( R \) is the reward function, which gives the reward for that transition, and \( \gamma \) is the discount factor. MDPs rely on the Markov property, which requires the next state to depend only on the current state and action, not on any earlier ones \cite{sutton_reinforcement_2018}:
+RL is built on the MDP, defined by the tuple \( (S, A, P, R, \gamma) \). Here, \( S \) is the set of all possible states of the environment and \( A \) the set of actions the agent can take. \( P \) is the transition probability of moving from state \( s_t \) to state \( s_{t+1} \) after taking action \( a_t \). \( R \) is the reward function, which gives the reward for that transition, and \( \gamma \) is the discount factor. MDPs rely on the Markov property, which requires the next state to depend only on the current state and action, not on any earlier ones \cite{sutton_reinforcement_2018}:
 
 \begin{equation}
 \label{Equation:MarkovProperty}
@@ -50,7 +50,7 @@ Here, \( \mathbb{E} \) is the expected value, the average of all possible outcom
 Q^\pi(s, a) = \mathbb{E} \left[ \sum_{k=0}^{\infty} \gamma^k R_{t+k+1} \mid S_t = s, A_t = a, \pi \right]
 \end{equation}
 
-The Bellman equations, named after Richard Bellman, who first formulated them, are the basis of dynamic programming methods in RL. They express the total cumulative reward an agent can expect from a state or state-action pair recursively, in terms of the values of the states that follow it. This recursion allows the estimated values to be improved step by step and is the basis of convergence for most RL algorithms. The equations are \cite{sutton_reinforcement_2018}:
+The Bellman equations, named after Richard Bellman, who first formulated them, are the basis of dynamic programming methods in RL. They express the expected return from a state or state-action pair recursively, in terms of the values of the states that follow it. This recursion allows the estimated values to be improved step by step and is the basis of convergence for most RL algorithms. The equations are \cite{sutton_reinforcement_2018}:
 
 \begin{equation}
 V^\pi(s) = \sum_{a \in A} \pi(a|s) \sum_{s' \in S} P(s'|s,a) \left[ R(s,a,s') + \gamma V^\pi(s') \right]
@@ -85,7 +85,7 @@ Applying these equations repeatedly, RL algorithms approximate the value functio
 
 RL methods are grouped by three properties: model-based or model-free, on-policy or off-policy, and value-based or policy-based. In model-based RL, the algorithm builds a model of the environment to simulate and predict the outcomes of actions, so the agent can plan by predicting the next states, which is possible when the environment is simple enough to be modelled. In model-free RL, the algorithm learns a policy or a value function directly from its interactions with the environment, without a model. Model-free methods are often chosen when the environment is hard to model or no accurate model is available. Within model-free RL, on-policy methods learn about the policy currently used to make decisions, and off-policy methods explore with a different policy while they learn an optimal one \cite{sutton_reinforcement_2018}.
 
-Value-based (critic-only) methods, such as Temporal Difference Learning (TD), Q-Learning and SARSA Learning, estimate the value of states or of state-action pairs, and the policy follows from these values instead of being learned directly. TD learning is the update rule the other two are built on, and it works in both settings. SARSA is on-policy: it evaluates the policy it follows. Q-Learning is off-policy, because it evaluates the greedy policy, the one that always takes the highest-valued action, whatever policy it actually follows. Taking the highest-valued action means comparing every action, so these methods are limited to discrete sets of actions. Policy-based (actor-only) methods, such as REINFORCE, optimise the policy directly, so they extend to continuous actions, where the policy returns the action itself instead of a value for each possible action. Actor-Critic learning combines the two, with a policy function (the actor) and a value function (the critic). The policy is improved directly, and the critic gives the value estimates that make those updates stable \cite{sutton_reinforcement_2018}. \Cref{Codes:ActorCritic} gives the algorithm.
+Value-based (critic-only) methods, such as Temporal Difference Learning (TD), Q-Learning and SARSA Learning, estimate the value of states or of state-action pairs, and the policy follows from these values instead of being learned directly. TD learning is the update rule the other two are built on. SARSA is on-policy: it evaluates the policy it follows. Q-Learning is off-policy, because it evaluates the greedy policy, the one that always takes the highest-valued action, whatever policy it actually follows. Taking the highest-valued action means comparing every action, so these methods are limited to discrete sets of actions. Policy-based (actor-only) methods, such as REINFORCE, optimise the policy directly, so they extend to continuous actions, where the policy returns the action itself instead of a value for each possible action. Actor-Critic learning combines the two, with a policy function (the actor) and a value function (the critic). The policy is improved directly, and the critic gives the value estimates that reduce the variance of those updates \cite{sutton_reinforcement_2018}. \Cref{Codes:ActorCritic} gives the algorithm.
 
 \input{Codes/ActorCritic}
 

@@ -2,11 +2,11 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption[The data of each walk-forward fold: training years, validation year and the number of hourly bars in each]{The data of each fold of the anchored walk-forward, in hourly bars of GBP/USD; the other pairs differ by at most $33$ bars over the full period. Every fold trains from 2015. The held-out year and the full period are traded by the model of the last fold.}
+\caption[The data of each walk-forward fold: training years, validation year and the number of hourly bars in each]{The data of each fold of the anchored walk-forward, in hourly bars of GBP/USD; the other pairs differ from it by at most $28$ bars over the full period. Every fold trains from 2015. The held-out year and the full period are traded by the model of the last fold.}
 \label{Tables:FoldWindows}
-\begin{tabular}{@{}lllrr@{}}
+\begin{tabular}{lllrr}
 \toprule
-\textbf{Window} & \textbf{Training} & \textbf{Traded} & \textbf{Training bars} & \textbf{Traded bars} \\
+\rowcolor{TableHead}\textbf{Window} & \textbf{Training} & \textbf{Traded} & \textbf{Training bars} & \textbf{Traded bars} \\
 \midrule
 Fold 1 & 2015 to 2017 & 2018 & 18,376 & 6,182 \\
 Fold 2 & 2015 to 2018 & 2019 & 24,558 & 6,224 \\

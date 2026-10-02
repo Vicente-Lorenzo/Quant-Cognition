@@ -1,0 +1,21 @@
+% !TEX root = ../../Main.tex
+\subsection{Case Study 4: The Portfolio}
+\label{Section:Portfolio}
+
+A trader would run all seven models, not one. The last case study gives each a seventh of the capital at the start, with no rebalancing, so the portfolio is $V(t) = \frac{1}{7}\sum_p E_p(t)/E_p(0)$. It is profitable in every window: \ResultPortfolioWalkForward{} over the walk-forward years, \ResultTestMean{} in the held-out year, and \ResultPortfolioReturn{} over the full period, \ResultPortfolioAnnual{} a year.
+
+\input{Tables/Campaign/Portfolio}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.8\textwidth]{Images/Campaign/RiskReturn.pdf}
+\Description{Scatter chart of annualised return against maximum drawdown. Hollow circles for holding each pair sit near zero return, arrows lead from them to the seven models at higher return and deeper drawdown, a star marks the portfolio at high return and low drawdown, and a square marks the US 500. Dashed lines mark constant Calmar ratios.}
+\caption[Annualised return against maximum drawdown]{Annualised return against maximum drawdown, 2015 to 2025, and for the US 500 from 15 December 2015. Each arrow goes from holding a pair to the model trained on it; dashed lines mark a constant Calmar ratio.}
+\label{Figure:RiskReturn}
+\end{figure*}
+
+Its return equals the mean of its components by construction, so the gain is in risk (\Cref{Tables:Portfolio}). The maximum drawdown falls from a mean of \ResultMeanDrawdown{} for the single models to \ResultPortfolioDrawdown{}, and the Sharpe ratio rises from \ResultMeanSharpe{} to \ResultPortfolioSharpe{}; the Sortino and Calmar ratios also about double and the Sterling ratio more than triples. The reason is the correlation between the models' daily returns, \ResultCorrelation{} on average. No pairing exceeds $\ResultCorrelationMax$, and \ResultCorrelationNegative{} of the twenty-one are negative. The seven models were trained by one procedure on pairs that all share the US dollar, yet they make and lose money at different times (\Cref{Figure:PortfolioEquity}).
+
+The broker's history of the US 500 index starts on 15 December 2015, so the index is compared with a portfolio started on that day. Over that window the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}, against \ResultBenchmarkReturn{}, \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{} for the index. The portfolio is ahead on every ratio, by the smallest margin on the Sterling ratio, which divides by the mean drawdown. \Cref{Figure:RiskReturn} places the models, their pairs, the portfolio and the index on one chart: every model earned more than holding its pair at the cost of a deeper drawdown, and the portfolio earned about the mean return of the models at about half their mean drawdown.
+
+Two limits apply: the full period contains the training years of every model, and an event that moves the dollar against all seven currencies can make several models lose together.

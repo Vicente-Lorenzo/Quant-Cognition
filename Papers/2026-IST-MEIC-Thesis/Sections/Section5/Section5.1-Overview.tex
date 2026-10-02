@@ -2,16 +2,16 @@
 \section{Overview: Questions and Studies}
 \label{Section:ResultsOverview}
 
-The chapter is organised around the questions a reader would ask of a trading system, in the order in which the answers depend on each other. \Cref{Tables:Studies} lists them. The first two sections describe the test environment: the data, and the procedure that trains the agents, chooses one model for each pair and evaluates it under the costs of a real account. The next four sections are the studies. The first follows one model trade by trade, so that the reader sees what an agent does before reading any average. The second reports how the seven models performed over time. The third compares how they trade and where their return comes from, and the fourth combines them into a portfolio. The chapter ends with the costs the models paid and with the designs that did not work.
+The chapter is organised around the questions a reader would ask of a trading system, in the order in which the answers depend on each other. \Cref{Tables:Studies} lists them. The next two sections describe the test environment: the data, and the procedure that trains the agents, chooses one model for each pair and evaluates it under the costs of a real account. The four that follow are the case studies. The first follows one model trade by trade, so that the reader sees what an agent does before reading any average. The second reports how the seven models performed over time. The third compares how they trade and where their return comes from, and the fourth combines them into a portfolio. The chapter ends with the costs the models paid and with the designs that did not work.
 
 \begin{table}[htb!]
 \centering
 \footnotesize
 \caption[Structure of the chapter: the question each section answers and its main evidence]{Structure of the chapter. Each section answers one question, and the later sections use the answers of the earlier ones.}
 \label{Tables:Studies}
-\begin{tabularx}{\textwidth}{@{}l X X@{}}
+\begin{tabularx}{\textwidth}{l X X}
 \toprule
-\textbf{Section} & \textbf{Question} & \textbf{Main evidence} \\
+\rowcolor{TableHead}\textbf{Section} & \textbf{Question} & \textbf{Main evidence} \\
 \midrule
 \Cref{Section:DataModel} & What data is the system trained and evaluated on? & Ticks, bars and spreads of the seven pairs \\
 \addlinespace

@@ -111,9 +111,9 @@
         \begin{textblock*}{16cm}(2.5cm,23.5cm)
     		\centering
     		\begin{setfont}{12}
-    			{\tlangChairperson \th@chairperson}
-    				
-                {\tlangComSupervisor \th@supervisor}
+    			\ifthenelse{\equal{\th@chairperson}{\relax}}{}{{\tlangChairperson \th@chairperson}
+
+                }{\tlangComSupervisor \th@supervisor}
                 	
                 \ifthenelse{\equal{\th@vogaltwo}{\relax}}{
                     \tlangMember \th@vogalone

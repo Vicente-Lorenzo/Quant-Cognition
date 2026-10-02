@@ -1,0 +1,13 @@
+% !TEX root = ../../Main.tex
+\section{Introduction}
+\label{Section:Introduction}
+
+The foreign exchange market is the largest financial market, with $9.6$ trillion US dollars traded per day in April 2025 \citep{bis_otc_2025}. Its prices are noisy and non-stationary, and short-horizon returns are close to unpredictable \citep{fama_efficient_1970}. In reinforcement learning the agent observes the market, chooses a position and receives that position's profit or loss as its reward, so no separate price forecast is needed \citep{sutton_reinforcement_2018}. Published work usually tests such agents on one instrument, on bar data, with a discrete buy, hold or sell action, and with the spread fixed or ignored \citep{fischer_reinforcement_2018, pricope_deep_2021, hambly_recent_2023}.
+
+This work asks whether one deep reinforcement learning design gives a profitable and risk-controlled policy on all seven major currency pairs, under the costs of a real retail account. A design tuned on one pair may only describe that pair's past prices, and its results alone cannot tell this apart from a real trading rule \citep{bailey_pseudo-mathematics_2014}. The same design applied unchanged to seven pairs helps to tell the two apart. The contributions are the following.
+\begin{itemize}
+\item \textbf{A trading framework and a tick-level engine.} One strategy implementation runs offline, inside the cTrader platform \citep{noauthor_forex_nodate} and on a live account. Its backtesting engine replays about $1.6$ billion quotes, reproduces cTrader's backtester and runs $6.7$ to $35$ times faster.
+\item \textbf{One agent design on seven pairs.} A Deep Deterministic Policy Gradient (DDPG) agent \citep{lillicrap_continuous_2015} with one continuous action that sets both the direction and the size of the position. Each pair is trained with an anchored walk-forward whose validation years are out-of-sample for their fold, and one model per pair is kept through nine gates.
+\item \textbf{Four case studies.} One model followed trade by trade, the seven models over time, the seven compared with each other, and the seven run as one portfolio, all net of the spread and the commission.
+\end{itemize}
+All seven models are profitable after costs, and above their own pair, over the walk-forward years and over the full period from 2015 to 2025. In the held-out year 2025, all seven were profitable and beat their own pair. An equal-weight portfolio of the seven returned \ResultPortfolioWalkForward{} over the walk-forward years, \ResultTestMean{} in the held-out year and \ResultPortfolioReturn{} over the full period.

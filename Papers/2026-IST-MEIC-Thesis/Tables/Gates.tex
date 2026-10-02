@@ -4,9 +4,9 @@
 \footnotesize
 \caption[The nine gates a seed must pass to be admissible, four on return and five on trading behaviour]{The nine gates a seed must pass to be admissible. The first four test money, the last five test behaviour. The behaviour gates are measured on the full period with the delivered model, except Alive, which looks at the last fold.}
 \label{Tables:Gates}
-\begin{tabularx}{\textwidth}{@{}llX@{}}
+\begin{tabularx}{\textwidth}{llX}
 \toprule
-\textbf{Gate} & \textbf{Window} & \textbf{Condition} \\
+\rowcolor{TableHead}\textbf{Gate} & \textbf{Window} & \textbf{Condition} \\
 \midrule
 Validation & 2018 to 2024, fold models & The mean of the seven yearly returns is positive \\
 Validation pair & 2018 to 2024, fold models & The seven yearly returns chained together beat the pair's own moves chained over the same years \\
@@ -17,7 +17,7 @@ Sides & 2015 to 2025, delivered model & The weaker side holds at least $20\%$ of
 Regime & 2015 to 2025, delivered model & The regime score is above the median of $2{,}000$ time rotations of the same positions, with $p < 0.10$ \\
 Holds & 2015 to 2025, delivered model & The mean holding period is at least one day, with at least twenty reversals \\
 Sizing & 2015 to 2025, delivered model & The magnitude of the action has a positive rank correlation with the trend strength \\
-Alive & 2024, fold 7 model & At least ten trades, and in the market at least $10\%$ of the time \\
+Alive & 2024, fold 7 model & At least ten positions, and in the market at least $10\%$ of the time \\
 \bottomrule
 \end{tabularx}
 \end{table}

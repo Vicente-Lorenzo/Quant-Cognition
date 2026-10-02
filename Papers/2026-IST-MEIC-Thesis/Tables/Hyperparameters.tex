@@ -4,9 +4,9 @@
 \footnotesize
 \caption[Hyperparameters of this work compared with the original DDPG, with the reason for each change]{Hyperparameters compared with the original Deep Deterministic Policy Gradient \cite{lillicrap_continuous_2015}. Rows marked Changed or Added belong to the seven changes of \Cref{Section:AgentDesign}, except the decision step and the mirrored episodes, which belong to the training procedure. The rest are the published values.}
 \label{Tables:Hyperparameters}
-\begin{tabularx}{\textwidth}{@{}llll X@{}}
+\begin{tabularx}{\textwidth}{llll X}
 \toprule
-\textbf{Parameter} & \textbf{Original} & \textbf{This work} & \textbf{Status} & \textbf{Reason for the difference} \\
+\rowcolor{TableHead}\textbf{Parameter} & \textbf{Original} & \textbf{This work} & \textbf{Status} & \textbf{Reason for the difference} \\
 \midrule
 Hidden layers & $400 \times 300$ & $64 \times 32$ & Changed & Noisy, non-stationary series supports less capacity \\
 Discount factor $\gamma$ & $0.99$ & $0.9995$ & Changed & Horizon of about two thousand daily decisions, or six and a half years \\

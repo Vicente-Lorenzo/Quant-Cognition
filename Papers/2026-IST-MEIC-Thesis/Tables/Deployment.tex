@@ -2,19 +2,19 @@
 \begin{table}[htb!]
 \centering
 \footnotesize
-\caption[Effect of the decision frequency and the rebalance threshold on one delivered model, with and without commission]{Effect of the two deployment decisions, measured on the delivered GBP/USD model over the full window with nothing retrained. All rows use the same weights with different execution settings, so the differences are attributable to the deployment layer alone. The spread is charged in every row. The model was trained with daily decisions and the threshold, so the hourly rows use it outside the setting it learned in.}
+\caption[Effect of the decision frequency and the rebalance threshold on one delivered model, with and without commission]{Effect of the two deployment decisions on the delivered GBP/USD model over the full period. All rows use the same weights with different execution settings, so the differences are attributable to the deployment layer alone. The spread is charged in every row. The model was trained with daily decisions, the commission and the threshold, so every row but the first uses it outside the setting it learned in. Trades include the position settled at the end of the period.}
 \label{Tables:Deployment}
-\begin{tabular}{@{}llrrrrr@{}}
+\begin{tabular}{llrrrrr}
 \toprule
-\textbf{Frequency} & \textbf{Threshold} & \textbf{Commission} & \textbf{Return} & \textbf{Sharpe} & \textbf{Max drawdown} & \textbf{Trades} \\
+\rowcolor{TableHead}\textbf{Frequency} & \textbf{Threshold} & \textbf{Commission} & \textbf{Return} & \textbf{Sharpe} & \textbf{Max drawdown} & \textbf{Trades} \\
 \midrule
-Daily & $0.20$ & 3.5 USD & $+506.6\%$ & $0.591$ & $49.2\%$ & 2,364 \\
-Daily & none & 3.5 USD & $+264.1\%$ & $0.490$ & $50.6\%$ & 19,898 \\
-Daily & none & none & $+384.8\%$ & $0.551$ & $48.1\%$ & 20,461 \\
+Daily & $0.20$ & 3.5 USD & $+506.6\%$ & $0.591$ & $49.2\%$ & 2,365 \\
+Daily & none & 3.5 USD & $+264.1\%$ & $0.490$ & $50.6\%$ & 19,899 \\
+Daily & none & none & $+384.8\%$ & $0.551$ & $48.1\%$ & 20,462 \\
 \midrule
-Hourly & none & none & $+27.8\%$ & $0.269$ & $66.9\%$ & 19,621 \\
-Hourly & none & 3.5 USD & $-8.7\%$ & $0.198$ & $68.8\%$ & 18,944 \\
-Hourly & $0.20$ & 3.5 USD & $+66.5\%$ & $0.332$ & $64.8\%$ & 3,361 \\
+Hourly & none & none & $+27.8\%$ & $0.269$ & $66.9\%$ & 19,622 \\
+Hourly & none & 3.5 USD & $-8.7\%$ & $0.198$ & $68.8\%$ & 18,945 \\
+Hourly & $0.20$ & 3.5 USD & $+66.5\%$ & $0.332$ & $64.8\%$ & 3,362 \\
 \bottomrule
 \end{tabular}
 \end{table}

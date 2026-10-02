@@ -1,0 +1,21 @@
+% !TEX root = ../../Main.tex
+\subsection{Case Study 3: Across the Seven Pairs}
+\label{Section:AcrossPairs}
+
+The third case study asks whether the other six models trade like the USD/JPY one, and where their return comes from.
+
+\input{Tables/Campaign/AlphaBeta}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.75\textwidth]{Images/Campaign/PortfolioEquity.pdf}
+\Description{Line chart on a logarithmic scale from 2015 to 2025. The equal-weight portfolio is a thick black line that rises steadily, the seven models are thin grey lines that fan out around it, and the US 500 is a gold line that starts in December 2015.}
+\caption[Equal-weight portfolio against its components and the US 500]{The equal-weight portfolio against its seven components and the US 500 index, rebased to 100 on a logarithmic scale. The index starts on 15 December 2015, where the broker's history of it starts.}
+\label{Figure:PortfolioEquity}
+\end{figure*}
+
+\paragraph{Behaviour} All seven trade as swing traders. Median holding periods are two to nine days, the longest positions last $\ResultLongestMin$ to $\ResultLongestMax$ days, and every model holds a position for at least $99.8\%$ of the hours. On four of the seven models the win rate is below one half, from $37.1\%$ to $45.8\%$, and they make money because the average winner earns $1.4$ to $1.9$ times what the average loser loses, the profile of trend following. The direction of the action follows the trend of each pair, with rank correlations of $\ResultSideMin$ to $\ResultSideMax$ at lookbacks from one week to one year. The median magnitude of the action is $\ResultActionMedianMin$ to $\ResultActionMedianMax$, so the agents mostly choose a direction and hold it near full size, while the risk rule varies the size with volatility.
+
+\paragraph{Alpha and beta} Each model's yearly and monthly returns are regressed on the moves of its own pair, $r_i = \alpha + \beta\, m_i$ (\Cref{Tables:AlphaBeta}). On six of the seven models the pair explains at most $12\%$ of the monthly variation, and on USD/CHF about a quarter. The part of the mean return due to the pair's average move is $-5.3$ to $+5.6$ percentage points a year, against mean returns of $8.6\%$ to $26.5\%$. No model follows its pair: most of each return comes from the policy.
+
+\paragraph{Robustness} Run from five starting balances between $9{,}900$ and $10{,}200$ US dollars, every model stays profitable on every path, with the worst path at $\ResultPathWorst$. At a quarter of the reference risk the drawdowns are about three times smaller and the Sharpe ratio is lower by $\ResultSharpeDropMin$ to $\ResultSharpeDropMax$, so the large drawdowns are a choice of risk level and not of the policy.
