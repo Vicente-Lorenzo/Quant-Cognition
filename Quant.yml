@@ -52,6 +52,7 @@ dependencies:
     - dash
     - flask
     - pyjwt
+    - a2wsgi
     - fastapi
     - waitress
     - werkzeug

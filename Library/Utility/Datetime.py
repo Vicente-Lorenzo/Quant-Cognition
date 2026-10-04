@@ -2,7 +2,6 @@ from functools import lru_cache
 from typing import Final, Union
 from zoneinfo import ZoneInfo, available_timezones
 from datetime import datetime, date, time, timedelta, timezone, tzinfo
-from dateutil.relativedelta import relativedelta, weekday
 
 from Library.Utility.Typing import MISSING, Missing
 from Library.Utility.Enumeration import EnumerationAPI
@@ -121,8 +120,7 @@ def utc_to_local(dt: datetime, zone: Union[str, tzinfo, None, Missing] = MISSING
 
 def weekday_shift_datetime(wd: Weekday, shift: int, today: Union[datetime, None] = None) -> datetime:
     today = today if today is not None else utc_now()
-    shift = shift - 1 if today.weekday() > wd.value else shift
-    return today + relativedelta(weekday=weekday(wd.value)(shift))
+    return today + timedelta(days=wd.value - today.weekday() + 7 * shift)
 
 def monday_shift_datetime(shift: int, today: Union[datetime, None] = None) -> datetime:
     return weekday_shift_datetime(wd=Weekday.Monday, shift=shift, today=today)

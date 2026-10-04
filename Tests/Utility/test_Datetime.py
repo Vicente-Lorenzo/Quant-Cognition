@@ -2,7 +2,7 @@ import pytest
 
 from datetime import date, datetime, timedelta, timezone
 
-from Library.Utility.Datetime import EPOCH, MICROSECOND, MILLISECOND, Weekday, datetime_to_epoch, epoch_to_datetime, local_to_utc, parse_datetime, utc_to_local, week_start, zones
+from Library.Utility.Datetime import EPOCH, MICROSECOND, MILLISECOND, Weekday, datetime_to_epoch, epoch_to_datetime, local_to_utc, parse_datetime, saturday_shift_datetime, utc_to_local, week_start, weekday_shift_datetime, zones
 
 def test_parse_datetime_formats():
     assert parse_datetime("2023-01-01") == datetime(2023, 1, 1)
@@ -78,3 +78,13 @@ def test_utc_to_local_marks_the_second_pass_in_the_system_zone():
 ])
 def test_a_week_starts_on_monday(moment, monday):
     assert week_start(moment) == monday and week_start(moment).weekday() == Weekday.Monday.value
+
+@pytest.mark.parametrize("today", [datetime(2026, 9, 28, 15, 30) + timedelta(days=offset) for offset in range(7)])
+@pytest.mark.parametrize("shift", [-2, -1, 0, 1, 2])
+def test_a_weekday_shift_counts_monday_to_sunday_weeks(today, shift):
+    monday = today - timedelta(days=today.weekday())
+    for wd in Weekday: assert weekday_shift_datetime(wd, shift, today) == monday + timedelta(days=wd.value + 7 * shift)
+
+def test_a_weekday_shift_on_that_weekday_is_this_last_or_next_weeks():
+    saturday = datetime(2026, 10, 3, 12)
+    assert [saturday_shift_datetime(shift, saturday) for shift in (-1, 0, 1)] == [datetime(2026, 9, 26, 12), saturday, datetime(2026, 10, 10, 12)]

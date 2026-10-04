@@ -42,6 +42,7 @@ gone from this file.
 
 | Phase | Scope | Gate | Can start |
 |---|---|---|---|
+| **15** | Backtesting engine, round two — accuracy, speed, state-of-the-art comparison, several timeframes and securities | Phase 6 (done) | **now** |
 | **7** | Optimization and Learning methodology | Phase 6 (done) | **now** |
 | **8** | Web app, opened by the Research schema (8.0) | none | any time |
 | **9** | Remaining | none | any time |
@@ -356,7 +357,7 @@ Wait for the row, not the marker.
 Zero callers outside the package `__init__`. Delete, or keep deliberately as a library offering.
 
 `Utility/Path.py` 28 of the 36 `traceback_*` and `inspect_*` grid, about 120 lines; `Utility/Datetime.py`
-`datetime_to_iso`, `iso_to_datetime`, `weekday_shift_datetime` and seven `<day>_shift_datetime`;
+`datetime_to_iso` and `iso_to_datetime`;
 `Utility/Runtime.py` `is_local`, `is_service`, `is_python`, `is_ipython`, `is_terminal`, `is_console`,
 `match_env_vars`; `Utility/IO.py` `is_readable`, `is_writable`, `smartlink`, `symlink`, `hardlink`;
 `Utility/Typing.py` `findvariable` and `getvariable`; `Utility/HTML.py` entirely. **Not dead, despite an
@@ -499,6 +500,11 @@ server through. Nothing is pinned, so the release that removes it fails every we
 suite catches it on the candidate and keeps the live environment, but every upgrade after it is blocked
 until the bridge moves to `a2wsgi`, the named replacement.
 
+**In progress, 2026-10-04:** `a2wsgi` is declared in `Quant.yml`, and `Environment.Update` — disabled for the campaign
+since 2026-09-29 — is enabled again, so the next run builds and validates `Quant.next` with it. Once a logon has
+applied it, the two `App.py` imports switch to `from a2wsgi import WSGIMiddleware`; switching earlier breaks every web
+import on the live environment.
+
 ### 9.12 Data workflow follow-ups
 
 Moved from Phase 5 when it closed, 2026-09-28; each needs a date or an event that has not come yet.
@@ -524,29 +530,17 @@ Moved from Phase 5 when it closed, 2026-09-28; each needs a date or an event tha
 
 ### 9.13 Indicator streaming
 
-Profiled on the DDPG golden, 2026-09-29: the engine's own Phase 6 code is not a hotspot; the largest cost is
-`Technical.update_data`, whose `_scalar_` builds a one-row Polars frame per indicator per bar — about 39 of 90 s
-under cProfile (its overhead included). Update each indicator on numpy scalars instead, keeping its
-frame-building path for the warmup. Gate: every golden byte-identical, the DDPG golden included. Not Appendix
-A's ring buffer, which replaced `SeriesAPI`'s storage and was measured slower.
+Moved to 15.2 on 2026-10-04.
 
 ### 9.14 Several securities and timeframes in one backtest
 
-Requested 2026-09-29. Today a backtest trades one security on one timeframe, and a portfolio of models is
-built afterwards from their separate equity curves. Let one run hold several securities,
-each on its own timeframe, on one account: one clock across the tapes, one balance and margin, and the
-portfolio statistics computed by the engine instead of by a script.
+Moved to 15.4 and 15.5 on 2026-10-04.
 
 ### 9.15 The Treynor ratio
 
-Requested 2026-10-01. The return earned above the risk-free rate per unit of market risk, `(Rp − Rf) / β`,
-with `Rp` the annualised return, `Rf` the `--risk-free` rate and `β` the beta to the `--benchmark`. Compute it
-in `relative_metrics` (`Library/Statistic/Metric.py`) beside alpha and beta, from the same `annual` and
-`risk_free`, label it `BENCHMARK_TREYNORRATIO = "Treynor Ratio"` in `Label.py` and list it with the other
-benchmark rows in `Portfolio/Statistic.py` and `Composition.py`. **Report nothing when |β| is below a small
-floor:** trend-following models often carry betas near zero, where the ratio explodes,
-and a negative beta flips its sign, so it reads beside beta and never alone. Test it on a series with a known
-beta.
+**Done 2026-10-04:** `BENCHMARK_TREYNORRATIO` in `relative_metrics`, `(Rp − Rf) / β` from the same annual return and
+risk-free rate as alpha, blank when |β| < 0.1; listed beside the information ratio in the benchmark report, the
+composition and the result page.
 
 ---
 
@@ -785,6 +779,109 @@ whether the tape decode, the bar build and the engine scale with threads once th
 Optimization and Learning could run their candidates and seeds on threads instead of processes.
 
 **Done when:** a written verdict with those measurements, and a migration plan or a stated reason not to.
+
+---
+
+## Phase 15 — Backtesting engine, round two
+
+**Requested 2026-10-04.** The backtesting engine is the heart of the framework: every strategy, optimization and
+model is only as good as the fills, costs and timing it is tested under. Phase 6 made it match cTrader on one
+security and one timeframe. This phase makes it more accurate and faster, measures it against the engines
+considered state of the art, and lets one strategy read several timeframes and trade several securities, which
+a strategy meant for real money needs before it can be trusted. Rule 1 binds every item: nothing here lands
+without the goldens, and an item that moves them deliberately gets its own cTrader session and its own section
+in `Tests/Golden/RESIDUALS.md`.
+
+### 15.1 Accuracy against cTrader — wider and tighter
+
+The goldens cover three pairs and one index, in three account currencies, on one strategy. Every position
+opens identically, and 93-99.6 % close at the same time; the rest are a tick or a trailing step apart
+(`RESIDUALS.md`, finding 5).
+
+- **Widen the evidence before tightening it.** Add cTrader goldens on the asset classes and cases not covered
+  yet: a metal, a crypto pair (24/7, and the repeated New York hour of 9.12), a JPY account, an account in a
+  currency that needs `--bridge`, pending limit, stop and stop-limit orders, and a strategy that scales in and
+  out many times. One session, versioned (rule 2).
+- **Explain each residual or close it.** Finding 5 is bounded, not explained: find the level cTrader holds
+  for a trailing stop and the rule that produces it. Every other difference must be named, as the swap split
+  on a partial close and the minimum commission already are (both kept deliberately, `RULES.md`).
+- **Done when:** every golden closes at least 99 % of positions at the same time as cTrader, and every
+  remaining difference has a named cause.
+
+### 15.2 Speed
+
+Today the offline engine is 6.7-35× faster than cTrader end to end and 33-730× in the trading loop; eleven
+years of EURUSD H1 take about 23 s at `Auto` and 13 s on a dataset already in memory. Optimize the online
+backtest with a real strategy, never a synthetic loop (coding philosophy 6), and profile first.
+
+- **Indicator streaming** (moved from 9.13): `Technical.update_data` builds a one-row Polars frame per
+  indicator per bar — about 39 of 90 s under cProfile on the DDPG golden. Update on numpy scalars, keep the
+  frame path for the warmup.
+- **`MarketAPI.update_data`** is linear in its 154 columns, 42 µs a bar; build only the series a strategy reads.
+- **The strategy layer and the state machines**, measured on the `Test` and `Trend` strategies.
+- **Done when:** each change is measured on the goldens' runs with every golden byte-identical, and the speed
+  table in `RULES.md` is re-measured.
+
+### 15.3 Comparison with state-of-the-art engines
+
+Measure the engine against the engines practitioners and researchers use, on the same data and the same
+strategy, so its accuracy and speed are stated against more than cTrader.
+
+- **Candidates, verified against their current documentation and licences first:** NautilusTrader
+  (event-driven, Rust core, tick-level, FX-capable — the closest peer), QuantConnect LEAN (event-driven, C#,
+  widely used in industry), vectorbt (vectorised, the reference for bar-level speed) and backtrader (the most
+  common Python reference).
+- **Protocol:** one tape exported from `Market.Tick`, one deterministic strategy simple enough to port exactly
+  (a moving-average cross with fixed stop and target), the same account, spread and commission, no swap.
+  Compare entries and exits (time, side, price), trade count, net result and wall time, and name the cause of
+  every difference (fill rule, intrabar handling, cost model).
+- **Isolation:** the other engines live in their own environment (`Bench.yml`), never in `Quant`, and the
+  harness is a script, not a dependency of `Library`.
+- **Done when:** a written comparison per engine, with its measured accuracy and speed, in
+  `Tests/Golden/RESIDUALS.md` or a sibling document.
+
+### 15.4 Several timeframes for one strategy
+
+A strategy may trade on one timeframe and still read others: decide hourly, but read minute bars for timing
+and daily or weekly bars and indicators for context.
+
+- **Declaration:** a strategy declares its timeframes beside its `Subscription`; the engine builds every
+  timeframe's bars from the same tape on the same 17:00 New York clock (`TapeAPI.bars`) and warms each one's
+  indicators separately.
+- **No look-ahead, by construction:** a bar of a higher timeframe is visible only once it has closed — at 14:00
+  the strategy sees yesterday's daily bar, never today's forming one — and events of every timeframe reach the
+  strategy in time order. A test proves it on bars that close at the same instant (H1, H4 and D1 at 17:00 New
+  York).
+- **Parity:** the same strategy must run unchanged in `RealtimeAPI`; the Connector cBot subscribes to the extra
+  timeframes and sends their bars on the wire.
+- **Learning:** a DDPG observation may take features from several timeframes, recorded in `Observation.json`.
+- **Done when:** a strategy trading H1 with D1 and M1 context runs offline and in cTrader with identical
+  decisions, and the no-look-ahead test passes.
+
+### 15.5 Several securities in one backtest
+
+Moved from 9.14 and widened. Today a backtest trades one security, and a portfolio is built afterwards from
+separate equity curves.
+
+- **One account, one clock:** the tapes of every security merge into one event stream in time order; one
+  balance, one equity and one margin; each security converts through its own pairs (`DatasetAPI.Conversions`).
+- **Margin and stop-out:** with several positions open, margin binds. Model margin used, free margin, the
+  margin call and the stop-out (the engine models none today, `RULES.md`).
+- **Two uses:** a strategy that trades several securities together (a basket, a spread, a rotation), and one
+  strategy run per security on a shared account.
+- **Statistics by the engine:** portfolio and per-security reports from one run, replacing the scripted basket.
+- **Done when:** a three-security run equals the three single-security runs trade for trade when they do not
+  interact, and differs only through the shared balance and margin when they do.
+
+### 15.6 Testing across many securities against overfitting
+
+A strategy tuned on one pair may only fit that pair's past. Run one parameter set across many securities — the
+28 tracked pairs, then other asset classes — and periods, and report the whole distribution, never the best
+case. The per-security results feed the deflated metrics of 7.2, and an Optimization may score a candidate on
+a universe instead of one security.
+
+- **Done when:** one command runs a strategy over a universe and reports, per security and pooled, the
+  distribution of its results.
 
 ---
 

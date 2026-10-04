@@ -14,6 +14,7 @@ from Library.Statistic.Label import (
     BENCHMARK_MAXDRAWDOWN,
     BENCHMARK_TOTALRETURN,
     BENCHMARK_TRACKINGERROR,
+    BENCHMARK_TREYNORRATIO,
     BENCHMARK_UPSIDECAPTURE,
     BENCHMARK_VOLATILITY,
     CALMARRATIOANN,
@@ -98,7 +99,7 @@ def test_column_order_groups_returns_ratios_then_relative():
         BENCHMARK_LABEL, BENCHMARK_TOTALRETURN, BENCHMARK_ANNUALIZEDRETURN, BENCHMARK_VOLATILITY, BENCHMARK_MAXDRAWDOWN,
         SHARPERATIOANN, SORTINORATIOANN, CALMARRATIOANN, STERLINGRATIOANN,
         BENCHMARK_CORRELATION, BENCHMARK_ALPHA, BENCHMARK_ALPHASIGNIFICANCE, BENCHMARK_BETA,
-        BENCHMARK_TRACKINGERROR, BENCHMARK_INFORMATIONRATIO,
+        BENCHMARK_TRACKINGERROR, BENCHMARK_INFORMATIONRATIO, BENCHMARK_TREYNORRATIO,
         BENCHMARK_EXCESSRETURN, BENCHMARK_UPSIDECAPTURE, BENCHMARK_DOWNSIDECAPTURE]
 
 def test_all_four_ratios_are_populated():
@@ -112,3 +113,16 @@ def test_benchmark_without_overlap_is_reported_as_nulls():
     report = generate_benchmark_report(_series_([100.0, 101.0, 102.0]), {"Late": [(datetime(2021, 6, 1), 5.0)]}, date(2020, 1, 1), date(2020, 1, 4))
     row = report.rows(named=True)[1]
     assert row[BENCHMARK_LABEL] == "Late" and row[BENCHMARK_TOTALRETURN] is None
+
+def test_treynor_ratio_divides_the_risk_premium_by_beta():
+    market = [100.0, 102.0, 101.0, 104.0, 103.0, 106.0, 105.0, 108.0]
+    equity = [100.0]
+    for previous, current in zip(market, market[1:]): equity.append(equity[-1] * (1.0 + 2.0 * (current / previous - 1.0)))
+    report = generate_benchmark_report(_series_(equity), {"Market": _series_(market)}, date(2020, 1, 1), date(2020, 1, 9), risk_free=0.02)
+    strategy, row = report.rows(named=True)
+    assert abs(row[BENCHMARK_BETA] - 2.0) < 1e-9
+    assert abs(row[BENCHMARK_TREYNORRATIO] - (strategy[BENCHMARK_ANNUALIZEDRETURN] / 100.0 - 0.02) / 2.0) < 1e-9
+
+def test_treynor_ratio_is_not_reported_for_a_near_zero_beta():
+    report = generate_benchmark_report(_series_([100.0, 101.0, 102.0]), {"Flat": _series_([10.0, 10.0, 10.0])}, date(2020, 1, 1), date(2020, 1, 4))
+    assert report.rows(named=True)[1][BENCHMARK_TREYNORRATIO] is None

@@ -13,6 +13,7 @@ from Library.Statistic.Label import (
     BENCHMARK_MAXDRAWDOWN,
     BENCHMARK_TOTALRETURN,
     BENCHMARK_TRACKINGERROR,
+    BENCHMARK_TREYNORRATIO,
     BENCHMARK_UPSIDECAPTURE,
     BENCHMARK_VOLATILITY,
     CALMARRATIOANN,
@@ -176,6 +177,8 @@ def relative_metrics(strategy: list, benchmark: list, periods: float, risk_free:
     beta = covariance / benchmark_variance if benchmark_variance > EPSILON else 0.0
     excess = (strategy_mean - rate) - beta * (benchmark_mean - rate)
     alpha = (annual - (risk_free + beta * (reference - risk_free))) if annual is not MISSING and reference is not MISSING else excess * periods
+    premium = (annual - risk_free) if annual is not MISSING else (strategy_mean - rate) * periods
+    treynor = premium / beta if abs(beta) >= 0.1 else None
     residuals = [(first - rate) - excess - beta * (second - rate) for first, second in pairs]
     residual_mean = sum(residuals) / count
     residual_deviation = calculate_deviation(residuals, residual_mean)
@@ -194,7 +197,7 @@ def relative_metrics(strategy: list, benchmark: list, periods: float, risk_free:
     return {
         BENCHMARK_CORRELATION: correlation, BENCHMARK_BETA: beta, BENCHMARK_ALPHA: alpha * 100.0,
         BENCHMARK_ALPHASIGNIFICANCE: significance,
-        BENCHMARK_TRACKINGERROR: tracking * 100.0, BENCHMARK_INFORMATIONRATIO: information,
+        BENCHMARK_TRACKINGERROR: tracking * 100.0, BENCHMARK_INFORMATIONRATIO: information, BENCHMARK_TREYNORRATIO: treynor,
         BENCHMARK_UPSIDECAPTURE: capture(upside), BENCHMARK_DOWNSIDECAPTURE: capture(downside)
     }
 
