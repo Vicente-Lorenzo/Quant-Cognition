@@ -31,6 +31,7 @@ from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, e
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Utility.Datetime import utc_now, STAMP
 from Library.Utility.IO import copy, copy_tree, mkdir, remove, write_json
+from Library.Utility.Memory import ParcelAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Progress import ProgressAPI
 from Library.Utility.Profiler import timer
@@ -152,10 +153,15 @@ class LearningAPI(BacktestingAPI):
         self._threads_: Union[int, None] = threads
         self._weights_: Path = self._weights_directory_()
         self._tapes_: dict = {}
+        self._frozen_: dict = {}
+        self._mirroring_: bool = False
 
     def _connect_(self) -> None:
         super()._connect_()
         dataset = getattr(self, "_dataset_", None)
+        if dataset is not None and not dataset.IndicatorResults:
+            results = self._thaw_(self._start_, self._mirroring_, len(dataset.ExecutionBars))
+            if results: dataset = self._dataset_ = replace(dataset, IndicatorResults=results)
         if dataset is not None and dataset.IndicatorResults:
             frozen = _FrozenTechnicalAPI_(dataset.IndicatorResults)
             self.indicator.Technical = frozen
@@ -183,10 +189,44 @@ class LearningAPI(BacktestingAPI):
         if mirror and key not in self._tapes_:
             source = self._tapes_.get((start, stop, False))
             if source is not None: self._tapes_[key] = self._mirror_dataset_(source)
-        self.inject(self._tapes_.get(key))
-        score = self._replay_(start, stop)
-        if key not in self._tapes_: self._tapes_[key] = replace(self.extract(), IndicatorResults=self._capture_() if not mirror else None)
+        dataset = self._tapes_.get(key)
+        self._mirroring_ = mirror and dataset is not None
+        self.inject(dataset)
+        try: score = self._replay_(start, stop)
+        finally: self._mirroring_ = False
+        if dataset is None or dataset.IndicatorResults is None:
+            extracted = self.extract()
+            self._tapes_[key] = extracted if extracted.IndicatorResults else replace(extracted, IndicatorResults=self._capture_())
         return score
+
+    def _thaw_(self, start: datetime, mirror: bool, total: int) -> Union[dict, None]:
+        frozen = self._frozen_.get((start, mirror))
+        if frozen is None or not total or total > frozen[1]: return None
+        return {name: (values[:offset + total], offset, window) for name, (values, offset, window) in frozen[0].items()}
+
+    def _freeze_(self, folds: list, test: Union[tuple, None]) -> dict:
+        spans = {}
+        for window in [window for fold in folds for window in fold if window is not None] + ([test] if test is not None else []):
+            spans[window[0]] = max(spans.get(window[0], window[1]), window[1])
+        mirrors = {}
+        if self._mirror_:
+            for train, _ in folds: mirrors[train[0]] = max(mirrors.get(train[0], train[1]), train[1])
+        frozen = {}
+        for start, stop in spans.items():
+            self._pass_(start, stop, False)
+            dataset = self._tapes_[(start, stop, False)]
+            frozen[(start, False)] = (dataset.IndicatorResults, len(dataset.ExecutionBars))
+            if start in mirrors:
+                if mirrors[start] != stop: self._pass_(start, mirrors[start], False)
+                self._pass_(start, mirrors[start], False, mirror=True)
+                dataset = self._tapes_[(start, mirrors[start], True)]
+                frozen[(start, True)] = (dataset.IndicatorResults, len(dataset.ExecutionBars))
+            self._tapes_.clear()
+            self._PRELOAD_CACHE_.clear()
+            self._TAPE_CACHE_.clear()
+        self._restore_()
+        self._log_.info(lambda: f"Frozen Learning: Published · {len(frozen)} Windows · {sum(len(results[0] or {}) for results in frozen.values())} Indicators")
+        return frozen
 
     @staticmethod
     def _mirror_frame_(frame: Union[pl.DataFrame, None], anchor: float, base: bool = False, quote: bool = False) -> Union[pl.DataFrame, None]:
@@ -215,7 +255,7 @@ class LearningAPI(BacktestingAPI):
         base, quote = self._account_asset_ == self._quote_asset_, self._account_asset_ == self._base_asset_
         mirrored_warmup = self._mirror_frame_(warmup, anchor, base, quote)
         mirrored_rows = self._mirror_frame_(rows, anchor, base, quote)
-        bars = [self._row_to_bar_(row) for row in mirrored_rows.to_dicts()] if mirrored_rows is not None else list(dataset.ExecutionBars)
+        bars = [self._row_to_bar_(row) for row in mirrored_rows.iter_rows(named=True)] if mirrored_rows is not None else list(dataset.ExecutionBars)
         return replace(dataset, WarmupBars=mirrored_warmup, ExecutionRows=mirrored_rows, ExecutionBars=bars, IndicatorResults=None)
 
     def _capture_(self) -> Union[dict, None]:
@@ -284,7 +324,7 @@ class LearningAPI(BacktestingAPI):
     def _spawns_(self) -> bool:
         return self._workers_ > 1 and self._seeds_ > 1
 
-    def _payload_(self, seed: Union[int, None], directory: Path, folds: list, test: Union[tuple, None], shelf: list, history: dict) -> dict:
+    def _payload_(self, seed: Union[int, None], directory: Path, folds: list, test: Union[tuple, None], shelf: list, history: dict, frozen: Union[tuple, Missing] = MISSING) -> dict:
         return {
             **self._dispatch_(self._parameters_, self._range_start_, self._range_stop_),
             "reward": self._reward_type_,
@@ -314,7 +354,8 @@ class LearningAPI(BacktestingAPI):
             "threads": self._threads_ if self._threads_ else max(1, (os.cpu_count() or self._workers_) // self._workers_),
             "readers": max(1, self._readers_ // self._workers_),
             "shelf": shelf,
-            "history": history
+            "history": history,
+            "frozen": frozen
         }
 
     def _full_range_(self) -> Union[dict, None]:
@@ -488,13 +529,15 @@ class LearningAPI(BacktestingAPI):
                 self._log_.info(lambda: f"Parallel Learning: Started · {min(self._workers_, len(seeds))} Workers · {len(seeds)} Seeds")
                 directories = {seed: self._weights_ / f"Seed {seed}" for seed in seeds}
                 for directory in directories.values(): mkdir(directory)
-                shared = self._shelve_()
+                shared, frozen = self._shelve_(), None
                 try:
                     history = self._histories_(shared, [*self._starts_(folds, test), self._range_start_], self._widest_(self._parameters_))
-                    payloads = [self._payload_(seed, directories[seed], folds, test, shared.handles(), history) for seed in seeds]
+                    frozen = ParcelAPI(self._freeze_(folds, test))
+                    payloads = [self._payload_(seed, directories[seed], folds, test, shared.handles(), history, frozen.handle()) for seed in seeds]
                     with ProcessPoolExecutor(max_workers=min(self._workers_, len(seeds))) as pool:
                         results = list(pool.map(LearningAPI._learn_seed_, payloads))
                 finally:
+                    if frozen is not None: frozen.close()
                     shared.close()
                 for result in results:
                     self._tracker_.advance()
@@ -539,6 +582,7 @@ class LearningAPI(BacktestingAPI):
         log.file.set_level(VerboseLevel.Debug)
         security, timeframe = LearningAPI._worker_(payload, log)
         learner = LearningAPI(strategy=payload["strategy"], security=security, timeframe=timeframe, parameters=Parameter(payload["parameters"], "."), start=payload["start"], stop=payload["stop"], account=payload["account"], spread=payload["spread"], commission=payload["commission"], swap=payload["swap"], reward=payload["reward"], episodes=payload["episodes"], epochs=payload["epochs"], train_frequency=payload["train_frequency"], gradient_steps=payload["gradient_steps"], training=payload["training"], validation=payload["validation"], testing=payload["testing"], rolling=payload["rolling"], continuous=payload["continuous"], fitness=payload["fitness"], selection=payload["selection"], election=payload["election"], patience=payload["patience"], activity=payload.get("activity", 0), balance=payload.get("balance", 0), ratio=payload.get("ratio", 0.0), mirror=payload.get("mirror", False), mirror_ratio=payload.get("mirror_ratio", 0.5), final=payload.get("final", False), seed=payload["seed"], seeds=1, workers=1, risk_free=payload["risk_free"], report=False, export=False, readers=payload["readers"], shelf=ShareAPI.attach(payload["shelf"]), history=payload["history"])
+        if payload.get("frozen"): learner._frozen_ = ParcelAPI.attach(payload["frozen"])
         try:
             return learner._train_seed_(payload["seed"], Path(payload["weights"]), payload["folds"], payload["test"])
         finally:

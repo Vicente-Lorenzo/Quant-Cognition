@@ -28,8 +28,14 @@ Notebook.ipynb
 *.blg
 *.fdb_latexmk
 *.fls
+*.loa
 *.lof
 *.lot
+*.maf
+*.mlf*
+*.mlt*
+*.mtc*
 *.out
 *.synctex.gz
 *.toc
+*.cut

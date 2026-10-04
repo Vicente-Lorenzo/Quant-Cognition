@@ -7,15 +7,15 @@ earlier item number to its current one.
 
 **What belongs here:** work not yet done, in the order it will be done, with the evidence that
 justifies it and the condition that closes it. **What does not:** conventions, current state and traps
-(those are `RULES.md`), architecture (`ARCHITECTURE.md`), delivered results
-(`CAMPAIGNS.md`) and anything git history
+(those are `RULES.md`), architecture (`ARCHITECTURE.md`) and anything git history
 already records. **A finished phase is reduced to one row of the Done log** — what it was, when it
 closed, where its facts now live — and every detail of it is deleted from this file; a finished item
 inside a live phase keeps one line in that phase's **Done** list until the phase itself closes.
 
-**The thesis is delivered, and its numbers bind nothing below — decided 2026-09-24.** Once every phase
-is done, a fresh campaign runs on the new tape and the corrected engine (Phase 7); nothing is kept only to
-replay the old one. Nothing below is a quick fix applied to make a result look better; every phase is a
+**The thesis is delivered and its campaign is closed — decided 2026-10-04.** The seven delivered models are archived
+in `inspect_persistent("Archive")/Campaign DDPG 2026-09.zip` (weights, parameters, contract terms and evaluation
+exports); the campaign's scripts, data and `CAMPAIGNS.md` were deleted, and git history keeps the files. Nothing below
+depends on them, and nothing below is a quick fix applied to make a result look better; every phase is a
 structural change that leaves the framework permanently correct.
 
 ---
@@ -31,8 +31,9 @@ gone from this file.
 | **1** | Credential manager — `Library/Credential`, owner and threshold access on credentials, workflows and tasks, the credential page and CLI, the stored session key | 2026-09-23 | `RULES.md` ("`Library/Credential`", "Two thresholds"), `ARCHITECTURE.md` |
 | **3** | The market database — `Market.Tick` in UTC, the only market table: **1 663 014 876 ticks in 7.0 GB** (the database went from 365 GB to 7.2 GB); the two-sided `BarAPI` → `PointAPI` → `TickAPI`; every timeframe built on demand on the 17:00 New York clock and **equal to the platform's trendbars** (labels on every bar, OHLC exact M1 to D1, 2020-2025); conversions rebuilt at run time for any account currency; one binary blob per chunk read in parallel, no cache anywhere (run 5 cold 568 s → 17 s); Postgres tuned; the engine switched, the old tables and the Parquet cache dropped; the goldens' movement explained — runs 1 and 3 now within 6 and 11 EUR of cTrader, from 104 and 882 — and 6.0's gate made exact | 2026-09-25 | `RULES.md` ("The tick tape", "Bars", "Market data", "Currency conversion"), `ARCHITECTURE.md`, `Tests/Golden/RESIDUALS.md` ("The switch") |
 | **2** | The Spotware module — a verified TLS connection; one sign-in and refresh through the vault; every public method verified live, five defects fixed; **the Open API proven to serve exactly the cBot's tape, and the stored tape found in London time**; what a tick is, decided; the allowance measured without asking Spotware (per connection, spaced sends, eight connections ≈ two hours for the whole history); a session that survives drops, silence and token loss (a 30-minute soak: 88 of 88 fetch cycles, both forced socket drops restored in 2-2.5 s with the live stream resumed); the demo-only live suite and 96 % offline coverage | 2026-09-24 | `RULES.md` ("`Library/Spotware`", "Market data", "Exclusions"), Appendix B |
-| **4** | Database and engine optimization, and an environment always on its latest libraries — workers share tapes, warmup history and the bar index through shared memory with one pool per fold (eleven years of D1 at 16 workers 85.2 → 51.0 s, every score identical); generic `DatabaseAPI.binary`; `Research/` distilled into `CAMPAIGNS.md`; every dependency declared and nothing pinned but Python; the vendor package replaced by the module's own client, verified live (tape equality, throughput, backoff, resilience, 61 methods, a 30-minute soak; three defects fixed); upgrades built and tested as `Quant.next` and applied by a base-Python launcher at logon, never in place; workflows split into `Environment` · `Web Application` · `Data Intelligence`, with workflow dependencies, `Waiting` cycles and services that wait only for their own ancestors | 2026-09-27 | `RULES.md` (`Library/System`, "The tick tape", "The warmup window", `Quant.yml`, "Never upgrade the `Quant` environment in place", `Library/Spotware`, `Library/Scheduler`, `Script/`), `CAMPAIGNS.md`, README ("Rebuilding This Machine From Scratch") |
+| **4** | Database and engine optimization, and an environment always on its latest libraries — workers share tapes, warmup history and the bar index through shared memory with one pool per fold (eleven years of D1 at 16 workers 85.2 → 51.0 s, every score identical); generic `DatabaseAPI.binary`; `Research/` distilled into `CAMPAIGNS.md`; every dependency declared and nothing pinned but Python; the vendor package replaced by the module's own client, verified live (tape equality, throughput, backoff, resilience, 61 methods, a 30-minute soak; three defects fixed); upgrades built and tested as `Quant.next` and applied by a base-Python launcher at logon, never in place; workflows split into `Environment` · `Web Application` · `Data Intelligence`, with workflow dependencies, `Waiting` cycles and services that wait only for their own ancestors | 2026-09-27 | `RULES.md` (`Library/System`, "The tick tape", "The warmup window", `Quant.yml`, "Never upgrade the `Quant` environment in place", `Library/Spotware`, `Library/Scheduler`, `Script/`), README ("Rebuilding This Machine From Scratch") |
 | **5** | The data workflow — one writer per schema under the `Data` workflow: the Universe from the Open API (830 symbols, dated terms, the 28 pairs of the eight majors tracked); the Market service, a worker per security, the 28 pairs refilled from 2014 (130 284 pair-days) and kept current, a tick reaching its row in about 2 s at the median (the tail is 9.12); the Portfolio mirror of every demo account with every derived field through `PortfolioAPI` and equal to the tick truth; the economic calendar in Monday weeks read across both Forex Factory pages; the database pages; a cBot that stores nothing; the tape repaired (`Script/Setup/Boundary.py`: 95 days rewritten, 38 last-millisecond ticks restored) and diffed against the cBot tape over every year — every old tick present, the only value differences 3 205 same-millisecond pairs in 2014-2017 — after which the 5.97 GB archive was deleted; the Spotware module verified live on six demo accounts in five currencies (72 tests, netting and hedging), its netting defects fixed | 2026-09-28 | `RULES.md` (`Script/Data`, "Market data", "The tick tape", `Library/Spotware`, `Library/Scheduler`), `ARCHITECTURE.md`, the diff reports in `inspect_persistent("Archive")`; its open items moved to 9.12, 11.1 and Phase 12 |
+| **Thesis** | The DRL thesis campaign — one DDPG model per major, trained on an anchored walk-forward of seven folds (2018-2024 out of sample for their fold) and chosen from 980 seeds through eleven gates; all seven profitable over the walk-forward years, the full period and 2025, with the equal-weight portfolio +79.8 % over the walk-forward years, +16.4 % in 2025 and +460.7 % over 2015-2025; thesis and extended summary delivered | 2026-10-04 | `Papers/2026-IST-MEIC-Thesis`, `Papers/2026-IST-MEIC-Summary`, `inspect_persistent("Archive")/Campaign DDPG 2026-09.zip` |
 | **6** | Backtesting engine accuracy — the engine reverse-engineers cTrader's and extends it: intrabar segmentation (every excursion equal to the tick truth), costs inside the excursions, the open position settled at the stop, swap charged at each roll from every contract term (`SwapTime` in UTC, each night rounded), `SpreadPnL`, risk sizing through the conversions for any account currency, bridging through a third currency, hedging and netting, closes by oldest fills with an exact average entry, commission rounded like the broker with its minimum and the conversion fee; `PriceMode.Mid` and the nine-tick wire bar; the `Test` strategy; the goldens re-based in one cTrader session — five backtests (every position opens identically, 93-99.6 % close identically) and two live demo runs equal to the broker to the cent (15 of 15 deals netted, 12 of 12 hedged); offline 6.7-35× faster than cTrader end to end | 2026-09-29 | `RULES.md` ("The goldens", "Swap", "Commission", "A close takes the position's oldest fills", "A stop fires", "Risk", "An intrabar event", "The position open at the stop", "Currency conversion", `Library/Portfolio`, `Library/System`, `Library/Strategy`), `Tests/Golden/RESIDUALS.md` ("The `Test` goldens", "Phase 6"), `ARCHITECTURE.md`; what it measured and did not take is in 9.8 and 9.13 |
 
 ---
@@ -41,7 +42,7 @@ gone from this file.
 
 | Phase | Scope | Gate | Can start |
 |---|---|---|---|
-| **7** | Optimization and Learning — thesis iteration two | Phase 6 (done) | **now** |
+| **7** | Optimization and Learning methodology | Phase 6 (done) | **now** |
 | **8** | Web app, opened by the Research schema (8.0) | none | any time |
 | **9** | Remaining | none | any time |
 | **10** | Indicator connector — Python indicators on cTrader charts | Phase 6 (done) | now |
@@ -64,9 +65,8 @@ gone from this file.
    database read and preload tape had been downcasting `Float64` prices to `Float32`. That corrected an
    input, not engine logic; the pre-fix exports stay in commit `578c9a5`, and the before/after is in
    `Tests/Golden/RESIDUALS.md`, "Re-baselined 2026-09-15".
-3. **Phase 7 retrains once, at the end.** Every engine change invalidates trained weights. Retraining
-   between phases burns the longest-running job in the framework for a result the next phase throws
-   away.
+3. **Trained weights follow the engine.** Every engine change invalidates trained weights, so a model is trained
+   only when it is needed, after the engine work that would move it.
 4. **No secret lives anywhere but the credential store, and it travels by reference.** Not in code,
    git, a log line, a command line, a run artifact, an environment variable or a file in the repository —
    the store is a plain database table, so the discipline is what protects it. Every phase that talks to
@@ -93,34 +93,17 @@ gates the services.
 
 ## Phase 7 — Optimization and Learning
 
-Goal: out-of-sample strength that survives scrutiny, and a walk-forward protocol that is what it claims to
-be. Thesis iteration two.
+Goal: out-of-sample numbers that survive scrutiny, from a walk-forward protocol that is what it claims to be.
 
 **Done.** Record the observation order with the weights (2026-09-17) — every `DDPGStrategyAPI.save()`
 writes `Observation.json` and `load()` refuses a different layout; the champion and the DDPG golden are
 backfilled (`RULES.md`, "Parameter key order is an input"). Optimization and Learning verified end to end and
-eight defects fixed (2026-09-29, `RULES.md`, "Optimization and Learning are verified end to end").
-
-### 7.0 The thesis campaign — decided 2026-09-29
-
-The final campaign, `Script/Campaign/` (`NAME` "DDPG 2026-09"). One model per major, trained and selected so that
-2025 stays out of sample; results are read test ≫ validation ≫ full range.
-
-| Item | Decided |
-|---|---|
-| Split | 2015-01-01 → 2026-01-01; rolling 36-month training, 12-month validation (75/25) → seven folds validating 2018-2024; test 2025; `--continuous`, election `Last` |
-| Account | USD for all seven, 10 000, 1 % risk, leverage 30, netting |
-| Recipe | the DDPG `Defaults` (`RULES.md`); 20 episodes a fold; mirror 0.50; gates activity 10 · balance 300 · ratio 0.30; fitness annualised Calmar; `--threads 1` |
-| Costs | real tick spread; commission 3.5 USD a lot a side (`Lots`); swap-free, with a swap sensitivity table |
-| Training costs | a canary A/B on GBPUSD and EURUSD, paired seeds 0-19: A trains on the spread with hysteresis 0 (the recipe), B on the full costs with hysteresis 0.20. Decided before any result (2026-09-29): per pair the arm with more seeds passing all five gates wins, ties to the higher median validation Calmar under the full costs; if the pairs disagree, more passes over both; if still tied, A |
-| Seed selection | the seven validation years only, under the full costs: gates (profitable, beats the pair, weaker side ≥ 10 % of active time, mean hold ≥ 24 bars, regime above its own null), then a money · safety · behaviour composite preferring low beta; 2025 is opened once per pair |
-| Reproducibility | the commit and packages in every `Run.json`; the nightly environment upgrade paused; one winning seed per pair retrained byte for byte at the end |
-| Hardware | one job at a time, about 20 workers (1.2 GB each plus 5 GB a run), a 6 GB free-memory floor |
-| Deliverables | the draft's figures and tables regenerated as PDF for `Papers/2026-MEIC-DDPG-FX-Majors`, plus the walk-forward table, the validation stitch, 2025 against the pair and US500, the signal chart and the deal map; the equal-weight basket computed afterwards by script (9.14 is the engine feature) |
+eight defects fixed (2026-09-29, `RULES.md`, "Optimization and Learning are verified end to end"). The thesis
+campaign used both on seven pairs and closed on 2026-10-04 (Done log).
 
 ### Rules that bind every item in this phase
 
-Each of these cost a wasted campaign or a wrong conclusion. Apply before believing any result.
+Each of these cost a wasted run or a wrong conclusion. Apply before believing any result.
 
 - **Never rank arms on a single promoted model.** Training is bit-exactly reproducible only at
   `threads=1` and `worker_threads=1`; multi-threaded it is not — the same config and seed gave -3.1 and
@@ -132,7 +115,7 @@ Each of these cost a wasted campaign or a wrong conclusion. Apply before believi
 - **Power: seed sigma is 20 to 25 points.** Detecting a 10-point mean difference needs about 100 seeds an
   arm. Two to four seeds resolve only seed variance ratios, structural outcomes such as trade counts and
   direction collapse, and catastrophes such as divergence or NaN. **Pre-register which of those decides
-  the arm before launching it.** A previous campaign's +4.80% headline died at n=10, t=0.79.
+  the arm before launching it.** A +4.80% headline died at n=10, t=0.79.
 - **The frictionless cost decomposition is the decisive diagnostic.** Replay the same trained model with
   zero spread, commission and swap against normal costs. It separates "no edge" from "edge destroyed by
   costs" in about ten minutes. Run it **before** building any turnover-reduction, deadband or
@@ -157,6 +140,9 @@ Each of these cost a wasted campaign or a wrong conclusion. Apply before believi
   pure scaling: different account features give different actions. Measure, never extrapolate.
 - **Reward clipping is occupancy-driven, and diagnosis is not cure.** The clip rate tracks market
   occupancy; relieving it did not improve learning.
+- **Gradient clipping is not an anti-collapse mechanism.** Clipping at norm 1.0 on both critic and actor bounds
+  the update norm against exploding gradients. Collapse is prevented by the scale-*sensitive* reward, since a
+  scale-invariant one shrinks the actor to about 3% of the size available, and by `ActorRegularization` at 0.001.
 - **Record the netting knobs yourself.** The manifest records none of `SignalMode`, `TurnoverCost`,
   `PositionMode` or the sizing settings, so arms become indistinguishable unless the sweep results carry
   them.
@@ -166,7 +152,7 @@ Each of these cost a wasted campaign or a wrong conclusion. Apply before believi
 `--purge` and `--embargo` exist (days trimmed from each training window's end, days skipped after each
 validation window), and in this engine a fold cannot leak through a position: every training and validation
 window is its own backtest, started flat and settled at its stop, so no position crosses a boundary (checked
-2026-09-29). What is left is to state that in the thesis and to report the purge used.
+2026-09-29). What is left is to record the purge and embargo used in every run's manifest.
 
 ### 7.2 Probability of backtest overfitting and a deflated Sharpe
 
@@ -187,7 +173,7 @@ window, never its training window, and the held-out `--testing` pass is the only
 ### 7.4 One untouched holdout, used exactly once
 
 Structural discipline rather than code. Decide the window now, write it down here, and do not look at it
-until the campaign is otherwise finished.
+until the study is otherwise finished.
 
 ### 7.5 A real risk-free rate curve
 
@@ -207,48 +193,6 @@ indicator parameters**, so reusing a cached tape wholesale evaluates every candi
 candidate's indicators — the sweep completes, produces plausible numbers, and is meaningless. Rule: reuse
 the market-data tape, always `inject(replace(tape, IndicatorResults=None))`. Do **not** warm every
 candidate to the grid's worst-case window (`RULES.md`).
-
-### 7.7 Re-run the seven-pair campaign on the corrected engine
-
-The output of Phases 3 and 6, and the input to thesis iteration two. Single-threaded so it is exactly
-reproducible. Compare against `CAMPAIGNS.md` (section 1.2) pair by pair and write down what moved and why;
-rebuild the evaluation methods it specifies (section 8) in `Library` first, since the campaign's own
-harnesses were deleted with `Research/`.
-**State the tape's sampling eras** (Appendix A): the eleven years span four of them, with tick density
-differing roughly thirty-fold, which a reader of a tick-derived result needs to know.
-
-Then decide, on evidence, whether iteration two replaces iteration one. If the corrected engine produces
-weaker numbers, that is a finding worth stating, not a result worth hiding.
-
-**Three claims iteration one could not make. Items 7.1 through 7.4 exist to earn them.**
-
-1. **It was not walk-forward and not continuous.** The invocation was `--training 0 --validation 12
-   --testing 12`, which takes the `training <= 0` branch and produces **one** split: train 2015-01 to
-   2024-01, validate 2024-01 to 2025-01, test 2025-01 to 2026-01. Iteration two must pass `training > 0`
-   and `--continuous`, and 7.3 says how to elect honestly once it does.
-2. **There was no genuinely held-out evaluation.** The campaign's evaluator scored over the full 2015-01-01 to
-   2026-01-01, which contains the nine training years. Iteration one states this as a limitation and must
-   never sell it as train/validate/test rigour. 7.4 is what fixes it.
-3. **"Ten-plus years of data" is not a differentiator.** Across the 18 surveyed articles, 12 already use
-   ten years or more, at a median span of 11. What *is* distinctive is resolution over that span: only
-   Carapuço and co-authors use tick data, over seven years. Claim tick-derived data across 11 years and
-   seven pairs; never span alone.
-
-**Numbers from iteration one that must not drift when they are recomputed.** The five-balance
-path-robustness protocol is 9 900 / 10 000 / 10 050 / 10 100 / 10 200, and every pair came back
-robust-positive five times out of five. Alpha leads, not return, because in every pair the highest-return
-candidate failed the permutation test. USD/JPY is a documented negative — beta +1.012, alpha -1.07% a year
-— and since Phase 6 fixed its sizing it is the pair most likely to move. The regime null is per-model, not a constant.
-
-**Two facts about the delivered agent that were each got wrong at least once — read the source, do not
-restate these from memory.** Gradient clipping at norm 1.0 on both critic and actor is **not** an
-anti-collapse mechanism; it bounds update norm against exploding gradients. Collapse is prevented by the
-scale-*sensitive* reward, since a scale-invariant one collapses the actor to about 3% of available size,
-and by `ActorRegularization` at 0.001.
-
-**The feature bank lives in the run manifest.** `<Data>/Runs/<id>/Input/Parameters.yml` holds the 16
-indicators actually used, in order — the ten fast ones of the campaign's base file plus the six slow ones its
-override appended (`CAMPAIGNS.md` section 4). Always read the manifest.
 
 ---
 
@@ -524,20 +468,21 @@ the reason given. Take them with the golden gate in hand.
 
 **Moved from Phase 3 on 2026-09-24** — a storage-tier question, not the market database.
 
-The seven thesis winners' weights (639 KB, 28 files) exist **only** in `<Data>/Models` on one machine's
-local AppData. Verified safe from pruning, but not pruned is not backed up.
+The delivered thesis models (`Archive/Campaign DDPG 2026-09.zip`, 39 MB) exist **only** in `<Data>` on one
+machine's local AppData. Verified safe from pruning, but not pruned is not backed up.
 
 | tier | files | size | pruned by | verdict |
 |---|---|---|---|---|
-| `Temp` | 843 | 3.49 GB | retention, by age | **no** — sync locks make deletion unreliable |
-| `Data` | 15 645 | 3.15 GB | never | **yes** — write-once, the only copy of every model |
-| `Cache` | 180 | 6.61 GB | retention, by last use | **no** — Files On-Demand can dehydrate a preload tape to a placeholder |
+| `Temp` | 1 122 | 1.21 GB | retention, by age | **no** — sync locks make deletion unreliable |
+| `Data` | 431 | 2.01 GB | never | **yes** — write-once, the only copy of every saved run and model |
+| `Cache` | 0 | 0 | retention, by last use | **no** — Files On-Demand can dehydrate a cached file to a placeholder |
+
+Measured 2026-10-04, after the campaign data (129 GB) and the old model stores were deleted.
 
 **Resolve first:** does anything assume `Data` and `Temp` share a volume? Save and Release move a run
 folder between tiers as a rename; across volumes that becomes copy-and-delete — slower, and no longer
-atomic. Also open: whether `inspect_root()` stays derived with only `Data` redirected; a retention policy
-for `Data/Models`, since roughly 1 100 wave-archive models (about 110 MB) are search byproduct; and a
-per-machine namespace if two machines ever sync the same `Data`.
+atomic. Also open: whether `inspect_root()` stays derived with only `Data` redirected, and a per-machine
+namespace if two machines ever sync the same `Data`.
 
 ### 9.10 Exercise the authorization-code sign-in once
 
@@ -588,9 +533,20 @@ A's ring buffer, which replaced `SeriesAPI`'s storage and was measured slower.
 ### 9.14 Several securities and timeframes in one backtest
 
 Requested 2026-09-29. Today a backtest trades one security on one timeframe, and a portfolio of models is
-built afterwards from their separate equity curves (the thesis basket). Let one run hold several securities,
+built afterwards from their separate equity curves. Let one run hold several securities,
 each on its own timeframe, on one account: one clock across the tapes, one balance and margin, and the
 portfolio statistics computed by the engine instead of by a script.
+
+### 9.15 The Treynor ratio
+
+Requested 2026-10-01. The return earned above the risk-free rate per unit of market risk, `(Rp − Rf) / β`,
+with `Rp` the annualised return, `Rf` the `--risk-free` rate and `β` the beta to the `--benchmark`. Compute it
+in `relative_metrics` (`Library/Statistic/Metric.py`) beside alpha and beta, from the same `annual` and
+`risk_free`, label it `BENCHMARK_TREYNORRATIO = "Treynor Ratio"` in `Label.py` and list it with the other
+benchmark rows in `Portfolio/Statistic.py` and `Composition.py`. **Report nothing when |β| is below a small
+floor:** trend-following models often carry betas near zero, where the ratio explodes,
+and a negative beta flips its sign, so it reads beside beta and never alone. Test it on a series with a known
+beta.
 
 ---
 

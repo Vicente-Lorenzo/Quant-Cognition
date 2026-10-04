@@ -75,6 +75,18 @@ def test_a_learning_pass_on_cached_indicators_equals_a_fresh_one():
     cached = (learner._pass_(learner._range_start_, learner._range_stop_, False), learner._trades_())
     assert learner._dataset_.IndicatorResults is not None and fresh[1] > 0 and cached == fresh
 
+def test_a_mirrored_learning_pass_on_cached_indicators_equals_a_fresh_one():
+    golden = ROOT / "Tests" / "Golden" / "Consistency" / "DDPG"
+    data = read_yaml(golden / "Parameters.yml")
+    data["SignalManagement"]["Weights"] = [str(golden / "Weights")]
+    security, timeframe = LearningAPI._resolve_({"provider": "Spotware(cTrader)", "ticker": "EURUSD", "timeframe": "H1"})
+    learner = LearningAPI(strategy=DDPGStrategyAPI, security=security, timeframe=timeframe, parameters=Parameter(data, "."), start="2023-01-01", stop="2024-01-01", account=("EUR", 10000.0, 30.0, None), spread=(SpreadType.Accurate, None), commission=(CommissionType.Points, 3.5), swap=(SwapType.Points, 0.0, 0.0), reward="LogReturn", episodes=1, report=False, export=False)
+    plain = (learner._pass_(learner._range_start_, learner._range_stop_, False), learner._trades_())
+    fresh = (learner._pass_(learner._range_start_, learner._range_stop_, False, mirror=True), learner._trades_())
+    assert learner._dataset_.IndicatorResults is None
+    cached = (learner._pass_(learner._range_start_, learner._range_stop_, False, mirror=True), learner._trades_())
+    assert learner._dataset_.IndicatorResults is not None and fresh[1] > 0 and cached == fresh and fresh != plain
+
 def test_every_account_currency_converts_and_sizes_every_pair_through_its_direct_pairs():
     start, stop = datetime(2024, 3, 5, 12), datetime(2024, 3, 5, 13)
     with PostgresDatabaseAPI(database="Quant") as db:
