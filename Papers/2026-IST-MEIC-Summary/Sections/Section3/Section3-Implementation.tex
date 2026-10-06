@@ -44,7 +44,7 @@ The system trains one DDPG agent for each of the seven major pairs and evaluates
 \draw[flow] (ddpg) -- node[lbl, above] {per fold} (train);
 \draw[flow] (train) -- node[lbl, right] {one per pair} (deploy);
 \end{tikzpicture}
-\Description{Block diagram in three columns. The left column runs from broker quotes to the tick database, the execution engine and the trading cost. The middle column holds the agent and the learning algorithm, which exchange observations, actions, experience and weights with the engine. The right column holds training and selection and the delivered model.}
+\Description{Block diagram in three columns. The left column runs from broker quotes to the tick database, the execution engine and the trading cost. The middle column holds the agent, which exchanges observations and actions with the engine, and the learning algorithm, which exchanges experience and weights with the agent. The right column holds training and selection and the delivered model.}
 \caption[Overview of the system]{Overview of the system. The left column is the environment, the middle column the agent, and the right column the procedure that trains many agents and delivers one model for each pair.}
 \label{Figure:Overview}
 \end{figure*}

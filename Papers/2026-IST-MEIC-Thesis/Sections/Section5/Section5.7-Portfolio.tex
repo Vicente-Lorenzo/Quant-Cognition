@@ -15,13 +15,13 @@ By construction, the total return of such a portfolio is the mean of its compone
 
 \input{Tables/Campaign/Portfolio}
 
-\Cref{Figure:PortfolioEquity} plots the portfolio against its components and against the index. The portfolio returned \ResultPortfolioReturn{} over the eleven years, \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models taken separately, and its Sharpe ratio \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. Every risk-adjusted ratio in \Cref{Tables:Portfolio} is about twice the mean of the seven models, or more.
+\Cref{Figure:PortfolioEquity} plots the portfolio against its components and against the index. The portfolio returned \ResultPortfolioReturn{} over the eleven years, \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models taken separately, both on daily closing equity, and its Sharpe ratio \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. Every risk-adjusted ratio in \Cref{Tables:Portfolio} is about twice the mean of the seven models, or more.
 The broker's history of the US 500 index starts on 15 December 2015, so the comparison with the index uses a portfolio started on that day. Over that window the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}, and the index returned \ResultBenchmarkReturn{}, with \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{}. The portfolio earned more, with a smaller worst loss and a higher ratio of return to risk on every measure. The margin is smallest on the Sterling ratio, which divides by the average drawdown instead of the worst one, because the average drawdown of the index was a little smaller than that of the portfolio.
 
 \begin{figure}[htb!]
 \centering
-\includegraphics[width=\textwidth]{Images/Campaign/PortfolioEquity.pdf}
-\caption[Equal-weight portfolio of the seven models against its components and against the US 500 index, on a logarithmic scale]{The equal-weight portfolio against its seven components and against the US 500 index from 15 December 2015, each rebased to 100 at its first value, on a logarithmic scale. The portfolio is smoother than any component because the components do not fall together.}
+\includegraphics[width=0.8\textwidth]{Images/Campaign/PortfolioEquity.pdf}
+\caption[Equal-weight portfolio of the seven models against its components and against the US 500 index, on a logarithmic scale]{The equal-weight portfolio against its seven components and against the US 500 index from 15 December 2015, each rebased to 100 at its first value, on a logarithmic scale. The portfolio is smoother than any component because the components do not fall together. The shaded bands mark the validation years and the held-out year.}
 \label{Figure:PortfolioEquity}
 \end{figure}
 
@@ -29,17 +29,17 @@ The broker's history of the US 500 index starts on 15 December 2015, so the comp
 
 \begin{figure}[htb!]
 \centering
-\includegraphics[width=0.68\textwidth]{Images/Campaign/Correlation.pdf}
+\includegraphics[width=0.6\textwidth]{Images/Campaign/Correlation.pdf}
 \caption[Correlation between the daily returns of the seven models, the source of the portfolio's lower risk]{Correlation between the daily returns of the seven models over the full period.}
 \label{Figure:Correlation}
 \end{figure}
 
-\Cref{Figure:PortfolioDrawdown} shows the same result as drawdowns, the distance of each equity curve below its own highest point. Each of the seven models spends long periods well below its peak, and at its worst between about $41\%$ and $69\%$ below it. The portfolio stays much closer to its peak, and its falls are shorter, because when one model is falling the others are rarely falling at the same time. Its deepest fall, \ResultPortfolioDrawdown{}, is also shallower than that of the US 500 index, \ResultBenchmarkDrawdown{} from December 2015.
+\Cref{Figure:PortfolioDrawdown} shows the same result as drawdowns, the distance of each equity curve below its own highest point. Each of the seven models spends long periods well below its peak, and at its worst between about $41\%$ and $69\%$ below it on daily closing equity. The portfolio stays much closer to its peak, and its falls are shorter, because when one model is falling the others are rarely falling at the same time. Its deepest fall, \ResultPortfolioDrawdown{}, is also shallower than that of the US 500 index, \ResultBenchmarkDrawdown{} from December 2015.
 
 \begin{figure}[htb!]
 \centering
-\includegraphics[width=\textwidth]{Images/Campaign/PortfolioDrawdown.pdf}
-\caption[Drawdown of the equal-weight portfolio against its seven components and the US 500 index, 2015 to 2025]{Drawdown from the highest equity reached up to that day, in per cent, for the equal-weight portfolio, its seven components and the US 500 index, on daily closing equity.}
+\includegraphics[width=0.8\textwidth]{Images/Campaign/PortfolioDrawdown.pdf}
+\caption[Drawdown of the equal-weight portfolio against its seven components and the US 500 index, 2015 to 2025]{Drawdown from the highest equity reached up to that day, in per cent, for the equal-weight portfolio, its seven components and the US 500 index, on daily closing equity. The shaded bands mark the validation years and the held-out year.}
 \label{Figure:PortfolioDrawdown}
 \end{figure}
 

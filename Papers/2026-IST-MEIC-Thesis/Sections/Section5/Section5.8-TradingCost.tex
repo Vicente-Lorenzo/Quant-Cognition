@@ -12,7 +12,7 @@ Every result in this chapter is net of the spread quoted at the moment of each t
 
 \begin{figure}[htb!]
 \centering
-\includegraphics[width=\textwidth]{Images/Campaign/CostWaterfall.pdf}
+\includegraphics[width=0.8\textwidth]{Images/Campaign/CostWaterfall.pdf}
 \caption[Profit before costs of each model and how much of it went to the spread and to the commission]{Profit before costs of each model over the full period, split into what the account kept, the commission and the spread. The label gives the share of the profit before costs that went to the two charges together.}
 \label{Figure:CostWaterfall}
 \end{figure}
@@ -22,13 +22,6 @@ Across the seven models, spread and commission together took about thirty per ce
 The cost share falls as the profit per position rises. The charges of a position depend on how often it is changed and how large it is, not on how much it earns. A model that earns a lot on each position therefore loses a small share of it: GBP/USD made $265$ US dollars per position on average and lost $20.9\%$ of its profit before costs, USD/JPY made $116$ and lost $24.7\%$, and USD/CAD made $57$ and lost $47.5\%$. This is also why the gates and the composite score reward long holding periods directly, instead of relying on the return figure to include this effect: a model that trades less pays less for every unit of profit.
 
 The spread the models paid is higher than the average spread of the market. The last column of \Cref{Tables:Costs} gives the mean spread at the moments each model traded, weighted by volume. On EUR/USD the model paid $5.9$ points on average, while the mean spread over every tick of the period was $3.4$ points. The typical trade is not the cause: the median trade of the EUR/USD model paid $3.0$ points, close to the market, and the spread expected at the month and the hour of each of its trades is $2.7$ points. The difference comes from a minority of fills at moments when the spread was several times wider than usual. \Cref{Figure:SpreadWeek} shows when those fills happened. On every pair, between $57\%$ and $73\%$ of the spread paid above the model's median was paid on Sunday evening, at the opening of the market for the week, when the spread is at its widest, and only a small part at the daily rollover on the other days. The cause is in the design of the deployment layer. The decision key of \Cref{Equation:DecisionKey} is a calendar date, so the first hour of the week on Sunday evening is a new day, and the agent takes a decision, and often trades, at the most expensive moment of the week. Moving the first decision of the week a few hours later is one of the simplest ways to lower the cost of these models, and \Cref{Section:FutureWork} returns to it.
-
-\begin{figure}[htb!]
-\centering
-\includegraphics[width=\textwidth]{Images/Campaign/SpreadWeek.pdf}
-\caption[When the models paid more than their usual spread: most of the extra cost falls at the Sunday market open]{When the models paid more than their usual spread. For each model, the spread paid above its median spread, weighted by volume, split by the time of the week of the fill. The weekly opening of the market on Sunday evening accounts for most of it on every pair.}
-\label{Figure:SpreadWeek}
-\end{figure}
 
 \Cref{Tables:Costs} has no swap column, because the swap is zero on every pair. A swap-free account charges no overnight financing, although some brokers charge a fixed fee on swap-free positions held beyond a few days, which is not modelled here. This matters at these holding periods, since positions held for days to months would otherwise pay financing on every night, and \Cref{Section:Limitations} reports what the broker's swap would have cost. The split between spread and commission is a property of the account, not of the strategy. On a standard account, with no commission and a wider spread, the same trades would pay all of their costs through the spread.
 

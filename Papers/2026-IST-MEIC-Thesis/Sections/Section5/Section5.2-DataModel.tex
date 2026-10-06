@@ -4,8 +4,6 @@
 
 The experiments use the seven major currency pairs: AUD/USD, EUR/USD, GBP/USD, NZD/USD, USD/CAD, USD/CHF and USD/JPY. Every quote that the broker's cTrader servers hold for these pairs from January 2014 to December 2025 was downloaded through the connection described in \Cref{Section:ExecutionEngine}. This is the same tick history that cTrader's own charts and backtester read, and no third-party data vendor sits between the broker and the database. The reference runs of \Cref{Section:ExperimentalProcedure} confirm it: every bar that cTrader sent to the strategy was equal, to within half a point, to the bar built from the database, eleven years of daily bars included. \Cref{Tables:DataInventory} gives the size of this data. About $1.6$ billion quotes, between fifty and seventy-five thousand per pair on an average trading day, are the record that every result below is computed from. After compression they take about four and a half bytes each.
 
-\input{Tables/DataInventory}
-
 The experiments trade from January 2015 to December 2025. The year 2014 is used only to warm up the indicators. The slowest indicator of the observation is a moving average over $5{,}040$ hourly bars, about ten months of trading, so every window starts with indicators computed from the data before it, back to January 2014 for the windows that start in 2015. The agent observes hourly bars and decides once per day. \Cref{Tables:FoldWindows} gives how much of this data each fold of the walk-forward scheme of \Cref{Section:ExperimentalProcedure} trains and validates on. The training window grows from three years in the first fold to nine years in the last, while every validation year has about the same size.
 
 \input{Tables/FoldWindows}
@@ -14,10 +12,3 @@ The period from 11 to 25 January 2016 is missing from all seven pairs. The gap c
 
 The spread is the part of the data that matters most for the costs. \Cref{Figure:SpreadOverTime} plots the mean spread of each pair by month over the evaluation window, and by hour of the day. For EUR/USD, the most liquid pair in the market, the monthly mean goes from $0.77$ to $13.00$ points. This is a factor of seventeen between the month with the narrowest spread and the month with the widest. USD/CHF reaches $37.82$ points in January 2015, when the Swiss National Bank removed its floor against the euro. On every pair, the spread in the widest month is about five times the spread in the narrowest month or more.
 Within the day, every pair shows the same pattern: the spread is close to its minimum for most of the day and several times wider at the daily rollover, around 21:00 to 22:00 UTC, when liquidity is lowest. A model evaluated at a fixed spread is therefore evaluated at costs that differ from the real ones in most months and at most hours of the day.
-
-\begin{figure}[htb!]
-\centering
-\includegraphics[width=\textwidth]{Images/SpreadOverTime.pdf}
-\caption[Mean spread of the seven major pairs by month and by hour of the day, computed from every tick: the spread changes by a factor of about five or more within each pair]{Mean spread in points of the seven major pairs, computed from every tick. Left: by month, 2015 to 2025. Right: by hour of the day, in UTC. The rollover, marked in red, is the hour with the widest spread on every pair.}
-\label{Figure:SpreadOverTime}
-\end{figure}

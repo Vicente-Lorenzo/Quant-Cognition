@@ -1,0 +1,84 @@
+% !TEX root = ../../Main.tex
+\chapter{Additional Results}
+\label{Appendix:AdditionalResults}
+
+This appendix gives the figures and tables of \Cref{Chapter:ExperimentalResults} that support its text: the data and the procedure, and the detail of each pair. They are discussed in \Cref{Section:DataModel,Section:ExperimentalProcedure,Section:PairResults,Section:TradingBehaviour,Section:AlphaBeta,Section:Robustness,Section:ExperimentalTradingCost}.
+
+\input{Tables/DataInventory}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/SpreadOverTime.pdf}
+\caption[Mean spread of the seven major pairs by month and by hour of the day, computed from every tick: the spread changes by a factor of about five or more within each pair]{Mean spread in points of the seven major pairs, computed from every tick. Left: by month, 2015 to 2025. Right: by hour of the day, in UTC. The rollover, marked in red, is the hour with the widest spread on every pair.}
+\label{Figure:SpreadOverTime}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/SpreadWeek.pdf}
+\caption[When the models paid more than their usual spread: most of the extra cost falls at the Sunday market open]{When the models paid more than their usual spread. For each model, the spread paid above its median spread, weighted by volume, split by the time of the week of the fill. The weekly opening of the market on Sunday evening accounts for most of it on every pair.}
+\label{Figure:SpreadWeek}
+\end{figure}
+
+\input{Tables/AccountSettings}
+
+\input{Tables/PerformanceMetrics}
+
+\input{Tables/EngineValidation}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=0.66\textwidth]{Images/Campaign/PairEquityA.pdf}
+\caption[AUD/USD, EUR/USD and GBP/USD models against buying and holding each pair and against the US 500 index, 2015 to 2025]{AUD/USD, EUR/USD and GBP/USD against buying and holding the same pair and against the US 500 index, rebased to 100. The shaded bands mark the validation years and the held-out year. All three pairs finish below their starting level.}
+\label{Figure:PairEquityA}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=0.66\textwidth]{Images/Campaign/PairEquityB.pdf}
+\caption[NZD/USD, USD/CAD and USD/CHF models against buying and holding each pair and against the US 500 index, 2015 to 2025]{NZD/USD, USD/CAD and USD/CHF against buying and holding the same pair and against the US 500 index, rebased to 100. USD/CAD is the only one of the three pairs that rises over the period.}
+\label{Figure:PairEquityB}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/PairEquityC.pdf}
+\caption[USD/JPY model against buying and holding the pair and against the US 500 index, 2015 to 2025]{USD/JPY against buying and holding the pair and against the US 500 index, rebased to 100.}
+\label{Figure:PairEquityC}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/Windows.pdf}
+\caption[One window of each of the seven models, with every entry, adjustment and exit, around its best position of twenty to ninety days]{One window of each of the seven models, around the position with the highest return among those held for twenty to ninety days, outside the USD/JPY episodes of \Cref{Figure:Episodes}. The shading shows the side held, the markers every decision that changed the position, and the strip the action and the scaled twenty-day trend strength.}
+\label{Figure:Windows}
+\end{figure}
+
+\input{Tables/Campaign/Activity}
+
+\input{Tables/Campaign/Behaviour}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/SignalGBPUSD.pdf}
+\caption[Price, action and net position of the delivered GBP/USD model from 2018 to 2025, with direction held in blocks of weeks to months]{GBP/USD from 2018 to 2025 with the delivered model. From top: the price; the action, positive for long and negative for short; and the net position in thousands of units. The shaded bands mark the validation years and the held-out year.}
+\label{Figure:SignalGBPUSD}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/TrendRideGBPUSD.pdf}
+\caption[A GBP/USD position held for 77 days through the rise of 2025 and reduced while volatility was high]{The most profitable position of the delivered GBP/USD model that lasted at least five days, from March to June 2025, in the form of \Cref{Figure:Episodes}.}
+\label{Figure:TrendRide}
+\end{figure}
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=0.73\textwidth]{Images/Campaign/AlphaBeta.pdf}
+\caption[Monthly alpha of the seven models against the share of their monthly variation explained by their own pair]{Monthly alpha, annualised, against $R^2$, the share of the monthly variation of each model's return that its own pair explains. The label gives the monthly beta. Models in the shaded band, below $0.2$, are policies whose return the pair explains little.}
+\label{Figure:AlphaBeta}
+\end{figure}
+
+\input{Tables/Campaign/PathRobustness}
+
+\input{Tables/Campaign/RiskScaling}
