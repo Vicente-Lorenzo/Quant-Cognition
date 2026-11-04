@@ -1,0 +1,65 @@
+% !TEX root = ../../Main.tex
+\subsection{Learning Algorithm: DDPG and Seven Changes}
+\label{Section:LearningAlgorithm}
+
+The agent learns with DDPG \citep{lillicrap_continuous_2015}, as described in \Cref{Section:DDPG}: an actor, a critic and their slowly updated target copies, trained from a replay buffer with Ornstein-Uhlenbeck exploration noise. \Cref{Figure:DDPG} shows one decision and one update as they run here. The published algorithm did not train on this problem. Seven changes were needed, listed in \Cref{Tables:Changes} and marked in the figure where each one acts. Every other value is the published one, and \Cref{Tables:Hyperparameters} compares each value with the original.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[x=1.62cm, y=1.45cm, font=\footnotesize,
+    dbox/.style={draw=black!60, rounded corners=2pt, align=center, fill=white, inner sep=4pt},
+    dactor/.style={dbox, fill=black!12, draw=black!70, text width=2.7cm, minimum height=1.25cm},
+    dworld/.style={dbox, fill=black!22, draw=black!70, text width=3.2cm, minimum height=1.25cm},
+    dslow/.style={dbox, dashed, line width=0.7pt, text width=5.4cm},
+    drow/.style={fill=black!75, text=white, rounded corners=1.5pt, inner xsep=4pt, inner ysep=2pt, font=\footnotesize\bfseries},
+    dnum/.style={circle, fill=black, text=white, inner sep=0.6pt, font=\scriptsize\bfseries, minimum size=4.4mm, anchor=south},
+    darrow/.style={-{Stealth[length=2.4mm]}, semithick, black!70},
+    dsay/.style={font=\scriptsize, text=black!65}]
+\node[drow] (act) at (-0.9, 0.12) {ACT};
+\node[dsay, below=1pt of act] {once a day};
+\node[drow] (learn) at (-0.9, -1.98) {LEARN};
+\node[dsay, below=1pt of learn, align=center] {after every\\decision};
+\node[dactor] (mu) at (1.9, 0) {\textbf{Actor $\mu$}\\[2pt]{\scriptsize $38{\to}64{\to}32{\to}1$, $\tanh$}};
+\node[circle, draw=black!60, inner sep=1pt, font=\normalsize] (plus) at (3.75, 0) {$+$};
+\node[dbox, text width=3.9cm] (noise) at (3.75, 1.05) {noise $N_t$, training only\\[1pt]{\scriptsize $N_{t+1} = 0.85\,N_t + 0.2\,\varepsilon$}};
+\node[dworld] (market) at (6.4, 0) {\textbf{Market, one day}\\[2pt]{\scriptsize the engine, tick by tick, real costs}};
+\node[dbox, text width=3.4cm, minimum height=1.25cm] (buffer) at (10.3, 0) {\textbf{Replay buffer}\\[2pt]{\scriptsize every past decision, up to $10^6$}};
+\node[dbox, text width=5.8cm, minimum height=1.25cm] (critic) at (8.75, -2.1) {\textbf{Critic $Q(s, a)$}\\[2pt]fit it to $y = r + \gamma\, Q'\big(s', \mu'(s')\big)$\\{\scriptsize loss $\big(y - Q(s, a)\big)^2$}};
+\node[dbox, text width=4.6cm, minimum height=1.25cm] (upd) at (3.9, -2.1) {\textbf{Actor $\mu$}\\[2pt]step to raise $Q\big(s, \mu(s)\big) - \beta\,\overline{u^{2}}$\\{\scriptsize $Q$ is used, not changed}};
+\node[dslow] (copies) at (8.75, -3.45) {\textbf{Target copies $\mu'$, $Q'$}, never trained\\[1pt]{\scriptsize follow $\mu$, $Q$ by $\tau = 0.001$ after every update}};
+\draw[darrow] (0.05, 0) -- node[above] {$s_t$} node[below, dsay] {38 values} (mu);
+\draw[darrow] (mu) -- node[above, dsay] {$\mu(s_t)$} (plus);
+\draw[darrow] (noise) -- (plus);
+\draw[darrow] (plus) -- node[above] {$a_t$} node[below, dsay] {clip to $[-1, 1]$} (market);
+\draw[darrow] (market) -- node[above] (reward) {$r_t,\ s_{t+1}$} node[below, dsay] {store $(s, a, r, s')$} (buffer);
+\draw[darrow] (buffer) -- node[right, dsay, align=left] {64 random\\transitions} (buffer |- critic.north);
+\draw[darrow] (critic) -- node[above, dsay] {$Q$ scores $\mu(s)$} (upd);
+\draw[darrow] (copies) -- node[right, dsay] {the target $y$} (critic);
+\draw[darrow, black, thick] (upd.west) -| node[pos=0.75, left, dsay, align=right] {the updated actor\\takes the next decision} (mu.south);
+\node[dnum] at ([xshift=4mm, yshift=-1.2mm]reward.east) {1};
+\node[dnum] at ([xshift=-2.6mm, yshift=0.6mm]mu.north) {2};
+\node[dnum] at ([xshift=2.6mm, yshift=0.6mm]mu.north) {4};
+\node[dnum] at ([xshift=-2.2cm, yshift=0.6mm]critic.north) {2};
+\node[dnum] at ([xshift=-1.65cm, yshift=0.6mm]critic.north) {3};
+\node[dnum] at ([xshift=-1.1cm, yshift=0.6mm]critic.north) {4};
+\node[dnum] at ([xshift=-0.55cm, yshift=0.6mm]critic.north) {5};
+\node[dnum] at ([xshift=-2.6mm, yshift=0.6mm]upd.north) {5};
+\node[dnum] at ([xshift=2.6mm, yshift=0.6mm]upd.north) {6};
+\node[dnum, anchor=center] at (buffer.north east) {7};
+\end{tikzpicture}}
+\Description{Flow diagram in two rows. The top row acts once a day: the observation goes into the actor, exploration noise is added, the action is clipped to minus one to one and traded for one day in the engine, and the transition is stored in the replay buffer. The bottom row learns after every decision: sixty-four random transitions train the critic towards a target computed with the target copies, the critic scores the actor's action, and the actor takes a step that raises that score minus a penalty on its pre-activation. Black numbered circles from one to seven mark where each change to DDPG acts.}
+\caption[DDPG as trained in this work]{DDPG as trained in this work. The top row acts once a day; the bottom row learns after every decision. The numbered circles mark where each of the seven changes of \Cref{Tables:Changes} acts.}
+\label{Figure:DDPG}
+\end{figure*}
+
+\input{Tables/Changes}
+
+\paragraph{Collapse and its two fixes} Two of the changes deal with the two ways in which training produced a policy with no financial value. A reward that does not change when the position doubles gives no reason to size up: with the differential Sharpe and Sortino rewards of \citet{moody_learning_2001}, the positions shrank to about $3\%$ of the size available. And the actor's final layer applies a hyperbolic tangent to a pre-activation $u(s)$, whose derivative vanishes as $|u|$ grows: once the policy is pushed there, the action saturates at $\pm 1$, no gradient flows back, and the agent holds one constant position for the rest of training. The scale-sensitive reward of \Cref{Equation:Reward} supplies a gradient towards larger positions. A penalty on the pre-activation keeps the actor where that gradient can act. The actor loss becomes
+\begin{equation}
+L_{actor} = -\frac{1}{N}\sum_{i} Q\big(s_i, \tanh u(s_i)\big) + \frac{\beta}{N}\sum_{i} u(s_i)^2
+\label{Equation:ActorPenalty}
+\end{equation}
+with $\beta = 0.001$. Setting $\beta = 0$ recovers the original loss, so the change extends it and does not replace it.
+
+\paragraph{The other five} The networks have hidden layers of $64$ and $32$ units instead of $400$ and $300$, because a $38$-dimensional observation of a noisy, non-stationary series supports much less capacity than a physics simulator, and larger networks fitted the training window without generalising beyond it. The discount factor was raised from $0.99$ to $0.9995$. A factor $\gamma$ gives a horizon of $1/(1-\gamma)$ transitions, and there are about $313$ daily transitions a year, so the published value looks about four months ahead, much less than a training window of three to nine years. With $0.9995$, a reward at the end of a nine-year window, about $2{,}800$ transitions away, still has a weight of about $0.25$. Layer normalisation replaces batch normalisation in the hidden layers, and the input, already scaled, is not normalised. On a live account the agent acts on one observation at a time, and batch normalisation would compute it differently from a training batch; layer normalisation computes it the same way. Gradient-norm clipping at $1$ on both networks stops a rare large error from moving the parameters far in one step. It is only a stability measure and does not prevent the collapse, which comes from too little gradient, not too much. Last, the first $3{,}000$ transitions of each fold take uniform random actions with no update, about three episodes of the first fold and one of the last, so the first updates see a buffer with varied actions.

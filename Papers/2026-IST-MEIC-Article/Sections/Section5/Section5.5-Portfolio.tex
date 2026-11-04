@@ -1,0 +1,54 @@
+% !TEX root = ../../Main.tex
+\subsection{Case Study 4: The Portfolio}
+\label{Section:Portfolio}
+
+A trader would run all seven agents, not one. For a portfolio, what matters is not only what each component returns, but also whether the components lose money at the same time. The seven models are combined by giving each one a seventh of the capital at the start of the period, with no rebalancing afterwards. With $E_p(t)$ the equity of the model of pair $p$ at time $t$, the portfolio is
+\begin{equation}
+V(t) = \frac{1}{7} \sum_{p} \frac{E_p(t)}{E_p(0)}
+\label{Equation:Portfolio}
+\end{equation}
+By construction, the total return of this portfolio is the mean of the total returns of its components, so combining the models changes the risk and not the return. \Cref{Tables:Portfolio} compares the portfolio with the average of the seven models taken separately, and with holding the US 500 index.
+
+\input{Tables/Campaign/Portfolio}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{Images/Campaign/Correlation.pdf}
+\Description{Seven-by-seven heat map of the correlations between the daily returns of the seven models, with each value printed in its cell. The diagonal is one, and every other value lies between about minus 0.12 and plus 0.16.}
+\caption[Correlation between the daily returns of the seven models]{Correlation between the daily returns of the seven models over the full period.}
+\label{Figure:Correlation}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.75\textwidth]{Images/Campaign/PortfolioEquity.pdf}
+\Description{Line chart on a logarithmic scale from 2015 to 2025. The equal-weight portfolio is a thick black line that rises steadily, the seven models are thin grey lines that fan out around it, and the US 500 is a gold line that starts in December 2015. Shaded bands mark the validation years and the held-out year.}
+\caption[Equal-weight portfolio against its components and the US 500]{The equal-weight portfolio against its seven components and the US 500 index, rebased to 100 on a logarithmic scale. The index starts on 15 December 2015, where the broker's history of it starts. The shaded bands mark the validation years and the held-out year.}
+\label{Figure:PortfolioEquity}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\textwidth]{Images/Campaign/PortfolioDrawdown.pdf}
+\Description{Line chart of drawdown in per cent from 2015 to 2025. The seven models are thin grey lines that fall forty to seventy per cent below their peaks at their worst, the equal-weight portfolio is a thick black line that stays much closer to zero, and the US 500 is a gold line from December 2015. Shaded bands mark the validation years and the held-out year.}
+\caption[Drawdown of the portfolio against its components and the US 500]{Drawdown from the highest equity reached up to that day, in per cent, for the equal-weight portfolio, its seven components and the US 500 index, on daily closing equity. The index starts on 15 December 2015. The shaded bands mark the validation years and the held-out year.}
+\label{Figure:PortfolioDrawdown}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.75\textwidth]{Images/Campaign/RiskReturn.pdf}
+\Description{Scatter chart of annualised return against maximum drawdown. Hollow circles for holding each pair sit near zero return, arrows lead from them to the seven models at higher return and deeper drawdown, a star marks the portfolio at high return and low drawdown, and a square marks the US 500. Dashed lines mark constant Calmar ratios.}
+\caption[Annualised return against maximum drawdown]{Annualised return against maximum drawdown, 2015 to 2025, and for the US 500 from 15 December 2015. Each arrow goes from holding a pair to the model trained on it; dashed lines mark a constant Calmar ratio. Model drawdowns are on hourly equity, those of the portfolio and the index on daily closing equity.}
+\label{Figure:RiskReturn}
+\end{figure*}
+
+\paragraph{Risk of the combination} The portfolio returned \ResultPortfolioReturn{} over the eleven years, \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models taken separately, both on daily closing equity, and its Sharpe ratio was \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. Every ratio of return to risk in \Cref{Tables:Portfolio} is about twice the mean of the seven models, or more. The annualised return of the portfolio is a little above the mean annualised return of the seven, although their total returns are equal, because the annualised mean of seven total returns is not the mean of their seven annualised returns.
+
+\paragraph{Why the risk falls} \Cref{Figure:Correlation} shows the reason. The mean correlation between the daily returns of two models is \ResultCorrelation{}, so on average they are close to uncorrelated. No pairing has a correlation above $\ResultCorrelationMax$, the highest being between \ResultCorrelationMaxPairs{}, and \ResultCorrelationNegative{} of the twenty-one pairings are negative. This was not expected. The seven models were trained by the same procedure on seven pairs that are themselves correlated, since all of them have the US dollar on one side. Even so, their profits and losses come at different times. The correlation of two models depends on when they hold their positions, not on how much they earn, and each model follows the trend of its own pair at its own horizon (\Cref{Tables:Behaviour}).
+
+\paragraph{Equity and drawdowns} \Cref{Figure:PortfolioEquity} plots the portfolio against its components and against the index. The portfolio is smoother than any component, because the components do not fall together. \Cref{Figure:PortfolioDrawdown} shows the same result as drawdowns, the distance of each equity curve below its own highest point. Each of the seven models spends long periods well below its peak, at its worst between about $41\%$ and $69\%$ below it on daily closing equity. The portfolio stays much closer to its peak, and its falls are shorter, because when one model is falling the others are rarely falling at the same time. A drawdown is what a trader lives through before a strategy recovers, so a shallower and shorter one makes a strategy easier to keep running.
+
+\paragraph{Against the US 500} The broker's history of the US 500 index starts on 15 December 2015, so the index is compared with a portfolio started on that day. Over that window the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}, and the index returned \ResultBenchmarkReturn{}, with \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{}. The portfolio earned more, with a smaller worst loss and a higher ratio of return to risk on every measure. The margin is smallest on the Sterling ratio, which divides by the average drawdown instead of the worst one, because the average drawdown of the index was a little smaller than that of the portfolio. \Cref{Figure:RiskReturn} places the seven models, their pairs, the portfolio and the index on one chart of return against drawdown. Every model earned more than holding its pair, at the cost of a deeper drawdown, and the portfolio earned about as much as its components on average at about half their drawdown.
+
+\paragraph{Other windows and limits} The same equal weights give \ResultPortfolioWalkForward{} over the walk-forward years, combining the seven chained walk-forward runs, and \ResultTestMean{} in the held-out year, combining the seven 2025 runs that each start from $10{,}000$ US dollars, against \ResultBenchmarkTest{} for the US 500. Two limits apply to the full-period result. The full period contains the training years of every delivered model, so the portfolio shares the in-sample character of the full-period results of \Cref{Section:OverTime}. And diversification has a limit that a correlation measured over eleven years does not show. The seven pairs share the US dollar, so an event that moves the dollar against all seven currencies at once can make several models lose at the same time, for one shared reason. When the components fall together, the portfolio falls with them. The main finding, that the models lose money at different times, is less affected by these limits, and choosing seeds by their gates does not make them uncorrelated.

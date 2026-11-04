@@ -1,5 +1,5 @@
 %%
-%% Main document of the article (placeholder: the full article of 25 to 35 pages is written later)
+%% Main document of the article
 %% Structure follows the ACM Large 2-Column Format template (acmart, acmtog),
 %% renamed from acmtog.tex as its notice requires.
 %% !TEX root = ./Main.tex
@@ -15,25 +15,13 @@
 %TC:envir math 0 word
 %TC:envir comment 0 0
 %%
-\documentclass[acmtog]{acmart}
+\PassOptionsToPackage{table}{xcolor}
+\documentclass[acmtog,nonacm]{acmart}
 %%
 %% \BibTeX command to typeset BibTeX logo in the docs
 \AtBeginDocument{%
   \providecommand\BibTeX{{%
     Bib\TeX}}}
-
-%% Rights management information, completed when the rights form is filled in
-\setcopyright{acmlicensed}
-\copyrightyear{2026}
-\acmYear{2026}
-\acmDOI{TODO}
-
-%% Journal article information, completed on acceptance
-\acmJournal{TOG}
-\acmVolume{TODO}
-\acmNumber{TODO}
-\acmArticle{TODO}
-\acmMonth{10}
 
 %% Citations in the author-year style of the template
 \citestyle{acmauthoryear}
@@ -41,13 +29,16 @@
 %% Packages and commands of this article
 \input{Preamble}
 
+%% Keep the e-mail address of the author's contact information unbroken
+\hyphenation{vicente}
+
 %%
 %% end of the preamble, start of the body of the document source.
 \begin{document}
 
 %%
 %% Title, with a short title for the page headers
-\title[Deep Reinforcement Learning for Forex Trading]{Deep Reinforcement Learning applied to Forex Market: Deep Deterministic Policy Gradient Trading System}
+\title[Deep Reinforcement Learning for Forex Trading]{Deep Reinforcement Learning for Forex Trading: One DDPG Design on the Seven Major Pairs under Real Transaction Costs}
 
 %%
 %% Author and affiliation
@@ -56,7 +47,7 @@
   \institution{Instituto Superior T\'{e}cnico, Universidade de Lisboa}
   \city{Lisbon}
   \country{Portugal}}
-\email{TODO}
+\email{vicente.aser.lorenzo@gmail.com}
 
 \renewcommand{\shortauthors}{Lorenzo}
 
@@ -100,11 +91,7 @@
 
 %%
 %% Keywords
-\keywords{Forex Trading, Deep Reinforcement Learning, Deep Deterministic Policy Gradient, Backtesting, Transaction Costs, Walk-Forward Validation}
-
-\received{TODO}
-\received[revised]{TODO}
-\received[accepted]{TODO}
+\keywords{Forex Trading, Deep Reinforcement Learning, Deep Deterministic Policy Gradient, Algorithmic Trading, Backtesting, Tick Data, Transaction Costs, Walk-Forward Validation, Model Selection}
 
 %%
 %% This command processes the author and affiliation and title
@@ -124,10 +111,10 @@
 \input{Sections/Section6/Section6-Conclusion}
 
 %%
-%% Acknowledgments
-\begin{acks}
-\input{Sections/Section0/Section0-Acknowledgements}
-\end{acks}
+%% Acknowledgments (optional, left out)
+%\begin{acks}
+%\input{Sections/Section0/Section0-Acknowledgements}
+%\end{acks}
 
 \section*{Ethics and Privacy Statement}
 

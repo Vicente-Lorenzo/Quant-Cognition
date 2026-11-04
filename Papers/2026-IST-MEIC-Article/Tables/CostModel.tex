@@ -1,0 +1,19 @@
+% !TEX root = ../Main.tex
+\begin{table}[t]
+\centering
+\footnotesize
+\caption[How the engine charges each cost]{How the engine charges each cost of trading. The values of the account used in the experiments are in \Cref{Tables:AccountSettings}.}
+\label{Tables:CostModel}
+\begin{tabularx}{\columnwidth}{lX}
+\toprule
+\rowcolor{TableHead}\textbf{Cost} & \textbf{Rule in the engine} \\
+\midrule
+Spread & A buy fills at the ask and a sell at the bid of the quote at the instant of the fill \\
+Commission & A fixed amount per standard lot on each side, rounded half up to the cent per fill \\
+Minimum commission & Charged per side where the instrument has one, as the live broker does \\
+Swap & Once a day at the contract's roll time, tripled on one day of the week; zero on a swap-free account \\
+Conversion & Through the direct pair, at its quote at the instant of the fill \\
+Partial close & Takes the oldest fills first and their share of the opening commission \\
+\bottomrule
+\end{tabularx}
+\end{table}

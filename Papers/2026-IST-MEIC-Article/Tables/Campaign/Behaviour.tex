@@ -1,0 +1,20 @@
+% !TEX root = ../../Main.tex
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption[How each model sizes and times its positions: action size, time in the market, the trend it follows and its rank correlations]{How each model sizes and times its positions from 2015 to 2025. Mean $|a|$ is the average size of the action, as a fraction of the reference position; In Market is the share of hours with a position open, and Long Time the share of those hours spent long. Longest Hold is the longest position, in calendar days. Trend is the lookback, in trading days, whose strength the signal follows best; Side $\rho$ is the rank correlation of the signal with that trend, and Size $\rho$ that of its size with the trend's strength.}
+\label{Tables:Behaviour}
+\begin{tabular}{lrrrrrrr}
+\toprule
+\rowcolor{TableHead}\textbf{Pair} & \textbf{Mean $|a|$} & \begin{tabular}[b]{@{}c@{}}\textbf{In} \\ \textbf{Market}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Long} \\ \textbf{Time}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Longest} \\ \textbf{Hold}\end{tabular} & \textbf{Trend} & \textbf{Side $\rho$} & \textbf{Size $\rho$} \\
+\midrule
+AUD/USD & 0.89 & 100.0\% & 63.5\% & 102 d & 250 d & +0.12 & +0.05 \\
+EUR/USD & 0.92 & 100.0\% & 47.9\% & 165 d & 120 d & +0.59 & +0.14 \\
+GBP/USD & 0.93 & 100.0\% & 52.3\% & 101 d & 60 d & +0.47 & +0.10 \\
+NZD/USD & 0.84 & 99.9\% & 53.6\% & 102 d & 20 d & +0.73 & +0.30 \\
+USD/CAD & 0.87 & 100.0\% & 63.9\% & 147 d & 20 d & +0.29 & +0.14 \\
+USD/CHF & 0.81 & 99.9\% & 27.3\% & 116 d & 5 d & +0.52 & +0.14 \\
+USD/JPY & 0.81 & 99.9\% & 56.7\% & 87 d & 120 d & +0.50 & +0.11 \\
+\bottomrule
+\end{tabular}
+\end{table*}

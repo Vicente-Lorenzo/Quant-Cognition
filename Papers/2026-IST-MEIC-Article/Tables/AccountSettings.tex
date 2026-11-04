@@ -1,0 +1,25 @@
+% !TEX root = ../Main.tex
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption[Account and cost settings of every experiment]{Account and cost settings of every evaluation, and of training, except that one training arm runs without the commission and the threshold. They give values to the rules of \Cref{Tables:CostModel}.}
+\label{Tables:AccountSettings}
+\begin{tabularx}{\textwidth}{llX}
+\toprule
+\rowcolor{TableHead}\textbf{Setting} & \textbf{Value} & \textbf{Meaning} \\
+\midrule
+Account type & Raw spread, swap-free & An account that a retail client can open, with the interbank spread and no swap \\
+Spread & Recorded & The bid-ask difference at the moment of each trade, read from the ticks and not assumed \\
+Commission & 3.5 USD per lot per side & $3.5$ US dollars per standard lot of $100{,}000$ units per side, or $7$ per round turn, each fill rounded half up to the cent \\
+Swap & 0 & No swap on a swap-free account; holding fees are not modelled \\
+Account currency & USD & Profit and loss converted at the rate of the conversion pair at the instant of the fill \\
+Initial balance & 10,000 USD & Also run from $9{,}900$, $10{,}050$, $10{,}100$ and $10{,}200$ \\
+Leverage & 30 & The retail limit for major currency pairs \\
+Position mode & Netting & One net position per pair, not separate hedged positions \\
+Risk per position & 1\% & The reference risk $\rho$ of \Cref{Equation:PositionSizing}, the same for every pair; also run at $0.25\%$ and $0.5\%$ \\
+Sizing distance & 1.5 ATR & The distance $k \cdot A$ that sets the reference volume \\
+Decisions & Once per day & A new action only when the calendar day in UTC changes \\
+Rebalance threshold & 0.20 & An order only when the target moves by this fraction of the reference volume, or by the minimum volume \\
+\bottomrule
+\end{tabularx}
+\end{table*}

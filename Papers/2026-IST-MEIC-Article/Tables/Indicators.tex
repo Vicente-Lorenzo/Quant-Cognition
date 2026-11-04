@@ -1,0 +1,19 @@
+% !TEX root = ../Main.tex
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption[The sixteen indicators of the observation and their formulas]{The sixteen indicators of the observation: five indicator types, their formulas and the periods used, in hourly bars. $P_t$ is the close of bar $t$, and $H_t$ and $L_t$ its high and low. The features each one gives are in \Cref{Tables:Observation} and \Cref{Equation:IndicatorFeatures}.}
+\label{Tables:Indicators}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}Xll}
+\toprule
+\rowcolor{TableHead}\textbf{Indicator} & \textbf{Formula} & \textbf{Periods} & \textbf{Count} \\
+\midrule
+Average True Range & $\text{ATR}(N)_t = \frac{(N - 1)\,\text{ATR}(N)_{t-1} + \text{TR}_t}{N}$, \; $\text{TR}_t = \max\left(H_t - L_t,\, |H_t - P_{t-1}|,\, |L_t - P_{t-1}|\right)$ & 14 & 1 \\
+Realised Volatility & $\text{RV}(N)_t = \sqrt{\sigma^2_t}$, \; $\sigma^2_t = \alpha\, r_t^2 + (1 - \alpha)\, \sigma^2_{t-1}$, \; $r_t = \ln(P_t / P_{t-1})$, \; $\alpha = 1/N$ & 16 (fast), 480 (slow) & 2 \\
+Efficiency Ratio & $\text{ER}(N)_t = \frac{|P_t - P_{t-N}|}{\sum_{i=1}^{N} |P_{t-i+1} - P_{t-i}|} \in [0, 1]$ & 120 & 1 \\
+Rate of Change & $\text{ROC}(N)_t = \ln\left(P_t / P_{t-N}\right)$ & 24, 120, 480, 1{,}440, 2{,}880 & 5 \\
+Simple Moving Average & $\text{SMA}(N)_t = \frac{1}{N} \sum_{i=1}^{N} P_{t-N+i}$ & 24, 120, 480, 1{,}440, 2{,}880, 4{,}320, 5{,}040 & 7 \\
+\bottomrule
+\end{tabularx}
+\end{table*}

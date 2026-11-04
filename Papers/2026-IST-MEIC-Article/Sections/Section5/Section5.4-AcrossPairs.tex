@@ -1,0 +1,42 @@
+% !TEX root = ../../Main.tex
+\subsection{Case Study 3: Across the Seven Pairs}
+\label{Section:AcrossPairs}
+
+The USD/JPY case study followed one model trade by trade. This case study asks whether the other six trade in the same way, where their return comes from, and whether the results depend on choices that should not matter: the starting balance and the risk level.
+
+\input{Tables/Campaign/Activity}
+
+\input{Tables/Campaign/Behaviour}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.78\textwidth]{Images/Campaign/ActionDistribution.pdf}
+\Description{Seven histograms, one per pair, of the magnitude of the daily action as a share of hours, with a red line at the median. On every pair most of the mass lies just below one, and a thin tail reaches down towards zero.}
+\caption[Distribution of the magnitude of the action of each model]{Distribution of the magnitude of the action over the full period, as a share of hours. The agent decides once a day, and each decision counts for the hours it stays in force. The red line marks the median. No decision reaches full size, but most are close to it.}
+\label{Figure:ActionDistribution}
+\end{figure*}
+
+\paragraph{Trading activity} \Cref{Tables:Activity} measures how much and how well each model trades over the full period, and \Cref{Tables:Behaviour} how it sizes and times its positions. All seven trade like swing traders and not like scalpers. Median holding periods are between three and twelve calendar days, and the longest single positions last from $\ResultLongestMin$ to $\ResultLongestMax$ days. The models are also almost always in the market: every one of them holds a position for at least $99.8\%$ of the hours, a smaller one when it has no view. Every position ends by reversing into the next one, so the share of time spent long is the informative figure. It goes from $27\%$ to $64\%$, and no delivered model trades only one side.
+
+\paragraph{Trend-following profile} The win rate is the share of positions closed at a profit after costs. On four of the seven models it is below one half, from $37.1\%$ on USD/CHF to $45.8\%$ on USD/JPY. The profit factor, gross profit divided by gross loss, is between $\ResultProfitFactorMin$ and $\ResultProfitFactorMax$. The four models with a win rate below one half make money because their average winning position earns $1.4$ to $1.9$ times what their average losing position loses. On \ResultHoldLonger{} of the seven models the positions closed at a profit were also held longer than those closed at a loss, for example $8.1$ days against $2.9$ on USD/CHF. This is the usual profile of trend following. GBP/USD, the model with the highest win rate, is the exception: its losing positions were held longer, $16.5$ days against $11.0$.
+
+\paragraph{Use of the continuous action} If the agents had learned to use only the two ends of the action, they would in effect be discrete policies. \Cref{Figure:ActionDistribution} shows the distribution of the magnitude of the action. No decision reaches the end of the range: the largest on any pair is $|a| = \ResultActionPeak$, so the penalty on the actor's pre-activation keeps the output from saturating. But most of the mass lies close to the top. The median magnitude is between $\ResultActionMedianMin$ and $\ResultActionMedianMax$ on every pair, and only $\ResultActionBelowMin$ to $\ResultActionBelowMax$ of the decisions are below $0.5$.
+
+The agents therefore use the action mostly to choose a direction, which they hold close to full size. The size of the position still varies a lot, but most of that variation comes from the risk rule of \Cref{Equation:PositionSizing}, which lowers the reference volume when volatility rises. The action adds a smaller modulation on top: its magnitude has a positive rank correlation with the strength of the trend on every model, between $\ResultSizeMin$ and $\ResultSizeMax$ (Size $\rho$ in \Cref{Tables:Behaviour}). One cause is the reward clip, reached on about seven hourly steps in ten, on which the agent learns the direction of the equity move but not its size.
+
+\paragraph{Direction follows the trend} The side correlation is the rank correlation of the action with the trend strength of the pair, at the lookback where it is strongest. It is positive on every model, between $\ResultSideMin$ and $\ResultSideMax$, at lookbacks from one week to one year. All seven are trend-following models, and they differ in the horizon of the trend they follow: five trading days on USD/CHF, about a year on AUD/USD.
+
+\input{Tables/Campaign/AlphaBeta}
+
+\paragraph{Alpha and beta} Part of a model's profit can come from the move of its pair alone. To separate the two, the return of each model is regressed on the move of its own pair by ordinary least squares, as in \Cref{Equation:AlphaBeta}, which splits the mean return into a policy part $\alpha$ and a market part $\beta \bar{m}$. $R^2$ is the share of the variation of the model's return that the pair's move explains: at zero the pair explains none of it, at one all of it. The regression is run on the eleven yearly returns, which match the horizon the models trade at, and on the $132$ monthly returns, which give a tighter estimate and the $R^2$.
+
+\Cref{Tables:AlphaBeta} gives both. On \ResultPolicyCount{} of the seven models the pair explains little of the return: the monthly $R^2$ is at most $0.12$, and on several it is close to zero. Their monthly alphas are between \ResultPolicyAlphaMin{} and \ResultPolicyAlphaMax{} a year. USD/CHF is the exception. Its pair explains about a quarter of the monthly variation, and the model is a policy with some market exposure. No model has a return that its pair alone explains.
+
+The betas are large on some models, from $-3.13$ on USD/CHF to $+3.24$ on AUD/USD over yearly returns. A beta of that size does not mean that the model follows its pair. Its positions are several times the size of its equity, so a small average net position shows up as a large beta. What matters is how much of the return that exposure explains. The market part of \Cref{Equation:AlphaBeta} is between $-5.3$ and $+5.6$ percentage points a year, against mean yearly returns of $8.6\%$ to $26.5\%$. EUR/USD shows almost pure timing: the pair fell $2.9\%$ in eleven years, so almost none of its model's return can come from the drift of the pair. A low dependence on the pair rules out the drift of the pair as the source of the return, but not luck, which is the concern of the regime gate and the walk-forward years. The full period contains the training years, so the decomposition describes how the models traded, not the alpha they would earn in the future.
+
+
+\input{Tables/Campaign/RiskScaling}
+
+\paragraph{Starting balance} Each model was also run from five starting balances between $9{,}900$ and $10{,}200$ US dollars. A broker accepts volume only in steps, so a slightly larger balance can round a position up where a smaller one rounds it down, and after a few dozen trades two runs hold different positions at different times. Every model stays profitable on all five paths. The relative standard deviation of the return is between \ResultPathSpreadMin{} on \ResultPathSpreadMinPair{} and \ResultPathSpreadMax{} on \ResultPathSpreadMaxPair{}, and the worst path of any model returns \ResultPathWorst{}. This test changes the path, not the training run, and the variation across seeds is a much larger source of uncertainty.
+
+\paragraph{Risk level} \Cref{Tables:RiskScaling} runs the same weights at a quarter, a half and the full reference risk $\rho$. The exposure feature of the observation is a fraction of the reference volume, so the policy sees the same inputs at any risk level. At a quarter of the risk the maximum drawdown is \ResultQuarterDrawdownMin{} to \ResultQuarterDrawdownMax{}, about three to four times smaller than the \ResultReferenceDrawdownMin{} to \ResultReferenceDrawdownMax{} at the reference risk, and the Sharpe ratio is lower by \ResultSharpeDropMin{} to \ResultSharpeDropMax{}. The large drawdowns are therefore a choice of risk level and not a property of the learned policy. The models were trained and selected at the full reference risk, which gives drawdowns that most investors would not accept.

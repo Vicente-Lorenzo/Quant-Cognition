@@ -1,0 +1,23 @@
+% !TEX root = ../Main.tex
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption[The 38 features of the observation]{The 38 features of the observation, read at every hourly bar. Periods are in hourly bars; \Cref{Tables:Indicators} gives the indicator formulas. A z marks the 18 features standardised with \Cref{Equation:Normalisation}.}
+\label{Tables:Observation}
+\begin{tabularx}{\columnwidth}{lrX}
+\toprule
+\rowcolor{TableHead}\textbf{Group} & \textbf{Count} & \textbf{Features} \\
+\midrule
+Volatility & 3 & $A/C$ (z), $\sigma_f$ (z), $\ln(\sigma_f / \sigma_s)$; ATR 14, RV 16 and 480 \\
+Efficiency & 1 & ER over 120 \\
+Momentum & 5 & $\text{ROC}(N) / (\sigma_f \sqrt{N})$ for $N$ = 24, 120, 480, 1{,}440, 2{,}880 \\
+Moving averages & 14 & $(C - M_i)/A$ and $(M_i - M_{i,t-1})/A$ (z) for seven SMAs, $N$ = 24, 120, 480, 1{,}440, 2{,}880, 4{,}320, 5{,}040 \\
+Calendar & 8 & Sine and cosine of the month, weekday, hour and minute \\
+Position & 1 & Signed exposure as a fraction of $V_{ref}$ \\
+Last bar & 6 & Log returns of open, high, low and close against the previous close, divided by $\sigma_f$; $\ln(1 + \text{tick volume})$ (z); spread at the close over the price (z) \\
+\midrule
+\textbf{Total} & \textbf{38} & 23 from sixteen indicators, 15 from the calendar, the position and the last bar \\
+\bottomrule
+\end{tabularx}
+\end{table}

@@ -1,0 +1,37 @@
+% !TEX root = ../../Main.tex
+\subsection{Trading Cost: Spread, Commission and Swap}
+\label{Section:TradingCost}
+
+A backtest result holds only for the costs it was run under. The engine charges the three costs of trading currencies, the spread, the commission and the swap, by the rules of \Cref{Tables:CostModel}, and converts every amount into the currency of the account.
+
+\input{Tables/CostModel}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth,height=0.45\textheight,keepaspectratio]{Images/SpreadOverTime.pdf}
+\Description{Two line charts of the mean spread in points of the seven major pairs. The left chart runs by month from 2015 to 2025 and shows spreads that change several times over within each pair, with a spike on USD/CHF in January 2015. The right chart runs by hour of the day in UTC and shows every pair near its minimum for most of the day and several times wider at the rollover hour, marked in red.}
+\caption[Mean spread of the seven pairs by month and by hour of the day]{Mean spread in points of the seven major pairs, computed from every tick. Left: by month, 2015 to 2025. Right: by hour of the day, in UTC. The rollover, marked in red, is the hour with the widest spread on every pair.}
+\label{Figure:SpreadOverTime}
+\end{figure*}
+
+\paragraph{Spread} The spread is charged by construction, as part of every fill, and is not deducted afterwards. A buy fills at the ask and a sell at the bid, read from the stored ticks at the instant of the fill, so a round trip crosses the spread once. The spread is read and not assumed, because it is not stable (\Cref{Figure:SpreadOverTime}). On EUR/USD, the most liquid pair, the monthly mean goes from $0.77$ to $13.00$ points, a factor of seventeen. USD/CHF reaches $37.82$ points in January 2015, when the Swiss National Bank removed its floor against the euro. On every pair the widest month is about five times the narrowest or more, and within the day the spread is several times wider at the daily rollover, around 21:00 to 22:00 UTC, when liquidity is lowest. Spreads also widen around the events that move prices, which is when a model is most likely to act. A strategy charged a constant spread is therefore charged the wrong amount, and the error is correlated with its own trading and makes it look better. The engine also records the spread of each position, the spread at its opening times its volume, so the cost of the spread can be reported beside the profit it reduced.
+
+\paragraph{Commission} A raw-spread account charges a fixed $c_{lot}$ in the account currency per standard lot of $100{,}000$ units, on each side of a trade. A fill of volume $q$ pays
+\begin{equation}
+C_{fill} = \operatorname{round}_{0.01}\!\left( c_{lot} \cdot \frac{q}{100{,}000} \right)
+\label{Equation:FillCommission}
+\end{equation}
+rounded half up to the cent, as the live broker does. When a position is closed in parts, each closing fill pays its own commission and takes the opening commission of the fills it closes, the oldest first.
+
+\paragraph{Swap and account type} The swap is charged once per day, at the roll time set in the contract of the pair, on every position still open, and tripled on one day of the week to cover the weekend. A swap-free account charges none, so the engine charges none. Some brokers charge a fixed holding fee instead on a swap-free position held for more than a few days; this fee is not modelled (\Cref{Section:Limitations}). The account type decides the split of the costs. A raw-spread account pays the market spread and a published commission, and a standard account pays no commission and a wider spread. A swap-free account suits a strategy that holds positions for days, which pays the spread and the commission only a few times per position but would otherwise pay a swap every night.
+
+\paragraph{Conversion} A position earns or loses money in the quote currency of its pair. An amount in currency $X$ is converted into the account currency $Y$ through the pair that joins them directly, multiplied by its price if the pair is quoted as $X/Y$ and divided by it if quoted as $Y/X$, at the quote of that pair at the instant of the fill. For example, a long position of $100{,}000$ USD/JPY opened at $140.00$ and closed at $141.00$ gains $100{,}000$ yen, which in a US dollar account is
+\begin{equation}
+100{,}000 \times (141.00 - 140.00) \; / \; 141.00 = 709.22 \text{ USD}
+\label{Equation:ConversionExample}
+\end{equation}
+The same rule gives the conversion rate used by the position sizing of \Cref{Section:AgentDesign}.
+
+\paragraph{Worked example} One trade of the delivered GBP/USD model shows the rules at work; the pair is quoted in US dollars, so no conversion is needed. At 01:00 UTC on 15 June 2021 the daily decision of \Cref{Section:ExperimentalProcedure} was due, and the agent returned an action of $-0.130$ while long $133{,}000$ units. One order sold $152{,}000$ units at the bid, $1.41116$, with the ask five points higher; in netting mode it closed the long position and opened a short one of $19{,}000$ units. A day later the action became $+0.962$, and one buy order closed the short position at the ask, $1.40791$. The short position made $19{,}000 \times (1.41116 - 1.40791) = 61.75$ US dollars, a figure that already includes the spread crossed at both ends. The commission of $3.5$ US dollars per lot per side on $0.19$ lots is $0.665$, rounded half up to $0.67$ per side, so the position settled at $61.75 - 2 \times 0.67 = 60.41$ US dollars, with a swap of zero. Summed over its $2{,}365$ trades of the full period, the same accounting gives the figures of this model in \Cref{Tables:Costs}.
+
+These rules have two consequences for reading the results of \Cref{Section:ExperimentalResults}. The returns are net of the spread actually quoted and of a real commission schedule, so they cannot be compared directly with results obtained on bar closes with a fixed spread or none. And because the account is swap-free, no swap is charged, however long a position is held.

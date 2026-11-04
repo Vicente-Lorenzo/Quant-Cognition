@@ -2,4 +2,53 @@
 \section{Conclusion}
 \label{Section:Conclusion}
 
-TODO
+This article asked whether one deep reinforcement learning design gives a profitable policy with controlled risk on all seven major currency pairs, under the costs that a real account pays. The design was trained separately on each pair, in one of two arms that differ only in whether the commission and the rebalance threshold were part of training, and it was otherwise not changed.
+
+The answer is a qualified yes. A model that passes all nine gates was found for all seven pairs. All seven are profitable over the walk-forward years and over the full period, and on every one most of the return comes from its policy and not from the drift of its pair. In the held-out year 2025, all seven made money and did better than their own pair. Combined with equal weights, the seven models returned \ResultPortfolioWalkForward{} over the walk-forward years, \ResultTestMean{} in 2025 and \ResultPortfolioReturn{} over the full period, with a maximum drawdown of \ResultPortfolioDrawdown{} against a mean of \ResultMeanDrawdown{} for the single models, both on daily closing equity. The answer comes with conditions, which \Cref{Section:Limitations} sets out after the findings that are most likely to be of use in other work.
+
+\subsection{Findings: What Carries Over}
+\label{Section:Findings}
+
+Four findings lie behind these numbers, and they are more likely than the numbers themselves to carry over to other problems.
+
+First, return alone is a poor way to choose a model. On \ResultRejectedAbove{} of the seven pairs a seed that failed a gate returned more over the full period than the delivered model. On three of them, EUR/USD, USD/CAD and USD/CHF, its timing failed the regime gate: on USD/CAD and USD/CHF it was no better than chance, and on EUR/USD it failed by a small margin. Choosing by return alone would have delivered those models. A study that reports the best of many trained agents, without the number tried and the rule that chose one, reports the effect of that choice together with the policy. This work states the size of every pool, from \ResultPoolMin{} to \ResultPoolMax{} seeds per pair and \ResultSeeds{} in total.
+
+Second, the costs of trading are large even on a raw-spread account, and the execution layer decides much of them. Spread and commission took about thirty per cent of the profit before costs. The models paid more than the average spread, mostly because the first decision of each week fell at the Sunday market open, when the spread is at its widest. On the GBP/USD model, where they were measured, the daily decision and the rebalance threshold were worth more to the result than the whole commission. A backtest with a fixed spread would not show the cost of the Sunday open, and a backtest without costs would show none of these effects.
+
+Third, the agents use the continuous action mostly to choose a direction, and they hold that direction at close to full size. The size of their positions still varies a lot, but most of that variation comes from the volatility-based risk rule, not from the action. The reward clip, reached on about seven hourly steps in ten, is one cause: on those steps the agent learns the direction of the equity move but not its size.
+
+Fourth, most of the models lose on more positions than they win, and they make money because their winning positions are larger than their losing ones. This is the profile of trend following. Each model follows the trend of its own pair at its own horizon, from a week to a year, and the seven hold their positions at different times. Their daily returns are close to uncorrelated, although all seven pairs share the US dollar, and their portfolio has about half the drawdown of its components.
+
+Of the changes the learning algorithm needed, two matter most. A scale-invariant reward, such as the differential Sharpe ratio, gives no gradient towards a position large enough to matter. Without a penalty on the actor's pre-activation, the policy saturates at $+1$ or $-1$ and collapses to a constant action.
+
+\subsection{Limitations}
+\label{Section:Limitations}
+
+The most important limitation affects every other result. Every delivered model was chosen: the validation years chose the checkpoint of each fold, and the gates rejected most of the trained seeds. The held-out year is one year long, and one year is a small sample. It shows whether a model made money in 2025, not what a model from the same design would earn in any other year.
+
+The second is related. Each delivered model was chosen from between \ResultPoolMin{} and \ResultPoolMax{} seeds of its pair, and the selection is not corrected for multiple testing. The delivered models have regime $p$-values between $\ResultRegimeMin$ and $\ResultRegimeMax$. Among $K$ seeds with no edge, the smallest $p$-value is about $1/(K+1)$ on average, from about $0.09$ to $0.002$ for these pools, so values of this size are close to what chance alone produces, and none of the delivered models would pass a strict correction for the number of seeds tried. The permutation test is a filter that rejects bad models, not a claim of statistical significance.
+
+The third is that the full period contains nine training years of every delivered model, so its returns, ratios and alphas are in-sample. They describe how the models trade over the longest record available, not how they would trade in the future. Smaller limitations follow.
+
+\begin{itemize}
+\item \textbf{Drawdown.} At the reference risk of $1\%$ per position the maximum drawdowns are \ResultReferenceDrawdownMin{} to \ResultReferenceDrawdownMax{} on hourly equity. A quarter of that risk divides them by about three to four, but the models were trained and selected at the reference level.
+\item \textbf{Swap.} The results rely on the swap-free account, and a holding fee that some brokers charge on such accounts is not modelled. Charged the broker's current swap rates over the whole period, a rough test because past rates differed, four of the seven models lose money; only AUD/USD, USD/CAD and USD/JPY stay profitable.
+\item \textbf{Always in the market.} The models do not stand aside, so they pay the spread and the commission on every reversal in a market that goes nowhere. Their largest losses come from reversals faster than the trend they follow.
+\item \textbf{Reward.} The reward clip limits what the continuous action can learn about size.
+\item \textbf{Margin.} The offline engine does not model margin calls or stop-outs. Positions use only a fraction of the margin that a leverage of 30 allows, but a higher risk could reach it.
+\item \textbf{Reproducibility.} Training is bit-exact within one installation on a single thread, but a different version of a numerical library changes the outcome. The delivered models are archived artefacts whose replay has been verified.
+\item \textbf{Scope.} Seven instruments from one asset class, one eleven-year period with two weeks of January 2016 missing at the source, one decision frequency and one cost model. Nothing here shows that the design carries over to other markets, periods or holding horizons.
+\end{itemize}
+
+\subsection{Future Work}
+\label{Section:FutureWork}
+
+The limitations set the order of the future work. The first step is a forward evaluation: the delivered models, fixed, traded on the period after the end of the data, from 2026 onwards. The framework already supports this, since it keeps the market data current and runs the same models on new data without any change. The same study should report the distribution of outcomes across the whole pool of trained seeds, and where each delivered model falls within it.
+
+The second step is to move the first decision of each week away from the Sunday open, which should lower the cost of every model without retraining it. The third is a reward that keeps more of the size of each equity move, through a smaller scale factor, a wider clip, or a reward computed over the whole day before clipping. It would test whether the continuous action can learn position sizing on its own, beyond what the risk rule already does.
+
+The fourth is a comparison of DDPG with newer actor-critic methods for continuous actions: Twin Delayed DDPG (TD3), which \citet{majidi_algorithmic_2022} applied to equities and cryptocurrencies, and Soft Actor-Critic (SAC). The framework already implements both agents behind the same agent interface as DDPG, so they can be trained and chosen with the same engine, the same costs, the same walk-forward and the same nine gates. No result for them is reported here.
+
+Further directions follow from what the agents did. Weighting the portfolio by risk may do better than equal weights. A recurrent or attention-based encoder could read a window of past data instead of thirty-eight values from a single point in time. A neutral zone in the action, in which a small action means no position, would let a model stay flat in a market without direction. The engine already trades indices, so the same design can be tested on other asset classes. Last, a live deployment over a long period would test whether the execution assumptions hold when the orders are real, which no backtest can do.
+
+Some published returns suggest that deep reinforcement learning for currency trading is a solved problem, and its weak out-of-sample record suggests that it does not work. The results of this work support neither view. They suggest that the main difficulty lies less in the learning algorithm than in the environment the agent is trained in, the costs it is charged and, most of all, the choice of which of many trained models to trust.

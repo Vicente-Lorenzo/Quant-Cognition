@@ -1,5 +1,26 @@
 % !TEX root = ../../Main.tex
-\section{Appendix}
+\section{Additional Details}
 \label{Section:Appendix}
 
-TODO
+This appendix gives the values needed to reproduce the agent and its account: the hyperparameters against the published DDPG, the account and cost settings of every experiment, and the formulas and periods of the sixteen technical indicators of the observation.
+
+\subsection{Hyperparameters}
+\label{Section:AppendixHyperparameters}
+
+\Cref{Tables:Hyperparameters} compares every hyperparameter with the value of the original DDPG \citep{lillicrap_continuous_2015}. Three values were changed and seven mechanisms added; the reasons are in \Cref{Section:LearningAlgorithm}. The learning rates, the soft update rate, the batch size, the replay capacity, the exploration noise, the critic weight decay and the initialisation of the final layer are the published values. None of them was tuned for any pair.
+
+\input{Tables/Hyperparameters}
+
+\subsection{Account Settings}
+\label{Section:AppendixAccount}
+
+Every result in this article is computed under the account of \Cref{Tables:AccountSettings}, which gives values to the cost rules of \Cref{Section:TradingCost}. It is a raw-spread, swap-free account in US dollars, of the kind a retail client of the broker can open. The starting balance and the risk per position are also varied, as checks of how much a result depends on them.
+
+\input{Tables/AccountSettings}
+
+\subsection{Technical Indicators}
+\label{Section:AppendixIndicators}
+
+The framework implements the moving average family and its crossovers, the Rate of Change, the Moving Average Convergence Divergence, the Average True Range, the Realised Volatility and the Efficiency Ratio. Sixteen instances of five of them form the market context of the observation. \Cref{Tables:Indicators} gives their formulas and periods. They enter the observation in the form of \Cref{Equation:IndicatorFeatures}. On USD/JPY in 2022, the distances to the slow moving averages reach about two hundred average true ranges, because the true range is measured on hourly bars. This is why every feature that is not bounded by construction is standardised before the agent sees it.
+
+\input{Tables/Indicators}

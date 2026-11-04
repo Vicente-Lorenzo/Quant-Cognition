@@ -1,0 +1,112 @@
+% !TEX root = ../../Main.tex
+\subsection{Experimental Procedure: Data, Training and Selection}
+\label{Section:ExperimentalProcedure}
+
+Training is stochastic: two seeds of the same configuration give two different policies. A procedure is therefore needed to decide which policy is reported, and why. This section describes the data, how one model is trained, how one model is chosen for each pair, and the deployment rules and account that every result is computed under.
+
+\subsubsection{Data: Ticks of the Seven Major Pairs}
+
+The experiments use the seven major pairs: AUD/USD, EUR/USD, GBP/USD, NZD/USD, USD/CAD, USD/CHF and USD/JPY. Every quote that the broker's cTrader servers hold for them from January 2014 to December 2025 was downloaded. This is the same tick history that cTrader's own charts and backtester read, with no third-party data vendor in between: about $1.6$ billion quotes, between fifty and seventy-five thousand per pair on an average trading day. Every bar used in this work is built from these ticks.
+
+The experiments trade from January 2015 to December 2025. The year 2014 only warms up the indicators, the slowest of which is a moving average over $5{,}040$ hourly bars, about ten months of trading. The agent observes hourly bars and decides once per day. The period from 11 to 25 January 2016 is missing on all seven pairs: the broker's server returns no ticks for those days, so the gap cannot be repaired. It is the same on every pair and lies in the training years of every fold, so no validation year and no held-out year contains it. The spread recorded in these ticks, and how much it varies, is described in \Cref{Section:TradingCost}.
+
+\subsubsection{Walk-Forward: Seven Anchored Folds}
+
+Each pair is trained with an anchored walk-forward of seven folds \citep{lopez_de_prado_advances_2018}, shown in \Cref{Figure:WalkForward}. Fold $k$ trains on every year from 2015 to $2016+k$ and validates on $2017+k$, so the training window grows from three to nine years, from $18{,}376$ to $55{,}695$ hourly bars, and the validation years run from 2018 to 2024, about $6{,}200$ bars each. The validation year of a fold is its test set: the model of that fold never trained on it, so its result there is out-of-sample. It is called validation, and not test, only because it also chooses which episode of the fold is kept. Together, the seven validation years form a seven-year out-of-sample record, where a single split would give one year, and one good or bad year would decide the result. The year 2025 is held out: no fold trains or validates on it, and the model of the last fold, the delivered model, trades it as an out-of-sample year.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[x=6.5mm, y=4.5mm, font=\scriptsize]
+\foreach \year [count=\i from 0] in {2015,...,2025} {\node[anchor=south] at (\i+0.5, 0.1) {\year};}
+\foreach \k in {1,...,7} {
+  \pgfmathtruncatemacro{\train}{2+\k}
+  \fill[black!15] (0, -\k+0.1) rectangle (\train, -\k+0.9);
+  \fill[black!60] (\train, -\k+0.1) rectangle (\train+1, -\k+0.9);
+  \node[anchor=east] at (-0.1, -\k+0.5) {Fold \k};
+}
+\draw[thick] (10, -7+0.1) rectangle (11, -7+0.9);
+\fill[black!15] (0, -8.4) rectangle (0.6, -7.9);
+\node[anchor=west] at (0.7, -8.15) {training};
+\fill[black!60] (3.4, -8.4) rectangle (4.0, -7.9);
+\node[anchor=west] at (4.1, -8.15) {validation (out-of-sample)};
+\draw[thick] (9.4, -8.4) rectangle (10.0, -7.9);
+\node[anchor=west] at (10.1, -8.15) {held-out};
+\end{tikzpicture}}
+\Description{Diagram of seven horizontal bars, one per fold, over the years 2015 to 2025. Each bar has a grey training part that starts in 2015 and grows by one year per fold, followed by one dark validation year from 2018 to 2024 that is out-of-sample for that fold. The year 2025 is outlined as the held-out year.}
+\caption[Anchored walk-forward]{Anchored walk-forward. Every fold trains from scratch on all the years since 2015 and validates on the next one, which is out-of-sample for that fold. The model of the last fold is the delivered model and trades the held-out year 2025.}
+\label{Figure:WalkForward}
+\end{figure}
+
+The folds are anchored: the training window always starts in 2015 and grows by one year per fold. An earlier design used rolling windows of three years in which each fold continued from the weights of the fold before it, and its policies collapsed to holding one side of the market (\Cref{Section:WhatDidNotWork}). The anchored folds, each trained from scratch, did not show this collapse.
+
+\subsubsection{Training: Seeds, Episodes, Checkpoints}
+
+A seed fixes the initialisation of the networks, the stream of exploration noise and the order in which the replay buffer is sampled, so it determines the whole run. Every fold starts again from the initial weights given by the seed, so nothing learned in one fold carries over to the next. Within a fold the agent runs $10$ episodes, each one a pass over the training window, and the weights carry over from one episode to the next.
+
+Every second episode runs on a mirrored copy of the training window. The mirror reflects the log price around its first value, so each price $p_t$ becomes $p_0^2 / p_t$, and it swaps the bid with the ask and the high with the low. A rise becomes a fall of the same size in log terms, while the relative spread, the timing of every quote and the volatility stay as they were. Over a run the agent therefore sees as many falling markets as rising ones. This is a form of data augmentation, and its purpose is to stop the agent from learning the direction of its training years instead of a trading rule.
+
+After each episode the agent trades the validation year once, with learning turned off, and the result is reduced to its Calmar ratio $f_n$. An eligibility test $g_n$ rejects degenerate policies, not poor ones: the episode must open at least ten positions, spend at least $300$ bars on each side of the market, and hold its weaker side for at least $30\%$ of the time it holds its stronger one. A policy that is long for a whole trending year can have a good Calmar ratio and still have learned nothing about when to hold a position. The state kept after episode $n$ is
+\begin{equation}
+\theta^{\star} \leftarrow \theta_n \quad \text{if} \quad (g_n \wedge \neg g^{\star}) \;\vee\; \left(g_n = g^{\star} \wedge f_n > f^{\star}\right)
+\label{Equation:KeepBest}
+\end{equation}
+so an eligible episode is preferred to an ineligible one whatever the scores, and otherwise the higher score wins. The saved state is a copy: training continues from $\theta_n$, never from an earlier checkpoint. The checkpoint kept in fold $k$ is the model of that fold. The models of folds 1 to 6 trade only their own validation years. The model of fold 7, trained on 2015 to 2023 and checkpointed on 2024, is the delivered model of the seed.
+
+One seed is therefore $140$ backtests run in sequence: seven folds of ten training episodes and ten validation passes. Seeds run in parallel on one shared copy of the data, and a seed gives the same weights whether it runs alone or beside others. Seeds were trained in waves of ten to twenty per pair, $\ResultSeeds$ in total, and each pair's pool holds between \ResultPoolMin{} and \ResultPoolMax{} seeds.
+
+Two training arms were used, both with the recorded spread. In the first, the commission and the rebalance threshold of \Cref{Equation:Hysteresis} are applied only in evaluation, which gives a cleaner reward. In the second, they are applied during training as well, so the agent learns under the costs it is judged on. \ResultArmCSeeds{} seeds were trained on the first arm and \ResultArmDSeeds{} on the second. The delivered models of AUD/USD, EUR/USD and USD/JPY come from the first arm and the other four from the second. Every evaluation charges the full costs and applies the threshold.
+
+\subsubsection{Selection: Nine Gates and a Composite}
+\label{Section:Selection}
+
+Every trained seed is evaluated on three kinds of window. Each validation year from 2018 to 2024 is traded by the model of its own fold, so the result is out-of-sample for that model. The held-out year and the full period from 2015 to 2025 are traded by the delivered model. The full period contains the training years of the delivered model, so it is not an out-of-sample result; it is used to measure how the model trades over the longest record available.
+
+The choice is made in two steps. Rejection decides whether a seed is admissible at all, and ranking decides which admissible seed is delivered. A seed is admissible only if it passes the nine gates of \Cref{Tables:Gates}. The first four are about money: a positive return, and a return above the pair's own move, over the validation years and over the full period. The last five are about behaviour. They exist because a model can make money for the wrong reason. A model that is long for the whole period of a rising pair makes money and has learned nothing, and so does a model that trades only one side, holds positions for a few hours, or stops trading in its last fold.
+
+\input{Tables/Gates}
+
+\paragraph{Regime gate} The regime gate asks whether the positions are timed better than chance. For each calendar year $y$ with at least $100$ bars in the market, let $m_y$ be the move of the pair over the year and $\ell_y$ the share of the in-market hours that the policy was long. The regime score is the share of in-market time on the side of each year's move, weighted by the size of that move:
+\begin{equation}
+R = 100 \cdot \frac{\sum_y |m_y|\, h_y}{\sum_y |m_y|}, \qquad h_y = \begin{cases} \ell_y & m_y > 0 \\ 1 - \ell_y & m_y \leq 0 \end{cases}
+\label{Equation:Regime}
+\end{equation}
+A policy that holds long positions for long periods in a trending pair scores well on $R$ by construction, so the score is compared with a null distribution for the same policy. The hourly sequence of positions is rotated in time by a random offset, $N = 2{,}000$ times. A rotated policy holds the same positions for the same durations, but at other moments, so its score measures what the holding pattern alone would earn by luck. With $\tilde{R}_j$ the score of rotation $j$, the $p$-value is
+\begin{equation}
+p = \frac{1 + \left|\left\{ j : \tilde{R}_j \geq R \right\}\right|}{N + 1}
+\label{Equation:RegimeP}
+\end{equation}
+The gate requires $R$ to be above the median of the rotated scores and $p < 0.10$. The excess of $R$ over that median is the regime edge. A fixed threshold was tried first and does not work, because the null differs a lot from policy to policy. The median of the rotated scores lies between $\ResultNullMin$ and $\ResultNullMax$ for the seven delivered models, and between $\ResultNullAllMin$ and $\ResultNullAllMax$ across all the trained seeds. A fixed threshold of $55$, for example, would be below chance for some policies and too strict for others. The number of rotations sets the precision of $p$: near $0.10$, its standard error with $2{,}000$ rotations is about $0.007$.
+
+\paragraph{Sizing gate} The sizing gate checks the claim that a continuous action allows: that the model takes larger positions when the trend is stronger. For each of five lookbacks, $5$, $20$, $60$, $120$ and $250$ trading days, the trend strength is the move of the pair over the lookback divided by its volatility over the same period. The lookback kept is the one whose signed trend strength has the highest rank correlation with the signed action, the Side $\rho$ of \Cref{Section:AcrossPairs}. The gate then requires a positive rank correlation between the magnitude of the action and the absolute trend strength at that lookback, the Size $\rho$. On the delivered models Side $\rho$ lies between $\ResultSideMin$ and $\ResultSideMax$, and Size $\rho$ between $\ResultSizeMin$ and $\ResultSizeMax$.
+
+\paragraph{Composite score} When more than one seed of a pair is admissible, one is chosen by a composite of percentile ranks, taken within the pool of all the trained seeds of the pair. For a metric $m$ and a pool of $K$ seeds, the rank of seed $i$ is
+\begin{equation}
+R_m(i) = 100 \cdot \frac{\left|\left\{ j : v_m(j) < v_m(i) \right\}\right|}{K - 1}
+\label{Equation:PercentileRank}
+\end{equation}
+where the value $v_m$ is negated for metrics that are better when smaller, such as drawdown. The metrics form three groups, listed in \Cref{Tables:Composite}, and the score is the unweighted mean of the three group means:
+\begin{equation}
+S(i) = \frac{1}{3} \sum_{G \in \{\text{money}, \text{safety}, \text{behaviour}\}} \frac{1}{|G|} \sum_{m \in G} R_m(i)
+\label{Equation:Composite}
+\end{equation}
+Ranks are relative to the pool, so no fixed threshold can exclude a seed that is simply better than all the others. The groups have equal weight, so a seed cannot win on return alone.
+
+\input{Tables/Composite}
+
+\paragraph{Funnel} \Cref{Tables:Funnel} shows how many of the \ResultSeeds{} seeds pass each gate. The gates remove different seeds, and no single gate explains the result. Between three fifths and seven tenths of the seeds pass each of the validation, holding, sizing and last-fold gates. Fewer pass the sides gate and the gates on the full period, and the fewest, $249$, pass the regime gate. Only \ResultScreenedSeeds{} seeds pass all nine, and every pair has at least one. The two training arms give similar results: \ResultArmCPass{} of the \ResultArmCSeeds{} seeds of the first arm and \ResultArmDPass{} of the \ResultArmDSeeds{} of the second pass all nine gates, and the mean number of gates passed is \ResultArmCGates{} on both. Charging the commission and the threshold in training does not make the agent worse, but the difference between the arms is too small to separate from chance, and the arms were not assigned at random across pairs.
+
+\input{Tables/Campaign/Funnel}
+
+\subsubsection{Deployment: Decisions and Account}
+
+Two rules sit between the learned policy and the orders that are sent. The first is the decision frequency. The agent observes every hourly bar, but it chooses a new action only when the calendar day in UTC changes. The key is built from the calendar and not from a count of bars, so the gap in the data does not move it. Between two decisions the action stays fixed, but the target volume $a \cdot V_{ref}$ of \Cref{Equation:PositionSizing} is computed again at every hourly bar. The reference volume falls when volatility rises, so a position is reduced within the day when the market becomes more volatile, and increased when it becomes calmer.
+
+The second is a rebalance threshold. A target that changes a little at every bar would send a stream of small orders, each paying the spread and a commission. An order is therefore sent only when the change is large enough to be worth its cost:
+\begin{equation}
+\left| V_{target} - V_{current} \right| \;\geq\; \max\!\left(V_{min},\; \eta \left| V_{ref} \right|\right), \qquad \eta = 0.20
+\label{Equation:Hysteresis}
+\end{equation}
+where $V_{min}$ is the broker's minimum volume. The threshold is a fraction of the reference volume, not of the position held, so it does not shrink to zero as a position is reduced. \Cref{Section:ExperimentalTradingCost} measures what each of the two rules is worth.
+
+Unless stated otherwise, every result uses a raw-spread, swap-free account of $10{,}000$ US dollars with a leverage of $30$, the costs of \Cref{Section:TradingCost} and a risk of $1\%$ per reference position. Two settings are varied as checks. The full period is also run from five starting balances, $9{,}900$, $10{,}000$, $10{,}050$, $10{,}100$ and $10{,}200$ US dollars: a small change in the balance changes the rounding of every position size, and so the whole sequence of trades. The same weights are also run at $0.25\%$ and $0.5\%$ risk per position. The main benchmark is to buy the pair at the start of a window and hold it to the end, the fair comparison for a directional strategy on one instrument. The US 500 index is reported beside it from 15 December 2015, where the broker's history of the index starts, as what an investor would hold instead. All ratios use a risk-free rate of zero.
