@@ -1,0 +1,375 @@
+% #############################################################################
+% Preamble of the defence slides
+% Theme: after the 16:9 presentation template of the Técnico visual identity of
+% January 2026 (colours, logo placement and layouts)
+% !TEX root = ./Presentation.tex
+% #############################################################################
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[main=english,portuguese]{babel}
+\usepackage{amsmath, amssymb, mathtools}
+\usepackage[sfdefault,lining]{sourcesans}
+\pdfmapfile{+SourceSansThree.map}
+\usepackage[italic]{mathastext}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{makecell}
+\usepackage{ragged2e}
+\usepackage{etoolbox}
+\usepackage{fontawesome5}
+\usepackage{appendixnumberbeamer}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc, arrows.meta, shapes.geometric, fit, backgrounds}
+%
+% -----------------------------------------------------------------------------
+% Theme: Beamer's own, with every template below; the text font is Source Sans,
+% the font the Técnico identity sets for presentations
+\usefonttheme{professionalfonts}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{frametitle continuation}{}
+\setbeamersize{text margin left=0.85cm, text margin right=1.2cm}
+\graphicspath{{./Images/}{../2026-IST-MEIC-Thesis/Images/}}
+%
+% -----------------------------------------------------------------------------
+% Técnico colours (manual of 2026) and the thesis' table colours
+\definecolor{TecnicoBlue}{HTML}{009DE0}
+\definecolor{TecnicoSlate}{HTML}{46555F}
+\definecolor{TecnicoGrey}{HTML}{D2D3D4}
+\colorlet{TecnicoInk}{TecnicoSlate!85!black}
+\colorlet{TecnicoMist}{TecnicoBlue!7}
+\colorlet{TableHead}{TecnicoBlue!14}
+\colorlet{TableStripe}{TecnicoGrey!28}
+\definecolor{Gain}{HTML}{2F6FD6}
+\definecolor{Loss}{HTML}{D64545}
+\newcommand{\Gain}[1]{\textcolor{Gain!80!black}{#1}}
+\newcommand{\Loss}[1]{\textcolor{Loss!85!black}{#1}}
+\setbeamercolor{normal text}{fg=TecnicoInk, bg=white}
+\setbeamercolor{structure}{fg=TecnicoBlue}
+\setbeamercolor{alerted text}{fg=TecnicoBlue}
+\setbeamercolor{example text}{fg=TecnicoSlate}
+\setbeamercolor{frametitle}{fg=TecnicoSlate, bg=white}
+\setbeamercolor{itemize item}{fg=TecnicoBlue}
+\setbeamercolor{itemize subitem}{fg=TecnicoBlue}
+\setbeamercolor{enumerate item}{fg=TecnicoBlue}
+\setbeamercolor{footnote mark}{fg=TecnicoBlue}
+\setbeamercolor{caption name}{fg=TecnicoSlate}
+%
+% -----------------------------------------------------------------------------
+% Fonts and lists
+\setbeamerfont{frametitle}{size=\large, series=\bfseries}
+\setbeamerfont{footnote}{size=\tiny}
+\setbeamertemplate{itemize item}{\raisebox{0.15ex}{\scalebox{0.8}{$\blacksquare$}}}
+\setbeamertemplate{itemize subitem}{\raisebox{0.2ex}{\scalebox{0.6}{$\blacksquare$}}}
+\setlength{\leftmargini}{1.1em}
+\setlength{\leftmarginii}{1.0em}
+\setbeamertemplate{caption}{\raggedright\insertcaption\par}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+%
+% -----------------------------------------------------------------------------
+% Layout of the content slides: a band of Técnico blue on the right edge, the
+% logo at the bottom left and a thin progress line along the bottom edge
+\newif\ifNotesMode
+\newlength{\IstBand}
+\setlength{\IstBand}{0.42cm}
+\newif\ifBackup
+\setbeamertemplate{background}{%
+  \ifNotesMode\else
+  \begin{tikzpicture}
+    \useasboundingbox (0,0) rectangle (\paperwidth,\paperheight);
+    \fill[TecnicoBlue] ($(\paperwidth,0)-(\IstBand,0)$) rectangle (\paperwidth,\paperheight);
+  \end{tikzpicture}\fi}
+\setbeamertemplate{frametitle}{%
+  \vskip0.42cm
+  \begin{minipage}[t]{\dimexpr\paperwidth-2.05cm\relax}
+    \RaggedRight\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par
+    \vskip0.11cm{\color{TecnicoBlue}\rule{1.1cm}{1.4pt}}
+  \end{minipage}
+  \vskip0.05cm}
+\newcommand{\LogoPair}{%
+  \includegraphics[height=0.44cm, trim=26 27 27 26, clip]{TecnicoLogo}%
+  \hspace{0.2cm}\raisebox{0.05cm}{\color{TecnicoGrey}\rule{0.5pt}{0.34cm}}\hspace{0.2cm}%
+  \raisebox{0.1cm}{\includegraphics[height=0.24cm]{ULisboaLogo}}}
+\setbeamertemplate{footline}{%
+  \begin{tikzpicture}
+    \useasboundingbox (0,0) rectangle (\paperwidth,0.82cm);
+    \node[anchor=south west, inner sep=0] at (0.78cm,0.3cm) {\LogoPair};
+    \ifBackup
+      \node[anchor=south east, inner sep=0, text=TecnicoSlate, font=\scriptsize] at ($(\paperwidth,0.33cm)-(\IstBand,0)-(0.5cm,0)$) {\hyperlink{bk-index}{\faList[regular]~Backup~\insertframenumber}};
+    \else
+      \node[anchor=south east, inner sep=0, text=TecnicoSlate, font=\scriptsize] at ($(\paperwidth,0.33cm)-(\IstBand,0)-(0.5cm,0)$) {\insertframenumber};
+      \fill[TecnicoGrey!70] (0,0) rectangle ($(\paperwidth,1.3pt)-(\IstBand,0)$);
+      \pgfmathsetmacro{\Progress}{\insertframenumber/max(\inserttotalframenumber,1)}
+      \fill[TecnicoBlue] (0,0) rectangle ($(\Progress\paperwidth,1.3pt)-(\Progress\IstBand,0)$);
+    \fi
+  \end{tikzpicture}}
+%
+% -----------------------------------------------------------------------------
+% The title slide (the template's cover): the logo at the top left, a wide band
+% on the right edge and the University of Lisbon at the bottom left
+\newcommand{\Supervisor}{Prof.\ Rui Fuentecilla Maia Ferreira Neves}
+\newcommand{\Programme}{MSc in Computer Science and Engineering}
+\newcommand{\DefenceDate}{30 October 2026}
+\newcommand{\TitleSlide}[1]{%
+  {\setbeamertemplate{background}{\ifNotesMode\else
+    \begin{tikzpicture}
+      \useasboundingbox (0,0) rectangle (\paperwidth,\paperheight);
+      \fill[TecnicoBlue] (0.93\paperwidth,0) rectangle (\paperwidth,\paperheight);
+      \node[anchor=north west, inner sep=0] at (0.66cm,\paperheight-0.55cm)
+        {\includegraphics[height=1.55cm, trim=26 27 27 26, clip]{TecnicoLogo}};
+      \node[anchor=south west, inner sep=0] at (0.8cm,0.62cm)
+        {\includegraphics[height=0.36cm]{ULisboaLogo}};
+      \node[anchor=north west, text width=12.1cm, align=left, inner sep=0] at (0.8cm,\paperheight-2.75cm) {%
+        {\color{TecnicoSlate}\fontsize{20}{24}\selectfont\bfseries \inserttitle\par}
+        \vskip0.16cm
+        {\color{TecnicoBlue}\large \insertsubtitle\par}
+        \vskip0.42cm
+        {\color{TecnicoInk}\normalsize\bfseries \insertauthor\par}
+        \vskip0.05cm
+        {\color{TecnicoInk}\small Supervisor: \Supervisor\par}
+        \vskip0.05cm
+        {\color{TecnicoSlate}\small \Programme\ \textperiodcentered\ \DefenceDate\par}};
+    \end{tikzpicture}\fi}
+  \setbeamertemplate{footline}{}
+  \begin{frame}[plain]
+    \def\SlideKind{title}\def\SlideName{Title}%
+    \Speak{#1}
+  \end{frame}}}
+%
+% -----------------------------------------------------------------------------
+% The section slides (the template's chapter slide): a block of Técnico blue on
+% the left third with the number of the part, and its title and question on the
+% right, and in the notes the one sentence said over it
+\newcommand{\PartQuestion}{}
+\newcommand{\PartBridge}{}
+\newcommand{\Part}[3]{\renewcommand{\PartQuestion}{#2}\renewcommand{\PartBridge}{#3}\addtocontents{toc}{\protect\csgdef{PartQuestion@\the\numexpr\value{section}+1\relax}{#2}}\section{#1}}
+\setbeamertemplate{section in toc}{%
+  \leavevmode
+  \parbox[t]{1.3cm}{\vskip0pt\color{TecnicoBlue}\fontsize{20}{20}\selectfont\bfseries\ifnum\inserttocsectionnumber<10 0\fi\inserttocsectionnumber}%
+  \parbox[t]{12.5cm}{\vskip0pt{\color{TecnicoSlate}\large\bfseries\inserttocsection\par}\vskip1pt{\small\color{TecnicoInk}\csuse{PartQuestion@\inserttocsectionnumber}\par}}\par\vskip0.24cm}
+\AtBeginSection{%
+  {\setbeamertemplate{background}{\ifNotesMode\else
+    \begin{tikzpicture}
+      \useasboundingbox (0,0) rectangle (\paperwidth,\paperheight);
+      \fill[TecnicoBlue] (0,0) rectangle (0.338\paperwidth,\paperheight);
+      \node[anchor=south west, inner sep=0, text=white, font=\fontsize{54}{54}\selectfont\bfseries] at (0.8cm,0.75cm)
+        {\ifnum\value{section}<10 0\fi\arabic{section}};
+      \node[anchor=south west, inner sep=0] at (0.338\paperwidth+1.1cm,0.3cm) {\LogoPair};
+      \node[anchor=west, text width=8.6cm, align=left, inner sep=0] at (0.338\paperwidth+1.1cm,0.53\paperheight) {%
+        {\color{TecnicoSlate}\fontsize{24}{28}\selectfont\bfseries \insertsectionhead\par}
+        \vskip0.25cm{\color{TecnicoBlue}\rule{1.1cm}{1.4pt}}\par
+        \vskip0.2cm{\color{TecnicoInk}\large \PartQuestion\par}};
+    \end{tikzpicture}\fi}
+  \setbeamertemplate{footline}{}
+  \begin{frame}[plain, noframenumbering]
+    \RecordSlide{section}{\secname}\SpeakPart
+  \end{frame}}}
+%
+% -----------------------------------------------------------------------------
+% The closing slide (the template's farewell slide): the right half in Técnico
+% blue
+\newcommand{\ClosingSlide}[1]{%
+  {\setbeamertemplate{background}{\ifNotesMode\else
+    \begin{tikzpicture}
+      \useasboundingbox (0,0) rectangle (\paperwidth,\paperheight);
+      \fill[TecnicoBlue] (0.484\paperwidth,0) rectangle (\paperwidth,\paperheight);
+      \node[anchor=north west, inner sep=0] at (0.66cm,\paperheight-0.55cm)
+        {\includegraphics[height=1.55cm, trim=26 27 27 26, clip]{TecnicoLogo}};
+      \node[anchor=south west, inner sep=0] at (0.8cm,0.62cm)
+        {\includegraphics[height=0.36cm]{ULisboaLogo}};
+      \node[anchor=west, text width=6.4cm, align=left, inner sep=0] at (0.8cm,0.47\paperheight) {%
+        {\color{TecnicoSlate}\normalsize\bfseries \insertauthor\par}
+        \vskip0.08cm{\color{TecnicoInk}\small \inserttitle\par}};
+      \node[anchor=west, text width=6.4cm, align=left, inner sep=0, text=white] at (0.484\paperwidth+1.1cm,0.53\paperheight) {%
+        {\fontsize{34}{38}\selectfont\bfseries Thank you\par}
+        \vskip0.3cm{\rule{1.1cm}{1.4pt}}\par
+        \vskip0.25cm{\Large Questions are welcome\par}};
+    \end{tikzpicture}\fi}
+  \setbeamertemplate{footline}{}
+  \begin{frame}[plain]
+    \def\SlideKind{closing}\def\SlideName{Thank you}%
+    \Speak{#1}
+  \end{frame}}}
+%
+% -----------------------------------------------------------------------------
+% Building blocks of the slides
+\newcommand{\Hl}[1]{\textcolor{TecnicoBlue}{\textbf{#1}}}
+\newcommand{\Soft}[1]{\textcolor{TecnicoSlate!80}{#1}}
+\newcommand{\Note}[1]{\par{\RaggedRight\scriptsize\color{TecnicoSlate!80}#1\par}}
+\newcommand{\Card}[3][3.1cm]{%
+  \begin{tikzpicture}
+    \node[fill=TecnicoMist, rounded corners=2pt, text width=#1, inner xsep=0.2cm, inner ysep=0.15cm, align=left] {%
+      \RaggedRight{\color{TecnicoBlue}\fontsize{15}{17}\selectfont\bfseries\boldmath #2\par}
+      \vskip0.04cm{\scriptsize\color{TecnicoInk}#3\par}};
+    \fill[TecnicoBlue] (current bounding box.south west) rectangle ([xshift=2pt]current bounding box.north west);
+  \end{tikzpicture}}
+\newsavebox{\TakeawayBox}
+\newenvironment{Takeaway}[1][\linewidth]{%
+  \begin{lrbox}{\TakeawayBox}\begin{minipage}{\dimexpr#1-0.5cm\relax}\RaggedRight}
+  {\end{minipage}\end{lrbox}%
+  \begin{tikzpicture}
+    \node[fill=TecnicoMist, inner xsep=0.25cm, inner ysep=0.16cm] (box) {\usebox{\TakeawayBox}};
+    \fill[TecnicoBlue] (box.south west) rectangle ([xshift=2.2pt]box.north west);
+  \end{tikzpicture}}
+\newcommand{\Num}[1]{\tikz[baseline=(n.base)]\node[circle, draw=TecnicoSlate, text=TecnicoSlate, inner sep=0.5pt, minimum size=3.4mm, font=\tiny\bfseries] (n) {#1};}
+\newcommand{\Tag}[1]{\tikz[baseline=(t.base)]\node[fill=TecnicoBlue, text=white, rounded corners=1.5pt, inner xsep=3pt, inner ysep=1.5pt, font=\scriptsize\bfseries] (t) {#1};}
+\tikzset{
+  box/.style={draw=TecnicoSlate!70, rounded corners=2pt, align=center, fill=white, inner sep=3pt, text=TecnicoInk},
+  key/.style={box, draw=TecnicoBlue, line width=0.8pt},
+  num/.style={circle, fill=TecnicoBlue, text=white, inner sep=0.6pt, font=\tiny\bfseries, minimum size=3.6mm},
+  flow/.style={-{Stealth[length=2mm]}, semithick, TecnicoSlate},
+  lbl/.style={font=\tiny, text=TecnicoSlate, midway}
+}
+%
+% -----------------------------------------------------------------------------
+% Scaling to fit: the content shrinks to the largest size within a width and a
+% height, and never grows
+\newsavebox{\FitContent}
+\newlength{\FitWidth}
+\newlength{\FitHeight}
+\newcommand{\FitTo}[3]{%
+  \sbox{\FitContent}{#3}%
+  \setlength{\FitWidth}{\wd\FitContent}%
+  \setlength{\FitHeight}{\dimexpr\ht\FitContent+\dp\FitContent\relax}%
+  \pgfmathsetmacro{\FitScale}{min(1, (#1)/(\FitWidth), (#2)/(\FitHeight))}%
+  \scalebox{\FitScale}{\usebox{\FitContent}}}
+%
+% -----------------------------------------------------------------------------
+% Thesis tables on the backup slides, read from the thesis itself so that every
+% number is the thesis' number: the float, its caption and its label are dropped
+% and the table is set at the thesis' text width, then scaled to the slide
+\providecommand{\Cref}[1]{}
+\newcommand{\ThesisTable}[2][0.74\textheight]{%
+  \begingroup
+  \renewenvironment{table}[1][]{\centering\rowcolors{2}{TableStripe}{}}{\par}%
+  \renewcommand{\caption}[2][]{}%
+  \renewcommand{\label}[1]{}%
+  \renewcommand{\tabularxcolumn}[1]{>{\RaggedRight\arraybackslash}p{##1}}%
+  \par\centering\FitTo{\textwidth}{#1}{\begin{minipage}{1.12\textwidth}\input{../2026-IST-MEIC-Thesis/Tables/#2}\end{minipage}}\par
+  \endgroup}
+%
+% -----------------------------------------------------------------------------
+% The thesis' numbers
+\input{../2026-IST-MEIC-Thesis/Tables/Campaign/Results}
+%
+% -----------------------------------------------------------------------------
+% Speaker notes in European Portuguese: one page per slide, with the slide as it
+% is in Presentation.pdf on the left and what to say on the right. Every frame
+% is one page of the slides, so a frame's page is counted as it begins, and
+% \Speak keeps that page with its note (Beamer typesets a note at the start of
+% the next frame). The slides' backgrounds are left out of the note pages.
+\newcounter{SlidePage}
+\AtBeginEnvironment{frame}{\stepcounter{SlidePage}}
+\newcommand{\Speak}[1]{\edef\SpeakPage{\arabic{SlidePage}}\RecordFrame\expandafter\SpeakNote\expandafter{\SpeakPage}{#1}}
+\newcommand{\SpeakNote}[2]{\note{\gdef\NotePage{#1}#2}}
+\newcommand{\SpeakPart}{\begingroup\edef\SpeakCall{\endgroup\noexpand\SpeakNote{\arabic{SlidePage}}{\noexpand\PartNote{\unexpanded\expandafter{\PartBridge}}}}\SpeakCall}
+\newcommand{\PartNote}[1]{%
+  \Timing{---}{\TalkMark}
+  Separador da parte. Diz só esta frase e clica:
+
+  {\normalsize\textbf{\guillemotleft#1\guillemotright}\par}}
+\newcommand{\NotePage}{1}
+\newcommand{\TalkMark}{0:00}
+\newcommand{\Timing}[2]{\xdef\TalkMark{#2}\ifNotesMode\immediate\write\OrderFile{\string\OrderRow{\NotePage}{#1}{\TalkMark}}\fi\textcolor{TecnicoBlue}{\textbf{\faClock[regular]~#1}\quad\faFlagCheckered~#2}\par\vskip0.12cm}
+%
+% Every slide of the talk records its page, kind, part and title in
+% Presentation.slides, which the notes read, so that each note can say where
+% the talk is and what the next click shows
+\newcommand{\SlideKind}{content}
+\newcommand{\SlideTotal}{?}
+\newcommand{\SlideParts}{?}
+\newcommand{\SlideInfo}[6]{%
+  \csgdef{SlideKind@#1}{#2}\csgdef{SlidePart@#1}{#3}\csgdef{SlidePartName@#1}{#4}\csgdef{SlideTitle@#1}{#5}\csgdef{SlideScreen@#1}{#6}%
+  \ifstrequal{#2}{closing}{\gdef\SlideTotal{#1}}{}%
+  \ifstrequal{#2}{section}{\gdef\SlideParts{#3}}{}}
+\newwrite\SlideFile
+%
+% The running order: in the notes, every \Timing writes its page, time and mark
+% to Notes.order, and the first page of the notes reads the previous run's file
+\newwrite\OrderFile
+\newcommand{\OrderRow}[3]{\csgdef{OrderTime@#1}{#2}\csgdef{OrderMark@#1}{#3}}
+\AtBeginDocument{\ifNotesMode\InputIfFileExists{Presentation.slides}{}{}\InputIfFileExists{\jobname.order}{}{}\immediate\openout\OrderFile=\jobname.order\else\immediate\openout\SlideFile=\jobname.slides\fi}
+\makeatletter
+\newcommand{\RecordSlide}[2]{%
+  \ifNotesMode\else
+  \begingroup\let\protect\@unexpandable@protect
+  \edef\reserved@a{\immediate\write\SlideFile{\string\SlideInfo{\arabic{SlidePage}}{#1}{\arabic{section}}{\ifdefined\secname\unexpanded\expandafter{\secname}\fi}{\unexpanded\expandafter{#2}}{\arabic{framenumber}}}}%
+  \reserved@a\endgroup\fi}
+\newcommand{\RecordFrame}{\ifdefined\SlideName\else\let\SlideName\beamer@frametitle\fi\RecordSlide{\SlideKind}{\SlideName}}
+\makeatother
+\newcommand{\Pad}[1]{\ifnum#1<10 0\fi#1}
+\newcommand{\NotePlace}{%
+  \ifcsdef{SlideKind@\NotePage}{%
+    \ifcsstring{SlideKind@\NotePage}{closing}{Encerramento}{%
+      \ifnum\csuse{SlidePart@\NotePage}=0 Abertura\else Parte \csuse{SlidePart@\NotePage} de \SlideParts{} \textperiodcentered{} \csuse{SlidePartName@\NotePage}\fi}%
+    \quad\textperiodcentered\quad diapositivo \NotePage{} de \SlideTotal
+    \ifcsstring{SlideKind@\NotePage}{content}{\quad\textperiodcentered\quad nº \csuse{SlideScreen@\NotePage} no ecrã}{}%
+    \ifcsstring{SlideKind@\NotePage}{section}{\quad\textperiodcentered\quad separador}{}}{}}
+%
+% The first page of the notes: every page of the talk with the number on the
+% screen, its part, its time and mark, the part separators shaded
+\newcount\OrderIndex
+\newcommand{\OrderRows}{}
+\newcommand{\OrderSlide}[1]{%
+  #1 & \ifcsstring{SlideKind@#1}{content}{\csuse{SlideScreen@#1}}{--} &
+  \ifcsstring{SlideKind@#1}{closing}{--}{\ifnum\csuse{SlidePart@#1}=0 --\else\csuse{SlidePart@#1}\fi} &
+  \csuse{SlideTitle@#1} &
+  \csuse{OrderTime@#1} & \textbf{\csuse{OrderMark@#1}} \\}
+\newcommand{\OrderPart}[1]{%
+  \rowcolor{TecnicoMist}#1 & -- & \textbf{\color{TecnicoBlue}\csuse{SlidePart@#1}} &
+  \textbf{\color{TecnicoBlue}Separador \textperiodcentered{} \csuse{SlideTitle@#1}} &
+  -- & \textbf{\csuse{OrderMark@#1}} \\}
+\newcommand{\OrderTable}{%
+  \ifdefstring{\SlideTotal}{?}{Compile Presentation.tex primeiro.}{%
+    \gdef\OrderRows{}\OrderIndex=0
+    \loop\ifnum\OrderIndex<\SlideTotal\relax
+      \advance\OrderIndex by 1
+      \ifcsstring{SlideKind@\the\OrderIndex}{section}{\xappto\OrderRows{\noexpand\OrderPart{\the\OrderIndex}}}{\xappto\OrderRows{\noexpand\OrderSlide{\the\OrderIndex}}}%
+    \repeat
+    \makebox[0pt][l]{\begin{minipage}[t]{\dimexpr\paperwidth-3.6cm\relax}
+    {\normalsize\bfseries\color{TecnicoSlate}Ordem da apresentação\par}
+    \vskip0.04cm{\scriptsize\color{TecnicoSlate}Um clique por linha \textperiodcentered{} Pág.: a página do PDF e destas notas \textperiodcentered{} Ecrã: o número no canto do diapositivo\par
+      \faClock[regular]: o tempo do diapositivo \textperiodcentered{} \faFlagCheckered: onde devo estar no fim dele\par}
+    \vskip0.14cm
+    {\scriptsize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{0.88}\rowcolors{2}{TableStripe}{}%
+    \begin{tabular}{@{}rrcp{8.6cm}cr@{}}
+      \rowcolor{TableHead}\textbf{Pág.} & \textbf{Ecrã} & \textbf{Parte} & \textbf{Título} & \textbf{\faClock[regular]} & \textbf{\faFlagCheckered} \\
+      \OrderRows
+    \end{tabular}\par}
+    \end{minipage}}}}
+\newcommand{\RunningOrder}{\ifNotesMode\note{\gdef\NotePage{0}\OrderTable}\fi}
+\newcommand{\NoteCue}{%
+  \edef\CueNext{\the\numexpr\NotePage+1\relax}%
+  \ifcsstring{SlideKind@\NotePage}{closing}{%
+    \textbf{\faStop~Fim:} fica neste diapositivo durante as perguntas}{%
+    \ifcsstring{SlideKind@\CueNext}{section}{%
+      \textbf{\faArrowRight~Um clique:} o separador da parte \Pad{\csuse{SlidePart@\CueNext}} \guillemotleft\csuse{SlideTitle@\CueNext}\guillemotright}{%
+      \textbf{\faArrowRight~Um clique:} \guillemotleft\csuse{SlideTitle@\CueNext}\guillemotright}}}
+\setbeamertemplate{note page}{%
+  \setbox2=\vbox{\hsize=0.52\paperwidth
+    \begin{otherlanguage}{portuguese}
+      \RaggedRight\footnotesize\setlength{\parskip}{0.32em}\insertnote\par
+    \end{otherlanguage}}%
+  \ifnum\NotePage=0
+  \hskip0.8cm\begin{minipage}[t][\paperheight][t]{\dimexpr\paperwidth-1.6cm\relax}
+    \vskip0.42cm\box2
+  \end{minipage}%
+  \else
+  \setbox0=\vbox{\hsize=0.52\paperwidth
+    \begin{otherlanguage}{portuguese}
+      \RaggedRight\footnotesize
+      {\scriptsize\color{TecnicoSlate}\NotePlace\par}\vskip0.14cm
+      \box2
+      \vskip0.22cm{\color{TecnicoGrey}\rule{\linewidth}{0.5pt}}\par\vskip0.06cm
+      {\color{TecnicoBlue}\NoteCue\par}
+    \end{otherlanguage}}%
+  \begin{minipage}[t][\paperheight][t]{0.36\paperwidth}
+    \vskip0.42cm
+    {\color{TecnicoGrey}\fboxsep0pt\fbox{\includegraphics[page=\NotePage, width=0.34\paperwidth]{Presentation.pdf}}}
+    \vskip0.2cm{\scriptsize\color{TecnicoSlate}Página \NotePage{} dos diapositivos}
+  \end{minipage}%
+  \hskip0.03\paperwidth
+  \begin{minipage}[t][\paperheight][t]{0.52\paperwidth}
+    \vskip0.42cm\box0
+  \end{minipage}\fi}

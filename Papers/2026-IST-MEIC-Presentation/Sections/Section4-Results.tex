@@ -1,0 +1,149 @@
+% #############################################################################
+% Part 4: the four case studies and the cost of trading
+% !TEX root = ../Presentation.tex
+% #############################################################################
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Case 1 \textperiodcentered{} USD/JPY: a Trend Follower that sizes with the Trend}
+\begin{columns}[T, onlytextwidth]
+\column{0.68\textwidth}
+\includegraphics[width=0.94\linewidth]{Campaign/Overview}
+\vskip0.12cm
+{\scriptsize\RaggedRight
+\Num{1}\ Aug 2022: $+30.0\,\%$ of equity in 28 days \quad \Num{2}\ May 2022: built from 20k to 246k units\par
+\Num{4}\ Mar 2025: short before the US tariffs \quad \Num{6}\ Jul 2024: late reversal, $-15.2\,\%$\par}
+\column{0.29\textwidth}
+\Card[3.1cm]{\ResultUSDJPYFull}{2015 to 2025, from 10{,}000 USD}
+\vskip0.15cm
+\Card[3.1cm]{\ResultUSDJPYSharpe}{Sharpe ratio; maximum drawdown \ResultUSDJPYDrawdown}
+\vskip0.15cm
+\Card[3.1cm]{45.8\,\%}{of 703 positions won; winners earned about $1.5\times$ what losers lost}
+\end{columns}
+\Speak{%
+\Timing{1:15}{15:20}
+O primeiro caso segue um modelo, o de USD/JPY, transação a transação. De 2015 a 2025 rendeu 812,9 por cento a partir de dez mil dólares, com um Sharpe de 0,69 e um drawdown máximo de 65 por cento.
+
+Em baixo está a ação diária: azul quando está comprado, vermelho quando está vendido. A direção muda em blocos de semanas a meses. É um seguidor de tendência.
+
+Os números marcam episódios. No primeiro, em agosto de 2022, o modelo inverteu para comprado e ganhou 30 por cento do capital em 28 dias. No segundo, foi aumentando a posição, de 20 mil para 246 mil unidades, à medida que a tendência se confirmava: é para isto que serve a ação contínua. No quarto, já em 2025, ficou vendido três dias antes do anúncio das tarifas americanas. O sexto é a maior perda: em julho de 2024 o iene subiu muito depressa e o modelo inverteu tarde, perdendo 15,2 por cento.
+
+Ganha em menos de metade das posições, 45,8 por cento, mas o ganho médio é cerca de uma vez e meia a perda média.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Case 2 \textperiodcentered{} All seven beat their Pair, Walk-Forward and in 2025}
+\begin{columns}[T, onlytextwidth]
+\column{0.64\textwidth}
+\includegraphics[width=0.95\linewidth]{Campaign/YearlyExcess}
+\vskip0.08cm
+\Note{Yearly return minus the pair's move, in points; blue: the model beat its pair. 2018 to 2024: each year traded by its own fold's model. Last column: the held-out year.}
+\vskip0.12cm
+\small In 2025 the dollar fell against all seven currencies; over 2015 to 2023 it had risen against six.
+\column{0.33\textwidth}
+\Card[3.6cm]{\ResultStitchedMin{} to \ResultStitchedMax}{2018 to 2024 chained; every model above its pair}
+\vskip0.15cm
+\Card[3.6cm]{7 of 7}{profitable in 2025 and above their pair: \ResultTestMin{} to \ResultTestMax}
+\vskip0.15cm
+\Card[3.6cm]{\ResultTestMean}{the mean in 2025, against \ResultBenchmarkTest{} for the US 500}
+\end{columns}
+\Speak{%
+\Timing{1:10}{16:30}
+O segundo caso mede os sete modelos ao longo do tempo. A figura mostra, ano a ano, o retorno de cada modelo menos o movimento do próprio par. Azul quer dizer que o modelo bateu o par nesse ano.
+
+Nos anos de walk-forward, de 2018 a 2024, cada ano é negociado por um modelo que nunca treinou nele. Os sete modelos são lucrativos e ficam acima do par, de 3,3 a 166 por cento acumulados. 41 das 56 células são positivas.
+
+Em 2025, o ano que ficou de fora, o dólar caiu contra as sete moedas. De 2015 a 2023, os anos de treino dos modelos entregues, tinha subido contra seis delas. Mesmo assim, os sete modelos lucraram e bateram o seu par, de 0,4 a 49,8 por cento, com uma média de 16,4 por cento. O US 500 subiu 16,7 por cento no mesmo ano.
+
+Um ano é uma amostra pequena. E um bom ano de validação não garantiu o ano seguinte, nem um mau ano quis dizer que o modelo tinha deixado de funcionar.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Case 3 \textperiodcentered{} The Policy, not the Pair, explains most of the Return}
+\begin{columns}[T, onlytextwidth]
+\column{0.47\textwidth}
+\textbf{How they trade}
+\small
+\begin{itemize}
+\item Trend followers holding for days: median holds of \Hl{3 to 12 days}
+\item On 4 of 7 most positions lose, but winners earn \Hl{1.4 to 1.9$\times$} what losers lose
+\end{itemize}
+\vskip0.12cm
+\normalsize\textbf{Where the Return comes from}
+\small
+\begin{itemize}
+\item Each model's return regressed on its own pair's: $r_i = \alpha + \beta\, m_i$
+\item On 6 of 7 the pair explains \Hl{at most 12\,\%} of the monthly variation
+\item The pair adds $-5.3$ to $+5.6$ points a year, against mean returns of 8.6 to 26.5\,\%
+\end{itemize}
+\column{0.5\textwidth}
+\centering
+\includegraphics[width=\linewidth]{Campaign/AlphaBeta}
+\vskip0.05cm
+\Note{Monthly alpha, annualised, against $R^2$, the share of the monthly variation of each model explained by its own pair; the label is the monthly beta.}
+\end{columns}
+\Speak{%
+\Timing{1:05}{17:35}
+O terceiro caso pergunta se os outros seis modelos negoceiam da mesma forma, e de onde vem o retorno.
+
+Todos mantêm posições durante dias: a mediana vai de três a doze dias. Estão quase sempre no mercado. Em quatro dos sete, a maioria das posições perde, mas o ganho médio é 1,4 a 1,9 vezes a perda média: é o perfil de um seguidor de tendência. A direção segue a tendência do par em todos.
+
+Para separar a política do mercado, fiz uma regressão do retorno de cada modelo no movimento do próprio par. Em seis dos sete, o par explica no máximo 12 por cento da variação mensal. Só no USD/CHF explica cerca de um quarto. A parte do retorno que vem do par fica entre menos 5,3 e mais 5,6 pontos por ano, contra retornos médios de 8,6 a 26,5 por cento. A maior parte do retorno vem da política.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Case 4 \textperiodcentered{} As a Portfolio, the seven Models lose at different Times}
+\begin{columns}[T, onlytextwidth]
+\column{0.64\textwidth}
+\includegraphics[width=\linewidth]{Campaign/PortfolioEquity}
+\vskip0.1cm
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.12}
+\rowcolors{2}{TableStripe}{}
+\begin{tabular}{lrrr}
+\toprule
+\rowcolor{TableHead}\textbf{From 15 Dec 2015} & \textbf{Return} & \textbf{Max drawdown} & \textbf{Sharpe} \\
+\midrule
+Equal-weight portfolio & \ResultPortfolioWindowReturn & \ResultPortfolioWindowDrawdown & \ResultPortfolioWindowSharpe \\
+US 500 index & \ResultBenchmarkReturn & \ResultBenchmarkDrawdown & \ResultBenchmarkSharpe \\
+\bottomrule
+\end{tabular}
+\column{0.33\textwidth}
+\Card[3.65cm]{\ResultPortfolioDrawdown}{maximum drawdown, against \ResultMeanDrawdown{} for one model on average}
+\vskip0.13cm
+\Card[3.65cm]{\ResultPortfolioSharpe}{Sharpe ratio, against \ResultMeanSharpe{} for one model on average}
+\vskip0.13cm
+\Card[3.65cm]{\ResultCorrelation}{mean correlation between the daily returns of two models}
+\end{columns}
+\Speak{%
+\Timing{1:10}{18:45}
+Um trader correria os sete modelos, não um. Por isso, o último caso dá a cada modelo um sétimo do capital, sem reequilíbrio.
+
+O retorno da carteira é, por construção, a média dos modelos. O que muda é o risco. O drawdown máximo desce de 51,9 por cento, a média dos modelos, para 26,7 por cento, e o Sharpe quase duplica, de 0,59 para 1,13.
+
+A razão está na correlação. A correlação média entre os retornos diários dos modelos é praticamente zero. Eu não esperava isto, porque os sete pares têm todos o dólar. Mas os modelos estão posicionados em alturas diferentes, por isso perdem em alturas diferentes.
+
+Desde dezembro de 2015, quando começa o histórico do índice no corretor, a carteira rendeu 393 por cento, contra 233 por cento do US 500, com um drawdown menor e um Sharpe maior.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Costs took about 30\,\% of the Profit before Costs}
+\begin{columns}[T, onlytextwidth]
+\column{0.6\textwidth}
+\includegraphics[width=\linewidth]{Campaign/CostWaterfall}
+\column{0.37\textwidth}
+\small
+\begin{itemize}
+\item Spread and commission took \Hl{29.5\,\%}: a fifth on EUR/USD and GBP/USD, half on NZD/USD, USD/CAD and USD/CHF
+\item \Hl{57 to 73\,\%} of the spread paid above the median fell at the \textbf{Sunday open}
+\item GBP/USD, same weights: hourly decisions lose 8.7\,\%; daily decisions and a rebalance threshold make \Hl{+506.6\,\%} in 2{,}365 trades, not 19{,}899
+\end{itemize}
+\end{columns}
+\Speak{%
+\Timing{0:55}{19:40}
+Os custos são grandes, mesmo numa conta raw-spread. O spread e a comissão levaram cerca de 30 por cento do lucro antes de custos: um quinto no EUR/USD e no GBP/USD, cerca de metade no NZD/USD, no USD/CAD e no USD/CHF.
+
+Os modelos pagaram mais do que o spread médio, sobretudo porque a primeira decisão da semana cai na abertura de domingo, quando o spread é mais largo.
+
+E duas decisões de execução valem mais do que a comissão inteira. No modelo GBP/USD, com decisões horárias, os mesmos pesos perdem 8,7 por cento. Com decisões diárias e um limiar que ignora ajustes pequenos, fazem 506,6 por cento, com 2365 transações em vez de quase vinte mil.}
+\end{frame}

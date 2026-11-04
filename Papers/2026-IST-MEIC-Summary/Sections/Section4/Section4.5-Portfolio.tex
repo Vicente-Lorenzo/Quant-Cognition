@@ -6,6 +6,14 @@ A trader would run all seven models, not one. The last case study gives each a s
 
 \input{Tables/Campaign/Portfolio}
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{Images/Campaign/Correlation.pdf}
+\Description{Seven-by-seven heat map of the correlations between the daily returns of the seven models, with each value printed in its cell. The diagonal is one, and every other value lies between about minus 0.12 and plus 0.16.}
+\caption[Correlation between the daily returns of the seven models]{Correlation between the daily returns of the seven models over the full period.}
+\label{Figure:Correlation}
+\end{figure}
+
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.8\textwidth]{Images/Campaign/RiskReturn.pdf}
@@ -39,14 +47,6 @@ A trader would run all seven models, not one. The last case study gives each a s
 \end{figure*}
 
 Its return equals the mean of its components by construction, so the gain is in risk (\Cref{Tables:Portfolio}). On daily closing equity, the maximum drawdown falls from a mean of \ResultMeanDrawdown{} for the single models to \ResultPortfolioDrawdown{}, and the Sharpe ratio rises from \ResultMeanSharpe{} to \ResultPortfolioSharpe{}; the Sortino and Calmar ratios also about double and the Sterling ratio more than triples. The reason is the correlation between the models' daily returns, \ResultCorrelation{} on average (\Cref{Figure:Correlation}). No pairing exceeds $\ResultCorrelationMax$, and \ResultCorrelationNegative{} of the twenty-one are negative. The seven models were trained by one procedure on pairs that all share the US dollar, yet they make and lose money at different times (\Cref{Figure:PortfolioEquity}). This was not expected: the pairs themselves are correlated, but the models hold their positions at different times, and the correlation of the models depends on when they hold positions, not on how much they earn.
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.9\columnwidth]{Images/Campaign/Correlation.pdf}
-\Description{Seven-by-seven heat map of the correlations between the daily returns of the seven models, with each value printed in its cell. The diagonal is one, and every other value lies between about minus 0.12 and plus 0.16.}
-\caption[Correlation between the daily returns of the seven models]{Correlation between the daily returns of the seven models over the full period.}
-\label{Figure:Correlation}
-\end{figure}
 
 The broker's history of the US 500 index starts on 15 December 2015, so the index is compared with a portfolio started on that day. Over that window the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}, against \ResultBenchmarkReturn{}, \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{} for the index. The portfolio is ahead on every ratio, by the smallest margin on the Sterling ratio, which divides by the mean drawdown. \Cref{Figure:RiskReturn} places the models, their pairs, the portfolio and the index on one chart: every model earned more than holding its pair at the cost of a deeper drawdown, and the portfolio earned about the mean return of the models at about half their mean drawdown.
 

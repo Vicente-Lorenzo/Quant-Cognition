@@ -1,0 +1,40 @@
+% #############################################################################
+% Part 5: the conclusion
+% !TEX root = ../Presentation.tex
+% #############################################################################
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{A Qualified Yes}
+\begin{columns}[T, onlytextwidth]
+\column{0.53\textwidth}
+\textbf{The Answer}
+\small
+\begin{itemize}
+\item A model that passes all nine gates was found for \Hl{every one of the seven pairs}
+\item All seven are profitable and above their pair in the walk-forward years, over the full period and in the held-out year
+\item Most of each return comes from the policy, and together they have about \Hl{half the drawdown}
+\end{itemize}
+\vskip0.2cm
+\begin{Takeaway}
+The hard part was less the algorithm than the environment, the costs and, above all, \textbf{choosing which of many trained models to trust}.
+\end{Takeaway}
+\column{0.43\textwidth}
+\textbf{Future Work}
+\small
+\begin{itemize}
+\item Compare DDPG with \Hl{newer methods, SAC and TD3}, already in the framework behind the same agent interface
+\item Trade the delivered models forward, from 2026
+\item Move the first decision of the week away from the Sunday open
+\item A reward that keeps more of the size of each move
+\item Weight the portfolio by risk
+\item A long live deployment, which the framework already supports
+\end{itemize}
+\end{columns}
+\Speak{%
+\Timing{1:00}{20:40}
+A resposta à pergunta é um sim com condições. Encontrei, para cada um dos sete pares, um modelo que passa os nove critérios. Todos são lucrativos e ficam acima do par nos anos de walk-forward, no período completo e no ano que ficou de fora. A maior parte do retorno vem da política, e juntos, numa carteira, têm cerca de metade do drawdown.
+
+A lição principal é que a dificuldade esteve menos no algoritmo e mais no ambiente, nos custos e, sobretudo, na escolha do modelo em que se confia.
+
+Como trabalho futuro, um dos passos mais importantes é comparar o DDPG com métodos mais recentes, como o SAC e o TD3. Já estão implementados na plataforma, com a mesma interface do agente, por isso a comparação pode usar o mesmo motor, os mesmos custos e os mesmos nove critérios. Depois: negociar os modelos em dados novos, a partir de 2026; tirar a primeira decisão da semana da abertura de domingo; uma recompensa que guarde mais da magnitude de cada movimento; pesar a carteira pelo risco; e uma execução real prolongada, que a plataforma já permite.}
+\end{frame}

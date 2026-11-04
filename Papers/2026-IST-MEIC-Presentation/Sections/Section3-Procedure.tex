@@ -1,0 +1,76 @@
+% #############################################################################
+% Part 3: the anchored walk-forward, training, and the choice of one model
+% !TEX root = ../Presentation.tex
+% #############################################################################
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Walk-Forward: each Year traded by a Model not trained on it}
+\begin{columns}[c, onlytextwidth]
+\column{0.56\textwidth}
+\centering
+\begin{tikzpicture}[x=0.64cm, y=0.46cm, font=\tiny]
+\foreach \year [count=\i from 0] in {2015,...,2025} {\node[anchor=south, text=TecnicoSlate] at (\i+0.5, 0.12) {\year};}
+\foreach \k in {1,...,7} {
+  \pgfmathtruncatemacro{\train}{2+\k}
+  \fill[TecnicoGrey] (0, -\k+0.12) rectangle (\train, -\k+0.88);
+  \fill[TecnicoBlue] (\train, -\k+0.12) rectangle (\train+1, -\k+0.88);
+  \node[anchor=east, text=TecnicoSlate] at (-0.1, -\k+0.5) {Fold \k};
+}
+\draw[TecnicoSlate, line width=1pt] (10.05, -7+0.14) rectangle (10.95, -7+0.86);
+\fill[TecnicoGrey] (0, -8.55) rectangle (0.55, -8.1);
+\node[anchor=west, text=TecnicoInk] at (0.65, -8.33) {training};
+\fill[TecnicoBlue] (2.9, -8.55) rectangle (3.45, -8.1);
+\node[anchor=west, text=TecnicoInk] at (3.55, -8.33) {validation, out-of-sample};
+\draw[TecnicoSlate, line width=1pt] (8.0, -8.55) rectangle (8.55, -8.1);
+\node[anchor=west, text=TecnicoInk] at (8.65, -8.33) {held out};
+\end{tikzpicture}
+\column{0.41\textwidth}
+\small
+\begin{itemize}
+\item Every fold trains from \Hl{new weights} on all years since 2015
+\item \Hl{10 episodes} per fold; every second one on a \Hl{mirrored} price, $p_t \mapsto p_0^2 / p_t$, so the agent sees as many falls as rises
+\item After each episode the validation year is traded with learning off; the fold keeps the best \Hl{Calmar ratio} among episodes that traded both sides
+\item \textbf{2025 is held out}: no fold trains or validates on it
+\end{itemize}
+\end{columns}
+\Speak{%
+\Timing{1:00}{12:50}
+Para cada par uso um walk-forward ancorado com sete folds. Cada fold treina desde 2015 até ao ano anterior e valida no ano seguinte. Assim, cada ano de 2018 a 2024 é negociado por um modelo que nunca treinou nesse ano. O ano de 2025 fica de fora: nenhum fold treina nem valida nele.
+
+Em cada fold a rede começa com pesos novos e corre dez episódios sobre a janela de treino. Um episódio em cada dois corre sobre uma cópia espelhada do preço, em que cada subida passa a descida. Assim, o agente vê tantas quedas como subidas e não decora a direção dos anos de treino.
+
+Depois de cada episódio, o agente negoceia o ano de validação com a aprendizagem desligada, e o fold guarda o episódio com melhor rácio de Calmar entre os que negociaram os dois lados do mercado. O modelo do último fold é o modelo entregue.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Choosing which Model to trust is the hard Part}
+\begin{columns}[T, onlytextwidth]
+\column{0.33\textwidth}
+\centering
+\Card[3.4cm]{\ResultSeeds}{seeds trained, \ResultPoolMin{} to \ResultPoolMax{} per pair}
+\par\vskip-0.05cm{\color{TecnicoBlue}$\downarrow$}\par\vskip-0.05cm
+\Card[3.4cm]{\ResultScreenedSeeds}{pass all nine gates, at least one per pair}
+\par\vskip-0.05cm{\color{TecnicoBlue}$\downarrow$}\par\vskip-0.05cm
+\Card[3.4cm]{7}{delivered: one per pair, ranked on money, safety and behaviour}
+\column{0.63\textwidth}
+\small
+\textbf{Nine Gates a Seed must pass}
+\vskip0.12cm
+\Tag{MONEY 4}\ Positive, and above the pair's own move, over the walk-forward years and over the full period
+\vskip0.2cm
+\Tag{BEHAVIOUR 5}\ Holds both sides of the market \textperiodcentered{} holds positions for days \textperiodcentered{} still trades in the last fold \textperiodcentered{} takes larger positions in stronger trends \textperiodcentered{} \Hl{times its positions better than 2{,}000 random rotations of themselves} ($p < 0.10$)
+\vskip0.35cm
+\begin{Takeaway}
+On \Hl{5 of 7 pairs} the seed with the highest return failed a gate. On USD/CAD and USD/CHF its timing was no better than chance ($p = 0.93$ and $0.97$). Choosing by return alone would have delivered them.
+\end{Takeaway}
+\end{columns}
+\Speak{%
+\Timing{1:15}{14:05}
+O treino é estocástico: duas seeds da mesma configuração dão políticas diferentes. Por isso, a parte difícil é escolher em que modelo confiar.
+
+Treinei 980 seeds nos sete pares, entre 10 e 480 por par. Cada seed tem de passar nove critérios. Quatro são sobre dinheiro: lucro positivo e acima do próprio par, nos anos de walk-forward e no período completo. Cinco são sobre comportamento: negociar os dois lados, manter posições durante dias, continuar a negociar no último fold, aumentar a posição quando a tendência é mais forte e, o mais importante, ter um timing melhor do que 2000 rotações aleatórias no tempo das suas próprias posições.
+
+Só 47 seeds passaram os nove critérios, pelo menos uma em cada par. Entre elas, um score composto de rankings, em três grupos com o mesmo peso, escolhe um modelo por par.
+
+O ponto principal: em cinco dos sete pares, a seed com maior retorno foi rejeitada. No USD/CAD e no USD/CHF, o timing dessa seed não era melhor do que o acaso. Escolher pelo retorno teria entregue esses modelos.}
+\end{frame}

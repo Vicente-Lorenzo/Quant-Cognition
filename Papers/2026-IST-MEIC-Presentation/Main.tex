@@ -1,0 +1,52 @@
+% #############################################################################
+% The frames of the defence, shared by the slides and the speaker notes
+% A 20-minute talk in five parts, then backup slides for the questions
+% !TEX root = ./Presentation.tex
+% #############################################################################
+\title{Deep Reinforcement Learning applied to Forex Market}
+\subtitle{Deep Deterministic Policy Gradient Trading System}
+\author{Vicente Aser Marques Rebelo Castillo Lorenzo}
+%
+\begin{document}
+%
+\RunningOrder
+%
+\TitleSlide{%
+\Timing{0:15}{0:15}
+Bom dia a todos. Chamo-me Vicente Lorenzo e vou apresentar a minha dissertação de mestrado, orientada pelo Professor Rui Neves.
+
+O tema é a aprendizagem por reforço profunda aplicada ao mercado cambial, com um sistema de negociação baseado no algoritmo DDPG.}
+%
+\begin{frame}{Outline}
+\tableofcontents
+\Speak{%
+\Timing{0:10}{0:25}
+Tenho cerca de vinte minutos, em cinco partes: o problema, o sistema, o treino e a escolha dos modelos, os resultados e, por fim, as conclusões.}
+\end{frame}
+%
+\Part{The Problem}{Can one learning design trade every major currency pair at a profit, after real costs?}{Primeira parte: o problema.}
+\input{Sections/Section1-Problem}
+%
+\Part{The System}{An engine that charges what a real account charges, and an agent that sets direction and size}{Segunda parte: o sistema.}
+\input{Sections/Section2-System}
+%
+\Part{Training and Selection}{How one model per pair is trained, and how it is chosen among many}{Terceira parte: o treino e a escolha dos modelos.}
+\input{Sections/Section3-Procedure}
+%
+\Part{Results}{Four case studies, from one model trade by trade to the seven as a portfolio}{Quarta parte: os resultados.}
+\input{Sections/Section4-Results}
+%
+\Part{Conclusion}{What the results allow this work to claim}{Por fim, as conclusões.}
+\input{Sections/Section5-Conclusion}
+%
+\ClosingSlide{%
+\Timing{---}{20:40}
+Obrigado pela atenção. Fico à disposição para as perguntas.
+
+Os diapositivos de reserva vêm a seguir. O primeiro é um índice com ligações: um clique leva ao diapositivo, e o ícone no canto inferior direito de cada um volta ao índice.}
+%
+\appendix
+\Backuptrue
+\input{Sections/Section6-Backup}
+%
+\end{document}

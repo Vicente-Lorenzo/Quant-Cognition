@@ -1,4 +1,14 @@
 %%
+%% IEEEtranThesis.bst
+%% A modified copy of IEEEtran.bst, version 1.14 (2015/08/26), for the
+%% dissertation in this folder. The changes, and nothing else:
+%%   1. the URL prefix is "Available:" instead of "[Online]. Available:";
+%%   2. an entry with a doi field prints "doi: <doi>" instead of its URL;
+%%   3. an entry with a url field and no doi prints its urldate field
+%%      (YYYY-MM-DD) as "Accessed: Mon. D, YYYY." before the URL.
+%% Questions about these changes go to the author of the dissertation, not
+%% to the author of IEEEtran.bst.
+%%
 %% IEEEtran.bst
 %% BibTeX Bibliography Style file for IEEE Journals and Conferences (unsorted)
 %% Version 1.14 (2015/08/26)
@@ -137,7 +147,7 @@ FUNCTION {default.name.latex.cmd}{ "" }
 
 
 % The default URL prefix.
-FUNCTION {default.name.url.prefix}{ "[Online]. Available:" }
+FUNCTION {default.name.url.prefix}{ "Available:" }
 
 
 % Other controls that cannot be accessed via IEEEtranBSTCTL entry type.
@@ -262,6 +272,7 @@ ENTRY
     chapter
     day
     dayfiled
+    doi
     edition
     editor
     howpublished
@@ -285,6 +296,7 @@ ENTRY
     title
     type
     url
+    urldate
     volume
     year
     yearfiled
@@ -346,7 +358,9 @@ STRINGS { bibinfo
           ALTinterwordstretchfactor
           name.format.string
           name.latex.cmd
-          name.url.prefix}
+          name.url.prefix
+          url.month
+          url.day}
 
 
 
@@ -1905,24 +1919,64 @@ cap.status.std
 
 %% URL
 
-FUNCTION {format.url}
-{ is.use.url
-    { url empty$
-      { "" }
-      { this.to.prev.status
-        this.status.std
-        cap.yes 'status.cap :=
-        name.url.prefix " " *
-        "\url{" * url * "}" *
-        punct.no 'this.status.punct :=
-        punct.period 'prev.status.punct :=
-        space.normal 'this.status.space :=
-        space.normal 'prev.status.space :=
-        quote.no 'this.status.quote :=
-      }
-    if$
-    }
+FUNCTION {format.url.month}
+{ url.month "01" = { "Jan." } {
+  url.month "02" = { "Feb." } {
+  url.month "03" = { "Mar." } {
+  url.month "04" = { "Apr." } {
+  url.month "05" = { "May" } {
+  url.month "06" = { "Jun." } {
+  url.month "07" = { "Jul." } {
+  url.month "08" = { "Aug." } {
+  url.month "09" = { "Sep." } {
+  url.month "10" = { "Oct." } {
+  url.month "11" = { "Nov." } {
+  url.month "12" = { "Dec." } {
+  "urldate is not YYYY-MM-DD in " cite$ * warning$ "" }
+  if$ } if$ } if$ } if$ } if$ } if$ } if$ } if$ } if$ } if$ } if$ } if$
+}
+
+FUNCTION {format.urldate}
+{ urldate empty$
     { "" }
+    { urldate #6 #2 substring$ 'url.month :=
+      urldate #9 #2 substring$ 'url.day :=
+      url.day #1 #1 substring$ "0" =
+        { url.day #2 #1 substring$ 'url.day := }
+        'skip$
+      if$
+      "Accessed: " format.url.month * " " * url.day * ", " *
+      urldate #1 #4 substring$ * ". " *
+    }
+  if$
+}
+
+FUNCTION {format.url}
+{ doi empty$
+    { is.use.url
+        { url empty$
+          { "" }
+          { this.to.prev.status
+            this.status.std
+            cap.yes 'status.cap :=
+            format.urldate
+            name.url.prefix * " " *
+            "\url{" * url * "}" *
+            punct.no 'this.status.punct :=
+            punct.period 'prev.status.punct :=
+            space.normal 'this.status.space :=
+            space.normal 'prev.status.space :=
+            quote.no 'this.status.quote :=
+          }
+        if$
+        }
+        { "" }
+      if$
+    }
+    { this.to.prev.status
+      this.status.std
+      "doi: \href{https://doi.org/" doi * "}{\nolinkurl{" * doi * "}}" *
+    }
   if$
 }
 

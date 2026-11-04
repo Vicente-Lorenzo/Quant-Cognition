@@ -1,0 +1,162 @@
+% #############################################################################
+% Part 1: the problem, the market for a jury of engineers, and the gap
+% !TEX root = ../Presentation.tex
+% #############################################################################
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{One Design, seven Currency Pairs, Real Costs: does it work?}
+\begin{columns}[T, onlytextwidth]
+\column{0.48\textwidth}
+\textbf{Why Currencies}
+\begin{itemize}
+\item The largest market: \Hl{9.6 trillion USD a day} {\scriptsize\Soft{(BIS, 2025)}}
+\item Open from Sunday to Friday evening; selling is as easy as buying
+\item Only \Hl{seven major pairs}: a design can be tested on all of them
+\end{itemize}
+\vskip0.3cm
+\textbf{Why Reinforcement Learning}
+\begin{itemize}
+\item The agent chooses a position and is paid its profit or loss
+\item It never forecasts a price, it only acts
+\end{itemize}
+\column{0.48\textwidth}
+\textbf{What Published Studies usually do}
+\begin{itemize}
+\item One instrument, on daily bars
+\item Buy, hold or sell: the size is set outside the policy
+\item The spread fixed or left out, no commission
+\end{itemize}
+\vskip0.4cm
+\begin{Takeaway}
+\textbf{The question.} Does one deep reinforcement learning design, \textbf{unchanged}, give a profitable and risk-controlled policy on all seven major pairs, under the costs of a real retail account?
+\end{Takeaway}
+\end{columns}
+\Speak{%
+\Timing{1:00}{1:25}
+O mercado cambial é o maior mercado financeiro do mundo: cerca de 9,6 biliões de dólares por dia. Negoceia sem parar de domingo à noite até sexta-feira à noite, e vender um par é tão fácil como comprá-lo. Tem só sete pares principais, por isso posso testar um desenho em todos, e não numa amostra escolhida por mim.
+
+Na aprendizagem por reforço, o agente observa o mercado, escolhe uma posição e recebe como recompensa o lucro ou o prejuízo dessa posição. Não precisa de prever o preço, só precisa de agir.
+
+Os estudos publicados costumam usar um único instrumento, barras diárias, uma ação discreta (comprar, manter ou vender) e custos fixos ou nenhuns.
+
+A pergunta é esta: um único desenho, sem alterações, dá uma política lucrativa e com risco controlado nos sete pares, com os custos de uma conta real? Um modelo afinado num só par pode apenas descrever o passado desse par. Sete pares podem falhar cada um por si, e isso ajuda a separar as duas coisas.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{Forex in one Slide: buy at the Ask, sell at the Bid}
+\begin{columns}[c, onlytextwidth]
+\column{0.43\textwidth}
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize]
+  \node[text=TecnicoSlate, font=\scriptsize\bfseries] at (2.6,3.45) {a EUR/USD quote};
+  \draw[TecnicoBlue, line width=1.3pt] (1.5,2.6) -- (4.6,2.6);
+  \draw[TecnicoSlate, line width=1.3pt] (1.5,1.55) -- (4.6,1.55);
+  \node[anchor=east, text=TecnicoBlue, font=\scriptsize\bfseries] at (1.42,2.6) {ask 1.08503};
+  \node[anchor=east, text=TecnicoSlate, font=\scriptsize\bfseries] at (1.42,1.55) {bid 1.08500};
+  \draw[{Stealth[length=1.3mm]}-{Stealth[length=1.3mm]}, TecnicoSlate] (4.85,1.55) -- (4.85,2.6) node[midway, right] {spread};
+  \node[circle, fill=TecnicoBlue, inner sep=1.7pt] (b) at (2.2,2.6) {};
+  \node[above=1pt of b, text=TecnicoBlue] {buy here};
+  \node[circle, fill=TecnicoSlate, inner sep=1.7pt] (s) at (3.9,1.55) {};
+  \node[below=1pt of s, text=TecnicoSlate] {sell here};
+  \draw[flow, dashed] (b) -- (s);
+  \node[text width=5.4cm, align=center, anchor=north, text=TecnicoInk] at (2.6,0.75) {A position opened and closed at an unchanged price loses one spread};
+\end{tikzpicture}
+\vskip0.3cm
+\Note{The seven major pairs: EUR, GBP, AUD and NZD against the US dollar, and the US dollar against JPY, CHF and CAD. All share the US dollar.}
+\column{0.54\textwidth}
+\small
+\begin{itemize}
+\item \textbf{Pair:} EUR/USD at 1.0850 means one euro costs 1.0850 dollars
+\item \textbf{Long or short:} a long position gains when the pair rises, a short one when it falls
+\item \textbf{Size:} a lot is 100{,}000 units; prices move in pips of 0.0001
+\item \textbf{Leverage 30:} the margin is a thirtieth of the position's value
+\item \textbf{Three costs:} the \Hl{spread}, paid through the price; the \Hl{commission}, here 3.5 USD per lot on each side; the \Hl{swap}, paid for every night held, zero on a swap-free account
+\end{itemize}
+\end{columns}
+\Speak{%
+\Timing{1:30}{2:55}
+Como o júri é de engenharia, deixo um minuto de contexto sobre o mercado.
+
+Um par cambial é um preço relativo. EUR/USD a 1,0850 quer dizer que um euro custa 1,0850 dólares. Uma posição longa ganha quando o par sobe, e uma posição curta ganha quando o par desce.
+
+O corretor dá sempre dois preços. Compra-se ao ask, o preço mais alto, e vende-se ao bid, o preço mais baixo. A diferença é o spread. Como se vê no esquema, se eu abrir e fechar uma posição sem o preço se mexer, perco um spread. É o primeiro custo, e está escondido no próprio preço.
+
+O volume conta-se em lotes de cem mil unidades, e o preço move-se em pips. Com alavancagem de 30, uma posição precisa de um trigésimo do seu valor como margem.
+
+Há mais dois custos: a comissão, aqui 3,5 dólares por lote em cada lado, e o swap, o juro cobrado por cada noite em que a posição fica aberta. Neste trabalho a conta é swap-free, por isso o swap é zero.
+
+Os sete pares principais têm todos o dólar de um dos lados.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{A Bar hides the Order of its Prices, and the Spread is never constant}
+\begin{columns}[T, onlytextwidth]
+\column{0.52\textwidth}
+\centering
+\begin{tikzpicture}[x=0.88cm, y=1cm, font=\scriptsize]
+  \draw[Gain, dashed] (-0.15,2.8) -- (6.35,2.8) node[right, text=Gain!80!black] {target};
+  \draw[Loss, dashed] (-0.15,0.6) -- (6.35,0.6) node[right, text=Loss!85!black] {stop};
+  \draw[TecnicoSlate, line width=0.9pt] (0.35,0.35) -- (0.35,3.05);
+  \fill[TecnicoBlue!75] (0.12,1.45) rectangle (0.58,2.05);
+  \node[align=center, text=TecnicoSlate] at (0.35,-0.15) {one bar:\\O, H, L, C};
+  \draw[TecnicoBlue, thick] (1.35,1.45) -- (1.75,2.2) -- (2.05,1.95) -- (2.45,3.05) -- (2.95,1.7) -- (3.25,2.1) -- (3.55,0.35) -- (3.85,2.05);
+  \node[circle, fill=Gain, inner sep=1.4pt] at (2.37,2.8) {};
+  \node[align=center, text=TecnicoInk] at (2.6,-0.15) {target first:\\the position wins};
+  \draw[TecnicoSlate, thick] (4.25,1.45) -- (4.55,1.1) -- (4.85,0.35) -- (5.15,1.3) -- (5.45,1.0) -- (5.75,3.05) -- (6.05,2.05);
+  \node[circle, fill=Loss, inner sep=1.4pt] at (4.75,0.6) {};
+  \node[align=center, text=TecnicoInk] at (5.15,-0.15) {stop first:\\the position loses};
+\end{tikzpicture}
+\vskip0.25cm
+\begin{Takeaway}[0.94\linewidth]
+\small Both paths make the same bar. Only the ticks show which one happened, so the engine walks every quote.
+\end{Takeaway}
+\column{0.44\textwidth}
+\small
+\textbf{The Spread is read, not assumed}
+\begin{itemize}
+\item On EUR/USD its monthly mean runs from \Hl{0.77 to 13.00 points}, a factor of seventeen
+\item On every pair it is several times wider at the daily rollover, around 21:00 to 22:00 UTC
+\item USD/CHF reached 37.82 points in January 2015, when the Swiss National Bank removed its floor
+\end{itemize}
+\vskip0.2cm
+A fixed spread charges the wrong amount, and most wrongly at the moments a model is likely to act.
+\end{columns}
+\Speak{%
+\Timing{1:00}{3:55}
+Há duas razões para trabalhar ao tick e com os custos reais.
+
+A primeira: uma barra só mostra quatro preços, abertura, máximo, mínimo e fecho, e esconde a ordem em que o preço passou por eles. No esquema, as duas trajetórias dão exatamente a mesma barra. Na primeira, o preço chega primeiro ao alvo e a posição ganha. Na segunda, chega primeiro ao stop e a posição perde. Só os ticks dizem qual das duas aconteceu, por isso o motor percorre todas as cotações.
+
+A segunda: o spread não é constante. No EUR/USD, a média mensal vai de 0,77 a 13 pontos, um fator de dezassete. Em todos os pares, o spread é várias vezes maior no rollover diário, entre as 21 e as 22 horas UTC. Um spread fixo cobra o valor errado, e erra mais precisamente nos momentos em que um modelo tende a agir.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{The Literature leaves this Combination open}
+\centering
+\small
+\renewcommand{\arraystretch}{1.18}
+\rowcolors{2}{TableStripe}{}
+\begin{tabularx}{\textwidth}{>{\bfseries}l >{\RaggedRight\arraybackslash}X >{\RaggedRight\arraybackslash}X}
+\toprule
+\rowcolor{TableHead} & \textbf{Eighteen reviewed studies} & \textbf{This work} \\
+\midrule
+Market & Stocks 12, Forex 3, ETFs 2, futures 1 & Forex, the seven major pairs \\
+Data & Bars in 17, daily in 13; quotes in one & Every quote, about 1.6 billion \\
+Action & Discrete in 15 & Continuous: direction and size together \\
+Costs & Charged in 5 & The recorded spread and a real commission \\
+Candidates & Never stated & 980 seeds, stated for every pair \\
+Instruments & One agent per instrument, or one on a basket & One design on seven pairs, then combined \\
+\bottomrule
+\end{tabularx}
+\vskip0.35cm
+\begin{Takeaway}[0.9\textwidth]
+No reviewed study gives a continuous action to an agent that trades spot currency pairs, or says how many candidates its reported model was chosen from.
+\end{Takeaway}
+\Speak{%
+\Timing{1:10}{5:05}
+Li dezoito artigos com implementações e comparei-os nas mesmas dimensões.
+
+Doze negociam ações e só três negociam divisas. Dezassete usam barras, treze delas diárias, e só um usa cotações. Quinze dão ao agente uma ação discreta, por isso o tamanho da posição é decidido fora da política. Só cinco cobram custos. Nenhum diz de quantos candidatos foi escolhido o modelo que apresenta, e nenhum treina o mesmo desenho em vários instrumentos para depois os combinar.
+
+Este trabalho fica nesse espaço: uma ação contínua num agente que negoceia pares cambiais à vista, todas as cotações com o spread registado e uma comissão real, o número de candidatos sempre declarado, e os sete modelos combinados numa carteira.}
+\end{frame}

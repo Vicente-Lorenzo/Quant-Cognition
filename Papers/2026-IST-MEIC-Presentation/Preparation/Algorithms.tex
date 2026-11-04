@@ -1,0 +1,928 @@
+% Study sheet for the defence: the ideas of reinforcement learning, the family of algorithms and how each fixes the one before
+\documentclass[10pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[a4paper, landscape, margin=0.9cm, vmargin=0.7cm]{geometry}
+\usepackage[default,lining]{sourcesans}
+\pdfmapfile{+SourceSansThree.map}
+\usepackage[table]{xcolor}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{ragged2e}
+\usepackage{fontawesome5}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, calc}
+
+\definecolor{TecnicoBlue}{HTML}{009DE0}
+\definecolor{TecnicoSlate}{HTML}{46555F}
+\definecolor{TecnicoGrey}{HTML}{D2D3D4}
+\colorlet{TecnicoInk}{TecnicoSlate!85!black}
+\colorlet{TableStripe}{TecnicoGrey!28}
+\definecolor{Gain}{HTML}{2F6FD6}
+\definecolor{Loss}{HTML}{D64545}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\color{TecnicoInk}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+
+\newcommand{\Off}{\textcolor{TecnicoBlue}{\bfseries Off}}
+\newcommand{\On}{\textcolor{TecnicoSlate}{\bfseries On}}
+\newcommand{\Name}[2]{\textbf{#1}\newline{\scriptsize #2}}
+\newcommand{\Group}[1]{\rowcolor{TecnicoSlate}\multicolumn{9}{l}{\color{white}\bfseries #1}\\}
+\newcommand{\Heading}[1]{{\large\bfseries #1}\par\vspace{1pt}{\color{TecnicoBlue}\rule{1.4cm}{2pt}}\par\vspace{4pt}}
+\newcommand{\Plus}{\textcolor{Gain}{\bfseries +}\,}
+\newcommand{\Minus}{\textcolor{Loss}{\bfseries --}\,}
+\newcommand{\Studies}[1]{{\scriptsize #1}}
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcolumntype{Y}[1]{>{\RaggedRight\arraybackslash\hsize=#1\hsize}X}
+\tikzset{
+    flow/.style={rounded corners=2pt, fill=TecnicoGrey!40, font=\scriptsize, inner sep=3pt, minimum height=0.5cm},
+    learned/.style={flow, fill=TecnicoBlue, text=white, font=\scriptsize\bfseries},
+    flowto/.style={-{Stealth[length=1.8mm]}, TecnicoInk},
+    tag/.style={font=\tiny, text=TecnicoInk}}
+\newenvironment{Family}[3]{\begin{minipage}[t]{0.322\linewidth}\textbf{#1} {\footnotesize · #2}\par{\footnotesize\itshape #3}\par\vspace{4pt}\footnotesize}{\end{minipage}}
+
+\begin{document}
+
+\Heading{Deep learning in one page}
+
+\newcommand{\Sub}[1]{\par\vspace{5pt}{\small\bfseries\color{TecnicoBlue} #1}\par\vspace{2pt}}
+\newcommand{\Mine}[1]{\textcolor{TecnicoBlue}{\itshape #1}}
+\begin{minipage}[t]{0.325\linewidth}\RaggedRight\footnotesize
+\Sub{A network: layers of weighted sums and activations}
+\begin{tikzpicture}[x=1cm, y=1cm,
+    unit/.style={circle, minimum size=0.32cm, inner sep=0pt, fill=TecnicoGrey!60},
+    hid/.style={unit, fill=TecnicoBlue!70},
+    outu/.style={unit, fill=TecnicoSlate},
+    wire/.style={TecnicoGrey!90, line width=0.3pt},
+    say/.style={font=\scriptsize, text=TecnicoInk, align=center}]
+\foreach \i in {1,...,5} \node[unit] (x\i) at (0, 1.5 - 0.5*\i) {};
+\foreach \i in {1,...,4} \node[hid] (a\i) at (1.9, 1.25 - 0.5*\i) {};
+\foreach \i in {1,...,3} \node[hid] (b\i) at (3.8, 1.0 - 0.5*\i) {};
+\node[outu] (o) at (5.5, -0.5) {};
+\foreach \i in {1,...,5} \foreach \j in {1,...,4} \draw[wire] (x\i) -- (a\j);
+\foreach \i in {1,...,4} \foreach \j in {1,...,3} \draw[wire] (a\i) -- (b\j);
+\foreach \i in {1,...,3} \draw[wire] (b\i) -- (o);
+\node[say, below=2pt of x5] {input $x$\\38 features};
+\node[say, below=2pt of a4] {hidden 1\\64, ReLU};
+\node[say, below=2pt of b3] {hidden 2\\32, ReLU};
+\node[say, below=2pt of o] {output\\$\tanh \to a$};
+\end{tikzpicture}\par\vspace{3pt}
+Each layer: $z^{(l)} = W^{(l)} h^{(l-1)} + b^{(l)}$, then $h^{(l)} = g(z^{(l)})$; the first input is $h^{(0)} = x$.\par
+\textbf{Parameters} $\theta$: all $W$ and $b$, learned. \textbf{Hyperparameters}: set by hand (layers, learning rate, batch size).\par
+\textbf{Why a non-linear $g$:} a stack of linear layers is one linear layer, so depth would add nothing.\par
+\Mine{My actor: 38 $\to$ 64 $\to$ 32 $\to$ 1, layer normalisation, ReLU, $\tanh$ output; my critic takes the action at its second hidden layer and ends in one linear unit, $Q$.}
+
+\Sub{Activation functions}
+{\renewcommand{\arraystretch}{1.15}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lllX@{}}
+\textbf{$g$} & \textbf{Range} & \textbf{Max slope} & \textbf{Use, and catch} \\
+Sigmoid & $(0, 1)$ & $0.25$ & Probabilities; saturates, so gradients vanish \\
+$\tanh$ & $(-1, 1)$ & $1$, at $0$ & Bounded outputs (my action); saturates at $\pm 1$ \\
+ReLU & $[0, \infty)$ & $1$, if $x > 0$ & Hidden layers: sparse, gradient $1$; a unit always below $0$ dies \\
+Softmax & sums to $1$ & -- & Class probabilities \\
+Linear & $\mathbb{R}$ & $1$ & Unbounded outputs (my critic's $Q$) \\
+\end{tabularx}}
+
+\Sub{Universal approximation (Hornik et al., 1989)}
+One hidden layer of squashing units, with enough of them, approximates any continuous function on a compact domain. It says the function \emph{can be represented}, not that it \emph{can be learned} from data.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.325\linewidth}\RaggedRight\footnotesize
+\Sub{Loss: one number that says how wrong the network is}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+Mean squared error & $\frac{1}{n}\sum_i (y_i - \hat{y}_i)^2$: regression \\
+Cross-entropy & $-\frac{1}{n}\sum_i \sum_k y_{ik} \log \hat{y}_{ik}$: classification \\
+\Mine{My critic} & \Mine{$(y - Q(s, a))^2$: a regression on the TD target} \\
+\Mine{My actor} & \Mine{$-Q(s, \tanh u) + \beta u^2$: raise $Q$, keep the pre-activation $u$ small} \\
+\end{tabularx}}
+
+\Sub{Gradient descent: move the parameters downhill}
+$\theta \leftarrow \theta - \eta\, \nabla_\theta J$. The gradient points uphill, so the step goes the other way.\par
+{\renewcommand{\arraystretch}{1.15}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+Batch & All the data per step: stable, expensive \\
+Stochastic & One point per step: fast, noisy \\
+Mini-batch & A subset per step: the usual compromise (\Mine{mine: 64}) \\
+\end{tabularx}}\par\vspace{2pt}
+\textbf{Learning rate $\eta$:} too large overshoots; too small is slow and can stall.\par
+\textbf{Adam:} a step per parameter, scaled by running averages of the gradient and its square. \Mine{Mine: actor $10^{-4}$, critic $10^{-3}$.}\par
+\textbf{Gradient clipping:} shrink the gradient when its norm exceeds a limit. \Mine{Mine: 1.}
+
+\Sub{Backpropagation: the chain rule, layer by layer}
+\begin{tikzpicture}[x=1cm, y=1cm,
+    lay/.style={rounded corners=2pt, fill=TecnicoBlue, text=white, font=\scriptsize\bfseries, minimum width=1.05cm, minimum height=0.5cm},
+    lossb/.style={rounded corners=2pt, fill=TecnicoSlate, text=white, font=\scriptsize, minimum height=0.5cm},
+    fwd/.style={-{Stealth[length=1.6mm]}, TecnicoInk},
+    bwd/.style={-{Stealth[length=1.6mm]}, Loss, thick},
+    say/.style={font=\scriptsize, text=TecnicoInk}]
+\node[font=\scriptsize] (x) at (0, 0) {$x$};
+\node[lay] (l1) at (1.2, 0) {layer 1};
+\node[lay] (l2) at (2.75, 0) {layer 2};
+\node[lay] (l3) at (4.3, 0) {output};
+\node[lossb] (L) at (5.75, 0) {loss};
+\draw[fwd] (x) -- (l1); \draw[fwd] (l1) -- (l2); \draw[fwd] (l2) -- (l3); \draw[fwd] (l3) -- (L);
+\draw[bwd] (L.south) to[bend left=28] (l3.south);
+\draw[bwd] (l3.south) to[bend left=28] (l2.south);
+\draw[bwd] (l2.south) to[bend left=28] (l1.south);
+\node[say] at (2.9, 0.48) {forward: compute and keep every $z$, $h$};
+\node[say, text=Loss] at (2.9, -0.78) {backward: pass the blame back};
+\end{tikzpicture}\par\vspace{2pt}
+For each layer, from the last to the first:\par
+$\delta^{(l)} = \nabla_{h^{(l)}} L \odot g'(z^{(l)})$ \quad $\nabla_{W^{(l)}} L = \delta^{(l)} h^{(l-1)\top}$ \quad $\nabla_{b^{(l)}} L = \delta^{(l)}$\par
+then pass back $\nabla_{h^{(l-1)}} L = W^{(l)\top} \delta^{(l)}$.\par
+Every layer multiplies the gradient by $g'$: small slopes (sigmoid, a saturated $\tanh$) make it \textbf{vanish}; ReLU's slope of $1$ keeps it. \Mine{My $\beta u^2$ penalty keeps the output $\tanh$ out of saturation.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.325\linewidth}\RaggedRight\footnotesize
+\Sub{Generalisation: bias against variance}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+High bias & Too simple: misses the signal (underfits) \\
+High variance & Too complex: learns the noise (overfits) \\
+\end{tabularx}}\par\vspace{2pt}
+Forex has a weak signal in large noise, so the danger is overfitting. Generalisation is measured only on data kept out of training.\par\vspace{3pt}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\textbf{Tool} & \textbf{In my thesis} \\
+Held-out data & Anchored walk-forward; the validation year picks each fold's checkpoint; 2025 is the test \\
+L2 penalty & The critic's weight decay, $10^{-2}$ (the original's) \\
+Small networks & $64 \times 32$, against the original $400 \times 300$ \\
+Input scaling & Causal exponentially weighted z-score, $\alpha = 1/200$ \\
+Layer norm & Normalises each sample's units; batch norm would treat one live observation differently from a training batch \\
+Augmentation & Every second episode mirrored: as many falls as rises \\
+\end{tabularx}}
+
+\Sub{Architectures for sequences}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+Feed-forward & Takes the whole input at once \\
+RNN, LSTM & Carries a state through the sequence; LSTM gates stop the gradient vanishing over many steps \\
+Attention & Weighs every position of a window directly \\
+\end{tabularx}}\par\vspace{2pt}
+\Mine{Mine: feed-forward on engineered features (momentum and moving averages from one day to about ten months). Fewer parameters, faster training, so more seeds, and readable inputs. The cost: a recurrent network might find a summary no indicator holds; untested, future work.}
+
+\Sub{Memorise}
+\textit{``Forward computes, backward passes the blame, the optimiser moves.''}\par
+\textit{``Backpropagation gives the gradient; gradient descent uses it.''}\par
+\textit{``Bias: too simple. Variance: too complex.''}
+\end{minipage}
+
+\newpage
+
+\Heading{Reinforcement learning: the ideas}
+
+{\small
+\renewcommand{\arraystretch}{1.2}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{2.9cm}Y{1.1}Y{0.9}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Idea & \color{white}\bfseries Memorise & \color{white}\bfseries In my DDPG \\
+TD & ``Learn after every step from your own next guess'' (bootstrapping) & The critic's target $r + \gamma\, Q'(s', \mu'(s'))$: its own guess one day ahead \\
+Critic and actor & ``TD trains the critic; the policy follows the critic.'' & The critic learns $Q(s,a)$; the actor $\mu(s)$ moves towards higher $Q$ \\
+Behaviour and target & ``Behaviour explores; the target is deployed.'' & Training trades the actor + Ornstein-Uhlenbeck noise; validation and test the actor alone \\
+On- or off-policy & ``On-policy learns what you do; off-policy learns what you would do if you stopped exploring.'' & DDPG learns the noiseless actor from trades made with noise \\
+The trade-off & ``Off-policy is efficient; on-policy is stable.'' & Efficiency bought; stability paid for with seven changes \\
+The choice & ``Cheap data: on-policy. Scarce data: off-policy.'' & A fixed price history is scarce data: off-policy \\
+\end{tabularx}}
+
+\vspace{14pt}
+\Heading{Critic only, actor only, Actor + Critic}
+
+\begin{Family}{Critic only}{Q-learning, DQN}{``Learns values; cannot handle continuous actions.''}
+\begin{tikzpicture}[node distance=0.85cm]
+\node[flow] (e) {$(s, a, r, s')$};
+\node[learned, right=of e] (q) {$Q(s,a)$};
+\node[flow, right=of q] (a) {action};
+\draw[flowto] (e) -- node[tag, above] {TD} (q);
+\draw[flowto] (q) -- node[tag, above] {argmax} (a);
+\end{tikzpicture}\par\vspace{3pt}
+\Plus Learns after every step, from one transition (TD)\par
+\Minus The argmax compares every action: finite action sets only
+\end{Family}\hfill
+\begin{Family}{Actor only}{REINFORCE}{``Learns the policy, from noisy samples.''}
+\begin{tikzpicture}[node distance=0.45cm]
+\node[learned] (p) {$\pi(s)$};
+\node[flow, right=of p] (a) {action};
+\node[flow, right=of a] (ep) {episode ends};
+\node[flow, right=of ep] (g) {return $G$};
+\draw[flowto] (p) -- (a);
+\draw[flowto] (a) -- node[tag, above] {\dots} (ep);
+\draw[flowto] (ep) -- (g);
+\draw[flowto] (g.south) -- ++(0, -0.3) -| node[tag, pos=0.25, below] {update by what happened} (p.south);
+\end{tikzpicture}\par\vspace{3pt}
+\Plus Any action space, continuous included\par
+\Minus $G$ is one random sample of the return: high variance; waits for the episode's end
+\end{Family}\hfill
+\begin{Family}{Actor + Critic}{A2C, PPO, DDPG, TD3, SAC}{``The actor handles any action; the critic replaces the noisy sample by its expected value.''}
+\begin{tikzpicture}[node distance=0.4cm]
+\node[learned] (p) {$\pi(s)$};
+\node[flow, right=of p] (a) {action};
+\node[flow, right=of a] (e) {$(s, a, r, s')$};
+\node[learned, right=0.6cm of e] (q) {$Q(s,a)$};
+\draw[flowto] (p) -- (a);
+\draw[flowto] (a) -- (e);
+\draw[flowto] (e) -- node[tag, above] {TD} (q);
+\draw[flowto] (q.south) -- ++(0, -0.3) -| node[tag, pos=0.25, below] {score by what the critic predicts} (p.south);
+\end{tikzpicture}\par\vspace{3pt}
+\Plus Any action (the actor); a low-variance signal after every step, no full episode (the critic)\par
+\Minus $Q$ is an approximation: some bias
+\end{Family}
+
+\vspace{10pt}
+{\footnotesize\textbf{Why the critic cuts the variance.} $Q(s,a)$ is the expected value of $G$. One state and action, three episodes: $G = 5, -3, 8$. REINFORCE updates with one sample each time; the critic gives their learned mean, about $3.3$, every time: the same direction on average, far less noise.\par\vspace{4pt}
+\textbf{DDPG.} A deterministic actor $a = \mu(s)$, moved along the critic's gradient $\nabla_a Q(s,a)$, the direction that raises $Q$; it is never scored by an episode's return.\par}
+
+\vspace{10pt}
+\Heading{Markov, efficiency and stationarity}
+
+{\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{3.3cm}Y{0.9}Y{1.1}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Concept & \color{white}\bfseries Means & \color{white}\bfseries In my thesis \\
+Markov property & The next state depends only on the current state and action & A property of my state, not of the market: the 38 features, rolling windows included, make it hold approximately \\
+Efficient market (weak form) & Past prices cannot predict returns well enough to profit after costs & If it held, the last price would already be a Markov state and nothing would be learnable: my features bet it fails at a daily horizon \\
+Partially observable (POMDP) & The agent sees observations, never the hidden state & The features approximate the hidden state: enough to value actions, not to predict prices (model-free) \\
+Stationarity & The statistics, and the rules $P(s' \mid s, a)$, stay the same over time & Markets are not: trend, reversal, range and volatility regimes change. Fat tails are a separate matter: a stationary process can have them \\
+Handling the drift & -- & A causal exponentially weighted z-score ($\alpha = 1/200$); anchored walk-forward, retrained every year; small networks (64, 32) \\
+\end{tabularx}}
+
+\vspace{6pt}
+{\footnotesize\textbf{My problem in full.} A POMDP, treated as an MDP over 38 features, under four working assumptions: (1) the market is not fully efficient at a daily horizon, after costs; (2) the features approximate the hidden state well enough to value actions; (3) the dynamics change slowly enough that past years still hold for the next one; (4) my trades do not move prices. None can be proven: (1) meets the joint-hypothesis problem, since any test of efficiency also tests a model of expected returns; (2) because the hidden state is never seen. Both are judged only by out-of-sample results. A position has a size and a direction, so the action is continuous and needs an actor; the history is finite, so the method should be off-policy: together, DDPG.\par\vspace{3pt}
+\textit{Memorise: ``Markov: is the present enough? Stationarity: do the rules stay the same?'' \;·\; ``If markets were efficient, the last price would be Markov and useless; my features bet they are not.''}\par}
+
+\newpage
+\Heading{The networks: how DQN, Double DQN and DDPG use them}
+
+\tikzset{
+    stored/.style={rounded corners=6pt, fill=TecnicoSlate!30, font=\footnotesize, inner sep=3pt, minimum height=0.55cm},
+    val/.style={rounded corners=6pt, fill=TecnicoGrey!35, font=\footnotesize, inner sep=3pt, minimum height=0.55cm},
+    net/.style={rounded corners=2pt, fill=TecnicoBlue, text=white, font=\small\bfseries, minimum width=1.1cm, minimum height=0.65cm},
+    copy/.style={net, fill=white, draw=TecnicoBlue, thick, text=TecnicoBlue},
+    calc/.style={rounded corners=1pt, draw=TecnicoSlate, fill=white, font=\footnotesize, inner sep=3pt, minimum height=0.6cm},
+    change/.style={calc, draw=Loss, very thick},
+    loss/.style={calc, fill=TecnicoSlate, text=white},
+    go/.style={-{Stealth[length=1.8mm]}, TecnicoInk},
+    train/.style={-{Stealth[length=2mm]}, thick, Loss},
+    say/.style={font=\scriptsize, text=TecnicoInk},
+    aside/.style={font=\tiny\itshape, text=TecnicoSlate}}
+\newcommand{\Buffer}{\textcolor{TecnicoInk}{\faDatabase}\,}
+\newcommand{\Panel}[2]{\par\noindent\begin{minipage}[c]{5.2cm}\RaggedRight\footnotesize #1\end{minipage}\hfill\begin{minipage}[c]{\dimexpr\linewidth-5.5cm\relax}#2\end{minipage}\par}
+\newcommand{\Rule}{\par\vspace{4pt}{\color{TecnicoGrey}\rule{\linewidth}{0.6pt}}\par\vspace{4pt}}
+
+\begin{tikzpicture}
+\node[stored] (k1) at (0, 0) {\Buffer$s$};
+\node[say, anchor=west] at (k1.east) {\;read from the replay buffer};
+\node[val] (k2) at (4.4, 0) {$v$};
+\node[say, anchor=west] at (k2.east) {\;a computed value};
+\node[net] (k3) at (7.6, 0) {$Q$};
+\node[say, anchor=west] at (k3.east) {\;trained network};
+\node[copy] (k4) at (11.0, 0) {$Q^-$};
+\node[say, anchor=west] at (k4.east) {\;target copy, never trained};
+\node[calc] (k5) at (15.3, 0) {max};
+\node[say, anchor=west] at (k5.east) {\;a calculation};
+\draw[train] (18.2, 0) -- (19.0, 0) node[say, right] {gradient step on the network it points to};
+\node[say, anchor=west] at (-0.55, -0.62) {Every arrow joins a value and a box: \textbf{value $\to$ box} means ``is an input to'', \textbf{box $\to$ value} means ``produces''. Boxes with the same name are the same network.};
+\end{tikzpicture}
+\Rule
+
+\Panel{\textbf{\normalsize DQN} · critic only\par\vspace{2pt}
+2 networks: $Q$ trained; $Q^-$ its copy, refreshed every $C$ steps\par
+$Q(s, \cdot)$ returns one value per action, so the actions must be finite\par
+Acting fills the buffer: in $s$, $a$ is $\varepsilon$-greedy on $Q(s, \cdot)$; the environment returns $r$ and $s'$; $(s, a, r, s')$ is stored}{%
+\begin{tikzpicture}[y=0.85cm]
+\node[stored] (s1) at (0, 0) {\Buffer$s'$};
+\node[copy] (qt) at (2.0, 0) {$Q^-$};
+\node[val] (v1) at (4.4, 0) {$Q^-(s', \cdot)$};
+\node[aside, below=0pt of v1] {one value per action};
+\node[calc] (mx) at (7.8, 0) {max over $a'$};
+\node[aside, below=0pt of mx] {$a'$ is never stored: every action is checked};
+\node[val] (v2) at (10.6, 0) {$\max_{a'} Q^-(s', a')$};
+\node[calc] (yf) at (13.2, 0) {$r + \gamma \times$};
+\node[stored] (r) at (13.2, -0.85) {\Buffer$r$};
+\node[val] (y) at (15.2, 0) {$y$, the target};
+\node[stored] (s) at (0, -1.8) {\Buffer$s$};
+\node[net] (q) at (2.0, -1.8) {$Q$};
+\node[val] (v3) at (4.4, -1.8) {$Q(s, \cdot)$};
+\node[calc] (pk) at (7.8, -1.8) {take the value of $a$};
+\node[stored] (a) at (7.8, -2.65) {\Buffer$a$};
+\node[val] (v4) at (10.6, -1.8) {$Q(s, a)$};
+\node[loss] (l) at (17.6, -1.8) {loss $(y - Q(s, a))^2$};
+\draw[go] (s1) -- (qt);
+\draw[go] (qt) -- (v1);
+\draw[go] (v1) -- (mx);
+\draw[go] (mx) -- (v2);
+\draw[go] (v2) -- (yf);
+\draw[go] (r) -- (yf);
+\draw[go] (yf) -- (y);
+\draw[go] (y) -- (l);
+\draw[go] (s) -- (q);
+\draw[go] (q) -- (v3);
+\draw[go] (v3) -- (pk);
+\draw[go] (a) -- (pk);
+\draw[go] (pk) -- (v4);
+\draw[go] (v4) -- (l);
+\draw[train] (l.south) |- ($(q.south) + (0, -1.1)$) node[say, pos=0.75, below] {train $Q$ to bring $Q(s, a)$ closer to $y$} -- (q.south);
+\end{tikzpicture}}
+\Rule
+
+\Panel{\textbf{\normalsize Double DQN} · critic only\par\vspace{2pt}
+The same 2 networks, acting and copies as DQN\par
+\textcolor{Loss}{Only change:} the next action $a^*$ is \emph{picked} by the trained $Q$ and \emph{scored} by the copy $Q^-$}{%
+\begin{tikzpicture}[y=0.85cm]
+\node[stored] (s1) at (0, 0) {\Buffer$s'$};
+\node[net] (qo) at (2.0, 0) {$Q$};
+\node[val] (v0) at (4.4, 0) {$Q(s', \cdot)$};
+\node[change] (am) at (6.2, 0) {argmax};
+\node[val] (as) at (7.8, 0) {$a^*$};
+\node[stored] (s2) at (0, -1.0) {\Buffer$s'$};
+\node[copy] (qt) at (2.0, -1.0) {$Q^-$};
+\node[val] (v1) at (4.4, -1.0) {$Q^-(s', \cdot)$};
+\node[calc] (pt) at (7.8, -1.0) {take the value of $a^*$};
+\node[val] (v2) at (10.6, -1.0) {$Q^-(s', a^*)$};
+\node[calc] (yf) at (13.2, -1.0) {$r + \gamma \times$};
+\node[stored] (r) at (13.2, -1.85) {\Buffer$r$};
+\node[val] (y) at (15.2, -1.0) {$y$, the target};
+\node[stored] (s) at (0, -2.8) {\Buffer$s$};
+\node[net] (q) at (2.0, -2.8) {$Q$};
+\node[val] (v3) at (4.4, -2.8) {$Q(s, \cdot)$};
+\node[calc] (pk) at (7.8, -2.8) {take the value of $a$};
+\node[stored] (a) at (7.8, -3.65) {\Buffer$a$};
+\node[val] (v4) at (10.6, -2.8) {$Q(s, a)$};
+\node[loss] (l) at (17.6, -2.8) {loss $(y - Q(s, a))^2$};
+\draw[go] (s1) -- (qo);
+\draw[go] (qo) -- (v0);
+\draw[go] (v0) -- (am);
+\draw[go] (am) -- (as);
+\draw[go] (as) -- (pt);
+\draw[go] (s2) -- (qt);
+\draw[go] (qt) -- (v1);
+\draw[go] (v1) -- (pt);
+\draw[go] (pt) -- (v2);
+\draw[go] (v2) -- (yf);
+\draw[go] (r) -- (yf);
+\draw[go] (yf) -- (y);
+\draw[go] (y) -- (l);
+\draw[go] (s) -- (q);
+\draw[go] (q) -- (v3);
+\draw[go] (v3) -- (pk);
+\draw[go] (a) -- (pk);
+\draw[go] (pk) -- (v4);
+\draw[go] (v4) -- (l);
+\draw[train] (l.south) |- ($(q.south) + (0, -1.1)$) node[say, pos=0.75, below] {train $Q$, exactly as DQN} -- (q.south);
+\end{tikzpicture}}
+\Rule
+
+\Panel{\textbf{\normalsize DDPG} · Actor + Critic\par\vspace{2pt}
+4 networks: actor $\mu$ and critic $Q$ trained; $\mu'$ and $Q'$ their copies, moved a step $\tau = 0.001$ towards them every update\par
+$Q(s, a)$ takes the action as an input and returns one value, so the actions can be continuous\par
+Acting fills the buffer: $a = \mu(s)$ + Ornstein-Uhlenbeck noise; $(s, a, r, s')$ is stored}{%
+\begin{tikzpicture}[y=0.85cm]
+\node[aside, anchor=west, font=\scriptsize\itshape] at (-0.5, 0.65) {critic: as DQN, with the copied actor $\mu'$ choosing $a'$ in place of the max};
+\node[stored] (s1) at (0, 0) {\Buffer$s'$};
+\node[copy] (mut) at (2.0, 0) {$\mu'$};
+\node[val] (a1) at (4.4, 0) {$a'$};
+\node[copy] (qt) at (7.8, 0) {$Q'$};
+\node[stored] (s1b) at (7.8, -0.85) {\Buffer$s'$};
+\node[val] (v2) at (10.6, 0) {$Q'(s', a')$};
+\node[calc] (yf) at (13.2, 0) {$r + \gamma \times$};
+\node[stored] (r) at (13.2, -0.85) {\Buffer$r$};
+\node[val] (y) at (15.2, 0) {$y$, the target};
+\node[stored] (sa) at (0, -1.8) {\Buffer$s, a$};
+\node[net] (q) at (2.0, -1.8) {$Q$};
+\node[val] (v4) at (4.4, -1.8) {$Q(s, a)$};
+\node[loss] (l) at (17.6, -1.8) {loss $(y - Q(s, a))^2$};
+\draw[go] (s1) -- (mut);
+\draw[go] (mut) -- (a1);
+\draw[go] (a1) -- (qt);
+\draw[go] (s1b) -- (qt);
+\draw[go] (qt) -- (v2);
+\draw[go] (v2) -- (yf);
+\draw[go] (r) -- (yf);
+\draw[go] (yf) -- (y);
+\draw[go] (y) -- (l);
+\draw[go] (sa) -- (q);
+\draw[go] (q) -- (v4);
+\draw[go] (v4) -- (l);
+\draw[train] (l.south) |- ($(q.south) + (0, -0.4)$) node[say, pos=0.75, below] {train $Q$ to bring $Q(s, a)$ closer to $y$} -- (q.south);
+\node[aside, anchor=west, font=\scriptsize\itshape] at (-0.5, -3.05) {actor: move $\mu$ towards actions the critic scores higher};
+\node[stored] (s) at (0, -3.7) {\Buffer$s$};
+\node[net] (mu) at (2.0, -3.7) {$\mu$};
+\node[val] (ms) at (4.4, -3.7) {$\mu(s)$};
+\node[net] (q2) at (7.8, -3.7) {$Q$};
+\node[stored] (sb) at (7.8, -4.55) {\Buffer$s$};
+\node[val] (v5) at (10.6, -3.7) {$Q(s, \mu(s))$};
+\node[loss] (up) at (14.9, -3.7) {raise it: step $\mu$ along $\nabla_a Q$};
+\draw[go] (s) -- (mu);
+\draw[go] (mu) -- (ms);
+\draw[go] (ms) -- (q2);
+\draw[go] (sb) -- (q2);
+\draw[go] (q2) -- (v5);
+\draw[go] (v5) -- (up);
+\draw[train] (up.south) |- ($(mu.south) + (0, -1.1)$) node[say, pos=0.75, below] {train $\mu$ only; $Q$ is used, not changed} -- (mu.south);
+\end{tikzpicture}}
+\Rule
+
+{\footnotesize\textbf{Where every value comes from.} $s, a, r, s'$ are always read from the buffer. Only the next action is computed: by the max over every action (DQN), by the trained $Q$'s argmax (Double DQN), or by the copied actor, $a' = \mu'(s')$ (DDPG).\par\vspace{2pt}
+\textit{Memorise: ``Target networks are never trained; they are slow copies that hold the target still.'' \;·\; ``Double DQN adds no network, only a different target.'' \;·\; ``DDPG is DQN's critic with an actor in place of the max.''}\par
+\textbf{TD3} is DDPG with two critics $Q_1, Q_2$ and their copies, 6 networks: $y$ uses the smaller of $Q_1'(s', a')$ and $Q_2'(s', a')$.\par}
+
+\newpage
+\Heading{How the agent runs: acting and learning}
+
+{\footnotesize The diagrams before show one \emph{learning} update. The agent also \emph{acts}, and the two loops interleave: at every daily decision it stores the last transition, learns once, then acts.\par}
+\vspace{6pt}
+
+\begin{center}
+\begin{tikzpicture}[x=1.1cm, y=1.2cm, say/.append style={font=\footnotesize}]
+\node[calc, align=center] (ou) at (10.4, 1.6) {\textbf{exploration noise}, training only: an Ornstein-Uhlenbeck process\\$N_{t+1} = 0.85\,N_t + 0.2\,\varepsilon$, \; $\varepsilon \sim \mathcal{N}(0, 1)$, \; $N = 0$ at each episode's start};
+\node[val] (n1) at (4.7, 1.6) {$N_t$};
+\node[val] (n2) at (16.1, 1.6) {$N_{t+1}$};
+\draw[go] (ou) -- (n1);
+\draw[go] (ou) -- (n2);
+\node[stored, fill=TecnicoGrey!35] (st) at (0, 0) {$s_t$};
+\node[net] (mu1) at (1.4, 0) {$\mu$};
+\node[val] (m1v) at (3.0, 0) {$\mu(s_t)$};
+\node[calc, align=center] (p1) at (4.7, 0) {add,\\clip to $[-1, 1]$};
+\node[val] (at) at (6.25, 0) {$a_t$};
+\node[loss] (m1) at (8.0, 0) {market, one day};
+\node[val] (o1) at (10.4, 0) {$r_t$, \; $s_{t+1}$};
+\node[net] (mu2) at (12.6, 0) {$\mu$};
+\node[val] (m2v) at (14.3, 0) {$\mu(s_{t+1})$};
+\node[calc, align=center] (p2) at (16.1, 0) {add,\\clip to $[-1, 1]$};
+\node[val] (at2) at (17.75, 0) {$a_{t+1}$};
+\node[loss] (m2) at (19.6, 0) {market, one day};
+\node[val] (o2) at (22.0, 0) {$r_{t+1}$, \; $s_{t+2}$};
+\node[say] at (23.5, 0) {\dots};
+\draw[go] (st) -- (mu1);
+\draw[go] (mu1) -- (m1v);
+\draw[go] (m1v) -- (p1);
+\draw[go] (n1) -- (p1);
+\draw[go] (p1) -- (at);
+\draw[go] (at) -- (m1);
+\draw[go] (m1) -- (o1);
+\draw[go] (o1) -- node[say, above] {$s_{t+1}$} (mu2);
+\draw[go] (mu2) -- (m2v);
+\draw[go] (m2v) -- (p2);
+\draw[go] (n2) -- (p2);
+\draw[go] (p2) -- (at2);
+\draw[go] (at2) -- (m2);
+\draw[go] (m2) -- (o2);
+\node[calc, minimum width=4.8cm] (buf) at (9.45, -1.9) {\Buffer replay buffer: every transition, up to $10^6$};
+\node[calc, align=center, minimum width=4.8cm] (learn) at (9.45, -3.6) {one update on $64$ random stored transitions:\\$Q$ and $\mu$ (previous page), then $\mu'$, $Q'$ a step $\tau$};
+\draw[go] (o1.south) -- node[say, left=2pt] {store $(s_t, a_t, r_t, s_{t+1})$} (o1.south |- buf.north);
+\draw[go] (buf) -- node[say, right=2pt] {sample} (learn);
+\draw[train] (learn.east) -| node[say, pos=0.75, right=2pt, align=left] {the updated actor\\makes the next decision} (mu2.south);
+\draw[go] (o2.south) -- ++(0, -0.75) node[say, below] {store, learn, act, \dots};
+\node[say, anchor=north west, align=flush left, text width=7.9cm] at (-0.4, -1.0) {\textbf{Acting.} The trained actor $\mu$ looks at the \emph{real} new state. In training, the noise $N_t$ is added and the sum clipped to $[-1, 1]$: that is the action traded, and the one stored. Validation and test trade $\mu(s)$ alone.\\[3pt]
+\textbf{Why this noise.} Each value keeps 85\,\% of the last, so it pushes several decisions in a row the same way, a smooth exploration; its typical size is about $0.4$ of the action range.\\[3pt]
+\textbf{Learning.} It uses \emph{random old} transitions from the buffer, not the latest one, and the copies $\mu'$, $Q'$ to build the target.\\[3pt]
+\textcolor{Loss}{\textbf{So:}} the $a' = \mu'(s')$ inside the target is \emph{never traded} and has no noise. It only estimates the value of what follows a stored transition.};
+\end{tikzpicture}
+\end{center}
+
+\vspace{4pt}
+\Heading{The phases in my thesis}
+{\small
+\renewcommand{\arraystretch}{1.3}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{3.2cm}XL{2.6cm}L{2.0cm}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Phase & \color{white}\bfseries What happens & \color{white}\bfseries Actions & \color{white}\bfseries Learning \\
+Warmup & The first $3{,}000$ transitions of each fold fill the buffer before any update & Uniform in $[-1, 1]$ & None \\
+Training episode & One pass over the training window. At every daily decision: store the transition, one update on $64$ random ones, act. The reward of a decision is the sum of that day's hourly rewards, each scaled by $1{,}000$ and clipped to $\pm 1$ & $\mu(s)$ + Ornstein-Uhlenbeck noise & One update per decision \\
+Mirrored episode & Every second episode runs on the price reflected around its first value: as many falls as rises & As training & As training \\
+Validation & After each episode, the validation year is traded once and scored by its Calmar ratio; the best eligible episode is kept as the fold's checkpoint & $\mu(s)$, no noise & None \\
+Test & The kept model trades years it never trained on & $\mu(s)$, no noise & None \\
+\end{tabularx}}\par\vspace{4pt}
+{\footnotesize Each fold starts again from the seed: the same seed re-initialises the networks, the noise and the sampling, so nothing learned carries over between folds. It then runs $10$ episodes; the weights carry over from one episode to the next. \textit{Memorise: ``Acting uses the trained actor on the real state; learning uses random old transitions and the copies.''}\par}
+
+\newpage
+\Heading{DDPG in my thesis: one picture, seven changes}
+
+{\footnotesize The diagram of the slide ``How DDPG learns'', larger. The top row acts once a day; the bottom row learns after every decision. A blue circle marks where each of the seven changes acts.\par}
+\vspace{4pt}
+
+\begin{center}
+\begin{tikzpicture}[x=1.62cm, y=1.45cm, font=\footnotesize,
+    dbox/.style={draw=TecnicoSlate!70, rounded corners=2pt, align=center, fill=white, inner sep=4pt, text=TecnicoInk},
+    dactor/.style={dbox, fill=TecnicoBlue, draw=TecnicoBlue, text=white, text width=2.7cm, minimum height=1.25cm},
+    dworld/.style={dbox, fill=TecnicoSlate, draw=TecnicoSlate, text=white, text width=3.2cm, minimum height=1.25cm},
+    dslow/.style={dbox, draw=TecnicoBlue, dashed, line width=0.7pt, text width=5.4cm},
+    drow/.style={fill=TecnicoBlue, text=white, rounded corners=1.5pt, inner xsep=4pt, inner ysep=2pt, font=\footnotesize\bfseries},
+    dnum/.style={circle, fill=TecnicoBlue, text=white, inner sep=0.6pt, font=\scriptsize\bfseries, minimum size=4.6mm, anchor=south},
+    darrow/.style={-{Stealth[length=2.4mm]}, semithick, TecnicoSlate},
+    dsay/.style={font=\scriptsize, text=TecnicoSlate}]
+\node[drow] (act) at (-0.9, 0.12) {ACT};
+\node[dsay, below=1pt of act] {once a day};
+\node[drow] (learn) at (-0.9, -1.98) {LEARN};
+\node[dsay, below=1pt of learn, align=center] {after every\\decision};
+\node[dactor] (mu) at (1.9, 0) {\textbf{Actor $\mu$}\\[2pt]{\scriptsize $38{\to}64{\to}32{\to}1$, $\tanh$}};
+\node[circle, draw=TecnicoSlate, inner sep=1pt, font=\normalsize] (plus) at (3.75, 0) {$+$};
+\node[dbox, text width=3.9cm] (noise) at (3.75, 1.05) {noise $N_t$, training only\\[1pt]{\scriptsize $N_{t+1} = 0.85\,N_t + 0.2\,\varepsilon$}};
+\node[dworld] (market) at (6.4, 0) {\textbf{Market, one day}\\[2pt]{\scriptsize the engine, tick by tick, real costs}};
+\node[dbox, text width=3.4cm, minimum height=1.25cm] (buffer) at (10.3, 0) {\textbf{\faDatabase~Replay buffer}\\[2pt]{\scriptsize every past decision, up to $10^6$}};
+\node[dbox, text width=5.8cm, minimum height=1.25cm] (critic) at (8.75, -2.1) {\textbf{\color{TecnicoBlue}Critic $Q(s, a)$}\\[2pt]fit it to $y = r + \gamma\, Q'\big(s', \mu'(s')\big)$\\{\scriptsize loss $\big(y - Q(s, a)\big)^2$}};
+\node[dbox, text width=4.6cm, minimum height=1.25cm] (upd) at (3.9, -2.1) {\textbf{\color{TecnicoBlue}Actor $\mu$}\\[2pt]step to raise $Q\big(s, \mu(s)\big) - \beta\,\overline{u^{2}}$\\{\scriptsize $Q$ is used, not changed}};
+\node[dslow] (copies) at (8.75, -3.45) {\textbf{Slow copies $\mu'$, $Q'$}, never trained\\[1pt]{\scriptsize follow $\mu$, $Q$ by $\tau = 0.001$ after every update}};
+\draw[darrow] (0.05, 0) -- node[above] {$s_t$} node[below, dsay] {38 values} (mu);
+\draw[darrow] (mu) -- node[above, dsay] {$\mu(s_t)$} (plus);
+\draw[darrow] (noise) -- (plus);
+\draw[darrow] (plus) -- node[above] {$a_t$} node[below, dsay] {clip to $[-1, 1]$} (market);
+\draw[darrow] (market) -- node[above] (reward) {$r_t,\ s_{t+1}$} node[below, dsay] {store $(s, a, r, s')$} (buffer);
+\draw[darrow] (buffer) -- node[right, dsay, align=left] {64 random\\transitions} (buffer |- critic.north);
+\draw[darrow] (critic) -- node[above, dsay] {$Q$ scores $\mu(s)$} (upd);
+\draw[darrow] (copies) -- node[right, dsay] {the target $y$} (critic);
+\draw[darrow, TecnicoBlue, thick] (upd.west) -| node[pos=0.75, left, dsay, align=right] {the updated actor\\takes the next decision} (mu.south);
+\node[dnum] at ([xshift=4mm, yshift=-1.2mm]reward.east) {1};
+\node[dnum] at ([xshift=-2.6mm, yshift=0.6mm]mu.north) {2};
+\node[dnum] at ([xshift=2.6mm, yshift=0.6mm]mu.north) {4};
+\node[dnum] at ([xshift=-2.2cm, yshift=0.6mm]critic.north) {2};
+\node[dnum] at ([xshift=-1.65cm, yshift=0.6mm]critic.north) {3};
+\node[dnum] at ([xshift=-1.1cm, yshift=0.6mm]critic.north) {4};
+\node[dnum] at ([xshift=-0.55cm, yshift=0.6mm]critic.north) {5};
+\node[dnum] at ([xshift=-2.6mm, yshift=0.6mm]upd.north) {5};
+\node[dnum] at ([xshift=2.6mm, yshift=0.6mm]upd.north) {6};
+\node[dnum, anchor=center] at (buffer.north east) {7};
+\end{tikzpicture}
+\end{center}
+
+\vspace{2pt}
+{\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{0.25cm} L{4.1cm} L{1.6cm} Y{1} Y{1} L{4.6cm}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries \# & \color{white}\bfseries Change & \color{white}\bfseries Acts on & \color{white}\bfseries Without it & \color{white}\bfseries With it & \color{white}\bfseries Closest idea elsewhere \\
+\textbf{1} & Reward $\operatorname{clip}(1000 \ln \frac{E_t}{E_{t-1}}, \pm 1)$, summed over the day & $r$ & A Sharpe- or Sortino-type reward does not change when the position doubles: no gradient towards size, and positions shrank to about 3\,\% & Log returns add up to the log of final wealth, and grow with the size of a right position; the clip bounds the critic's targets & DQN clips its rewards to $\pm 1$ \\
+\textbf{2} & Hidden layers $64 \times 32$, not $400 \times 300$ & $\mu$, $Q$ & Far more weights than a weak, noisy signal can support & Fewer weights fit less noise & -- \\
+\textbf{3} & $\gamma = 0.9995$ per daily decision, not $0.99$ & target $y$ & A horizon $1/(1 - \gamma)$ of 100 decisions, about 4 months: shorter than a trend held for months & About 2,000 decisions, about 6.5 years & -- \\
+\textbf{4} & Layer, not batch, normalisation & $\mu$, $Q$ & Batch normalisation uses the statistics of the batch: one live observation would be computed differently from training & Each sample is normalised across its own units: the same in training and live & Layer normalisation is common in later actor-critics \\
+\textbf{5} & Gradient-norm clipping at 1 & both updates & One large error can throw the weights far in a single step & Caps the size of every step & Standard practice in deep RL \\
+\textbf{6} & Penalty $\beta\,\overline{u^{2}}$ on the actor's pre-activation $u$ & actor update & $u$ grows, $\tanh$ saturates at $\pm 1$, its slope vanishes, and the policy is stuck at a constant action & $u$ stays where $\tanh$ still has a slope, so the action can still move & SAC's entropy term on a $\tanh$ policy contains $\log(1 - \tanh^2 u)$, which also pushes away from saturation \\
+\textbf{7} & $3{,}000$ random actions before learning, in each fold & buffer & The critic first learns only around the actions of the initial policy & The buffer starts with actions spread over $[-1, 1]$ & TD3 also starts with random actions \\
+\end{tabularx}}\par
+\vspace{4pt}
+{\footnotesize \textbf{Not used:} TD3's twin critics, delayed actor updates and target smoothing; SAC's entropy bonus. \textbf{The collapse chain} that 1 and 6 break: a reward with no reason to size $\to$ small or constant positions; $u$ grows $\to$ $\tanh$ saturates $\to$ no gradient $\to$ a constant action.\par\vspace{2pt}
+\textit{Memorise: ``Two changes matter most: a reward that grows with the size of a right position, and a penalty that keeps $\tanh$ away from saturation.''}\par}
+
+\newpage
+\Heading{The observation: 38 features, and how each one is encoded, normalised and standardised}
+
+\newcommand{\Zs}{\textcolor{TecnicoBlue}{\bfseries z-score}}
+\newcommand{\Hand}[1]{\textcolor{TecnicoSlate}{\bfseries by hand}\newline{\scriptsize #1}}
+\newcommand{\Yes}{\textcolor{TecnicoBlue}{\faCheck}}
+\newcommand{\No}{\textcolor{TecnicoGrey!80!black}{--}}
+\begin{minipage}[t]{0.47\linewidth}\RaggedRight\footnotesize
+\Sub{Three words that are often mixed up}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{2.4cm}XL{3.6cm}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Word & \color{white}\bfseries Does & \color{white}\bfseries In my thesis \\
+Encoding & Turns a raw value into a scale-free one: ratios, log returns, division by volatility, sine and cosine & All 38: no raw price enters the network \\
+Standardisation & $z = (x - \text{mean}) / \text{std}$: mean $0$, std $1$, no fixed range & 18 by the causal z-score; 9 by hand, divided by a volatility \\
+Normalisation & Strictly, into a fixed range: $(x - \min) / (\max - \min) \in [0, 1]$. Loosely, any rescaling & 10 land in a fixed range by construction; min-max is never computed. My section title uses the loose sense \\
+\end{tabularx}}\par\vspace{3pt}
+\textit{Memorise: ``Standardisation centres and scales; normalisation squeezes into a range.''}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.5\linewidth}\RaggedRight\footnotesize
+\Sub{The pipeline, at every hourly bar}
+\begin{tikzpicture}[x=1cm, y=1cm]
+\node[val, align=center] (raw) at (0, 0) {last bar and\\16 indicators};
+\node[calc, align=center] (enc) at (2.7, 0) {\textbf{1. encode}\\scale-free};
+\node[val] (all) at (4.95, 0) {38 values};
+\node[calc] (zs) at (8.55, 0.6) {\textbf{2. causal z-score}};
+\node[calc] (keep) at (8.55, -0.6) {kept as they are};
+\node[net, align=center] (nets) at (11.9, 0) {actor\\critic};
+\draw[go] (raw) -- (enc);
+\draw[go] (enc) -- (all);
+\draw[go] (all.east) -- (zs.west);
+\draw[go] (all.east) -- (keep.west);
+\draw[go] (zs.east) -- (nets);
+\draw[go] (keep.east) -- (nets);
+\node[say, above=1pt] at (zs.north) {18: unbounded, or drifting over the years};
+\node[say, below=1pt] at (keep.south) {20: bounded, or already divided by volatility};
+\end{tikzpicture}\par\vspace{4pt}
+$z_t = \dfrac{x_t - \mu_{t-1}}{\sqrt{s^2_{t-1} + \epsilon}}$, \; then \; $\delta_t = x_t - \mu_{t-1}$, \; $\mu_t = \mu_{t-1} + \alpha\,\delta_t$, \; $s^2_t = (1 - \alpha)(s^2_{t-1} + \alpha\,\delta_t^2)$, \; $\alpha = 1/200$, \; $\epsilon = 10^{-8}$\par\vspace{3pt}
+\textbf{The $t - 1$:} scale with the statistics up to the last bar, \emph{then} add this bar to them. A z-score over the whole sample would put the future into every observation.
+\end{minipage}
+
+\vspace{6pt}
+{\footnotesize
+\renewcommand{\arraystretch}{1.15}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{L{2.0cm}L{1.5cm}L{3.3cm}L{4.1cm}>{\centering\arraybackslash}p{1.2cm}L{1.5cm}L{1.9cm}Y{1}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Group & \color{white}\bfseries \# & \color{white}\bfseries Feature & \color{white}\bfseries Formula & \color{white}\bfseries Encoded & \color{white}\bfseries Normalised & \color{white}\bfseries Standardised & \color{white}\bfseries Why \\
+\textbf{Calendar} (8) & 1--8 & Month, weekday, hour, minute & $\sin$ and $\cos$ of $2\pi\,v / P$, with $P = 12, 7, 24, 60$ & \Yes & $[-1, 1]$ & \No & Already bounded. The pair puts the value on a circle: 23:00 sits next to 00:00, and $\sin$ alone would give two hours the same value \\
+\rowcolor{TableStripe}
+\textbf{Position} (1) & 9 & Exposure & signed volume $/\, V_{ref}$, clipped & \Yes & $[-1, 1]$ & \No & Its level has a meaning: $\pm 1$ is fully long or fully short. A z-score would erase it \\
+\textbf{Last bar} (6) & 10--13 & Open, high, low, close (bid) & $\ln(P / C_{t-1}) / \sigma_f$ & \Yes & \No & \Hand{$\div\,\sigma_f$} & The move counted in typical hourly moves: about $\pm 1$, with a mean of about $0$ \\
+ & 14 & Tick volume & $\ln(1 + V)$ & \Yes & \No & \Zs & Always positive, and its level depends on the broker, the year and the hour. The log shrinks the long tail; the z-score says ``busier than usual'' \\
+ & 15 & Spread & $(\text{Ask} - \text{Bid}) / \text{Bid}$ at the close & \Yes & \No & \Zs & About $10^{-5}$ and broker-dependent: unscaled, the network would barely see it; scaled, it says ``wider than usual'' \\
+\rowcolor{TableStripe}
+\textbf{Volatility} (4) & 16 & ATR over close & $A / C$, with $A$ = ATR($14$) & \Yes & \No & \Zs & Volatility as a fraction of the price: tiny, positive, and its level differs by pair and by year. The z-score says ``high or low against the last ${\sim}200$ hours'' \\
+\rowcolor{TableStripe}
+ & 17 & Fast volatility & $\sigma_f$ = RV($16$) & \Yes & \No & \Zs & The same reason \\
+\rowcolor{TableStripe}
+ & 18 & Volatility regime: RV fast over RV slow & $\ln(\sigma_f / \sigma_s)$, RV($16$) against RV($480$) & \Yes & \No & \No & A log ratio is already scale-free and centred: $0$ as usual, $+$ rising, $-$ falling \\
+\rowcolor{TableStripe}
+ & 19 & Efficiency ratio & net move over the sum of absolute moves, $120$ bars & \Yes & $[0, 1]$ & \No & $1$ is a straight line (trend), $0$ is back and forth (range) \\
+\textbf{Momentum} (5) & 20--24 & ROC $24$, $120$, $480$, $1{,}440$, $2{,}880$ & $\ln(C / C_{t-N}) / (\sigma_f \sqrt{N})$ & \Yes & \No & \Hand{$\div\,\sigma_f \sqrt{N}$} & Under a random walk the move over $N$ bars has size $\sigma_f \sqrt{N}$, so $\pm 1$ is a normal move, whatever $N$ \\
+\rowcolor{TableStripe}
+\textbf{Moving averages} (14) & 25, 27, \dots, 37 & Distance from SMA $24$ to $5{,}040$ (7) & $(C - M_i) / A$ & \Yes & \No & \Zs & Unbounded in ATR units, and larger for slower averages: the z-score puts all seven on one scale \\
+\rowcolor{TableStripe}
+ & 26, 28, \dots, 38 & Slope of SMA $24$ to $5{,}040$ (7) & $(M_i - M_{i,t-1}) / A$ & \Yes & \No & \Zs & Smaller for slower averages: a ten-month average barely moves in one hour, so unscaled it would look like zero \\
+\end{tabularx}}\par\vspace{4pt}
+{\footnotesize\textbf{Encoded:} made scale-free; all 38. \;\textbf{Normalised:} lands in a fixed range by construction; 10, and no min-max is computed. \;\textbf{Standardised:} centred and scaled; 18 by the causal z-score, 9 by hand (divided by a volatility, which is a standard deviation, while their mean is already about $0$). The other 11 need neither.\par\vspace{3pt}
+\textbf{RV slow is not missing.} It has no feature of its own: it enters only as the denominator of the volatility regime (18). ATR and $\sigma_f$ are features and also divisors of others. So 16 indicators give 23 features: ATR 1, RV fast 1, the regime 1 (both RVs), ER 1, ROC 5, SMA $7 \times 2$.\par\vspace{3pt}
+\textit{Memorise: ``Encode everything; z-score only what has no natural scale.''}\par}
+
+\newpage
+\Heading{How the scaling helps training and convergence}
+
+\begin{minipage}[t]{0.5\linewidth}\RaggedRight\footnotesize
+\Sub{The loss over two first-layer weights}
+\begin{tikzpicture}[x=1cm, y=1cm]
+\foreach \r in {0.35, 0.7, 1.05, 1.4} {\draw[TecnicoSlate!55] (0, 0) ellipse ({2.3*\r} and {0.55*\r});}
+\fill[Loss] (0, 0) circle (1.6pt);
+\draw[Loss, thick, -{Stealth[length=1.6mm]}] (-2.85, 0.3) -- (-2.55, -0.28) -- (-2.25, 0.26) -- (-1.95, -0.24) -- (-1.65, 0.22) -- (-1.35, -0.2) -- (-1.05, 0.18);
+\draw[TecnicoInk, {Stealth[length=1.4mm]}-{Stealth[length=1.4mm]}] (-3.25, -0.95) -- (3.25, -0.95) node[say, midway, below] {$w_2$, the weight on a tiny input: the loss is flat this way};
+\draw[TecnicoInk, {Stealth[length=1.4mm]}-{Stealth[length=1.4mm]}] (-3.55, -0.75) -- (-3.55, 0.75) node[say, midway, left, align=right] {$w_1$\\steep};
+\node[say, align=center] at (0, -1.75) {\textbf{different input sizes:} a long, narrow valley\\6 steps, still far from the minimum};
+\foreach \r in {0.35, 0.7, 1.05, 1.4} {\draw[TecnicoSlate!55] (7.9, 0) circle ({0.8*\r});}
+\fill[Loss] (7.9, 0) circle (1.6pt);
+\draw[Loss, thick, -{Stealth[length=1.6mm]}] (7.15, 0.75) -- (7.52, 0.38) -- (7.78, 0.12) -- (7.88, 0.02);
+\node[say, align=center] at (7.9, -1.75) {\textbf{similar sizes, mean $0$:} a round bowl\\3 steps, straight in};
+\end{tikzpicture}\par\vspace{4pt}
+Left: one input is large and one is tiny. The loss is steep along the large input's weight $w_1$ and flat along the tiny one's $w_2$. The learning rate must be small enough for the steep direction, so the path zig-zags across the valley and crawls along it. Right: after standardisation the inputs have similar sizes and a mean of $0$. The loss is a round bowl, one learning rate suits both weights, and the path goes straight to the minimum.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.47\linewidth}\RaggedRight\footnotesize
+\Sub{The one fact behind it}
+For a first-layer weight the gradient is $\delta \cdot x$ (page 1: $\nabla W = \delta\, h^\top$, with $h = x$). The size of an input sets the size of every step on its weights.
+\Sub{What each step does for training}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{2.3cm}Y{1}Y{1}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Step & \color{white}\bfseries Without it & \color{white}\bfseries With it \\
+Encoding & The same pattern gives a different input at a price of $1.05$ and of $1.20$, in 2015 and in 2024: old lessons stop applying & One pattern, one input: what is learned on old years carries to new ones, and old and new transitions in one batch are comparable \\
+Standardisation & Sizes from $10^{-5}$ to tens: a stretched loss (left). Inputs that are always positive push their weights the same way at each step: more zig-zag & Similar sizes and mean $0$: a round loss (right). Faster and steadier convergence with one learning rate \\
+Normalisation & An unbounded value can cause one huge gradient step & Bounded inputs: no single bar can throw the weights \\
+Exponential weights & A slow drift moves the inputs away from the range seen in training & Mean about $0$, std about $1$ in every year: the network stays in the range it learned \\
+Causal & Results inflated by future information & No change in speed: it keeps the results honest \\
+\end{tabularx}}\par\vspace{4pt}
+\textbf{In DDPG it matters more.} The critic learns from its own guess, $r + \gamma\, Q'(s', \mu'(s'))$. If an input jumps in scale, that guess jumps, the target moves, and the error feeds on itself. Steady inputs keep the target steady.
+\end{minipage}
+
+\vspace{8pt}
+\begin{minipage}[t]{0.3\linewidth}\RaggedRight\footnotesize
+\Sub{Why this z-score}
+{\renewcommand{\arraystretch}{1.15}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}L{2.1cm}Y{1}@{}}
+Causal & Statistics up to $t - 1$, then the update: no observation holds the future \\
+Exponential weights & Recent bars count more, so the mean and variance follow regime changes; one update per bar, no window to store \\
+$\alpha = 1/200$ & A memory of about $200$ hourly bars, $1.7$ trading weeks; reset at the start of each run \\
+Not min-max & Needs the sample's min and max (the future), and one fat-tail spike squashes every other value \\
+\end{tabularx}}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.3\linewidth}\RaggedRight\footnotesize
+\Sub{Layer norm and Adam do not replace it}
+\textbf{Layer norm.} The input z-score scales each feature \emph{over time}; layer norm scales each hidden layer \emph{across its units}, inside one sample. My actor and critic use both.\par\vspace{3pt}
+\textbf{Adam.} It evens out the step size of each weight, but not the forward pass: a large input still dominates the weighted sum, and inputs that are always positive still push their weights the same way.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.36\linewidth}\RaggedRight\footnotesize
+\Sub{Be ready}
+{\renewcommand{\arraystretch}{1.15}\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}L{2.5cm}Y{1}@{}}
+Why not z-score all 38? & It would erase meaning where the level matters ($\pm 1$ exposure, an efficiency ratio of $1$) and add noise to values already on a good scale \\
+Hour and minute, with daily decisions? & The minute is always $0$ on hourly bars, and the decision is taken on the first bar of each UTC day, so these four are nearly constant. The encoder serves every schedule; a constant input costs nothing \\
+Does the z-score erase the slow averages? & Partly: their level becomes ``against the last ${\sim}200$ hours''. The long-horizon level stays in the momentum features, which are not z-scored \\
+How do the statistics start? & At each run's first bar: mean = first value, variance $0$. The first z-scores are too large and settle over two to three weeks \\
+\end{tabularx}}
+\end{minipage}
+
+\vspace{6pt}
+{\footnotesize\textit{Memorise: ``Encoding makes the past reusable; standardisation makes the gradient fair; causality keeps the results honest.''}\par}
+
+\newpage
+\Heading{The reward: log return, scaled and clipped}
+
+\begin{minipage}[t]{0.4\linewidth}\RaggedRight\footnotesize
+\Sub{Each hour, then summed per daily decision}
+$r_t = \operatorname{clip}\!\big(\lambda \ln(E_t / E_{t-1}),\; -c,\; +c\big)$, \; $\lambda = 1000$, \; $c = 1$, \; $E$ the account equity.\par
+One transition covers one day; its reward is the sum of that day's hourly rewards.\par\vspace{6pt}
+\begin{tikzpicture}[x=1.15cm, y=1cm]
+\fill[TecnicoGrey!30] (-3.2, -1.3) rectangle (-1, 1.3);
+\fill[TecnicoGrey!30] (1, -1.3) rectangle (3.2, 1.3);
+\draw[TecnicoInk, -{Stealth[length=1.6mm]}] (-3.3, 0) -- (3.45, 0) node[say, right, align=left] {raw hourly\\log return};
+\draw[TecnicoInk, -{Stealth[length=1.6mm]}] (0, -1.4) -- (0, 1.5) node[say, above] {reward};
+\draw[dashed, TecnicoSlate] (-1, -1.3) -- (-1, -0.45) (-1, 0.08) -- (-1, 1.3);
+\draw[dashed, TecnicoSlate] (1, -1.3) -- (1, -0.45) (1, 0.08) -- (1, 1.3);
+\draw[TecnicoBlue, very thick] (-3.2, -1) -- (-1, -1) -- (1, 1) -- (3.2, 1);
+\foreach \x/\l in {-3/{$-0.3\,\%$}, -1/{$-0.1\,\%$}, 1/{$+0.1\,\%$}, 3/{$+0.3\,\%$}} {\draw[TecnicoInk] (\x, 0.06) -- (\x, -0.06) node[say, below] {\l};}
+\draw[TecnicoInk] (-0.06, 1) -- (0.06, 1) node[say, right] {$+1$};
+\draw[TecnicoInk] (0.06, -1) -- (-0.06, -1) node[say, left] {$-1$};
+\node[say] at (0.55, -0.55) {slope $\lambda$};
+\node[say, align=center] at (2.1, 0.5) {clipped:\\only the sign};
+\node[say, align=center] at (-2.1, -0.62) {clipped:\\only the sign};
+\node[say, align=center] at (0, -1.95) {middle: the size counts \; · \; grey: only the sign counts, on $67$--$72\,\%$\\of the hourly steps of the seven delivered models};
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.57\linewidth}\RaggedRight\footnotesize
+\Sub{Why the log return, against the alternatives}
+{\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\rowcolors{2}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{3.1cm}Y{1}L{2.3cm}L{2.6cm}Y{1}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Reward & \color{white}\bfseries Its sum measures & \color{white}\bfseries Same for any account size & \color{white}\bfseries Grows with the position size & \color{white}\bfseries In my thesis \\
+Log return\newline$\ln(E_t / E_{t-1})$ & The log of final wealth, $\ln(E_T / E_0)$: the hours telescope & \Yes & \Yes & Used \\
+Simple return\newline$E_t / E_{t-1} - 1$ & Not wealth: it ignores compounding & \Yes & \Yes & Not used \\
+Money profit\newline$E_t - E_{t-1}$ & Profit in money & \No: a bigger account earns more for the same skill & \Yes & Not used \\
+Differential Sharpe or Sortino (Moody and Saffell) & A running Sharpe or Sortino ratio & \Yes & \No: doubling every position leaves the ratio the same & Tried: positions shrank to about $3\,\%$ of the size available \\
+\end{tabularx}}\par\vspace{4pt}
+\textbf{Why logs add up.} $+50\,\%$ then $-50\,\%$: the simple returns sum to $0$, yet the wealth is $1.5 \times 0.5 = 0.75$, down $25\,\%$. The log returns sum to $\ln 1.5 + \ln 0.5 = \ln 0.75 \approx -0.29$: exactly the loss.\par\vspace{3pt}
+\textbf{Why the size must pay.} The action sets the position size. If a bigger position does not raise the reward, nothing pushes the actor towards it, and a ratio reward lets it shrink to almost nothing.
+\end{minipage}
+
+\vspace{8pt}
+\begin{minipage}[t]{0.3\linewidth}\RaggedRight\footnotesize
+\Sub{Why scale: $\lambda = 1000$}
+An hourly log return is about $10^{-3}$. At that size the differences between actions are smaller than the critic's own approximation error, so $\nabla_a Q$ would be mostly noise. Scaled, the reward is about $1$, the size a network's outputs are made for: the same idea as scaling the inputs, previous page.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.3\linewidth}\RaggedRight\footnotesize
+\Sub{Why clip: $c = 1$}
+The TD target stays bounded. One extreme hour, a news spike or a weekend gap, cannot make a huge error and throw the critic; with bootstrapping, that error would feed on itself.\par\vspace{2pt}
+The loss is squared: an hour $10\times$ larger would weigh $100\times$ more.\par\vspace{2pt}
+The same choice as DQN, which clipped every reward to $\pm 1$.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.34\linewidth}\RaggedRight\footnotesize
+\Sub{What it costs}
+Together, $\lambda$ and $c$ clip the raw return at $\pm c / \lambda = \pm 0.1\,\%$. The bound is reached on $67$--$72\,\%$ of the hourly steps, and the median $|r|$ sits on it. So the agent learns mostly the \emph{direction} of each equity move and little about its \emph{size}, and the clipped sum is no longer the log of wealth. The thesis says so: a limitation (6.2), and future work (6.3): a smaller $\lambda$, a wider clip, or a clip on the daily sum.
+\end{minipage}
+
+\vspace{8pt}
+\Sub{Be ready}
+{\footnotesize\renewcommand{\arraystretch}{1.2}\setlength{\tabcolsep}{3pt}
+\rowcolors{1}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{6.2cm}Y{1}}
+You judge models by risk-adjusted ratios; why not reward one? & A ratio is scale-invariant: no gradient towards larger positions, and the agent shrank to about $3\,\%$ of its size. Risk enters elsewhere: the risk-based reference size ($1\,\%$ of the balance over $1.5$ ATR) and the checkpoint chosen by its validation Calmar ratio \\
+Does the clip not break the wealth argument? & Partly, yes: on about seven hours in ten only the sign counts. It is measured and reported; the choice is a stable critic over an exact objective \\
+Why not the profit in money? & The same trade would pay more on a bigger account, and the reward's size would drift as the equity grows \\
+\end{tabularx}}\par\vspace{4pt}
+{\footnotesize\textit{Memorise: ``Log return: adds up to wealth and pays for size. Scale: so the critic can see it. Clip: so one hour cannot break it.''}\par}
+
+\newpage
+\Heading{The family: who fixes whom, and who used what in the related work}
+
+\begin{center}
+\begin{tikzpicture}[
+    x=1cm, y=1.12cm,
+    alg/.style={rounded corners=3pt, minimum width=2.75cm, minimum height=0.85cm, align=center, font=\footnotesize\bfseries, text=white},
+    off/.style={alg, fill=TecnicoBlue},
+    on/.style={alg, fill=TecnicoSlate},
+    mixed/.style={alg, fill=white, draw=TecnicoInk, thick, text=TecnicoInk},
+    fix/.style={-{Stealth[length=2.2mm]}, thick, TecnicoInk},
+    joins/.style={fix, dashed},
+    lbl/.style={font=\scriptsize, text=TecnicoInk, align=center},
+    lane/.style={font=\scriptsize\itshape, text=TecnicoSlate!80, anchor=west}]
+\node[lane] at (-1.4, 2.0) {Value-based: a critic only, discrete actions};
+\node[lane] at (-1.4, -2.45) {Off-policy actor-critic: replay buffer, continuous actions};
+\node[lane] at (-1.4, -6.55) {Policy-based and on-policy actor-critic: fresh data};
+\node[off] (q) at (0, 0.9) {Q-learning\\[-2pt]{\scriptsize\mdseries 1989}};
+\node[on] (sarsa) at (0, -0.9) {SARSA\\[-2pt]{\scriptsize\mdseries 1994}};
+\node[off] (dqn) at (9, 0.9) {DQN\\[-2pt]{\scriptsize\mdseries 2013 / 2015 · 6 studies}};
+\node[off] (ddqn) at (15.5, 0.9) {Double DQN\\[-2pt]{\scriptsize\mdseries 2015}};
+\node[off] (drqn) at (15.5, -0.9) {DRQN\\[-2pt]{\scriptsize\mdseries 2015 · 3 studies}};
+\node[off] (gdqn) at (22, -0.9) {GDQN\\[-2pt]{\scriptsize\mdseries 2020 · 1 study}};
+\node[off] (ddpg) at (9, -3.6) {DDPG\\[-2pt]{\scriptsize\mdseries 2015 · 8 studies}};
+\node[off] (td3) at (15.5, -3.6) {TD3\\[-2pt]{\scriptsize\mdseries 2018 · 1 study}};
+\node[off] (sac) at (22, -3.6) {SAC\\[-2pt]{\scriptsize\mdseries 2018}};
+\node[off] (gdpg) at (9, -5.3) {GDPG\\[-2pt]{\scriptsize\mdseries 2020 · 1 study}};
+\node[on] (reinforce) at (0, -7.6) {REINFORCE\\[-2pt]{\scriptsize\mdseries 1992}};
+\node[on] (a3c) at (6, -7.6) {A3C\\[-2pt]{\scriptsize\mdseries 2016 · 1 study}};
+\node[on] (a2c) at (12, -7.6) {A2C\\[-2pt]{\scriptsize\mdseries 2017 · 5 studies}};
+\node[on] (trpo) at (9, -9.2) {TRPO\\[-2pt]{\scriptsize\mdseries 2015}};
+\node[on] (ppo) at (18.5, -8.4) {PPO\\[-2pt]{\scriptsize\mdseries 2017 · 3 studies}};
+\node[mixed] (ensemble) at (24.4, -6.3) {Ensemble\\[-2pt]{\scriptsize\mdseries 2020 · 2 studies}};
+\draw[fix] (q) -- node[lbl, right=2pt] {on-policy twin} (sarsa);
+\draw[fix] (q) -- node[lbl, above=1pt] {+ neural network, replay buffer, target network} (dqn);
+\draw[fix] (dqn) -- node[lbl, above=1pt] {+ double estimate} (ddqn);
+\draw[fix] (dqn.south east) -- node[lbl, below left=0pt, pos=0.55] {+ LSTM memory} (drqn.west);
+\draw[fix] (drqn) -- node[lbl, above=1pt] {GRU memory, for trading} (gdqn);
+\draw[fix] (dqn) -- node[lbl, left=3pt, pos=0.4] {+ actor (DPG, 2014):\\continuous actions} (ddpg);
+\draw[fix] (ddpg) -- node[lbl, above=1pt] {+ twin critics (the Double DQN idea),\\slower actor, smoothed target} (td3);
+\draw[fix] (td3) -- node[lbl, above=1pt] {+ random actor,\\entropy bonus} (sac);
+\draw[fix] (ddpg) -- node[lbl, left=3pt] {GRU memory, for trading} (gdpg);
+\draw[fix] (reinforce) -- node[lbl, below=1pt] {+ critic (advantage),\\parallel workers} (a3c);
+\draw[fix] (a3c) -- node[lbl, above=1pt] {workers wait:\\synchronous} (a2c);
+\draw[fix] (reinforce.south east) to[bend right=8] node[lbl, below=2pt, pos=0.6] {+ trust region: small safe steps} (trpo.west);
+\draw[fix] (a2c.east) -- node[lbl, above=1pt, pos=0.5, sloped] {same workers} (ppo.north west);
+\draw[fix] (trpo.east) -- node[lbl, below=2pt, pos=0.55] {a clip replaces the trust region} (ppo.south west);
+\draw[joins] (ddpg.east) -- (ensemble.north west);
+\draw[joins] (a2c.north east) -- (ensemble.west);
+\draw[joins] (ppo.east) -- (ensemble.south west);
+\node[lbl, below=3pt of ensemble.south, xshift=0.5cm, anchor=north] {trades with the agent\\with the best recent\\Sharpe ratio};
+\node[off, minimum width=0.5cm, minimum height=0.3cm] (k1) at (13.4, -10.35) {};
+\node[lbl, anchor=west] at (k1.east) {Off-policy: reuses data};
+\node[on, minimum width=0.5cm, minimum height=0.3cm] (k2) at (17.2, -10.35) {};
+\node[lbl, anchor=west] at (k2.east) {On-policy: fresh data only};
+\node[mixed, minimum width=0.5cm, minimum height=0.3cm] (k3) at (21.2, -10.35) {};
+\node[lbl, anchor=west] at (k3.east) {Both: an ensemble};
+\draw[fix] (13.15, -10.95) -- (13.65, -10.95) node[lbl, right=2pt] {fixes or extends};
+\draw[joins] (17.0, -10.95) -- (17.5, -10.95) node[lbl, right=2pt] {is combined into};
+\node[lbl, anchor=west] at (20.95, -10.95) {$n$ studies: of the 18 I reviewed};
+\end{tikzpicture}
+\end{center}
+
+\newpage
+\Heading{The algorithms, in the order they fix each other}
+
+{\footnotesize
+\renewcommand{\arraystretch}{1.0}
+\setlength{\tabcolsep}{3.6pt}
+\rowcolors{3}{white}{TableStripe}
+\begin{tabularx}{\linewidth}{L{2.35cm}L{1.75cm}L{0.7cm}L{1.3cm}Y{0.8}Y{0.95}Y{1.3}Y{0.95}L{2.15cm}}
+\rowcolor{TecnicoBlue}
+\color{white}\bfseries Algorithm & \color{white}\bfseries Learns & \color{white}\bfseries On / Off & \color{white}\bfseries Actions & \color{white}\bfseries Data & \color{white}\bfseries Stability, and why & \color{white}\bfseries Fixes, from its predecessor & \color{white}\bfseries One line & \color{white}\bfseries Related work \\
+\Group{Foundations: tables, before deep learning}
+\Name{Q-learning}{1989 · Watkins} & Critic only & \Off & Discrete & Single steps from any policy; one table entry per $(s, a)$ & High in a table: proven to converge if every pair keeps being tried & The starting point: learns the best policy while still exploring & TD with the \emph{best} action & -- \\
+\Name{SARSA}{1994 · Rummery, Niranjan} & Critic only & \On & Discrete & Single steps from its own policy, used once & High in a table; steadier than Q-learning while learning & Q-learning learns as if it never explored, so it walks the cliff edge; SARSA counts its exploration and learns the safe path & TD with the action it \emph{actually takes} & -- \\
+\Name{REINFORCE}{1992 · Williams} & Actor only & \On & Any & Whole episodes from its own policy, used once & Low: one episode's return is a noisy score (high variance) & Value methods need a max over the actions, so discrete only; optimising the policy itself allows continuous actions & Waits for the episode's end, then raises each action's probability by its return. No TD & -- \\
+\Group{Deep value-based: neural networks, discrete actions}
+\Name{DQN}{2013 / 2015 · Mnih et al., DeepMind} & Critic only & \Off & Discrete & Replay buffer: every step stored and reused many times & Medium: the buffer decorrelates the samples; the target network holds the target still & Tables cannot hold large state spaces (Atari pixels), and Q-learning with a neural network diverged & Q-learning + neural network + replay buffer + target network & \Studies{Carapuço; Li; Sagiraju; Sim, Kirk; Théate, Ernst; Chen, Gao} \\
+\Name{Double DQN}{2015 · van Hasselt, Guez, Silver} & Critic only & \Off & Discrete & Replay buffer & Higher than DQN: the estimates stop drifting upwards & DQN's overestimation: one max both picks and scores the action, so it picks the lucky errors & The online network picks the next action; the target network scores it & -- \\
+\Name{DRQN}{2015 · Hausknecht, Stone} & Critic only & \Off & Discrete & Replay buffer of sequences, so the memory sees the history & Medium: as DQN, but the memory must be rebuilt from stored sequences & DQN sees one observation; when it does not hold the whole state, an LSTM carries the past (a price series is not Markovian) & DQN with an LSTM memory & \Studies{Huang; Rundo; Chen, Gao} \\
+\Name{GDQN}{2020 · Wu et al.} & Critic only & \Off & Discrete & Replay buffer & As DQN & The DRQN idea with a GRU, a simpler gated memory, applied to stock trading & DQN with a GRU memory & \Studies{Wu et al.} \\
+\Group{Deep on-policy actor-critic: fresh data, small steps}
+\Name{A3C}{2016 · Mnih et al., DeepMind} & Actor + Critic & \On & Any & Fresh steps from many parallel workers, used once & Medium: parallel workers vary the data without a buffer; the critic cuts REINFORCE's variance & REINFORCE's noise: an action is scored by its advantage, how much better it did than the critic expected & Parallel workers update one shared network, each when ready (asynchronous) & \Studies{Li et al.} \\
+\Name{A2C}{2017 · OpenAI} & Actor + Critic & \On & Any & Fresh batches from parallel workers, collected together, used once & Medium, and reproducible & A3C's stale updates (gradients from an older network): the workers wait for each other; simpler, suits a GPU & A3C with one synchronised update & \Studies{Yousefi; Sagiraju; Yang; Kong, So; Zhang} \\
+\Name{TRPO}{2015 · Schulman et al.} & Actor + Critic & \On & Any & Large batches of fresh steps, used once & High: each update stays inside a trust region & One step too large can wreck the policy, and on-policy cannot recover (its next data comes from the wrecked policy). Costly: second-order optimisation & Limits each update to a small trust region & -- \\
+\Name{PPO}{2017 · Schulman et al., OpenAI} & Actor + Critic & \On & Any & Fresh batches, reused for a few epochs, then discarded & High: the clip keeps each step small & TRPO's complexity: the same small steps with plain gradient descent; reuses each batch, unlike A2C & Small, clipped policy steps, so it is stable & \Studies{Sagiraju; Yang; Kong, So} \\
+\Group{Deep off-policy actor-critic: replay buffer, continuous actions}
+\Name{DDPG}{2015 · Lillicrap et al., DeepMind} & Actor + Critic & \Off & Continuous & Replay buffer; explores with noise added to the action & Low: overestimates like DQN; sensitive to its settings (my thesis: seven changes) & DQN cannot take a max over infinitely many actions: a deterministic actor (DPG, 2014) gives the best action directly; DQN's buffer and target networks keep it stable & DQN for continuous actions: the actor replaces the max & \Studies{Xiong; Yousefi; Gran; Azhikodan; Sagiraju; Yang; Kong, So; Jia} \\
+\Name{TD3}{2018 · Fujimoto, van Hoof, Meger} & Actor + Critic & \Off & Continuous & Replay buffer & Medium to high & DDPG's overestimation, as Double DQN fixed DQN's, and the actor chasing the critic's errors & DDPG + twin critics (take the min) + a slower actor + a smoothed target & \Studies{Majidi} \\
+\Name{SAC}{2018 · Haarnoja et al., Berkeley} & Actor + Critic & \Off & Continuous & Replay buffer; explores through its own randomness, no added noise & High: among the least sensitive to its settings & A deterministic actor needs added noise and can collapse to one action: SAC rewards randomness (entropy), keeps TD3's twin critics & A stochastic actor + an entropy bonus, so it explores by itself & -- \\
+\Name{GDPG}{2020 · Wu et al.} & Actor + Critic & \Off & Discrete in that study & Replay buffer; Gaussian exploration noise & Did better than GDQN in that study & The same GRU memory on a deterministic policy-gradient actor-critic & A DPG actor-critic with a GRU memory & \Studies{Wu et al.} \\
+\Group{Combinations}
+\Name{Ensemble}{2020 · Yang, Liu, Zhong, Walid} & Three Actor + Critic & Both & As its agents & Each agent retrained as the data grows & Stable in one study (Yang), unstable in the other (Kong, So) & No single algorithm wins in every market regime: it trades with whichever agent had the best Sharpe ratio in validation & DDPG + A2C + PPO; trade with the one that did best recently & \Studies{Yang; Kong, So} \\
+\end{tabularx}}
+
+\newpage
+\Heading{Chapter 5 in plain words: how the runs work, two gates, and the statistics}
+
+\newcommand{\Col}[1]{\begin{minipage}[t]{0.32\linewidth}\RaggedRight\small #1\end{minipage}}
+\Col{%
+\Sub{How one wave of seeds runs}
+\begin{tabular}{@{}L{1.75cm}L{6.6cm}@{}}
+\textbf{Wave} & 10 to 20 seeds per pair, one process per seed, in parallel; seeds never wait for each other \\
+\textbf{Seed} & Fixes the initial weights, the noise and the sampling; each fold re-seeds with the same seed, so it is 10 seeds and 70 runs, not 70 seeds \\
+\textbf{Fold 1 $\to$ 7} & In order, each from the seed's initial weights; nothing learned carries over \\
+\textbf{Episode 1 $\to$ 10} & In order, the weights carry over; episodes 2, 4, 6, 8, 10 are mirrored \\
+\textbf{After each episode} & One validation pass, learning off; Calmar ratio and eligibility keep the best episode of that seed in that fold \\
+\end{tabular}\par\vspace{3pt}
+Each seed and fold keeps its own episode: seed 1 may keep episode 4 in fold 2 and seed 7 episode 10.\par\vspace{2pt}
+\textit{``Calmar chooses the episode; the gates and the composite choose the seed.''}
+\Sub{What the fold models are for}
+Folds 1 to 6 trade only their own validation year; fold 7 is the seed's delivered model. Folds 1 to 7 together give the walk-forward record, 2018 to 2024: the Validation gates, the Money group of the composite, Table WalkForward and Figure YearlyExcess.\par\vspace{2pt}
+Figures C.3 to C.5 plot the \emph{delivered model alone}, one run over the full period; the shaded bands are only calendar years.\par\vspace{2pt}
+\textit{``Fold 7 gives the model; folds 1 to 6 give the evidence.''}
+\Sub{Counts for one wave of 10 seeds}
+700 episodes $\to$ 70 fold models $\to$ 10 candidates $\to$ 1 delivered model.}\hfill
+\Col{%
+\Sub{The regime gate: habits or timing?}
+\textbf{The trap.} A forecaster who always says ``sun'' is right 82\,\% of the time in a sunny city and 50\,\% in a rainy one. On a pair that rose in most years, a model that is mostly long looks right most of the time. So no fixed bar (say 55) works: the luck level was 46.1 to 59.1 for the delivered models and 31.2 to 75.0 across all seeds.\par\vspace{2pt}
+\textbf{The score.} Each year: which way did the pair go, and what share of the model's time in the market was on that side? Averaged over the years, big moves weigh more.\par\vspace{2pt}
+\textbf{The rotation.} Slide the model's positions along the calendar by a random offset and wrap the end to the start. The habits stay (long share, holding lengths, streaks); only the timing changes. Shuffling would break the streaks and make the test too easy.\par\vspace{2pt}
+\textbf{The verdict.} 2,000 rotations give 2,000 luck scores. $p$ = the share that do as well as the real one; the gate needs $p < 0.10$, the real timing beating 90\,\% of luck. Delivered models 0.012 to 0.099; best rejected EUR/USD 0.11; withdrawn AUD/USD ($+142.6$\,\%) 0.987.\par\vspace{2pt}
+\textbf{Why 2,000.} $p$ is then known to about $\pm 0.007$ near 0.10; the smallest possible $p$ is $1/2001 \approx 0.0005$; fixed seed, same answer every time.
+\Sub{The sizing gate: more size when the trend is clearer?}
+Trend strength = the pair's move $\div$ its volatility, over 1 week, 1, 3, 6 or 12 months. \textbf{Side $\rho$}: the horizon where the action's direction agrees best with the trend's (all positive, $+0.12$ to $+0.73$: trend followers). \textbf{Size $\rho$}, the gate: at that horizon, the rank correlation of $|a|$ with the trend's strength must be $> 0$ ($+0.05$ to $+0.30$). If asked ``0.05 is tiny'': the gate checks the direction only; the action mostly picks the side, near full size.
+\Sub{Bonferroni: a stricter bar for many tries}
+Not a correlation. Try $K$ seeds and some pass by luck, so divide the threshold by $K$: $0.10/10 = 0.01$, $0.10/480 = 0.0002$. No delivered model would pass; the regime test is a filter, not a claim of significance (5.5, 6.2).}\hfill
+\Col{%
+\Sub{The four ``correlations''}
+{\renewcommand{\arraystretch}{1.15}\rowcolors{2}{white}{TableStripe}
+\begin{tabular}{@{}L{1.55cm}L{3.2cm}L{3.2cm}@{}}
+\rowcolor{TecnicoBlue}\color{white}\bfseries Name & \color{white}\bfseries What & \color{white}\bfseries In the thesis \\
+Pearson $r$ & The line on the values, $-1$ to $+1$ & Model vs model, daily: mean $+0.019$ \\
+$R^2$ & $r$ squared: the share of the ups and downs explained & Model vs pair, monthly: 0.00 to 0.24 \\
+Rank $\rho$ & Pearson on the order, not the values & Side $\rho$, Size $\rho$ \\
+Bonferroni & Not a correlation: a stricter bar & Regime $p$ \\
+\end{tabular}}\par\vspace{2pt}
+$x = 1, 2, 3, 4, 100$ against $y = 1, 2, 3, 4, 5$: Pearson $0.73$, rank $1.00$.\par
+$\rho$ also names the risk per position (1\,\%) in the sizing equation.
+\Sub{Drift, beta, market, mean, alpha}
+\textbf{Drift}: the pair's average yearly move. \textbf{Beta}: how much the model moves per 1\,\% of the pair, its lean. \textbf{Market} = beta $\times$ drift. \textbf{Mean}: the model's average yearly return. \textbf{Alpha} = mean $-$ market, the policy's own part.\par\vspace{2pt}
+EUR/USD: drift $\approx 0$, so market $= 1.38 \times 0 = 0$ and all of its $22.9$\,\% is alpha. A big beta comes from leverage on a small average position; with these drifts it adds little. Only USD/CHF gets about a third from the market ($5.6$ of $18.5$ points, $R^2 = 0.24$).\par\vspace{2pt}
+$R^2$ says whether the line is worth believing: the same alpha and beta with $R^2 = 0.9$ is a leveraged copy of the pair, with $R^2 = 0.03$ the pair hardly matters. A low $R^2$ rules out drift, not luck.
+\Sub{Why the portfolio's 16.98\,\% beats the mean's 15.89\,\%}
+Same total return, $+461.3$\,\%. The portfolio annualises the mean; the 15.89 averages seven annualised returns, and a root shrinks big totals more (Jensen). Two models, $+300$\,\% and $0$\,\%: the mean of their rates is 6.7\,\%, the half-and-half portfolio 8.7\,\%. Without rebalancing, the winners grow into a bigger share.}
+
+\end{document}

@@ -43,4 +43,13 @@ The broker's history of the US 500 index starts on 15 December 2015, so the comp
 \label{Figure:PortfolioDrawdown}
 \end{figure}
 
+\Cref{Figure:RiskReturn} places the seven models, their pairs, the portfolio and the index on one chart of return against drawdown. Every model earned more than holding its pair, at the cost of a deeper drawdown, and the portfolio earned about as much as its components on average at about half their drawdown.
+
+\begin{figure}[htb!]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/RiskReturn.pdf}
+\caption[Annualised return against maximum drawdown for the seven models, their pairs, the portfolio and the US 500, 2015 to 2025]{Annualised return against maximum drawdown over the full period, 2015 to 2025, and for the US 500 index from 15 December 2015, when the broker's history of the index starts. Each arrow goes from holding a pair to the model trained on it. The dashed lines mark a constant Calmar ratio, the annualised return divided by the maximum drawdown. Model drawdowns are on hourly equity, those of the portfolio and the index on daily closing equity.}
+\label{Figure:RiskReturn}
+\end{figure}
+
 Two limits apply to this result. The portfolio is measured on the full period, which contains the training years of every delivered model, so it shares the in-sample character of \Cref{Section:PairResults}. The same equal weights give \ResultPortfolioWalkForward{} over the walk-forward years, combining the seven chained walk-forward runs, and \ResultTestMean{} in the held-out year, combining the seven 2025 runs that each start from 10,000. And diversification has a limit that a correlation measured over eleven years does not show. The seven pairs share the US dollar, so an event that moves the dollar against all seven currencies at once can make several of the models lose at the same time, for one shared reason. When the components fall together, the portfolio falls with them. The main finding, that the models lose money at different times, is less affected by these limits. The correlation between the models depends on when they hold their positions, not on how much they earn, and choosing seeds by their gates does not make them uncorrelated.

@@ -1,0 +1,282 @@
+% #############################################################################
+% Part 2: the system, the engine and its validation, and the agent
+% !TEX root = ../Presentation.tex
+% #############################################################################
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{The System in three Parts: Environment, Agent and Procedure}
+\centering
+\vskip0.1cm
+\FitTo{\textwidth}{0.7\textheight}{%
+\begin{tikzpicture}[node distance=8mm and 15mm, font=\small,
+  part/.style={box, text width=35mm, minimum height=12.5mm},
+  main/.style={key, text width=35mm, minimum height=12.5mm},
+  group/.style={font=\scriptsize\bfseries, text=TecnicoBlue, align=center},
+  edge/.style={font=\scriptsize, text=TecnicoSlate, midway}]
+\node[part] (data) {Broker quotes\\\scriptsize every tick since 2014, 1.6 billion};
+\node[part, below=of data] (tape) {Tick database\\\scriptsize bars built when needed};
+\node[main, below=of tape] (engine) {Execution engine\\\scriptsize every fill pays the spread,\\the commission and the swap};
+\node[main, right=of engine] (agent) {Agent\\\scriptsize 38 features $\rightarrow$ action $a$};
+\node[part, above=of agent] (ddpg) {Learning algorithm\\\scriptsize DDPG, log-return reward};
+\node[part, right=of ddpg] (train) {Training and selection\\\scriptsize walk-forward, seeds, gates};
+\node[main, right=of agent] (deploy) {Delivered model\\\scriptsize cTrader backtest and live};
+\node[group, above=3mm of data] {ENVIRONMENT};
+\node[group] at (agent |- data.north) [above=3mm] {AGENT};
+\node[group] at (deploy |- data.north) [above=3mm] {PROCEDURE};
+\draw[flow] (data) -- (tape);
+\draw[flow] (tape) -- (engine);
+\draw[flow] ([yshift=2.5mm]engine.east) -- node[edge, above] {observation} ([yshift=2.5mm]agent.west);
+\draw[flow] ([yshift=-2.5mm]agent.west) -- node[edge, below] {action} ([yshift=-2.5mm]engine.east);
+\draw[flow] ([xshift=-4mm]agent.north) -- node[edge, left] {experience} ([xshift=-4mm]ddpg.south);
+\draw[flow] ([xshift=4mm]ddpg.south) -- node[edge, right] {weights} ([xshift=4mm]agent.north);
+\draw[flow] (ddpg) -- node[edge, above] {per fold} (train);
+\draw[flow] (train) -- node[edge, right] {one per pair} (deploy);
+\end{tikzpicture}}
+\Speak{%
+\Timing{1:00}{6:05}
+Esta figura é o mapa do sistema, em três colunas.
+
+À esquerda está o ambiente: as cotações do corretor, guardadas ao tick, e o motor de execução, que percorre as cotações pela ordem em que chegaram e cobra os custos em cada execução.
+
+Ao centro está o agente. Lê 38 valores e devolve uma ação. Aprende com o DDPG, com uma recompensa baseada no retorno logarítmico.
+
+À direita está o procedimento. Para cada par: um walk-forward, muitas seeds, nove critérios, e um modelo entregue, que corre sem alterações no backtester do cTrader ou numa conta real.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{One Framework for the whole Research Cycle}
+\centering
+\FitTo{\textwidth}{0.34\textheight}{%
+\begin{tikzpicture}[node distance=3.5mm, font=\scriptsize,
+  stage/.style={box, text width=20.5mm, minimum height=19mm, anchor=north west}]
+\node[stage] (data) at (0, 0) {{\color{TecnicoBlue}\Large\faDatabase}\\[3pt]\textbf{\small Data}\\[2pt]Every tick since 2014 on 28 pairs, updated live};
+\node[stage, right=of data.north east, anchor=north west] (strategy) {{\color{TecnicoBlue}\Large\faCode}\\[3pt]\textbf{\small Strategy}\\[2pt]One Python class: rules, portfolios or learning agents};
+\node[stage, right=of strategy.north east, anchor=north west] (backtest) {{\color{TecnicoBlue}\Large\faHistory}\\[3pt]\textbf{\small Backtest}\\[2pt]Tick by tick, with the costs of any broker account};
+\node[stage, right=of backtest.north east, anchor=north west] (optimise) {{\color{TecnicoBlue}\Large\faSlidersH}\\[3pt]\textbf{\small Optimise}\\[2pt]Parameter grids in parallel, on shared memory};
+\node[stage, right=of optimise.north east, anchor=north west] (train) {{\color{TecnicoBlue}\Large\faBrain}\\[3pt]\textbf{\small Train}\\[2pt]Walk-forward over many seeds, reproducible};
+\node[stage, right=of train.north east, anchor=north west, draw=TecnicoBlue, line width=0.8pt] (deploy) {{\color{TecnicoBlue}\Large\faRocket}\\[3pt]\textbf{\small Deploy}\\[2pt]In cTrader and live, with crash recovery};
+\draw[flow] (data) -- (strategy);
+\draw[flow] (strategy) -- (backtest);
+\draw[flow] (backtest) -- (optimise);
+\draw[flow] (optimise) -- (train);
+\draw[flow] (train) -- (deploy);
+\draw[TecnicoBlue, line width=0.8pt] ([yshift=-2.5mm]strategy.west |- data.south) -- ([yshift=-2.5mm]deploy.east |- data.south) node[midway, below=1pt, text=TecnicoBlue, font=\scriptsize\bfseries] {one strategy class, one engine, one cost model};
+\end{tikzpicture}}
+\vskip0.22cm
+\Card[2.75cm]{1.6 billion}{ticks of the seven pairs, from the broker's servers}\hfill
+\Card[2.75cm]{$\approx$\,1.5 min}{for an 11-year tick-level backtest of the agent}\hfill
+\Card[2.75cm]{Bit for bit}{same seed, same result, alone or in parallel}\hfill
+\Card[2.75cm]{2{,}352}{automated tests; recorded runs replayed byte for byte}
+\vskip0.22cm
+\begin{Takeaway}
+\textbf{Beyond this thesis.} A new study needs a new strategy class, not a new system: the data, the engine, the costs and the way to a live account are already there.
+\end{Takeaway}
+\Speak{%
+\Timing{0:50}{6:55}
+Este ambiente não foi feito só para esta tese. É um framework para todo o ciclo de investigação, e é a base com que quero continuar a investigar.
+
+Começa nos dados: todos os ticks do corretor desde 2014, para os 28 pares das oito moedas principais. Uma estratégia é uma classe em Python: um conjunto de regras, uma carteira ou um agente que aprende. Essa mesma classe é testada tick a tick com os custos de qualquer conta do corretor, otimizada em grelhas de parâmetros em paralelo, treinada em walk-forward com muitas seeds, e posta a correr no cTrader ou numa conta ao vivo, como um serviço que recupera de uma falha.
+
+Um backtest de onze anos do agente, ao tick, demora cerca de minuto e meio. A mesma seed dá exatamente o mesmo resultado, sozinha ou em paralelo. E o código é verificado por mais de dois mil testes automáticos.
+
+Por isso, um novo estudo precisa de uma nova classe de estratégia, e não de um novo sistema.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{The Strategy that is tested is the Strategy that is deployed}
+\begin{columns}[c, onlytextwidth]
+\column{0.55\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \node[key, text width=1.9cm, minimum height=3.1cm] (strat) at (0,0) {\textbf{\small Strategy}\\[3pt]Python\\[2pt]one class,\\one set of\\weights};
+  \node[box, text width=2.75cm, anchor=east] (off) at (-2.25,1.15) {\textbf{Tick database}\\offline engine: training and every result};
+  \node[box, text width=2.75cm, anchor=east] (ctr) at (-2.25,0) {\textbf{cTrader backtester}\\an independent check};
+  \node[box, text width=2.75cm, anchor=east] (live) at (-2.25,-1.15) {\textbf{Live account}\\real quotes and orders};
+  \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, semithick, TecnicoSlate] (off.east) -- (strat.west |- off.east);
+  \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, semithick, TecnicoSlate] (ctr.east) -- (strat.west |- ctr.east);
+  \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, semithick, TecnicoSlate] (live.east) -- (strat.west |- live.east);
+\end{tikzpicture}
+\vskip0.25cm
+\Note{Updates in, actions out: the strategy cannot tell where its updates come from. Inside cTrader a C\# cBot talks to Python through shared memory.}
+\column{0.42\textwidth}
+\textbf{Checked against cTrader's own Backtester}
+\vskip0.2cm
+\Card[2.2cm]{100\,\%}{of positions open at the same time and side}\hfill
+\Card[2.2cm]{$\geq$\,93\,\%}{also close at the same time, up to 99.6\,\%}
+\vskip0.15cm
+\Card[2.2cm]{6.7--35$\times$}{faster than cTrader's own backtester}\hfill
+\Card[2.2cm]{27 of 27}{closing deals on demo accounts, to the cent}
+\vskip0.2cm
+\Note{Five reference runs on three pairs and the US 500, of 476 to 953 positions, with every position action and exits by stop loss and take profit.}
+\end{columns}
+\Speak{%
+\Timing{1:10}{8:05}
+Nenhum dos ambientes que encontrei permitia treinar com ticks e depois correr o mesmo agente numa conta real sem o reescrever.
+
+A estratégia está em Python. Dentro do cTrader corre um cBot em C\# que comunica com o Python por memória partilhada. Assim, a mesma classe, com os mesmos pesos, corre em três sítios: no motor offline, no backtester do cTrader e numa conta real. A estratégia não sabe de onde vêm as atualizações. O sistema testado é o sistema que vai correr.
+
+Validei o motor contra o backtester do próprio cTrader, em cinco execuções de referência. Todas as posições abrem no mesmo instante e do mesmo lado, e entre 93 e 99,6 por cento também fecham no mesmo instante. As restantes diferem num tick ou num passo de um stop móvel. O motor é entre 6,7 e 35 vezes mais rápido. Em contas demo, a contabilidade do motor reproduziu ao cêntimo todas as 27 operações de fecho do corretor.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{The Agent sees 38 Numbers, returns one, and is paid in Log Returns}
+\begin{columns}[T, onlytextwidth]
+\column{0.31\textwidth}
+\Tag{OBSERVATION} \Soft{\scriptsize every hour}
+\vskip0.25cm
+\small
+\begin{itemize}
+\item \Hl{38 values}, none of them a price
+\item 23 from \Hl{16 indicators} of volatility, trend and momentum, over 14 hours to 10 months
+\item 15 from the calendar, the position and the last bar
+\item Standardised with statistics that end at the previous bar: \textbf{no look-ahead}
+\end{itemize}
+\column{0.33\textwidth}
+\Tag{ACTION} \Soft{\scriptsize once a day}
+\vskip0.25cm
+\small
+\begin{itemize}
+\item $a \in [-1, 1]$: the sign is the \Hl{direction}, $|a|$ the \Hl{size}
+\end{itemize}
+\vskip-0.05cm
+\[ V_{target} = a \cdot V_{ref}, \quad V_{ref} = \frac{\rho\, B}{k\, A\, x} \]
+\vskip-0.05cm
+\begin{itemize}
+\item $V_{ref}$ loses $\rho = 1\,\%$ of the balance $B$ if the price moves $k = 1.5$ ATR against it
+\item The position shrinks when volatility rises
+\end{itemize}
+\column{0.31\textwidth}
+\Tag{REWARD} \Soft{\scriptsize every hour}
+\vskip0.25cm
+\small
+\[ r_t = \operatorname{clip}\!\Big(\lambda \ln \frac{E_t}{E_{t-1}},\, -1,\, 1\Big) \]
+\vskip-0.05cm
+\begin{itemize}
+\item $\lambda = 1000$; one transition sums one day
+\item Log returns add up to the log of final wealth
+\item It \Hl{grows with the size} of a right position; a Sharpe-type ratio does not
+\end{itemize}
+\end{columns}
+\Speak{%
+\Timing{1:45}{9:50}
+Agora a formulação de aprendizagem por reforço.
+
+A observação: a cada hora o agente lê 38 valores, e nenhum é um preço. Uma política aprendida a 1,05 não tem razão para funcionar a 1,20. Vinte e três valores vêm de dezasseis indicadores técnicos de volatilidade, tendência e momento, com períodos de catorze horas a cerca de dez meses. Os outros quinze são o calendário, a posição atual e a última barra. A normalização usa estatísticas que terminam na barra anterior, por isso nenhuma observação usa informação futura.
+
+A ação: uma vez por dia, o agente devolve um número entre menos um e um. O sinal é a direção, e o valor absoluto é a fração de um volume de referência. Esse volume perde um por cento do saldo se o preço andar 1,5 ATR contra a posição. Assim, a posição diminui sozinha quando a volatilidade sobe.
+
+A recompensa: o retorno logarítmico do capital, multiplicado por mil e limitado entre menos um e um. Os retornos logarítmicos somam-se ao longo do tempo, e a recompensa cresce com o tamanho de uma posição certa. Isto vai ser importante quando falar das alterações ao DDPG.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{How DDPG learns: an Actor, a Critic and their Copies}
+\centering
+\FitTo{\textwidth}{0.62\textheight}{%
+\begin{tikzpicture}[font=\scriptsize,
+  row/.style={fill=TecnicoBlue, text=white, rounded corners=1.5pt, inner xsep=3pt, inner ysep=1.5pt, font=\scriptsize\bfseries},
+  actor/.style={box, fill=TecnicoBlue, draw=TecnicoBlue, text=white, text width=1.75cm, minimum height=1.0cm},
+  world/.style={box, fill=TecnicoSlate, draw=TecnicoSlate, text=white, text width=2.1cm, minimum height=1.0cm},
+  update/.style={box, minimum height=1.0cm},
+  slow/.style={box, draw=TecnicoBlue, dashed, line width=0.7pt, text width=3.4cm},
+  say/.style={font=\tiny, text=TecnicoSlate}]
+\node[row] (act) at (-0.9, 0.12) {ACT};
+\node[say, below=1pt of act] {once a day};
+\node[row] (learn) at (-0.9, -1.98) {LEARN};
+\node[say, below=1pt of learn, align=center] {after every\\decision};
+\node[actor] (mu) at (1.9, 0) {\textbf{Actor $\mu$}\\[1pt]{\tiny $38{\to}64{\to}32{\to}1$}};
+\node[circle, draw=TecnicoSlate, inner sep=1pt, font=\small] (plus) at (3.75, 0) {$+$};
+\node[box, text width=1.5cm] (noise) at (3.75, 1.05) {noise $N_t$\\[1pt]{\tiny training only}};
+\node[world] (market) at (6.4, 0) {\textbf{Market, one day}\\[1pt]{\tiny the engine, real costs}};
+\node[box, text width=2.2cm, minimum height=1.0cm] (buffer) at (10.3, 0) {\textbf{\faDatabase~Replay buffer}\\[1pt]{\tiny every past decision}};
+\node[update, text width=3.6cm] (critic) at (8.75, -2.1) {\textbf{\color{TecnicoBlue}Critic $Q(s, a)$}\\[1pt]fit it to $y = r + \gamma\, Q'\big(s', \mu'(s')\big)$};
+\node[update, text width=3.0cm] (upd) at (3.9, -2.1) {\textbf{\color{TecnicoBlue}Actor $\mu$}\\[1pt]step to raise $Q\big(s, \mu(s)\big)$};
+\node[slow] (copies) at (8.75, -3.45) {\textbf{Slow copies $\mu'$, $Q'$}\\[1pt]{\tiny follow $\mu$, $Q$ by $\tau = 0.001$ per update}};
+\draw[flow] (0.05, 0) -- node[above, font=\scriptsize] {$s_t$} node[below, say] {38 values} (mu);
+\draw[flow] (mu) -- (plus);
+\draw[flow] (noise) -- (plus);
+\draw[flow] (plus) -- node[above, font=\scriptsize] {$a_t$} node[below, say] {$[-1, 1]$} (market);
+\draw[flow] (market) -- node[above, font=\scriptsize] (reward) {$r_t,\ s_{t+1}$} node[below, say] {store $(s, a, r, s')$} (buffer);
+\draw[flow] (buffer) -- node[right, say, align=left] {64 random\\transitions} (buffer |- critic.north);
+\draw[flow] (critic) -- node[above, say] {$Q$ scores $\mu(s)$} (upd);
+\draw[flow] (copies) -- node[right, say] {target $y$} (critic);
+\draw[flow, TecnicoBlue, thick] (upd.west) -| node[pos=0.75, left, say, align=right] {the updated actor\\takes the next decision} (mu.south);
+\node[num] at ([xshift=2.2mm, yshift=0.5mm]reward.east) {1};
+\node[num, anchor=south] at ([xshift=-2.2mm, yshift=0.6mm]mu.north) {2};
+\node[num, anchor=south] at ([xshift=2.2mm, yshift=0.6mm]mu.north) {4};
+\node[num, anchor=south] at ([xshift=-1.3cm, yshift=0.6mm]critic.north) {2};
+\node[num, anchor=south] at ([xshift=-0.86cm, yshift=0.6mm]critic.north) {3};
+\node[num, anchor=south] at ([xshift=-0.42cm, yshift=0.6mm]critic.north) {4};
+\node[num, anchor=south] at ([xshift=0.02cm, yshift=0.6mm]critic.north) {5};
+\node[num, anchor=south] at ([xshift=-2.2mm, yshift=0.6mm]upd.north) {5};
+\node[num, anchor=south] at ([xshift=2.2mm, yshift=0.6mm]upd.north) {6};
+\node[num] at (buffer.north east) {7};
+\end{tikzpicture}}
+\vskip0.2cm
+\begin{Takeaway}
+{\small\textbf{The critic learns what an action is worth; the actor learns the action the critic values most.}\par}
+{\scriptsize\Soft{Blue numbers: where each change on the next slide acts.}\par}
+\end{Takeaway}
+\Speak{%
+\Timing{1:00}{10:50}
+Este é o algoritmo, o DDPG: um método ator-crítico.
+
+Em cima, a parte que age. Uma vez por dia, o ator recebe os 38 valores e devolve a ação. No treino soma-se ruído, para o agente explorar. O motor corre esse dia no mercado, com os custos reais, e cada transição, isto é, o estado, a ação, a recompensa e o estado seguinte, fica guardada no replay buffer.
+
+Em baixo, a parte que aprende. Depois de cada decisão tiram-se 64 transições ao acaso do buffer. O crítico aprende quanto vale cada ação: a recompensa, mais o valor descontado do dia seguinte, calculado com cópias lentas das duas redes, para o alvo não fugir enquanto se treina. O ator aprende a ação que o crítico avalia melhor.
+
+Os números azuis marcam onde atua cada uma das sete alterações do próximo diapositivo.}
+\end{frame}
+%
+% -----------------------------------------------------------------------------
+\begin{frame}{DDPG needed seven documented Changes to learn this Task}
+\setbeamertemplate{enumerate item}{\tikz[baseline=(n.base)]\node[num] (n) {\insertenumlabel};}
+\centering
+\FitTo{0.94\textwidth}{0.3\textheight}{%
+\begin{tikzpicture}[node distance=4.5mm, font=\scriptsize,
+  layer/.style={box, minimum height=8mm, text width=17mm},
+  point/.style={draw=TecnicoBlue, line width=0.8pt, circle, inner sep=1.5pt, text=TecnicoBlue, font=\scriptsize\bfseries}]
+\node[layer] (s) {observation\\$s \in \mathbb{R}^{38}$};
+\node[layer, right=of s] (h1) {Linear 64\\LayerNorm, ReLU};
+\node[layer, right=of h1] (h2) {Linear 32\\LayerNorm, ReLU};
+\node[layer, right=of h2] (f3) {Linear 1};
+\node[point, right=5mm of f3] (u) {$u$};
+\node[layer, right=5mm of u, text width=10mm] (th) {$\tanh$};
+\node[layer, right=of th] (a) {action\\$a \in [-1,1]$};
+\node[text=TecnicoBlue, font=\scriptsize\bfseries, below=4.5mm of u] (pen) {penalty $\beta\,\overline{u^{2}}$};
+\draw[flow] (s) -- (h1);
+\draw[flow] (h1) -- (h2);
+\draw[flow] (h2) -- (f3);
+\draw[flow] (f3) -- (u);
+\draw[flow] (u) -- (th);
+\draw[flow] (th) -- (a);
+\draw[flow, dashed, TecnicoBlue] (pen) -- (u);
+\end{tikzpicture}}
+\vskip0.3cm
+\begin{columns}[T, onlytextwidth]
+\column{0.5\textwidth}
+\small
+\begin{enumerate}
+\item \Hl{A scale-sensitive reward}: with a Sharpe-type reward the positions shrank to about 3\,\% of the size available
+\item Hidden layers of $64 \times 32$, not $400 \times 300$
+\item $\gamma = 0.9995$ per daily decision: a horizon of about 6.5 years, not 4 months
+\item Layer, not batch, normalisation: one live observation is computed as in training
+\end{enumerate}
+\column{0.46\textwidth}
+\small
+\begin{enumerate}
+\setcounter{enumi}{4}
+\item Gradient-norm clipping at 1
+\item \Hl{A penalty on the actor's pre-activation}: $\tanh$ never saturates, so the policy cannot collapse to a constant action
+\item 3{,}000 random actions before learning, in each fold
+\end{enumerate}
+\vskip0.1cm
+\Soft{\scriptsize Every other value is the published one.}
+\end{columns}
+\Speak{%
+\Timing{1:00}{11:50}
+O DDPG publicado não treinou neste problema. Foram precisas sete alterações, todas documentadas na tese; os números são os do diagrama anterior.
+
+As duas que mais contam estão a azul. A primeira é a recompensa: tem de depender da escala. Com uma recompensa do tipo rácio de Sharpe, duplicar a posição não muda nada, não há gradiente para posições maiores, e o agente encolheu as posições para cerca de três por cento do tamanho disponível. A segunda é uma penalização na pré-ativação do ator, o u da figura. Sem ela, a tangente hiperbólica satura em mais ou menos um, o gradiente desaparece, e o agente fica preso numa posição constante.
+
+As outras: redes mais pequenas, porque o sinal é fraco; um fator de desconto de 0,9995 por decisão diária, um horizonte de seis anos e meio; layer normalization em vez de batch normalization, para que uma única observação em produção seja calculada como no treino; gradient clipping; e um aquecimento com ações aleatórias. Todo o resto são os valores publicados.}
+\end{frame}
