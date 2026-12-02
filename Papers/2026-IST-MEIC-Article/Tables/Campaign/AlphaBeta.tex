@@ -1,20 +1,22 @@
 % !TEX root = ../../Main.tex
-\begin{table*}[t]
+\begin{table}[tbp]
 \centering
 \footnotesize
-\caption[Alpha, beta and explained variance of each model, from yearly and monthly regressions of its return on its own pair]{Regression of each model's return on its own pair's move over 2015 to 2025, on the eleven yearly returns (Y) and on the 132 monthly returns (M). Alphas and the market part are in per cent per year; the yearly alpha and market part add up to the mean yearly return, up to rounding. $R^2$ is the share of the monthly variation of the model's return that the pair's own move explains. The reading is a rule: a model with a positive yearly alpha is a policy, with market exposure when $R^2$ is at least 0.2, and a model with no yearly alpha is exposure only.}
+\caption[Alpha, beta and explained variance of each model, from yearly and monthly regressions of its return on its own pair]{Regression of each model's return on its own pair's move over 2015 to 2025, on the eleven yearly returns (Y) and on the 132 monthly returns (M). Alphas and the market part are in per cent per year; the yearly alpha and market part add up to the mean yearly return, up to rounding. $R^2$ is the share of the monthly variation of the model's return that the pair's own move explains.}
 \label{Tables:AlphaBeta}
-\begin{tabular}{lrrrrrrrl}
+\begin{adjustbox}{max width=\textwidth}
+\begin{tabular}{lrrrrrrr}
 \toprule
-\rowcolor{TableHead}\textbf{Pair} & \begin{tabular}[b]{@{}c@{}}\textbf{Beta} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Alpha} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Market} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Mean} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Beta} \\ \textbf{(M)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Alpha} \\ \textbf{(M)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{$R^2$} \\ \textbf{(M)}\end{tabular} & \textbf{Reading} \\
+\rowcolor{TableHead}\textbf{Pair} & \begin{tabular}[b]{@{}c@{}}\textbf{Beta} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Alpha} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Market} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Mean} \\ \textbf{(Y)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Beta} \\ \textbf{(M)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Alpha} \\ \textbf{(M)}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{$R^2$} \\ \textbf{(M)}\end{tabular} \\
 \midrule
-AUD/USD & $+3.24$ & \Gain{$+29.7$} & \Loss{$-5.3$} & \Gain{$+24.4$} & $+0.60$ & \Gain{$+24.5$} & 0.03 & Policy \\
-EUR/USD & $+1.38$ & \Gain{$+22.8$} & $+0.0$ & \Gain{$+22.9$} & $+0.36$ & \Gain{$+26.1$} & 0.01 & Policy \\
-GBP/USD & $-0.53$ & \Gain{$+18.8$} & \Gain{$+0.5$} & \Gain{$+19.3$} & $+0.02$ & \Gain{$+25.3$} & 0.00 & Policy \\
-NZD/USD & $+1.02$ & \Gain{$+11.2$} & \Loss{$-2.6$} & \Gain{$+8.6$} & $+0.56$ & \Gain{$+12.8$} & 0.04 & Policy \\
-USD/CAD & $+1.36$ & \Gain{$+14.7$} & \Gain{$+2.5$} & \Gain{$+17.2$} & $+1.79$ & \Gain{$+15.7$} & 0.12 & Policy \\
-USD/CHF & $-3.13$ & \Gain{$+13.0$} & \Gain{$+5.6$} & \Gain{$+18.5$} & $-2.22$ & \Gain{$+14.3$} & 0.24 & Policy plus exposure \\
-USD/JPY & $+1.08$ & \Gain{$+23.5$} & \Gain{$+2.9$} & \Gain{$+26.5$} & $+1.37$ & \Gain{$+23.6$} & 0.12 & Policy \\
+AUD/USD & $+3.24$ & \Gain{$+29.7$} & \Loss{$-5.3$} & \Gain{$+24.4$} & $+0.60$ & \Gain{$+24.5$} & 0.03 \\
+EUR/USD & $+1.38$ & \Gain{$+22.8$} & $+0.0$ & \Gain{$+22.9$} & $+0.36$ & \Gain{$+26.1$} & 0.01 \\
+GBP/USD & $-0.53$ & \Gain{$+18.8$} & \Gain{$+0.5$} & \Gain{$+19.3$} & $+0.02$ & \Gain{$+25.3$} & 0.00 \\
+NZD/USD & $+1.02$ & \Gain{$+11.2$} & \Loss{$-2.6$} & \Gain{$+8.6$} & $+0.56$ & \Gain{$+12.8$} & 0.04 \\
+USD/CAD & $+1.36$ & \Gain{$+14.7$} & \Gain{$+2.5$} & \Gain{$+17.2$} & $+1.79$ & \Gain{$+15.7$} & 0.12 \\
+USD/CHF & $-3.13$ & \Gain{$+13.0$} & \Gain{$+5.6$} & \Gain{$+18.5$} & $-2.22$ & \Gain{$+14.3$} & 0.24 \\
+USD/JPY & $+1.08$ & \Gain{$+23.5$} & \Gain{$+2.9$} & \Gain{$+26.5$} & $+1.37$ & \Gain{$+23.6$} & 0.12 \\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{adjustbox}
+\end{table}

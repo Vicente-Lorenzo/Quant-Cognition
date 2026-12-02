@@ -1,137 +1,47 @@
-%%
-%% Main document of the article
-%% Structure follows the ACM Large 2-Column Format template (acmart, acmtog),
-%% renamed from acmtog.tex as its notice requires.
-%% !TEX root = ./Main.tex
-%%
-%% Commands for TeXCount
-%TC:macro \cite [option:text,text]
-%TC:macro \citep [option:text,text]
-%TC:macro \citet [option:text,text]
-%TC:envir table 0 1
-%TC:envir table* 0 1
-%TC:envir tabular [ignore] word
-%TC:envir displaymath 0 word
-%TC:envir math 0 word
-%TC:envir comment 0 0
-%%
-\PassOptionsToPackage{table}{xcolor}
-\documentclass[acmtog,nonacm]{acmart}
-%%
-%% \BibTeX command to typeset BibTeX logo in the docs
-\AtBeginDocument{%
-  \providecommand\BibTeX{{%
-    Bib\TeX}}}
+\documentclass[preprint,12pt,authoryear]{elsarticle}
 
-%% Citations in the author-year style of the template
-\citestyle{acmauthoryear}
-
-%% Packages and commands of this article
 \input{Preamble}
 
-%% Keep the e-mail address of the author's contact information unbroken
-\hyphenation{vicente}
-
-%%
-%% end of the preamble, start of the body of the document source.
 \begin{document}
 
-%%
-%% Title, with a short title for the page headers
-\title[Deep Reinforcement Learning for Forex Trading]{Deep Reinforcement Learning for Forex Trading: One DDPG Design on the Seven Major Pairs under Real Transaction Costs}
+\begin{frontmatter}
 
-%%
-%% Author and affiliation
-\author{Vicente Aser Marques Rebelo Castillo Lorenzo}
-\affiliation{%
-  \institution{Instituto Superior T\'{e}cnico, Universidade de Lisboa}
-  \city{Lisbon}
-  \country{Portugal}}
-\email{vicente.aser.lorenzo@gmail.com}
+\title{Deep Reinforcement Learning for Forex Trading: One DDPG Design on the Seven Major Pairs under Real Transaction Costs}
 
-\renewcommand{\shortauthors}{Lorenzo}
+\author{Vicente Aser Lorenzo}
+\ead{vicente.aser.lorenzo@tecnico.ulisboa.pt}
 
-%%
-%% Abstract
+\author{Rui Ferreira Neves\corref{Corresponding}}
+\ead{rui.neves@tecnico.ulisboa.pt}
+\cortext[Corresponding]{Corresponding author}
+
+\address{Instituto de Telecomunica\c{c}\~{o}es, Instituto Superior T\'{e}cnico, Universidade de Lisboa, Av. Rovisco Pais 1, 1049-001 Lisbon, Portugal}
+
 \begin{abstract}
-  \input{Sections/Section0/Section0-Abstract}
+\input{Sections/Section0/Section0-Abstract}
 \end{abstract}
 
-%%
-%% ACM Computing Classification System concepts
-\begin{CCSXML}
-<ccs2012>
- <concept>
-  <concept_id>10010147.10010257.10010258.10010261</concept_id>
-  <concept_desc>Computing methodologies~Reinforcement learning</concept_desc>
-  <concept_significance>500</concept_significance>
- </concept>
- <concept>
-  <concept_id>10010147.10010257.10010293.10010294</concept_id>
-  <concept_desc>Computing methodologies~Neural networks</concept_desc>
-  <concept_significance>300</concept_significance>
- </concept>
- <concept>
-  <concept_id>10010405.10010455.10010460</concept_id>
-  <concept_desc>Applied computing~Economics</concept_desc>
-  <concept_significance>300</concept_significance>
- </concept>
- <concept>
-  <concept_id>10010147.10010341</concept_id>
-  <concept_desc>Computing methodologies~Modeling and simulation</concept_desc>
-  <concept_significance>100</concept_significance>
- </concept>
-</ccs2012>
-\end{CCSXML}
+\begin{keyword}
+Forex Trading \sep Deep Reinforcement Learning \sep Deep Deterministic Policy Gradient \sep Algorithmic Trading \sep Backtesting \sep Tick Data \sep Transaction Costs \sep Walk-Forward Validation \sep Model Selection
+\end{keyword}
 
-\ccsdesc[500]{Computing methodologies~Reinforcement learning}
-\ccsdesc[300]{Computing methodologies~Neural networks}
-\ccsdesc[300]{Applied computing~Economics}
-\ccsdesc[100]{Computing methodologies~Modeling and simulation}
-
-%%
-%% Keywords
-\keywords{Forex Trading, Deep Reinforcement Learning, Deep Deterministic Policy Gradient, Algorithmic Trading, Backtesting, Tick Data, Transaction Costs, Walk-Forward Validation, Model Selection}
-
-%%
-%% This command processes the author and affiliation and title
-%% information and builds the first part of the formatted document.
-\maketitle
+\end{frontmatter}
 
 \input{Sections/Section1/Section1-Introduction}
 
-\input{Sections/Section2/Section2-Background}
+\input{Sections/Section2/Section2-RelatedWork}
 
-\input{Sections/Section3/Section3-RelatedWork}
+\input{Sections/Section3/Section3-Implementation}
 
-\input{Sections/Section4/Section4-Implementation}
+\input{Sections/Section4/Section4-ExperimentalResults}
 
-\input{Sections/Section5/Section5-ExperimentalResults}
+\input{Sections/Section5/Section5-Conclusion}
 
-\input{Sections/Section6/Section6-Conclusion}
+\section*{Acknowledgements}
 
-%%
-%% Acknowledgments (optional, left out)
-%\begin{acks}
-%\input{Sections/Section0/Section0-Acknowledgements}
-%\end{acks}
+\input{Sections/Section0/Section0-Acknowledgements}
 
-\section*{Ethics and Privacy Statement}
-
-\input{Sections/Section0/Section0-Ethics}
-
-%%
-%% Bibliography
-\bibliographystyle{ACM-Reference-Format}
+\bibliographystyle{elsarticle-harvArticle}
 \bibliography{Bibliography}
 
-%%
-%% Appendix
-\appendix
-
-\input{Sections/SectionA/SectionA-Appendix}
-
 \end{document}
-\endinput
-%%
-%% End of file `Main.tex'.

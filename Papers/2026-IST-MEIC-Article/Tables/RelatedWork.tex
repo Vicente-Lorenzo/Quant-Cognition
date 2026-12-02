@@ -1,33 +1,33 @@
-% !TEX root = ../Main.tex
-\begin{table*}[t]
+\begin{table}[tbp]
 \centering
-\footnotesize
-\caption[The eighteen reviewed studies: market, data, algorithm, action, reward and costs]{The eighteen studies reviewed in full. Data gives the bar or quote resolution; Costs states whether the headline result is reported net of explicit costs (commission) and implicit costs (spread or slippage).}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption[The eighteen reviewed studies: market, data, algorithm, action, reward and costs]{The eighteen studies reviewed in full. Data gives the bar or quote resolution; Costs states whether the headline result is reported net of explicit costs (commission), of explicit and implicit costs (spread or slippage) together, or neither.}
 \label{Tables:RelatedWork}
-\begin{tabular}{llllllll}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{1.75cm}lll@{}}
 \toprule
-\rowcolor{TableHead}\textbf{Study} & \textbf{Market} & \textbf{Data} & \textbf{Period} & \textbf{Algorithm} & \textbf{Action} & \textbf{Reward} & \textbf{Costs} \\
+\rowcolor{TableHead}\textbf{Study} & \textbf{Market, Data and Period} & \textbf{Algorithm} & \textbf{Action} & \textbf{Reward} & \textbf{Costs} \\
 \midrule
-\citet{carapuco_reinforcement_2018} & Forex & Ticks & 2010--2017 & DQN & Discrete & Total return & Not stated \\
-\citet{huang_financial_2018} & Forex & 15-minute bars & 2012--2017 & DRQN & Discrete & Total return & Explicit and implicit \\
-\citet{rundo_deep_2019} & Forex & 1-minute bars & 2004--2018 & DRQN & Discrete & Total return & Not stated \\
-\citet{saini_stock_2019} & Stocks & Daily bars, news & About 5 months & DDPG & Discrete & Total return & Not stated \\
-\citet{gran_deep_2019} & Stocks & Monthly bars & 2005--2019 & DDPG & Discrete & Total return & Explicit and implicit \\
-\citet{kong_empirical_2023} & Stocks & Daily bars & 2016--2020 & DDPG, A2C, PPO & Discrete & Sharpe ratio & Not stated \\
-\citet{li_deep_2019} & Stocks, futures & 1-minute bars & 2010--2020 & DQN, A3C & Discrete & Total return & Not stated \\
-\citet{majidi_algorithmic_2022} & Stocks, crypto & Daily bars & 2010--2021 & TD3 & Continuous & Log return & Not stated \\
-\citet{sagiraju_application_2021} & Stocks & Daily bars & 1992--2020 & DQN, DDPG, PPO, A2C & Discrete & Sharpe ratio & Not stated \\
-\citet{sim_generalized_2023} & Stocks & Daily bars & 2006--2022 & DQN & Discrete & Total return & Not stated \\
-\citet{theate_application_2021} & Stocks & Daily bars & 2012--2019 & DQN & Discrete & Total return & Not stated \\
-\citet{wu_adaptive_2020} & Stocks & Daily bars & 2008--2018 & GDQN, GDPG & Discrete & Total return & Not stated \\
-\citet{xiong_practical_2018} & Stocks & Daily bars & 2009--2018 & DDPG & Discrete & Total return & Not stated \\
-\citet{yang_deep_2020} & Stocks & Daily bars & 2009--2020 & DDPG, A2C, PPO & Discrete & Total return & Explicit \\
-\citet{yousefi_deep_2022} & Stocks & Daily bars & 2009--2021 & DDPG, A2C & Discrete & Total return & Not stated \\
-\citet{chen_application_2019} & ETFs & Daily bars & 2000--2018 & DQN, DRQN & Discrete & Total return & Not stated \\
-\citet{jia_lstm-ddpg_2021} & ETFs & Daily bars & 2002--2020 & DDPG & Continuous & Sharpe ratio & Explicit and implicit \\
-\citet{zhang_deep_2020} & Futures & Daily bars & 2005--2019 & A2C & Continuous & Total return & Explicit and implicit \\
+\citet{carapuco_reinforcement_2018} & Forex, ticks, 2010--2017 & DQN & Discrete & Total return & Not stated \\
+\citet{huang_financial_2018} & Forex, 15-minute bars, 2012--2017 & DRQN & Discrete & Total return & Both \\
+\citet{rundo_deep_2019} & Forex, 1-minute bars, 2004--2018 & DRQN & Discrete & Total return & Not stated \\
+\citet{saini_stock_2019} & Stocks, daily bars and news, about 5 months & DDPG & Discrete & Total return & Not stated \\
+\citet{gran_deep_2019} & Stocks, monthly bars, 2005--2019 & DDPG & Discrete & Total return & Both \\
+\citet{kong_empirical_2023} & Stocks, daily bars, 2016--2020 & DDPG, A2C, PPO & Discrete & Sharpe ratio & Not stated \\
+\citet{li_deep_2019} & Stocks and futures, 1-minute bars, 2010--2020 & DQN, A3C & Discrete & Total return & Not stated \\
+\citet{majidi_algorithmic_2022} & Stocks and crypto, daily bars, 2010--2021 & TD3 & Continuous & Log return & Not stated \\
+\citet{sagiraju_application_2021} & Stocks, daily bars, 1992--2020 & DQN, DDPG, PPO, A2C & Discrete & Sharpe ratio & Not stated \\
+\citet{sim_generalized_2023} & Stocks, daily bars, 2006--2022 & DQN & Discrete & Total return & Not stated \\
+\citet{theate_application_2021} & Stocks, daily bars, 2012--2019 & DQN & Discrete & Total return & Not stated \\
+\citet{wu_adaptive_2020} & Stocks, daily bars, 2008--2018 & GDQN, GDPG & Discrete & Total return & Not stated \\
+\citet{xiong_practical_2018} & Stocks, daily bars, 2009--2018 & DDPG & Discrete & Total return & Not stated \\
+\citet{yang_deep_2020} & Stocks, daily bars, 2009--2020 & DDPG, A2C, PPO & Discrete & Total return & Explicit \\
+\citet{yousefi_deep_2022} & Stocks, daily bars, 2009--2021 & DDPG, A2C & Discrete & Total return & Not stated \\
+\citet{chen_application_2019} & ETFs, daily bars, 2000--2018 & DQN, DRQN & Discrete & Total return & Not stated \\
+\citet{jia_lstm-ddpg_2021} & ETFs, daily bars, 2002--2020 & DDPG & Continuous & Sharpe ratio & Both \\
+\citet{zhang_deep_2020} & Futures, daily bars, 2005--2019 & A2C & Continuous & Total return & Both \\
 \midrule
-\textbf{This work} & Forex, 7 pairs & Ticks & 2015--2025 & DDPG & Continuous & Log return & Spread and commission \\
+\textbf{This work} & Forex, 7 pairs, ticks, 2015--2025 & DDPG & Continuous & Log return & Both \\
 \bottomrule
-\end{tabular}
-\end{table*}
+\end{tabularx}
+\end{table}

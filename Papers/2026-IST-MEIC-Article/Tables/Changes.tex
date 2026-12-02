@@ -1,21 +1,21 @@
-% !TEX root = ../Main.tex
-\begin{table*}[t]
+\begin{table}[tbp]
 \centering
-\footnotesize
-\caption[The seven changes to DDPG]{The seven changes to DDPG \citep{lillicrap_continuous_2015}, numbered as in \Cref{Figure:DDPG}. Changes 1 and 6 together prevent the collapse of the policy; the others make training stable and match deployment. Every other value is the published one (\Cref{Tables:Hyperparameters}).}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\caption[The seven changes to DDPG]{The seven changes to DDPG \citep{lillicrap_continuous_2015}, numbered as in \Cref{Figure:DDPG}. Changes 1 and 6 together prevent the collapse of the policy; the others make training stable and match deployment. Every other value is the published one.}
 \label{Tables:Changes}
 \renewcommand{\arraystretch}{1.15}
-\begin{tabularx}{\textwidth}{c>{\raggedright\arraybackslash}p{3.7cm}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
 \toprule
-\rowcolor{TableHead}\textbf{\#} & \textbf{Change} & \textbf{Acts On} & \textbf{Without It} & \textbf{With It} \\
+\rowcolor{TableHead}\textbf{\#} & \textbf{Change} & \textbf{Without It} & \textbf{With It} \\
 \midrule
-1 & Reward $\operatorname{clip}(1000 \ln \frac{E_t}{E_{t-1}}, \pm 1)$, summed over the day & reward & A Sharpe- or Sortino-type reward does not change when the position doubles, so there is no gradient towards size, and positions shrank to about $3\%$ & Log returns add up to the log of final wealth and grow with the size of a right position; the clip bounds the critic's targets \\
-2 & Hidden layers $64 \times 32$, not $400 \times 300$ & actor, critic & Larger networks fitted the training window and did not generalise beyond it & Fewer weights fit less noise in a weak, non-stationary signal \\
-3 & $\gamma = 0.9995$ per daily decision, not $0.99$ & target $y$ & A horizon $1/(1-\gamma)$ of about $100$ decisions, four months, shorter than a trend held for months & About $2{,}000$ decisions, six and a half years \\
-4 & Layer, not batch, normalisation in the hidden layers & actor, critic & Batch normalisation uses batch statistics, so one live observation is computed differently from training & Each sample is normalised across its own units, the same in training and live \\
-5 & Gradient-norm clipping at $1$ & both updates & A rare large temporal-difference error can move the weights far in one step & Bounds the size of every update \\
-6 & Penalty $\beta\,\overline{u^{2}}$ on the actor's pre-activation $u$, $\beta = 0.001$ & actor update & $u$ grows, $\tanh$ saturates at $\pm 1$, its slope vanishes, and the policy is stuck at a constant action & $u$ stays where $\tanh$ still has a slope, so the action can still move \\
-7 & $3{,}000$ random actions before learning, in each fold & replay buffer & The critic first learns only around the actions of the initial policy & The first updates see actions spread over $[-1, 1]$ \\
+1 & Reward $\operatorname{clip}(1000 \ln \frac{E_t}{E_{t-1}}, \pm 1)$, summed over the day & A Sharpe- or Sortino-type reward does not change when the position doubles, so there is no gradient towards size, and positions shrank to about $3\%$ & Log returns add up to the log of final wealth and grow with the size of a right position; the clip bounds the critic's targets \\
+2 & Hidden layers $64 \times 32$, not $400 \times 300$ & Larger networks fitted the training window and did not generalise beyond it & Fewer weights fit less noise in a weak, non-stationary signal \\
+3 & $\gamma = 0.9995$ per daily decision, not $0.99$ & A horizon $1/(1-\gamma)$ of about $100$ decisions, four months, shorter than a trend held for months & About $2{,}000$ decisions, six and a half years \\
+4 & Layer, not batch, normalisation in the hidden layers & Batch normalisation uses batch statistics, so one live observation is computed differently from training & Each sample is normalised across its own units, the same in training and live \\
+5 & Gradient-norm clipping at $1$ & A rare large temporal-difference error can move the weights far in one step & Bounds the size of every update \\
+6 & Penalty $\beta\,\overline{u^{2}}$ on the actor's pre-activation $u$, $\beta = 0.001$ & $u$ grows, $\tanh$ saturates at $\pm 1$, its slope vanishes, and the policy is stuck at a constant action & $u$ stays where $\tanh$ still has a slope, so the action can still move \\
+7 & $3{,}000$ random actions before learning, in each fold & The critic first learns only around the actions of the initial policy & The first updates see actions spread over $[-1, 1]$ \\
 \bottomrule
 \end{tabularx}
-\end{table*}
+\end{table}

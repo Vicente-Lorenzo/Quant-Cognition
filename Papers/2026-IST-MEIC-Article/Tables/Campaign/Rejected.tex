@@ -1,12 +1,12 @@
-% !TEX root = ../../Main.tex
-\begin{table*}[t]
+\begin{table}[tbp]
 \centering
-\footnotesize
+\scriptsize
+\setlength{\tabcolsep}{4pt}
 \caption[The highest-return seed of each pair that failed a gate, and why it was rejected]{For each pair, the rejected seed with the highest return over the full period, against the delivered model. Regime $p$ is the share of the $2{,}000$ time rotations of the rejected seed's own positions that score at least as well as the real ones.}
 \label{Tables:Rejected}
-\begin{tabularx}{\textwidth}{lrrrrrX}
+\begin{tabularx}{\textwidth}{@{}lrrrrr>{\raggedright\arraybackslash}X@{}}
 \toprule
-\rowcolor{TableHead}\textbf{Pair} & \textbf{Seeds} & \textbf{Rejected} & \begin{tabular}[b]{@{}c@{}}\textbf{Best} \\ \textbf{Rejected}\end{tabular} & \textbf{Delivered} & \begin{tabular}[b]{@{}c@{}}\textbf{Regime} \\ \textbf{$p$}\end{tabular} & \textbf{Why the best rejected seed failed} \\
+\rowcolor{TableHead}\textbf{Pair} & \textbf{Seeds} & \textbf{Rejected} & \begin{tabular}[b]{@{}c@{}}\textbf{Best} \\ \textbf{Rejected}\end{tabular} & \textbf{Delivered} & \begin{tabular}[b]{@{}c@{}}\textbf{Regime} \\ \textbf{$p$}\end{tabular} & \textbf{Why It Failed} \\
 \midrule
 AUD/USD & 480 & 467 & \Gain{$+3176\%$} & \Gain{$+567\%$} & 0.04 & size does not follow the trend \\
 EUR/USD & 140 & 122 & \Gain{$+753\%$} & \Gain{$+718\%$} & 0.11 & timing just short of the regime gate, which requires $p < 0.10$ \\
@@ -17,4 +17,4 @@ USD/CHF & 70 & 68 & \Gain{$+994\%$} & \Gain{$+270\%$} & 0.97 & timing no better 
 USD/JPY & 10 & 6 & \Gain{$+135\%$} & \Gain{$+813\%$} & 0.28 & timing no better than chance \\
 \bottomrule
 \end{tabularx}
-\end{table*}
+\end{table}

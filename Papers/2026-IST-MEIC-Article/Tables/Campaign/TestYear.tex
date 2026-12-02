@@ -1,9 +1,10 @@
 % !TEX root = ../../Main.tex
-\begin{table*}[t]
+\begin{table}[tbp]
 \centering
 \footnotesize
 \caption[Return of each delivered model in the held-out year 2025, against its pair and the US 500 index]{The held-out year against the validation year and the full window. 2024 chose which episode's weights the delivered model kept; 2025 lies outside every training and validation window. The last two columns are the move of the pair itself and of the US 500 index in 2025.}
 \label{Tables:TestYear}
+\begin{adjustbox}{max width=\textwidth}
 \begin{tabular}{lrrrrr}
 \toprule
 \rowcolor{TableHead}\textbf{Pair} & \textbf{2025 (Held-Out)} & \textbf{2024 (Validation)} & \textbf{Full Period} & \textbf{2025 Pair} & \textbf{2025 US 500} \\
@@ -19,4 +20,5 @@ USD/JPY & \Gain{$+26.6\%$} & \Gain{$+15.5\%$} & \Gain{$+812.9\%$} & \Loss{$-0.6\
 \textbf{Portfolio} & \Gain{$+16.4\%$} & --- & \Gain{$+461.3\%$} & --- & --- \\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{adjustbox}
+\end{table}

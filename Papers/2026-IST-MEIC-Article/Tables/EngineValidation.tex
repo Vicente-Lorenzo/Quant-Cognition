@@ -1,20 +1,22 @@
-% !TEX root = ../Main.tex
-\begin{table*}[t]
+\begin{table}[tbp]
 \centering
 \footnotesize
-\caption[The engine against cTrader's backtester on five reference runs]{The engine against cTrader's own backtester on five reference runs of a test strategy that uses every position action: opening, partial closing, increasing, reversing, stop loss and take profit. Positions are matched on opening time and side. Net is the result of the closed trades in the account currency; the speed-up is for the whole run, reading the data included.}
+\setlength{\tabcolsep}{4pt}
+\caption[The engine against cTrader's backtester on five reference runs]{The engine against cTrader's own backtester on five reference runs of a test strategy that uses every position action: opening, partial closing, increasing, reversing, stop loss and take profit. Positions are matched on opening time and side, and on every run all of them open at the same time and on the same side. Net is the result of the closed trades in the account currency; the speed-up is for the whole run, reading the data included.}
 \label{Tables:EngineValidation}
-\begin{tabular}{lllrrrrrr}
+\begin{adjustbox}{max width=\textwidth}
+\begin{tabular}{llrrrrr}
 \toprule
-\rowcolor{TableHead}\textbf{Instrument} & \textbf{Bars} & \textbf{Account} & \textbf{Positions} & \textbf{Same Open} & \textbf{Same Close} & \textbf{cTrader Net} & \textbf{Engine Net} & \textbf{Faster} \\
+\rowcolor{TableHead}\textbf{Run} & \textbf{Account} & \textbf{Positions} & \begin{tabular}[b]{@{}c@{}}\textbf{Same} \\ \textbf{Close}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{cTrader} \\ \textbf{Net}\end{tabular} & \begin{tabular}[b]{@{}c@{}}\textbf{Engine} \\ \textbf{Net}\end{tabular} & \textbf{Faster} \\
 \midrule
-EUR/USD 2023 & Hourly & EUR & 908 & 100\% & 93.2\% & $-3{,}543.65$ & $-3{,}558.12$ & $6.7\times$ \\
-EUR/USD 2023 & Hourly & USD & 908 & 100\% & 93.1\% & $-3{,}483.67$ & $-3{,}567.31$ & $6.7\times$ \\
-GBP/JPY 2023 & Hourly & CHF & 953 & 100\% & 99.6\% & $-6{,}289.88$ & $-6{,}309.67$ & $19\times$ \\
-AUD/USD 2015--2025 & Daily & EUR & 476 & 100\% & 98.1\% & $-3{,}815.19$ & $-3{,}814.24$ & $35\times$ \\
-US 500 2023 & Hourly & EUR & 494 & 100\% & 97.8\% & $-2{,}548.86$ & $-5{,}099.42$ & $9\times$ \\
+EUR/USD 2023, hourly & EUR & 908 & 93.2\% & $-3{,}543.65$ & $-3{,}558.12$ & $6.7\times$ \\
+EUR/USD 2023, hourly & USD & 908 & 93.1\% & $-3{,}483.67$ & $-3{,}567.31$ & $6.7\times$ \\
+GBP/JPY 2023, hourly & CHF & 953 & 99.6\% & $-6{,}289.88$ & $-6{,}309.67$ & $19\times$ \\
+AUD/USD 2015--2025, daily & EUR & 476 & 98.1\% & $-3{,}815.19$ & $-3{,}814.24$ & $35\times$ \\
+US 500 2023, hourly & EUR & 494 & 97.8\% & $-2{,}548.86$ & $-5{,}099.42$ & $9\times$ \\
 \bottomrule
 \end{tabular}
+\end{adjustbox}
 \\[3pt]
-\parbox{0.86\textwidth}{\scriptsize The difference on the US 500 run is the broker's minimum commission of $4$ US dollars per side, which the engine charges and the platform's backtester leaves out; without it the two nets differ by $31.44$.}
-\end{table*}
+\parbox{0.92\textwidth}{\scriptsize The difference on the US 500 run is the broker's minimum commission of $4$ US dollars per side, which the engine charges and the platform's backtester leaves out; without it the two nets differ by $31.44$.}
+\end{table}

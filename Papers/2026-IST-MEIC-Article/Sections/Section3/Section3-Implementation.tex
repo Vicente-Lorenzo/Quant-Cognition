@@ -1,0 +1,146 @@
+\section{Implementation}
+\label{Section:Implementation}
+
+This section describes what was built: the environment the agent trades in, what trading in it costs, the agent, and the changes that made DDPG train on this problem. The environment comes first. It gives the agent its observations and charges it for its actions, so the agent's results are only as accurate as the environment. The engine, the cost model and the agent are the same for all seven pairs, with one architecture, one observation and one reward, so the results can be compared across pairs.
+
+\subsection{Execution Engine: Ticks and Validation}
+\label{Section:ExecutionEngine}
+
+No framework reviewed for this work could both train an agent offline on quote-level history and run the same agent on a live account without rewriting it, so one was built. The broker is IC Markets \citep{noauthor_cfd_nodate}, which offers its retail clients the cTrader platform \citep{noauthor_forex_nodate}. cTrader runs algorithmic strategies as cBots written in C\#, and only a cBot can trade inside the platform and its backtester. The strategy, the learning models and the market abstractions are written in Python, and the two parts communicate through named memory-mapped files, as a single-slot request and response exchange. The strategy object does not know where its updates come from, so the same class with the same weights runs offline on stored quotes, inside cTrader's own backtesting tab, and on a live account. A common cause of a gap between a backtest and live trading is two implementations of a strategy that have drifted apart. Here the strategy has one implementation, so this cause is removed.
+
+\paragraph{Market data} A service of the framework downloads every tick that the broker's servers hold from January 2014, through the historical endpoint of the cTrader Open API, and keeps the record current about one second behind the market. It covers the 28 pairs of the eight major currencies, so every conversion into a major account currency has a direct pair. A tick holds the bid and the ask of one instant, and the ticks are stored in one compressed table of a PostgreSQL database. Bars are not stored. They are built from the ticks when a run needs them, on the broker's trading day, which starts at 17:00 New York time, and on EUR/USD they have the same open, high, low and close as the broker's own bars from one minute to one day.
+
+\paragraph{Tick-by-tick execution} The engine advances on ticks, not on bar closes. A bar reports four prices but hides the order in which the price reached them, and that order decides whether a stop was reached before a target and which spread was crossed. A market order fills at the ask if it buys and at the bid if it sells, at the quote of that instant. A stop loss fires at the first tick at or beyond its level. The account works in netting mode, with one net position per pair: an opposite order larger than the position closes it and opens the other side in one fill, and a reduction takes the oldest fills first, as the broker does. The account is marked at every bar close and at the highs and lows inside each bar, so a drawdown inside a bar is not missed. To stay fast, the engine first asks from the extremes of each bar whether any order, stop or target could be reached inside it, and walks the ticks only when the answer is yes. The result is identical to walking every tick, and an eleven-year run of the agent takes about a minute and a half.
+
+\paragraph{Learning engine} One seed needs $140$ backtests in sequence (\Cref{Section:ExperimentalProcedure}), so the seeds of a run train in parallel as separate worker processes, which read one copy of the ticks from shared memory. A seed fixes the network initialisation, the stream of exploration noise and the order in which the replay buffer is sampled, and each worker uses a single thread, so the same seed gives the same weights whether it runs alone or beside other seeds.
+
+\input{Tables/EngineValidation}
+
+\paragraph{Validation against cTrader} The engine was validated against cTrader's own backtester, not against itself. Five reference backtests were run inside the platform, on three currency pairs and one index, in three account currencies, over windows of one to eleven years, with a test strategy that exercises every position action the engine supports. The same strategy was then run offline on the stored ticks, and \Cref{Tables:EngineValidation} compares the two engines. Every position opens at the same time and on the same side in both, and $93\%$ to $99.6\%$ also close at the same time; the other closes differ by one tick or by one trailing step of a stop. Part of the difference in the net result is deliberate. The engine rounds each commission half up to the cent, as the live broker does, where the platform's backtester truncates it, and on the index it charges the broker's minimum commission, which the backtester leaves out. On demo accounts, the engine's accounting applied to the broker's own fills reproduced every closing deal to the cent: fifteen of fifteen on a netting account and twelve of twelve on a hedging account.
+
+\subsection{Trading Cost: Spread, Commission and Swap}
+\label{Section:TradingCost}
+
+A backtest result holds only for the costs it was run under. The engine charges the three costs of trading currencies, the spread, the commission and the swap, and converts every amount into the currency of the account. Prices move in pips, the fourth decimal of most quotes and the second of pairs quoted in Japanese yen, and a point is one tenth of a pip, the smallest increment the broker quotes.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{Images/SpreadOverTime.pdf}
+\caption[Mean spread of the seven pairs by month and by hour of the day]{Mean spread in points of the seven major pairs, computed from every tick. Left: by month, 2015 to 2025. Right: by hour of the day, in UTC. The rollover, marked in red, is the hour with the widest spread on every pair.}
+\label{Figure:SpreadOverTime}
+\end{figure}
+
+\paragraph{Spread} The spread is charged by construction, as part of every fill, and is not deducted afterwards. A buy fills at the ask and a sell at the bid, read from the stored ticks at the instant of the fill, so a round trip crosses the spread once. The spread is read and not assumed, because it is not stable (\Cref{Figure:SpreadOverTime}). On EUR/USD, the most liquid pair, the monthly mean goes from $0.77$ to $13.00$ points, a factor of seventeen. USD/CHF reaches $37.82$ points in January 2015, when the Swiss National Bank removed its floor against the euro. Within the day the spread is several times wider at the daily rollover, around 21:00 to 22:00 UTC, when liquidity is lowest, and it also widens around the events that move prices, which is when a model is most likely to act. A strategy charged a constant spread is therefore charged the wrong amount, and the error is correlated with its own trading and makes it look better.
+
+\paragraph{Commission} A raw-spread account quotes the interbank spread with no markup and charges a fixed $c_{lot}$ in the account currency per standard lot of $100{,}000$ units, on each side of a trade. A fill of volume $q$ pays
+\begin{equation}
+C_{fill} = \operatorname{round}_{0.01}\!\left( c_{lot} \cdot \frac{q}{100{,}000} \right)
+\label{Equation:FillCommission}
+\end{equation}
+rounded half up to the cent, as the live broker does, with $c_{lot} = 3.5$ US dollars in this work. When a position is closed in parts, each closing fill pays its own commission and takes the opening commission of the fills it closes, the oldest first.
+
+\paragraph{Swap and conversion} The swap, or overnight financing, comes from the interest rate differential between the two currencies, and is charged on every position still open at the rollover, three times on one day of the week to cover the weekend. This work trades a swap-free account, so no swap is charged, however long a position is held, and the spread and the commission are the only costs. A position earns or loses money in the quote currency of its pair, and an amount is converted into the account currency through the pair that joins the two currencies directly, at the quote of that pair at the instant of the fill.
+
+\paragraph{Worked example} One trade of the delivered GBP/USD model shows the rules at work. At 01:00 UTC on 15 June 2021 the agent returned an action of $-0.130$ while long $133{,}000$ units. One order sold $152{,}000$ units at the bid, $1.41116$, with the ask five points higher; in netting mode it closed the long position and opened a short one of $19{,}000$ units. A day later the action became $+0.962$, and one buy order closed the short position at the ask, $1.40791$. The short position made $19{,}000 \times (1.41116 - 1.40791) = 61.75$ US dollars, a figure that already includes the spread crossed at both ends. The commission on $0.19$ lots is $0.665$, rounded half up to $0.67$ per side, so the position settled at $61.75 - 2 \times 0.67 = 60.41$ US dollars, with a swap of zero.
+
+\subsection{Agent Design: Observation, Action and Reward}
+\label{Section:AgentDesign}
+
+Three decisions turn the environment into a reinforcement learning problem: what the agent sees, what it may do, and what it is rewarded for.
+
+\input{Tables/Observation}
+
+\paragraph{Observation} The agent observes $38$ values at each hourly bar (\Cref{Tables:Observation}). None of them is a raw price. A policy learned at a price of $1.05$ has no reason to work at $1.20$, and in eleven years the price moves by more than that, so every feature is dimensionless. Sixteen technical indicators give the market context, with periods from fourteen hours to about ten months. With $C$ the close, $\sigma_f$ and $\sigma_s$ the fast and slow realised volatilities, $A$ the average true range, ER the efficiency ratio, $\text{ROC}(N_j)$ the log return over $N_j$ bars and $M_i$ the $i$-th moving average, the indicators enter as
+\begin{equation}
+\frac{A}{C}, \quad \sigma_f, \quad \ln\!\left(\frac{\sigma_f}{\sigma_s}\right), \quad \text{ER}, \quad \frac{\text{ROC}(N_j)}{\sigma_f \sqrt{N_j}}, \quad \frac{C - M_i}{A}, \quad \frac{M_i - M_{i,t-1}}{A}
+\label{Equation:IndicatorFeatures}
+\end{equation}
+Dividing a momentum reading by $\sigma_f \sqrt{N_j}$ scales it by the move expected over that lookback under a random walk, so a value near one is a move of normal size whatever the period. The other $15$ features give the calendar, the position held and the last bar. Eighteen features are standardised with an exponentially weighted z-score, with $\alpha = 1/200$ and $\epsilon = 10^{-8}$:
+\begin{equation}
+z_t = \frac{x_t - \mu_{t-1}}{\sqrt{s^2_{t-1} + \epsilon}}, \qquad \mu_t = \mu_{t-1} + \alpha \delta_t, \qquad s^2_t = (1 - \alpha)\left(s^2_{t-1} + \alpha \delta_t^2\right)
+\label{Equation:Normalisation}
+\end{equation}
+where $\delta_t = x_t - \mu_{t-1}$. A value is standardised with statistics that end at the previous bar, and only then added to them. A z-score computed over the whole sample would leak future information into every observation.
+
+\paragraph{Action} The agent outputs one value $a \in [-1, 1]$. Its sign is the direction of the position and its magnitude the fraction of a reference size to hold, so one decision sets both. With balance $B$, risk fraction $\rho$, sizing distance $k$ in multiples of the hourly average true range $A$, and $x$ the rate that converts one unit of the quote currency into the account currency, the reference volume $V_{ref}$ is the volume that loses $\rho B$ if the price moves $k A$ against it:
+\begin{equation}
+V_{target} = a \cdot V_{ref}, \qquad V_{ref} = \frac{\rho \, B}{k \, A \, x}
+\label{Equation:PositionSizing}
+\end{equation}
+with $\rho = 1\%$ and $k = 1.5$ unless stated otherwise. No stop order is placed. The agent never chooses a number of units; it chooses a fraction of a size that the risk rule has already set, and that size shrinks on its own as volatility rises. The conversion $x$ makes the risk the same on every pair, and the reference volume is rounded down to the broker's volume step and raised to its minimum volume.
+
+\paragraph{Reward} The reward at each hourly step is the log return of account equity, scaled and clipped:
+\begin{equation}
+r_t = \operatorname{clip}\!\left(\lambda \ln\!\frac{E_t}{E_{t-1}},\; -c,\; +c\right), \qquad \lambda = 1000,\; c = 1
+\label{Equation:Reward}
+\end{equation}
+One transition covers one day, and its reward is the sum of the hourly rewards of that day. Before scaling and clipping, the hourly log returns add up to $\ln(E_T / E_0)$, the log of final wealth. The log return does not depend on the size of the account, but it grows with the size of a position, and the reward needs this property. The differential risk-adjusted rewards of \citet{moody_learning_2001}, which accumulate an online estimate of a Sharpe or downside deviation ratio, are scale-invariant: doubling every position leaves the ratio the same, so the agent gets no gradient that pushes its size up. In this environment such a reward led to positions of about $3\%$ of the size available. The factor $\lambda$ raises an hourly log return, usually of order $10^{-3}$, to a size the critic can tell apart from its own approximation error, and the clip bounds every reward, as in the Deep Q-Network \citep{mnih_human-level_2015}. On the seven delivered models it binds on \ResultClipMin{}\% to \ResultClipMax{}\% of the hourly steps of the full period, so for most steps the agent is told the direction of the equity move but not its size.
+
+\subsection{Learning Algorithm: DDPG and Seven Changes}
+\label{Section:LearningAlgorithm}
+
+DDPG is a model-free, off-policy, actor-critic method for continuous actions \citep{lillicrap_continuous_2015}. It keeps an actor $\mu(s \mid \theta^{\mu})$, which maps a state to an action, a critic $Q(s, a \mid \theta^{Q})$, which estimates the value of a state-action pair, and delayed copies of both, $\mu'$ and $Q'$. Transitions are stored in a replay buffer, and mini-batches of $N$ transitions are drawn from it at random. The critic minimises the squared error between its estimate and a target built from the reward and the value of the next state, and the actor follows the deterministic policy gradient, the direction in which the critic's estimate increases:
+\begin{equation}
+y_i = r_i + \gamma \, Q'\!\left(s_{i+1}, \mu'(s_{i+1})\right), \qquad L_{critic} = \frac{1}{N} \sum_{i} \left( y_i - Q(s_i, a_i) \right)^2
+\label{Equation:CriticTarget}
+\end{equation}
+After every update the target networks move a fraction $\tau = 0.001$ towards the trained ones, and during training an Ornstein-Uhlenbeck process is added to the action for exploration. DDPG has no general guarantee of convergence and is sensitive to its hyperparameters and to the random seed, so two runs of the same configuration can end with different policies. For this reason the present work trains many seeds per pair and reports how it chose among them (\Cref{Section:Selection}). \Cref{Figure:DDPG} shows one decision and one update as they run here. The published algorithm did not train on this problem. Seven changes were needed, listed in \Cref{Tables:Changes} and marked in the figure where each one acts. The learning rates, the soft update rate, the batch size, the replay capacity, the exploration noise and the critic weight decay are the published values, and none was tuned for any pair.
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[x=1.62cm, y=1.45cm, font=\footnotesize,
+    dbox/.style={draw=black!60, rounded corners=2pt, align=center, fill=white, inner sep=4pt},
+    dactor/.style={dbox, fill=black!12, draw=black!70, text width=2.7cm, minimum height=1.25cm},
+    dworld/.style={dbox, fill=black!22, draw=black!70, text width=3.2cm, minimum height=1.25cm},
+    dslow/.style={dbox, dashed, line width=0.7pt, text width=5.4cm},
+    drow/.style={fill=black!75, text=white, rounded corners=1.5pt, inner xsep=4pt, inner ysep=2pt, font=\footnotesize\bfseries},
+    dnum/.style={circle, fill=black, text=white, inner sep=0.6pt, font=\scriptsize\bfseries, minimum size=4.4mm, anchor=south},
+    darrow/.style={-{Stealth[length=2.4mm]}, semithick, black!70},
+    dsay/.style={font=\scriptsize, text=black!65}]
+\node[drow] (act) at (-0.9, 0.12) {ACT};
+\node[dsay, below=1pt of act] {once a day};
+\node[drow] (learn) at (-0.9, -1.98) {LEARN};
+\node[dsay, below=1pt of learn, align=center] {after every\\decision};
+\node[dactor] (mu) at (1.9, 0) {\textbf{Actor $\mu$}\\[2pt]{\scriptsize $38{\to}64{\to}32{\to}1$, $\tanh$}};
+\node[circle, draw=black!60, inner sep=1pt, font=\normalsize] (plus) at (3.75, 0) {$+$};
+\node[dbox, text width=3.9cm] (noise) at (3.75, 1.05) {noise $N_t$, training only\\[1pt]{\scriptsize $N_{t+1} = 0.85\,N_t + 0.2\,\varepsilon$}};
+\node[dworld] (market) at (6.4, 0) {\textbf{Market, one day}\\[2pt]{\scriptsize the engine, tick by tick, real costs}};
+\node[dbox, text width=3.4cm, minimum height=1.25cm] (buffer) at (10.3, 0) {\textbf{Replay buffer}\\[2pt]{\scriptsize every past decision, up to $10^6$}};
+\node[dbox, text width=5.8cm, minimum height=1.25cm] (critic) at (8.75, -2.1) {\textbf{Critic $Q(s, a)$}\\[2pt]fit it to $y = r + \gamma\, Q'\big(s', \mu'(s')\big)$\\{\scriptsize loss $\big(y - Q(s, a)\big)^2$}};
+\node[dbox, text width=4.6cm, minimum height=1.25cm] (upd) at (3.9, -2.1) {\textbf{Actor $\mu$}\\[2pt]step to raise $Q\big(s, \mu(s)\big) - \beta\,\overline{u^{2}}$\\{\scriptsize $Q$ is used, not changed}};
+\node[dslow] (copies) at (8.75, -3.45) {\textbf{Target copies $\mu'$, $Q'$}, never trained\\[1pt]{\scriptsize follow $\mu$, $Q$ by $\tau = 0.001$ after every update}};
+\draw[darrow] (0.05, 0) -- node[above] {$s_t$} node[below, dsay] {38 values} (mu);
+\draw[darrow] (mu) -- node[above, dsay] {$\mu(s_t)$} (plus);
+\draw[darrow] (noise) -- (plus);
+\draw[darrow] (plus) -- node[above] {$a_t$} node[below, dsay] {clip to $[-1, 1]$} (market);
+\draw[darrow] (market) -- node[above] (reward) {$r_t,\ s_{t+1}$} node[below, dsay] {store $(s, a, r, s')$} (buffer);
+\draw[darrow] (buffer) -- node[right, dsay, align=left] {64 random\\transitions} (buffer |- critic.north);
+\draw[darrow] (critic) -- node[above, dsay] {$Q$ scores $\mu(s)$} (upd);
+\draw[darrow] (copies) -- node[right, dsay] {the target $y$} (critic);
+\draw[darrow, black, thick] (upd.west) -| node[pos=0.75, left, dsay, align=right] {the updated actor\\takes the next decision} (mu.south);
+\node[dnum] at ([xshift=4mm, yshift=-1.2mm]reward.east) {1};
+\node[dnum] at ([xshift=-2.6mm, yshift=0.6mm]mu.north) {2};
+\node[dnum] at ([xshift=2.6mm, yshift=0.6mm]mu.north) {4};
+\node[dnum] at ([xshift=-2.2cm, yshift=0.6mm]critic.north) {2};
+\node[dnum] at ([xshift=-1.65cm, yshift=0.6mm]critic.north) {3};
+\node[dnum] at ([xshift=-1.1cm, yshift=0.6mm]critic.north) {4};
+\node[dnum] at ([xshift=-0.55cm, yshift=0.6mm]critic.north) {5};
+\node[dnum] at ([xshift=-2.6mm, yshift=0.6mm]upd.north) {5};
+\node[dnum] at ([xshift=2.6mm, yshift=0.6mm]upd.north) {6};
+\node[dnum, anchor=center] at (buffer.north east) {7};
+\end{tikzpicture}}
+\caption[DDPG as trained in this work]{DDPG as trained in this work. The top row acts once a day; the bottom row learns after every decision. The numbered circles mark where each of the seven changes of \Cref{Tables:Changes} acts.}
+\label{Figure:DDPG}
+\end{figure}
+
+\input{Tables/Changes}
+
+\paragraph{Collapse and its two fixes} Two of the changes deal with the two ways in which training produced a policy with no financial value. A reward that does not change when the position doubles gives no reason to size up, and the scale-sensitive reward of \Cref{Equation:Reward} supplies a gradient towards larger positions. And the actor's final layer applies a hyperbolic tangent to a pre-activation $u(s)$, whose derivative vanishes as $|u|$ grows: once the policy is pushed there, the action saturates at $\pm 1$, no gradient flows back, and the agent holds one constant position for the rest of training. A penalty on the pre-activation keeps the actor where the gradient can act. The actor loss becomes
+\begin{equation}
+L_{actor} = -\frac{1}{N}\sum_{i} Q\big(s_i, \tanh u(s_i)\big) + \frac{\beta}{N}\sum_{i} u(s_i)^2
+\label{Equation:ActorPenalty}
+\end{equation}
+with $\beta = 0.001$. Setting $\beta = 0$ recovers the original loss, so the change extends it and does not replace it.
+
+\paragraph{The other five} The smaller networks suit a $38$-dimensional observation of a noisy, non-stationary series, which supports much less capacity than a physics simulator. The discount factor of $0.9995$ gives a horizon of about $2{,}000$ daily transitions, where the published value looks only about four months ahead, much less than a training window of three to nine years. Layer normalisation computes one live observation the same way as a training batch, gradient-norm clipping bounds every update, and the random actions at the start of each fold give the first updates a buffer with varied actions.

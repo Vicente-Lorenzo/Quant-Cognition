@@ -1,0 +1,181 @@
+\section{Experimental Results}
+\label{Section:ExperimentalResults}
+
+This section first gives the procedure that trains, chooses and evaluates one model per pair. It then reports the results as four case studies: one model followed trade by trade, the seven models over time, the seven compared with their own pairs, and the seven run as one portfolio. It ends with the costs the models paid. Every result is net of the recorded spread and the commission, and comes from the engine of \Cref{Section:ExecutionEngine}.
+
+\subsection{Experimental Procedure: Data, Training and Selection}
+\label{Section:ExperimentalProcedure}
+
+\paragraph{Data} The experiments use the seven major pairs: AUD/USD, EUR/USD, GBP/USD, NZD/USD, USD/CAD, USD/CHF and USD/JPY. Every quote that the broker's cTrader servers hold for them from January 2014 to December 2025 was downloaded: about $1.6$ billion quotes, between fifty and seventy-five thousand per pair on an average trading day. The experiments trade from January 2015 to December 2025, and the year 2014 only warms up the indicators. The agent observes hourly bars and decides once per day. The period from 11 to 25 January 2016 is missing on all seven pairs at the source; it lies in the training years of every fold, so no validation year and no held-out year contains it.
+
+\paragraph{Walk-forward} Each pair is trained with an anchored walk-forward of seven folds \citep{lopez_de_prado_advances_2018}, shown in \Cref{Figure:WalkForward}. Fold $k$ trains on every year from 2015 to $2016+k$ and validates on $2017+k$, so the training window grows from three to nine years and the validation years run from 2018 to 2024. The model of a fold never trained on its validation year, so its result there is out-of-sample. Together, the seven validation years form a seven-year out-of-sample record, where a single split would give one year. The year 2025 is held out: no fold trains or validates on it, and the model of the last fold, the delivered model, trades it as an out-of-sample year. An earlier design used rolling windows of three years in which each fold continued from the weights of the fold before it, and its policies collapsed to holding one side of the market; the anchored folds, each trained from scratch, did not show this collapse.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=9mm, y=5mm, font=\scriptsize]
+\foreach \year [count=\i from 0] in {2015,...,2025} {\node[anchor=south] at (\i+0.5, 0.1) {\year};}
+\foreach \k in {1,...,7} {
+  \pgfmathtruncatemacro{\train}{2+\k}
+  \fill[black!15] (0, -\k+0.1) rectangle (\train, -\k+0.9);
+  \fill[black!60] (\train, -\k+0.1) rectangle (\train+1, -\k+0.9);
+  \node[anchor=east] at (-0.1, -\k+0.5) {Fold \k};
+}
+\draw[thick] (10, -7+0.1) rectangle (11, -7+0.9);
+\fill[black!15] (0, -8.4) rectangle (0.6, -7.9);
+\node[anchor=west] at (0.7, -8.15) {training};
+\fill[black!60] (3.4, -8.4) rectangle (4.0, -7.9);
+\node[anchor=west] at (4.1, -8.15) {validation (out-of-sample)};
+\draw[thick] (9.4, -8.4) rectangle (10.0, -7.9);
+\node[anchor=west] at (10.1, -8.15) {held-out};
+\end{tikzpicture}
+\caption[Anchored walk-forward]{Anchored walk-forward. Every fold trains from scratch on all the years since 2015 and validates on the next one, which is out-of-sample for that fold. The model of the last fold is the delivered model and trades the held-out year 2025.}
+\label{Figure:WalkForward}
+\end{figure}
+
+\paragraph{Training} Every fold starts again from the initial weights given by the seed, so nothing learned in one fold carries over to the next. Within a fold the agent runs $10$ episodes, each one a pass over the training window. Every second episode runs on a mirrored copy of the training window, which reflects the log price around its first value, so each price $p_t$ becomes $p_0^2 / p_t$, and swaps the bid with the ask. A rise becomes a fall of the same size in log terms, while the relative spread, the timing of every quote and the volatility stay as they were, so the agent sees as many falling markets as rising ones and cannot simply learn the direction of its training years. After each episode the agent trades the validation year once, with learning turned off, and the result is reduced to its Calmar ratio $f_n$. An eligibility test $g_n$ rejects degenerate policies: the episode must open at least ten positions, spend at least $300$ bars on each side of the market, and hold its weaker side for at least $30\%$ of the time it holds its stronger one. The state kept after episode $n$ is
+\begin{equation}
+\theta^{\star} \leftarrow \theta_n \quad \text{if} \quad (g_n \wedge \neg g^{\star}) \;\vee\; \left(g_n = g^{\star} \wedge f_n > f^{\star}\right)
+\label{Equation:KeepBest}
+\end{equation}
+so an eligible episode is preferred to an ineligible one whatever the scores, and otherwise the higher score wins. Training continues from $\theta_n$, never from an earlier checkpoint. One seed is therefore $140$ backtests: seven folds of ten training episodes and ten validation passes. Seeds were trained in waves of ten to twenty per pair, \ResultSeeds{} in total, and each pair's pool holds between \ResultPoolMin{} and \ResultPoolMax{} seeds. Two training arms were used, both with the recorded spread. In the first, the commission and the rebalance threshold of \Cref{Equation:Hysteresis} are applied only in evaluation; in the second, they are applied during training as well. Every evaluation charges the full costs and applies the threshold.
+
+\subsection{Model Selection: Nine Gates and a Composite}
+\label{Section:Selection}
+
+Every trained seed is evaluated on three windows. Each validation year from 2018 to 2024 is traded by the model of its own fold. The held-out year and the full period from 2015 to 2025 are traded by the delivered model. The full period contains the training years of the delivered model, so it is not an out-of-sample result; it is used to measure how the model trades over the longest record available. A seed is admissible only if it passes the nine gates of \Cref{Tables:Gates}. The first four are about money. The last five are about behaviour, because a model can make money for the wrong reason: a model that is long for the whole period of a rising pair makes money and has learned nothing, and so does a model that trades only one side, holds positions for a few hours, or stops trading in its last fold.
+
+\input{Tables/Gates}
+
+\paragraph{Regime gate} The regime gate asks whether the positions are timed better than chance. For each calendar year $y$ with at least $100$ bars in the market, let $m_y$ be the move of the pair over the year and $\ell_y$ the share of the in-market hours that the policy was long. The regime score is the share of in-market time on the side of each year's move, weighted by the size of that move:
+\begin{equation}
+R = 100 \cdot \frac{\sum_y |m_y|\, h_y}{\sum_y |m_y|}, \qquad h_y = \begin{cases} \ell_y & m_y > 0 \\ 1 - \ell_y & m_y \leq 0 \end{cases}
+\label{Equation:Regime}
+\end{equation}
+A policy that holds long positions for long periods in a trending pair scores well on $R$ by construction, so the score is compared with a null distribution for the same policy. The hourly sequence of positions is rotated in time by a random offset, $N = 2{,}000$ times. A rotated policy holds the same positions for the same durations, but at other moments, so its score measures what the holding pattern alone would earn by luck. With $\tilde{R}_j$ the score of rotation $j$, the $p$-value is
+\begin{equation}
+p = \frac{1 + \left|\left\{ j : \tilde{R}_j \geq R \right\}\right|}{N + 1}
+\label{Equation:RegimeP}
+\end{equation}
+The gate requires $R$ to be above the median of the rotated scores and $p < 0.10$. A fixed threshold was tried first and does not work, because the null differs a lot from policy to policy: its median lies between $\ResultNullAllMin$ and $\ResultNullAllMax$ across all the trained seeds.
+
+\paragraph{Sizing gate} The sizing gate checks the claim that a continuous action allows: that the model takes larger positions when the trend is stronger. For each of five lookbacks, from $5$ to $250$ trading days, the trend strength is the move of the pair over the lookback divided by its volatility over the same period. The lookback kept is the one whose signed trend strength has the highest rank correlation with the signed action, the side correlation. The gate then requires a positive rank correlation between the magnitude of the action and the absolute trend strength at that lookback, the size correlation.
+
+\paragraph{Composite score} When more than one seed of a pair is admissible, one is chosen by a composite of percentile ranks, taken within the pool of all the trained seeds of the pair. For a metric $m$ and a pool of $K$ seeds, the rank of seed $i$ is $R_m(i) = 100 \cdot |\{ j : v_m(j) < v_m(i) \}| / (K - 1)$, where $v_m$ is negated for metrics that are better when smaller, such as drawdown. The metrics form three groups. Money holds the annualised return over the validation years and over the full period and the Calmar ratio. Safety holds the Sharpe, Sortino and Sterling ratios and the inverse of the maximum drawdown. Behaviour holds the share of the weaker side, the regime edge over the median of the rotations, the mean holding period, the size correlation and the inverse of the absolute beta of \Cref{Equation:AlphaBeta}. The score is the unweighted mean of the three group means:
+\begin{equation}
+S(i) = \frac{1}{3} \sum_{G \in \{\text{money}, \text{safety}, \text{behaviour}\}} \frac{1}{|G|} \sum_{m \in G} R_m(i)
+\label{Equation:Composite}
+\end{equation}
+The groups have equal weight, so a seed cannot win on return alone. The gates remove different seeds, and no single gate explains the result: the fewest seeds, $249$, pass the regime gate, and only \ResultScreenedSeeds{} of the \ResultSeeds{} pass all nine, with at least one on every pair. The two training arms give similar results, with a mean of \ResultArmCGates{} gates passed on both.
+
+\paragraph{Deployment and account} The agent observes every hourly bar, but it chooses a new action only when the calendar day in UTC changes. Between two decisions the action stays fixed, but the target volume $a \cdot V_{ref}$ of \Cref{Equation:PositionSizing} is computed again at every hourly bar, so a position is reduced within the day when the market becomes more volatile. A target that changes a little at every bar would send a stream of small orders, each paying the spread and a commission, so an order is sent only when the change is large enough to be worth its cost:
+\begin{equation}
+\left| V_{target} - V_{current} \right| \;\geq\; \max\!\left(V_{min},\; \eta \left| V_{ref} \right|\right), \qquad \eta = 0.20
+\label{Equation:Hysteresis}
+\end{equation}
+where $V_{min}$ is the broker's minimum volume. Unless stated otherwise, every result uses a raw-spread, swap-free account of $10{,}000$ US dollars with a leverage of $30$ and a risk of $1\%$ per reference position. The main benchmark is to buy the pair at the start of a window and hold it to the end, and the US 500 index is reported beside it from 15 December 2015, where the broker's history of the index starts. Drawdown is measured from the highest equity reached so far. The Sharpe and Sortino ratios divide the mean return by the standard deviation and by the downside deviation of returns, the Calmar ratio divides the annualised return by the maximum drawdown, and all ratios use a risk-free rate of zero.
+
+\subsection{Case Study 1: USD/JPY Trade by Trade}
+\label{Section:SinglePair}
+
+A return figure says whether an agent made money, not how. The first case study therefore follows the delivered USD/JPY model trade by trade. It is the most profitable of the seven, and its pair is quoted in Japanese yen, so every trade goes through the conversion into US dollars. Over 2015 to 2025 the model returned \ResultUSDJPYFull{} from $10{,}000$ US dollars, with a Sharpe ratio of \ResultUSDJPYSharpe{} and a maximum drawdown of \ResultUSDJPYDrawdown{}. It opened $703$ positions and closed $45.8\%$ of them at a profit, and its average winning position earned about one and a half times what its average losing position lost. It was long $57\%$ of the time, in positions that lasted about six calendar days on average and up to $87$ days (\Cref{Figure:OverviewJPY}).
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/Overview.pdf}
+\caption[The delivered USD/JPY model from 2015 to 2025]{The delivered USD/JPY model from 2015 to 2025. Top: the price, with the six episodes described in the text numbered. Bottom: the daily action, blue when long and red when short; its height is the fraction of the reference size held.}
+\label{Figure:OverviewJPY}
+\end{figure}
+
+\Cref{Figure:OverviewJPY} numbers six episodes. In the first, on 14 August 2022 the model reversed from a small short position to long at $133.59$, held it for twenty-eight days while the pair rose to $144.99$, and closed it at $142.81$ with a net profit of $16{,}434$ US dollars, $30.0\%$ of the equity at the start. The second shows how the model builds a position. At the end of May 2022 it was long with an action of only $0.09$, because the pair had fallen for three weeks. Over the next ten days the trend strength rose from $-0.61$ to $+0.84$, the action rose with it to $0.96$, and the position grew from $20{,}000$ to $246{,}000$ units. This is the use of the continuous action that the design is meant to allow: a small position while the signal is weak, and a full one once the trend confirms it.
+
+In the third episode, at the end of October 2022, the trend strength fell from $+0.85$ to $-0.66$ and the action fell from $0.93$ to $0.31$, cutting the position from $320{,}000$ to $90{,}000$ units. The episode also shows a limit: the action rose again on 10 November, hours before a weaker US inflation figure made the pair fall by more than four yen in a day, and the account lost $7.4\%$ in the hour of the release. The fourth episode is a reversal in the held-out year. On 30 March 2025 the model reversed to short at $149.65$, three days before the United States announced new import tariffs and the pair fell to $139.89$, and closed the short with a net profit of $5.1\%$ of the equity. The fifth episode shows a market with no direction: from January to February 2017 the model reversed six times in five weeks, traded smaller, and lost $7.4\%$. The sixth is the largest loss of the model. Long from $155.23$ in June 2024, the position was $30.4\%$ up at the July high, and the model kept it while the yen rose sharply and reversed only on 25 July, losing $15.2\%$ of the equity.
+
+Taken together, the six episodes describe a trend follower. The model holds a direction for weeks, takes larger positions when the trend is stronger and smaller ones when it weakens, and reverses when the trend over months turns. It pays in markets without direction and in reversals faster than its trend.
+
+\subsection{Case Study 2: Performance over Time}
+\label{Section:OverTime}
+
+The second case study measures the seven delivered models on the three windows of \Cref{Section:Selection}. Every number of a delivered model is the number of a model that was chosen, so the study starts with what the choice did.
+
+\input{Tables/Campaign/Rejected}
+
+\paragraph{Selection outcome} \Cref{Tables:Rejected} gives, for each pair, the rejected seed with the highest return over the full period, and why it failed. On \ResultRejectedAbove{} of the seven pairs that seed returned more than the delivered model, and it still failed a gate. On USD/CAD and USD/CHF it returned $+915\%$ and $+994\%$, against $+256\%$ and $+270\%$ for the delivered models, but it failed the regime gate with $p$-values of $0.93$ and $0.97$: its positions were timed no better than the same positions shifted in time. On EUR/USD it failed the same gate by a small margin, with $p = 0.11$. On AUD/USD and NZD/USD it was timed well but did not size its positions with the strength of the trend. A procedure that ranked seeds by return would have delivered these models. The regime $p$-values of the delivered models lie between $\ResultRegimeMin$ and $\ResultRegimeMax$, and none would pass a correction for the size of its pool, so the permutation test is a screen that rejects bad models and not a claim of significance.
+
+\input{Tables/Campaign/WalkForward}
+
+\paragraph{Walk-forward years} The walk-forward years are the longest out-of-sample record in this work. \Cref{Tables:WalkForward} gives the return of each year from 2018 to 2024, traded by the model of its own fold, and the seven years chained together. Chained, every model is profitable and above its pair, from \ResultStitchedMin{} on EUR/USD to \ResultStitchedMax{} on USD/JPY. The validation years are not free from selection, since they chose the checkpoint of each fold. The return is spread unevenly, and every model has losing years. One large year carries most of the chained result of GBP/USD, of USD/JPY and of NZD/USD, while USD/CAD and USD/CHF both lose close to forty per cent in 2024. This is the pattern of a trend-following system, which earns most of its return in a few years with strong moves and gives some of it back in the years between them.
+
+\input{Tables/Campaign/TestYear}
+
+\paragraph{Held-out year} \Cref{Tables:TestYear} gives each delivered model in 2025, next to 2024 and to the full period. The held-out year was an unusual year for these models. The dollar fell against all seven currencies, while the delivered models were trained on 2015 to 2023, years in which the dollar rose against six of the seven. A model that had learned the direction of its training years would have lost money in 2025. All seven models were profitable in 2025 and beat their pair. USD/JPY returned \ResultUSDJPYTest{} while its pair was flat, and USD/CHF \ResultUSDCHFTest{} while its pair fell $12.7\%$. The mean was \ResultTestMean{}, against \ResultBenchmarkTest{} for the US 500. One year is a small sample, and no conclusion about a single model should be drawn from it.
+
+\input{Tables/Campaign/PairResults}
+
+\paragraph{Full period} \Cref{Tables:PairResults} gives the result of each pair over the full period, which the delivered model traded after training on nine of its eleven years, across five starting balances. A small change in the balance changes the rounding of every position size, and so the whole sequence of trades. Every model finishes the period with a profit and above its own pair, on every balance, while five of the seven pairs lost value over the eleven years. The returns come with large drawdowns, between \ResultReferenceDrawdownMin{} and \ResultReferenceDrawdownMax{} on hourly equity. They come mainly from the risk level: run at a quarter of the risk, the same weights have drawdowns of \ResultQuarterDrawdownMin{} to \ResultQuarterDrawdownMax{}, three to four times smaller. The Sharpe ratios, from \ResultSharpeMin{} to \ResultSharpeMax{}, depend much less on the risk level and are the better summary of the policies.
+
+\subsection{Case Study 3: Across the Seven Pairs}
+\label{Section:AcrossPairs}
+
+The third case study asks whether the other six models trade like the USD/JPY model, and where their return comes from.
+
+\paragraph{Trading behaviour} All seven trade like swing traders and not like scalpers. Median holding periods are between three and twelve calendar days, and the share of time spent long goes from $27\%$ to $64\%$, so no delivered model trades only one side. On four of the seven models the win rate is below one half, and they make money because their average winning position earns $1.4$ to $1.9$ times what their average losing position loses, the usual profile of trend following. The side correlation is positive on every model, between $\ResultSideMin$ and $\ResultSideMax$, at lookbacks from one week to one year, so all seven follow the trend of their pair, each at its own horizon. The agents use the action mostly to choose a direction, which they hold close to full size: the median magnitude of the action is between $\ResultActionMedianMin$ and $\ResultActionMedianMax$ on every pair, and no decision reaches the end of the range, so the penalty on the actor's pre-activation keeps the output from saturating. The size of the position still varies a lot, but most of that variation comes from the risk rule of \Cref{Equation:PositionSizing}. The action adds a smaller modulation, with a size correlation between $\ResultSizeMin$ and $\ResultSizeMax$.
+
+\paragraph{A second example} \Cref{Figure:SignalGBPUSD} follows the delivered GBP/USD model from 2018 to 2025, as a second example after USD/JPY. The action changes sign in blocks that last weeks to months, and it stays close to one of its two ends within a block. The model is short through most of the falls of the second half of 2018 and of 2022, and through the fall of December 2024 and January 2025. It is long through the rises of mid-2020, early 2021 and spring 2025. The position follows the action in larger steps, because the rebalance threshold of \Cref{Equation:Hysteresis} blocks small adjustments, so the action can change sign a little before the position does. The position grows over the period because the balance grows, and within each block it moves up and down with volatility.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/SignalGBPUSD.pdf}
+\caption[The delivered GBP/USD model from 2018 to 2025]{The delivered GBP/USD model from 2018 to 2025. From top: the price; the action, positive for long and negative for short; and the net position in thousands of units. The shaded bands mark the validation years and the held-out year.}
+\label{Figure:SignalGBPUSD}
+\end{figure}
+
+\Cref{Figure:TrendRide} shows the most profitable position of the same model that lasted at least five days. It falls in the held-out year. The model had been short while sterling rose from $1.26$ to $1.29$ in early March 2025. It reversed on 17 March, opened long at $1.293$, and held the long position for seventy-seven days while the pair rose to about $1.36$. The position closed at $1.345$ with a net profit of $8{,}299$ US dollars. In early April the pair fell sharply for a few days, after the United States announced new import tariffs. The action stayed long, but the risk rule of \Cref{Equation:PositionSizing} cut the position from about two hundred thousand to about one hundred thousand units as volatility rose, which limited the loss. As the market calmed and the rise continued, the position was built back up.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{Images/Campaign/TrendRideGBPUSD.pdf}
+\caption[A GBP/USD position held for 77 days in 2025]{The most profitable position of the delivered GBP/USD model that lasted at least five days, from March to June 2025. Top: the daily price, shaded blue while the model was long and red while it was short, with every decision that changed the position marked; the bracket marks the position. Bottom: the action and, as a black line, the trend strength over twenty trading days, scaled to the same range.}
+\label{Figure:TrendRide}
+\end{figure}
+
+\input{Tables/Campaign/AlphaBeta}
+
+\paragraph{Alpha and beta} Part of a model's profit can come from the move of its pair alone. To separate the two, the returns $r_i$ of each model are regressed on the moves $m_i$ of its own pair over the same periods, by ordinary least squares:
+\begin{equation}
+r_i = \alpha + \beta \, m_i + \varepsilon_i, \qquad \bar{r} = \underbrace{\alpha}_{\text{policy}} + \underbrace{\beta \, \bar{m}}_{\text{market}}
+\label{Equation:AlphaBeta}
+\end{equation}
+$R^2$ is the share of the variation of the model's return that the pair's move explains. The regression is run on the eleven yearly returns, which match the horizon the models trade at, and on the $132$ monthly returns, which give a tighter estimate and the $R^2$. \Cref{Tables:AlphaBeta} gives both. On \ResultPolicyCount{} of the seven models the pair explains little of the return: the monthly $R^2$ is at most $0.12$, and on several it is close to zero. USD/CHF is the exception, with about a quarter of its monthly variation explained by its pair. The market part of \Cref{Equation:AlphaBeta} is between $-5.3$ and $+5.6$ percentage points a year, against mean yearly returns of $8.6\%$ to $26.5\%$. A low dependence on the pair rules out the drift of the pair as the source of the return, but not luck, which is the concern of the regime gate and the walk-forward years.
+
+\subsection{Case Study 4: The Portfolio}
+\label{Section:Portfolio}
+
+A trader would run all seven agents, not one. The seven models are combined by giving each one a seventh of the capital at the start of the period, with no rebalancing afterwards. With $E_p(t)$ the equity of the model of pair $p$, the portfolio is $V(t) = \frac{1}{7} \sum_{p} E_p(t) / E_p(0)$. Its total return is the mean of the total returns of its components, so combining the models changes the risk and not the return. \Cref{Tables:Portfolio} compares the portfolio with the average of the seven models taken separately, and with holding the US 500 index.
+
+\input{Tables/Campaign/Portfolio}
+
+\paragraph{Risk of the combination} The portfolio returned \ResultPortfolioReturn{} over the eleven years, \ResultPortfolioAnnual{} a year. Its maximum drawdown was \ResultPortfolioDrawdown{}, against a mean of \ResultMeanDrawdown{} for the seven models taken separately, both on daily closing equity, and its Sharpe ratio was \ResultPortfolioSharpe{}, against \ResultMeanSharpe{}. The reason is that the models lose money at different times. The mean correlation between the daily returns of two models is \ResultCorrelation{}, and \ResultCorrelationNegative{} of the twenty-one pairings are negative. This was not expected, since all seven pairs have the US dollar on one side. The correlation of two models depends on when they hold their positions, not on how much they earn, and each model follows the trend of its own pair at its own horizon.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.9\textwidth]{Images/Campaign/RiskReturn.pdf}
+\caption[Annualised return against maximum drawdown]{Annualised return against maximum drawdown, 2015 to 2025, and for the US 500 from 15 December 2015. Each arrow goes from holding a pair to the model trained on it; dashed lines mark a constant Calmar ratio. Model drawdowns are on hourly equity, those of the portfolio and the index on daily closing equity.}
+\label{Figure:RiskReturn}
+\end{figure}
+
+\paragraph{Against the US 500} Over the window of the index's history, from 15 December 2015, the portfolio returned \ResultPortfolioWindowReturn{}, with a maximum drawdown of \ResultPortfolioWindowDrawdown{} and a Sharpe ratio of \ResultPortfolioWindowSharpe{}, and the index returned \ResultBenchmarkReturn{}, with \ResultBenchmarkDrawdown{} and \ResultBenchmarkSharpe{}. \Cref{Figure:RiskReturn} places the seven models, their pairs, the portfolio and the index on one chart of return against drawdown. Every model earned more than holding its pair, at the cost of a deeper drawdown, and the portfolio earned about as much as its components on average at about half their drawdown. Over the walk-forward years the same equal weights give \ResultPortfolioWalkForward{}. The full-period result shares the in-sample character of the full-period results, and the seven pairs share the US dollar, so an event that moves the dollar against all seven currencies at once can make several models lose at the same time.
+
+\subsection{Trading Cost: Measured Charges}
+\label{Section:ExperimentalTradingCost}
+
+The engine records the spread and the commission on every fill, so the difference between what the policies earned and what the account kept is measured and not estimated.
+
+\input{Tables/Campaign/Costs}
+
+\paragraph{Spread and commission by pair} \Cref{Tables:Costs} gives, for each model over the full period, the profit before costs, the spread and the commission it paid, and the net result. Across the seven models the two charges took $29.5\%$ of the profit before costs, from about a fifth on EUR/USD and GBP/USD to about a half on NZD/USD, USD/CAD and USD/CHF. The spread is the larger of the two charges on six of the seven pairs. The cost share falls as the profit per position rises, because the charges of a position depend on how often it is changed and how large it is, not on how much it earns. GBP/USD made $265$ US dollars per position on average and lost $20.9\%$ of its profit before costs, and USD/CAD made $57$ and lost $47.5\%$. This is why the gates and the composite score reward long holding periods directly.
+
+\paragraph{The Sunday open} The models paid more than the average spread of the market. On EUR/USD the model paid $5.9$ points on average, weighted by volume, while the mean spread over every tick of the period was $3.4$ points. The typical trade is not the cause: the median trade of the EUR/USD model paid $3.0$ points, close to the market. The difference comes from a minority of fills at moments when the spread was several times wider than usual. On every pair, $57\%$ to $73\%$ of the spread paid above the model's median was paid on Sunday evening, at the opening of the market for the week, when the spread is at its widest. The cause is in the execution layer, not in the policy. The agent decides when the calendar day changes, so the first hour of the week is a new day, and the agent takes a decision, and often trades, at the most expensive moment of the week. Moving that decision a few hours later is one of the simplest ways to lower the cost of every model without retraining it.
+
+\input{Tables/Deployment}
+
+\paragraph{Decision frequency and rebalance threshold} \Cref{Tables:Deployment} isolates the two execution choices of \Cref{Section:Selection} on the delivered GBP/USD model, with nothing retrained. The same weights, allowed to act every hour instead of once a day, return $+27.8\%$ instead of $+384.8\%$ before commission, and lose $8.7\%$ once the commission is charged. This drop does not come mainly from costs: without commission or threshold, the hourly run made about as many trades as the daily one and paid less spread, and still earned far less. An hourly decision lets the action follow hourly noise, in a setting the model was not trained in. The rebalance threshold is worth more than the commission costs. Without the threshold, charging the commission removes $121$ percentage points of total return, from $+384.8\%$ to $+264.1\%$. With the threshold, the return under the commission rises to $+506.6\%$, and the number of trades falls from $19{,}899$ to $2{,}365$, because the threshold also saves most of the spread.
