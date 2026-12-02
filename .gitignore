@@ -4,11 +4,8 @@
 *.idea/
 *.venv/
 *.vscode/
-*.claude/
-*.antigravitycli/
 *__pycache__/
 *.pytest_cache/
-*.playwright-mcp/
 
 *API/
 *Data/
@@ -20,8 +17,6 @@
 *.pstat
 *.log
 *.html
-
-Notebook.ipynb
 
 *.aux
 *.bbl
@@ -35,7 +30,12 @@ Notebook.ipynb
 *.mlf*
 *.mlt*
 *.mtc*
+*.nav
+*.order
 *.out
+*.slides
+*.snm
+*.spl
 *.synctex.gz
 *.toc
 *.cut
