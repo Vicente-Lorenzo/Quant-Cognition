@@ -1,13 +1,5 @@
-%%
-%% IEEEtranThesis.bst
-%% A modified copy of IEEEtran.bst, version 1.14 (2015/08/26), for the
-%% dissertation in this folder. The changes, and nothing else:
-%%   1. the URL prefix is "Available:" instead of "[Online]. Available:";
-%%   2. an entry with a doi field prints "doi: <doi>" instead of its URL;
-%%   3. an entry with a url field and no doi prints its urldate field
-%%      (YYYY-MM-DD) as "Accessed: Mon. D, YYYY." before the URL.
-%% Questions about these changes go to the author of the dissertation, not
-%% to the author of IEEEtran.bst.
+%% IEEEtranThesis.bst: IEEEtran.bst 1.14 changed to print doi instead of url,
+%% urldate as "Accessed:", and "Available:" without "[Online]".
 %%
 %% IEEEtran.bst
 %% BibTeX Bibliography Style file for IEEE Journals and Conferences (unsorted)
