@@ -22,6 +22,7 @@ Phases run in number order; "Can start" says only what their gates allow.
 
 | Phase | Scope | Gate | Can start |
 |---|---|---|---|
+| **0** | One codebase, two environments — commit the staged work, the Office changelist (design G1-G5, then 77 items), the documentation pass, the portability check | 0.2 onwards: 0.1 | **now, first** |
 | **1** | Live trading — built 2026-10-21; what remains: notifications live, a pinned deployment, the internet drop, the downtime laboratory, demo before live, the Open API transport; other brokers alongside (1.7) | none | **now** |
 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | 2.3: the fills of Phase 1 | 2.1 and 2.2 now, 2.3 after 1 |
 | **3** | The framework hard pass — speed and simplicity in every module, Logging first | none | now |
@@ -64,6 +65,49 @@ Phases run in number order; "Can start" says only what their gates allow.
    now on the market service is its only writer: the market data is dropped and refilled from `HORIZON`
    through the Market service. Two sources writing one table would move every engine number
    without raising a single error.
+
+---
+
+## Phase 0 — One codebase, two environments (opened 2026-12-11)
+
+The Master (`cAlgo`, `Library`) and the Office (`Workarea/tooling`, `Tooling`) share `Utility`, `Database`,
+`Logging`, `Bloomberg` and `App/V1`, byte-identical apart from the package name (`/sync`, `CLAUDE.md`
+"ENVIRONMENTS & SYNC"). The aim: work the same way in either place and never think about syncing. The
+Office's first changelist, `Office-To-Master.md` (1815 lines, 2026-12-11; kept outside the repo in
+`Downloads`), holds every Office improvement the Master lacks; its standing rule: every Feature, Fix,
+Problem and Seam is implemented unless its **Decided** bullet says otherwise.
+
+### 0.1 Commit the staged work first
+The changelist was cut against the Master of 2026-12-08/09, whose `ARCHITECTURE.md` already describes code
+still staged here (`Library/Notification`, `Library/Book`, `Library/Recovery`, `Utility/Pipe.py`, the
+Scheduler `AlertAPI`). Review, commit and push it, so the next Office download carries it. **Closes when**
+the working tree holds nothing from before 2026-12-11.
+
+### 0.2 Design G1-G5
+`Library/Platform` (the Master's wiring: database name, connection presets, vault lookups, branding) ·
+G3: `DatapointAPI` loses `Database`, the Scheduler loses its `"Quant"` defaults and fixed `choices` ·
+G4: one-word names · G5: neutral shared branding (`app.css` font stack; logo and favicon checked).
+**Closes when** the six shared modules pass the "never in a shared module" audit.
+
+### 0.3 The changelist items
+In the changelist's Summary order (High first: D2, L2, L8, L11, L15, A1, A7, A16, AC2), each checked
+against the current code, implemented in its generic form matching the Office's implemented form, and
+tested. Shared-module deletions (PLAN 3.4) need the Office's view: zero callers in the Master is not zero
+callers, since Office consumers import the shared modules (`is_writable`, `is_python`, `HTML.py` and
+`diffize` are in use there). **Closes when** every item is implemented or declined with a reason.
+
+### 0.4 The documentation pass
+`CLAUDE.md` rule 2 now asks a docstring on every module, class, method and function and a comment on
+every non-trivial block, so the code reads without an assistant. Module by module, shared modules first
+(so the next Office sync carries them): `Utility`, `Database`, `Logging`, `Bloomberg`, `App/V1`, then the
+rest of `Library`, `Script`, `Tests` and the C# `Sources` (XML doc comments). Documentation only: no
+behavior change, the suite and the goldens green after each module. **Closes when** every file complies.
+
+### 0.5 Portability
+Office deployments run on Linux JupyterHub pods (read-only filesystem, fork); the Master runs on Windows
+only. Run the shared modules' tests on Linux (WSL or a container) and fix what breaks: case-exact asset
+names, path separators, fork safety (L9), unwritable roots (U29). **Closes when** the shared tests pass on
+Linux.
 
 ---
 
@@ -295,7 +339,7 @@ services that run all day, the web app and first the logger, which every line of
 runs everything at once — the data services, the live deployments, research and the web app (11.11) — so what each part
 costs at rest and under load is a budget, not a detail.
 
-**Reaffirmed 2026-12-02 — simplicity is the standing standard, not a one-time pass:** keep every module, script and doc as simple as it can be. The repository was decluttered that day as the no-logic first step: the rules split into the generic `CLAUDE.md` (synced to the office) and the cAlgo facts in `ARCHITECTURE.md`, and the tracked root reduced to `MOTTOS.md`, `Quant.yml` and the git and Claude configuration. The code pass below is gated by the goldens and measured as ever.
+**Reaffirmed 2026-12-02 — simplicity is the standing standard, not a one-time pass:** keep every module, script and doc as simple as it can be. The repository was decluttered that day as the no-logic first step: the rules split into the generic `CLAUDE.md` (byte-identical in the Master and the Office) and the cAlgo facts in `ARCHITECTURE.md`, and the tracked root reduced to `MOTTOS.md`, `Quant.yml` and the git and Claude configuration. The code pass below is gated by the goldens and measured as ever.
 
 - **Profile first** (`cProfile` by cumulative and own time, then a micro-benchmark of the one function), on the real
   paths: an online backtest with a real strategy, a live deployment, a day of the data services.
@@ -440,7 +484,7 @@ the reason given. Take them with the golden gate in hand.
 | The "admin connect → create `Tests` → disconnect" block is copied in 5 test modules | — | One session fixture in `Tests/conftest.py` |
 | The three drivers repeat `__init__`, `_driver_`'s name resolution, `_quote_` and the description mapping | ~100 lines | Only Postgres is proven against a live server |
 | `_commission_`/`_swap_` carry a second conversion path (1/mid) that only tests reach | — | Production always passes `_conversions_(tick)`; making them required arguments deletes the fallback and the test that exercises it |
-| `None` where `CLAUDE.md` wants `MISSING` | — | `LoggingAPI.install(logger)`, `StorageAPI.attach(source, path)`, `BufferAPI(db)`, `find_caller_frame(skip)`, `MarketAPI.pull_bars(start, stop)`, `System._transition_(start)`, `_label_(suffix)`, `Strategy._emit_(raw)`, `Backtesting._stitch_(equity)`. Each needs its body read, not a blind swap |
+| `None` where `CLAUDE.md` wants `MISSING` | — | `LoggingAPI.install(logger)`, `StorageAPI.attach(source, path)`, `find_caller_frame(skip)`, `MarketAPI.pull_bars(start, stop)`, `System._transition_(start)`, `_label_(suffix)`, `Strategy._emit_(raw)`, `Backtesting._stitch_(equity)`. Each needs its body read, not a blind swap |
 | `Library/Statistic/Composition.py` wraps 21 calls across lines with several arguments each | — | `CLAUDE.md` says one line or one name per line; mechanical but large |
 
 ---

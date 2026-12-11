@@ -1,54 +1,68 @@
 ---
 name: sync
-description: Keep the common framework libraries in step between this master repo at home and the office, where they live in the tooling workspace. Invoke as /sync at either end; it detects the machine and runs the matching half. Home is always the source of truth, only the common modules listed below ever cross, every difference is reported first and travels only if the user picks it, and intended per-environment differences never move.
+description: Keep the shared modules identical, apart from the root package name, between the Master repo and the Office tooling repo. Invoke /sync in either environment; it detects which one and runs its half. The Master holds the best form of every shared module; environment code stays in each side's Platform package.
 ---
 
 # Sync
 
-This repo at home is the single source of truth — the best, most generic, most optimized form of every library. The office holds a secondary copy of the common libraries only. Nothing crosses on its own: every difference is reported first, and only the items the user picks travel.
+## Model
+- **Master:** the `cAlgo` repo, package `Library`. It holds the most complete, generic and optimized form of every shared module: every improvement made anywhere ends up here.
+- **Mirror:** the Office `tooling` repo in `Workarea/tooling`, package `Tooling`. Its shared modules are byte-identical to the Master once `Library.` is renamed `Tooling.` in import lines. Nothing else differs.
+- **Shared modules** (the whole definition; keep it current): `Utility`, `Database`, `Logging`, `Bloomberg`, `App/V1`. `Scheduler` joins once its `Auth` and `Engine` dependencies are hooks or shared. `App/V2` and every other module stay in the Master only.
+- **Wiring:** each side's `Platform` package (`Library/Platform`, `Tooling/Platform`) holds its environment: hosts, database names, buckets, credential lookups, URL conventions, cookie names, branding, and calls into environment-only packages. It plugs into the shared modules' hooks and never crosses, in either direction.
+- **Tests:** the tests of the shared modules mirror too (`Tests/<module>` on both sides, same rename); `Tests/Platform` never crosses.
+- **Assistant configuration:** `CLAUDE.md`, `settings.json` and `skills/` are byte-identical in `cAlgo/.claude` and `Workarea/.claude`. `ARCHITECTURE.md` and `PLAN.md` sit beside them and belong to their environment. `tooling` carries no assistant files.
+- **Never compared or copied:** `Platform`, packaging (`pyproject.toml`), `README.md`, `Docs/`, `ARCHITECTURE.md`, `PLAN.md`, the tests of the wiring.
 
-## What crosses
-Only the **common modules** — the generic libraries that exist at both the home and the office. Everything else stays home. The common set:
+## Generic by construction
+Every change in either environment follows these rules; the sync enforces them.
+1. Shared code never names an environment: no Master or Office modules or classes, no corporate or personal packages, hostnames, database, bucket, credential or cookie names, no branding, no environment branches, no environment variables that select behavior, no global adapter registries.
+2. Whatever depends on the environment is a hook with a neutral default: an object or a callable passed to a constructor (`FileAPI(volume=)`, `StorageAPI.attach(db)`, `AppAPI(hosting=, assets=)`, `LoginAPI(authenticate=, sign=, verify=)`, `MirrorAPI(connect=)`).
+3. Adapters are named by technology, not by place (`MirrorAPI` for any filesystem-like handle, `HubAPI` for JupyterHub, the SQL dialects), live in the shared modules and import their driver lazily. Reading a standard platform variable to discover a fact is allowed in an adapter; a deployment's own conventions are wiring.
+4. Shared code is portable: it runs unchanged on Windows, Linux and macOS, under spawn and fork, and on a read-only filesystem.
+5. Class and file names are one word plus `API`.
+6. A listed exception is temporary and names its exit condition. Current: the Office keeps the corporate hub notebook call in `Utility/Runtime.py` until a pod confirms the Jupyter-server lookup, then deletes it.
 
-- `Library/Utility`
-- `Library/Database`
-- `Library/Logging`
-- `Library/Scheduler`
-- `Library/App`
-- `Library/Bloomberg`
+## State
+Recorded at the Office after every sync, outside every repo, in `Workarea/.tools/sync/State.md`:
+- the Master snapshot applied: its folder, download date and commit id when the archive carries one; the extracted snapshot is kept as `Workarea/.tools/sync/base/`;
+- the `tooling` commit at which the last changelist was cut;
+- the ids of the items sent to the Master, each with its status (sent, implemented, declined).
 
-This list is the whole definition of "common". A module not on it is never checked, copied or reported. Keep it current as the framework grows.
+## Detect the environment
+- **Master:** the writable `cAlgo` repo, package `Library`.
+- **Office:** launched from `Workarea`, with a downloaded Master extracted beside the Office repos (ask for its folder once) and the mirror in `Workarea/tooling`.
+If it is unclear which, ask once before touching anything.
 
-## Detect the end
-- **Home** — the writable master repo (this one). You are improving the master.
-- **Office** — launched from `Workarea`, with the master present as the `cAlgo` subfolder and the common libraries living in the `tooling` subfolder beside the office repos.
+## Office: report, pick, apply
+0. **Config first.** The user downloads the newer Master and extracts it beside the Office repos, then copies its `.claude/CLAUDE.md`, `settings.json` and `skills` into `Workarea/.claude` before invoking `/sync`. `Workarea/.claude` is protected from the agent, so the user runs the copy. A fresh download never touches the base snapshot, so the Office changes can still be told apart.
+1. **Office → Master changelist.** Take the mirror's shared-module changes since the recorded commit (`git diff <commit>..HEAD -- Tooling/<module>`), plus any difference from the base snapshot not explained by an earlier item. One item per change: kind (Feature, Fix, Problem, Seam), what, why, how to bring it to the Master in its generic form, tests, and the implemented form to match so the files converge. Sanitize: generic library code only; no business logic, data, identifiers, hostnames or credential names. Wiring never travels: describe only the hook it needs. The user picks the items; write the changelist to `Workarea/Sync/Office-To-Master.md`.
+2. **Master → Office report.** Compare per shared file, three ways, all normalized by the package rename: base = `Workarea/.tools/sync/base/`, master = the new snapshot, mirror = `Workarea/tooling`.
 
-If it is unclear which end, ask once before touching anything.
+   | Base → master | Base → mirror | Action |
+   |---|---|---|
+   | changed | unchanged | take the Master's file |
+   | unchanged | changed | Office change: it must be on a changelist; keep it and report it if it is not |
+   | changed | changed by items already sent | take the Master's file once every such item is verified present in it |
+   | changed | changed, not yet sent | conflict: ask |
 
-## Telling intent apart
-Every difference between the master and an office copy is one of three kinds:
-- **Feature** — a capability added or removed. Offer it.
-- **Fix** — a bug fix. Offer it.
-- **Divergence** — code meant to differ by environment, listed below. Never offer it and never overwrite it; each side keeps its own form.
+   Check every item of the previous changelist against the new Master. One that is missing or declined is reported, never dropped silently; a declined item is either removed at the Office or becomes a listed exception.
+3. **Apply the picked items.** Copy the Master files into `Tooling/<module>` with the rename, docstrings and comments included. Leave `Tooling/Platform`, packaging, `README.md` and `Docs/` alone, except to add dependencies the Master's imports now need. Run the full test suite.
+4. **Check identity.** After applying, the normalized diff of every shared file against the Master is empty, apart from the listed exceptions. Report any residue.
+5. **Record the state:** replace `Workarea/.tools/sync/base/` with the snapshot just applied, and record the new `tooling` commit and the item statuses.
+6. **Check the Office config:** if the Master's `.claude/CLAUDE.md`, `settings.json` or `skills` differ from `Workarea/.claude`, print the copy commands for the user. Where the sync changes the Office's structure or plan, print the edits to `Workarea/.claude/ARCHITECTURE.md` and `Workarea/.claude/PLAN.md` for the user to apply. Never copy the Master's `ARCHITECTURE.md` or `PLAN.md`. The permission mode lives in each machine's own `~/.claude/settings.json` and never syncs.
+7. **Commit** the `tooling` changes as `CLAUDE.md` says.
 
-A difference inside a listed divergence is a divergence; any other is a feature or a fix, unless it is a new divergence, which gets listed. When a fix cannot be told from a deliberate difference, **ask** — a wrong guess either drops a fix or clobbers a deliberate difference.
+## Master: apply the changelist
+1. Take the changelist the user brought from the Office (`Office-To-Master.md`).
+2. Check every item against the current Master code first; some may already be covered.
+3. Implement each item in its best generic form, documented as `CLAUDE.md` asks. Match the implemented form the item gives, so the files converge; where the Master improves on it, the next Office sync carries the improvement back.
+4. Environment content goes to `Library/Platform`, never into a shared module. A new hook gets a neutral default.
+5. Update `.claude/ARCHITECTURE.md`, `.claude/PLAN.md` and this skill's lists (shared modules, exceptions).
+6. Run the tests, then commit and push as `CLAUDE.md` says, so the next Office download carries the result.
 
-## Known context-dependent divergences
-Regions that differ by environment on purpose; nothing here ever crosses. The list is edited only in the master — keep it current as more are found.
-- **`App/V1` proxy formatting** — the office runs behind a proxy and formats for it; home does not.
-
-## Office — report, pick, apply
-Always in this order, so the office's own edits can still be told apart from the master's:
-1. **Report the office's changes** to the common modules against the `Workarea/cAlgo` still in place, before a newer master replaces it. One line each: `module · kind · what · why · signature`. Only generic library code — never business logic, data, identifiers, credentials, or anything specific to the office or its repos; anything tangled with office detail goes under "left behind", with the reason. The user picks which items travel home.
-2. **The user replaces `Workarea/cAlgo`** with the newer master.
-3. **Report what the master would change** in `Workarea/tooling`, module by module, in the same form. The user picks which items to apply.
-4. **Apply only the picked items** from `Workarea/cAlgo/<module>` to `Workarea/tooling/<module>`, together with `Library/__init__.py`, without which the package does not import. Keep every divergence in its office form, merging around it rather than overwriting the file; on an empty `tooling`, take each divergence's office form from wherever it lives today. A master change the user declines is a divergence and travels home as a new entry for the list. Touch nothing outside the common set.
-5. **Refresh the office config:** copy `Workarea/cAlgo/.claude/CLAUDE.md`, `settings.json` and `skills` into `Workarea/.claude` — never `ARCHITECTURE.md` or `PLAN.md`. The permission mode lives in each machine's own `~/.claude/settings.json` and never syncs.
-
-## Home — apply the picked items
-1. Take the items the user brought home.
-2. Implement each properly into the master — the best, most generic, most optimized form, not a transcription. A new divergence goes into the list above, and so does an item that turns out to be environment-specific instead of being forced into the master. Update `.claude/ARCHITECTURE.md` and `.claude/PLAN.md` where the change warrants.
-3. Stage the result; commit only as `CLAUDE.md` says.
+## Office repositories
+Never mention the Master, the sync or a migration in Office commits, code, docstrings, comments, docs or instructions. Office code reads as its own.
 
 ## When blocked
-The office machine is sandboxed. Whenever you cannot carry out a filesystem or git action — a sandbox, a permission, a missing tool — stop, state exactly what you could not do, and print the precise terminal commands for the user to run, then wait. Never skip a step or work around it silently.
+The Office machine is sandboxed. Whenever you cannot carry out a filesystem or git action (a sandbox, a permission, a missing tool), stop, state exactly what you could not do, print the precise terminal commands for the user to run, and wait. Never skip a step or work around it silently.
