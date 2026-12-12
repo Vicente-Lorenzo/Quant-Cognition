@@ -47,7 +47,7 @@ If it is unclear which, ask once before touching anything.
    | changed | changed, not yet sent | conflict: ask |
 
    Check every item of the previous changelist against the new Master. One that is missing or declined is reported, never dropped silently; a declined item is either removed at the Office or becomes a listed exception.
-3. **Apply the picked items.** Copy the Master files into `Tooling/<module>` with the rename, docstrings and comments included. Leave `Tooling/Platform`, packaging, `README.md` and `Docs/` alone, except to add dependencies the Master's imports now need. Run the full test suite.
+3. **Apply the picked items.** Copy the Master files into `Tooling/<module>` with the rename, docstrings and comments included. Leave packaging, `README.md` and `Docs/` alone, except to add dependencies the Master's imports now need. Where the Master changed a hook, a name or a signature (or implemented an item in a different form than sent), adapt `Tooling/Platform` and the Office code that uses it, and list each adaptation in the report. Run the full test suite.
 4. **Check identity.** After applying, the normalized diff of every shared file against the Master is empty, apart from the listed exceptions. Report any residue.
 5. **Record the state:** replace `Workarea/.tools/sync/base/` with the snapshot just applied, and record the new `tooling` commit and the item statuses.
 6. **Check the Office config:** if the Master's `.claude/CLAUDE.md`, `settings.json` or `skills` differ from `Workarea/.claude`, print the copy commands for the user. Where the sync changes the Office's structure or plan, print the edits to `Workarea/.claude/ARCHITECTURE.md` and `Workarea/.claude/PLAN.md` for the user to apply. Never copy the Master's `ARCHITECTURE.md` or `PLAN.md`. The permission mode lives in each machine's own `~/.claude/settings.json` and never syncs.
@@ -56,7 +56,7 @@ If it is unclear which, ask once before touching anything.
 ## Master: apply the changelist
 1. Take the changelist the user brought from the Office (`Office-To-Master.md`).
 2. Check every item against the current Master code first; some may already be covered.
-3. Implement each item in its best generic form, documented as `CLAUDE.md` asks. Match the implemented form the item gives, so the files converge; where the Master improves on it, the next Office sync carries the improvement back.
+3. Implement each item in its best generic form, documented as `CLAUDE.md` asks. Match the implemented form the item gives, so the files converge; where the Master improves on it, the next Office sync carries the improvement back. Then check that the Master's own modules still work with it (run the full suite and the goldens); a shared change that breaks a Master consumer is fixed generically in the shared code, never by a special case.
 4. Environment content goes to `Library/Platform`, never into a shared module. A new hook gets a neutral default.
 5. Update `.claude/ARCHITECTURE.md`, `.claude/PLAN.md` and this skill's lists (shared modules, exceptions).
 6. Run the tests, then commit and push as `CLAUDE.md` says, so the next Office download carries the result.
