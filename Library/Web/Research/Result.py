@@ -10,6 +10,7 @@ from dash.exceptions import PreventUpdate
 from Library.Statistic import (
     AVERAGEHOLDINGTIME,
     AVERAGELOSINGTRADE,
+    AVERAGETRADE,
     AVERAGEWINNINGTRADE,
     BENCHMARK_ALPHA,
     BENCHMARK_ALPHASIGNIFICANCE,
@@ -24,7 +25,6 @@ from Library.Statistic import (
     CALMARRATIOANN,
     COMMISSIONSPNLVALUE,
     DOWNSIDEVOLATILITYANNPERC,
-    EXPECTEDTRADE,
     GROSSPNLVALUE,
     LOSINGRATEPERC,
     MAXBALANCEDRAWDOWNPERC,
@@ -35,6 +35,7 @@ from Library.Statistic import (
     MAXWINNINGSTREAK,
     MEANEQUITYDRAWDOWNPERC,
     MEANEQUITYRUNUPPERC,
+    MONEY_METRICS,
     NETPNLVALUE,
     NETRETURNANNPERC,
     NETRETURNPERC,
@@ -286,7 +287,7 @@ class ResultPageAPI(ResultBaseAPI, RefreshAPI):
                      (GROSSPNLVALUE, "Gross P/L"), (SPREADSPNLVALUE, "Spreads"), (COMMISSIONSPNLVALUE, "Commissions"),
                      (SWAPSPNLVALUE, "Swaps"), (NETPNLVALUE, "Net P/L"),
                      (AVERAGEWINNINGTRADE, "Avg Win"), (AVERAGELOSINGTRADE, "Avg Loss"),
-                     (EXPECTEDTRADE, "Expectancy"))),
+                     (AVERAGETRADE, "Expectancy"))),
         ("Volatility", ((NETVOLATILITYANNPERC, "Volatility (%)"),
                         (UPSIDEVOLATILITYANNPERC, "Upside (%)"),
                         (DOWNSIDEVOLATILITYANNPERC, "Downside (%)"))),
@@ -392,14 +393,19 @@ class ResultPageAPI(ResultBaseAPI, RefreshAPI):
                                    className=f"result-group result-group-{self._accent_(heading)}"))
         return [html.Div(groups, className="result-metrics")] if groups else []
 
+    @staticmethod
+    def _denominated_(source: str, label: str, currency) -> str:
+        return f"{label} ({currency})" if currency and source in MONEY_METRICS else label
+
     def _summary_(self, produced: list) -> list:
         payload = self._payload_(produced)
         if payload is None: return []
-        metrics = self._metrics_(json.loads(payload))
+        document = json.loads(payload)
+        metrics, currency = self._metrics_(document), document.get("currency")
         def card(source, label):
             value = metrics.get(source)
             if value in (None, ""): return None
-            return html.Div([html.Span(label, className="result-card-key"),
+            return html.Div([html.Span(self._denominated_(source, label, currency), className="result-card-key"),
                              html.Span(value, className="result-card-val" + self._tone_(label, value))], className="result-card")
         return self._panel_(card)
 
@@ -523,11 +529,12 @@ class ResultPageAPI(ResultBaseAPI, RefreshAPI):
     def _label_(cls, run: dict, uid: str) -> str:
         return " ".join([*FieldAPI.parse(cls._LABEL_, run.get("Arguments")).values(), uid[:6]])
 
-    def _rivalry_(self, labels: list, records: list) -> list:
+    def _rivalry_(self, labels: list, records: list, currencies: list) -> list:
+        shared = currencies[0] if len(set(currencies)) == 1 else None
         def card(source, label):
-            values = [(name, record.get(source)) for name, record in zip(labels, records)]
+            values = [(name if shared or source not in MONEY_METRICS or not currency else f"{name} · {currency}", record.get(source)) for name, record, currency in zip(labels, records, currencies)]
             if all(value in (None, "") for _, value in values): return None
-            return html.Div([html.Span(label, className="result-card-key"),
+            return html.Div([html.Span(self._denominated_(source, label, shared), className="result-card-key"),
                              *[html.Span([html.Span(name, className="result-rival-name"),
                                           html.Span(value if value not in (None, "") else "—", className="result-rival-val" + self._tone_(label, value))],
                                          className="result-rival") for name, value in values]], className="result-card")
@@ -551,8 +558,9 @@ class ResultPageAPI(ResultBaseAPI, RefreshAPI):
         if view == "overview":
             labels = [name for name, _ in entries]
             records = [self._metrics_(document) for _, document in entries]
+            currencies = [document.get("currency") for _, document in entries]
             return trail, tabs, html.Div([html.Div(details, className="result-side"),
-                                          html.Div(self._rivalry_(labels, records), className="result-main")], className="result-overview"), []
+                                          html.Div(self._rivalry_(labels, records, currencies), className="result-main")], className="result-overview"), []
         return trail, tabs, [], self._canvas_view_(view, compare(entries).encode())
 
     @clientside_callback(

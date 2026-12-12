@@ -25,6 +25,13 @@ def test_range_grammar_matches_the_engine():
 def test_separator_matches_the_engine():
     assert _literal_(r'var SEPARATOR = "(.*)";') == SyntaxAPI.SEPARATOR
 
+def test_slot_separators_match_the_engine():
+    assert tuple(re.findall(r'"([^"]*)"', _literal_(r"var SEPARATORS = \[(.*)\];"))) == SyntaxAPI.SEPARATORS
+
+def test_list_and_sweep_brackets_match_the_engine():
+    assert tuple(re.findall(r'"([^"]*)"', _literal_(r"var LIST = \[(.*)\];"))) == SyntaxAPI.LIST
+    assert tuple(re.findall(r'"([^"]*)"', _literal_(r"var SWEEP = \[(.*)\];"))) == SyntaxAPI.SWEEP
+
 def test_auto_marker_matches_the_engine():
     assert _literal_(r'var MODES = \["([^"]*)"') == SpaceAPI.AUTOMATIC
 

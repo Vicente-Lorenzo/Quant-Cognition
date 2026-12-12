@@ -663,11 +663,11 @@
             return ((document.querySelector(".page-title") || {}).textContent || data.title || "table").trim().replace(/[^\w.-]+/g, "-").slice(0, 60);
         };
         sheetSaver.onclick = function () {
-            window.Quant.save(window.Quant.blob(window.Quant.sheetCanvas(current)), stem() + "." + String(current.name || "sheet").toLowerCase() + ".png");
+            window.Quant.save(window.Quant.blob(window.Quant.sheetCanvas(current)), stem() + "." + String(current.name || "Sheet") + ".png");
         };
         sheetExporter.onclick = function () {
             window.Quant.save(new Blob(["﻿" + window.Quant.csv(current)], {type: "text/csv;charset=utf-8;"}),
-                              stem() + "." + String(current.name || "sheet").toLowerCase() + ".csv");
+                              stem() + "." + String(current.name || "Sheet") + ".csv");
         };
 
         var draw = function (sheet) {

@@ -11,7 +11,7 @@ from Library.Web.Framework import (
 from Library.Web.Database import (
     DatabaseTableAPI,
     MarketDatabasePageAPI,
-    PortfolioDatabasePageAPI,
+    BookDatabasePageAPI,
     UniverseDatabasePageAPI,
     DatabasePageAPI
 )
@@ -67,7 +67,7 @@ __all__ = [
     "FrameworkPageAPI",
     "DatabaseTableAPI",
     "MarketDatabasePageAPI",
-    "PortfolioDatabasePageAPI",
+    "BookDatabasePageAPI",
     "UniverseDatabasePageAPI",
     "DatabasePageAPI",
     "StrategyBaseAPI",

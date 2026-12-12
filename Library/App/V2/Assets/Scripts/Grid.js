@@ -2,6 +2,9 @@
     "use strict";
 
     var SEPARATOR = " · ";
+    var SEPARATORS = ["·", ";"];
+    var LIST = ["[", "]"];
+    var SWEEP = ["{", "}"];
     var RANGE = /^\s*(-?\d+(?:\.\d+)?)\s*(?:\.\.|-)\s*(-?\d+(?:\.\d+)?)\s*(?::\s*(\d+(?:\.\d+)?)\s*)?$/;
     var MODES = ["Auto", "Range", "List"];
 
@@ -20,6 +23,30 @@
 
     var numeric = function (text) {
         return text !== "" && !isNaN(Number(text));
+    };
+
+    var split = function (text, delimiters) {
+        var parts = [], current = "", depth = 0;
+        (text || "").split("").forEach(function (character) {
+            if (character === LIST[0] || character === SWEEP[0]) depth += 1;
+            else if (character === LIST[1] || character === SWEEP[1]) depth -= 1;
+            if (depth === 0 && delimiters.indexOf(character) >= 0) { parts.push(current); current = ""; }
+            else current += character;
+        });
+        parts.push(current);
+        return parts;
+    };
+
+    var options = function (slot) {
+        var text = (slot || "").trim();
+        if (text.length >= 2 && text[0] === SWEEP[0] && text[text.length - 1] === SWEEP[1]) text = text.slice(1, -1);
+        else return text === "" ? [] : [text];
+        return split(text, [","]).map(function (option) { return option.trim(); }).filter(function (option) { return option !== ""; });
+    };
+
+    var sweep = function (chosen) {
+        if (chosen.length > 1) return SWEEP[0] + chosen.join(", ") + SWEEP[1];
+        return chosen.length ? chosen[0] : "";
     };
 
     var kindOf = function (slot) {
@@ -56,8 +83,7 @@
 
     var listSlot = function (group, slot, cell, editor) {
         var body = element("span", "grid-slot-body", group);
-        (slot || "").split("|").filter(function (option) { return option !== ""; })
-            .forEach(function (option) { body.appendChild(token(option, cell, editor)); });
+        options(slot).forEach(function (option) { body.appendChild(token(option, cell, editor)); });
         var add = element("span", "grid-chip grid-chip-add", body, "+");
         add.onclick = function (event) {
             event.stopPropagation();
@@ -152,11 +178,11 @@
         editor.querySelectorAll(".grid-slot").forEach(function (group) {
             var body = group.querySelector(".grid-slot-body");
             if (body && body.__read__) { slots.push(body.__read__()); return; }
-            var options = [];
+            var chosen = [];
             group.querySelectorAll(".grid-chip:not(.grid-chip-add)").forEach(function (chip) {
-                options.push(chip.firstChild.textContent.trim());
+                chosen.push(chip.firstChild.textContent.trim());
             });
-            slots.push(options.join("|"));
+            slots.push(sweep(chosen));
         });
         var text = slots.filter(function (slot) { return slot !== ""; }).join(SEPARATOR);
         cell.dataset.value = text;
@@ -197,18 +223,18 @@
         host.innerHTML = "";
         if (!text) { host.textContent = "—"; return; }
         if (cell.dataset.kind !== "Optimization") { host.textContent = text; return; }
-        text.split(SEPARATOR).forEach(function (slot, index) {
+        split(text, SEPARATORS).forEach(function (slot, index) {
             if (index) element("span", "grid-slot-sep", host, "·");
-            var trimmed = slot.trim();
-            if (trimmed.toLowerCase() === "auto") { element("span", "grid-pill grid-pill-auto", host, "Auto"); return; }
-            var found = RANGE.exec(trimmed);
-            if (found) {
-                element("span", "grid-pill grid-pill-range", host,
-                        found[1] + " → " + found[2] + (found[3] ? " · " + found[3] : ""));
-                return;
-            }
-            trimmed.split("|").filter(function (option) { return option !== ""; })
-                .forEach(function (option) { element("span", "grid-pill", host, option); });
+            options(slot).forEach(function (option) {
+                if (option.toLowerCase() === "auto") { element("span", "grid-pill grid-pill-auto", host, "Auto"); return; }
+                var found = RANGE.exec(option);
+                if (found) {
+                    element("span", "grid-pill grid-pill-range", host,
+                            found[1] + " → " + found[2] + (found[3] ? " · " + found[3] : ""));
+                    return;
+                }
+                element("span", "grid-pill", host, option);
+            });
         });
     };
 

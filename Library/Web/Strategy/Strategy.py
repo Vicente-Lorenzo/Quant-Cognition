@@ -31,7 +31,7 @@ from Library.System.Space import SpaceAPI
 from Library.Strategy.Strategy import StrategyAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Strategy.Range import RangeAPI
-from Library.Strategy.Syntax import SyntaxAPI
+from Library.Strategy.Syntax import SweepAPI, SyntaxAPI
 
 @dataclass(frozen=True)
 class GridColumnAPI:
@@ -134,17 +134,17 @@ class StrategyBaseAPI(RefreshAPI, PageAPI):
         if not text: return ["—"]
         if not searched: return [text]
         nodes = []
-        for index, slot in enumerate(text.split(SyntaxAPI.SEPARATOR)):
+        for index, slot in enumerate(SyntaxAPI.parse_slots(text)):
             if index: nodes.append(html.Span("·", className="grid-slot-sep"))
-            stripped = slot.strip()
-            if stripped.casefold() == SpaceAPI.AUTOMATIC.casefold():
-                nodes.append(html.Span(SpaceAPI.AUTOMATIC, className="grid-pill grid-pill-auto")); continue
-            found = RangeAPI.PATTERN.match(stripped)
-            if found:
-                step = f" · {found.group(3)}" if found.group(3) else ""
-                nodes.append(html.Span(f"{found.group(1)} → {found.group(2)}{step}", className="grid-pill grid-pill-range")); continue
-            for option in (part for part in stripped.split(SyntaxAPI.ALTERNATIVE) if part):
-                nodes.append(html.Span(option, className="grid-pill"))
+            for option in (slot if isinstance(slot, SweepAPI) else [slot]):
+                shown = SyntaxAPI.write(option).strip()
+                if shown.casefold() == SpaceAPI.AUTOMATIC.casefold():
+                    nodes.append(html.Span(SpaceAPI.AUTOMATIC, className="grid-pill grid-pill-auto")); continue
+                found = RangeAPI.PATTERN.match(shown)
+                if found:
+                    step = f" · {found.group(3)}" if found.group(3) else ""
+                    nodes.append(html.Span(f"{found.group(1)} → {found.group(2)}{step}", className="grid-pill grid-pill-range")); continue
+                if shown: nodes.append(html.Span(shown, className="grid-pill"))
         return nodes or ["—"]
 
     @classmethod

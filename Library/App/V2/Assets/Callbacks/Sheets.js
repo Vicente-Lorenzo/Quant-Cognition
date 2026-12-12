@@ -9,9 +9,9 @@
     if (!sheets.length) return nu;
     var title = ((document.querySelector(".page-title") || {}).textContent || payload.title || "result").trim().replace(/[^\w.-]+/g, "-").slice(0, 60);
     var files = sheets.map(function(sheet) {
-        return {name: String(sheet.name || "sheet").toLowerCase() + ".csv", body: window.Quant.csv(sheet)};
+        return {name: String(sheet.name || "Sheet") + ".csv", body: window.Quant.csv(sheet)};
     });
     if (files.length === 1) window.Quant.save(new Blob(["\ufeff" + files[0].body], {type: "text/csv;charset=utf-8;"}), title + "." + files[0].name);
-    else window.Quant.save(window.Quant.archive(files), title + ".tables.zip");
+    else window.Quant.save(window.Quant.archive(files), title + ".Tables.zip");
     return nu;
 })

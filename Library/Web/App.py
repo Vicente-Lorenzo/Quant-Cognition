@@ -19,7 +19,7 @@ from Library.Web.Database import (
     DatabasePageAPI,
     UniverseDatabasePageAPI,
     MarketDatabasePageAPI,
-    PortfolioDatabasePageAPI
+    BookDatabasePageAPI
 )
 from Library.Web.Strategy import (
     StrategyPageAPI,
@@ -111,7 +111,7 @@ class WebAppAPI(AppAPI):
         self._page_(DatabasePageAPI(app=self), RoleAPI.Viewer)
         self._page_(UniverseDatabasePageAPI(app=self), RoleAPI.Viewer)
         self._page_(MarketDatabasePageAPI(app=self), RoleAPI.Viewer)
-        self._page_(PortfolioDatabasePageAPI(app=self), RoleAPI.Editor)
+        self._page_(BookDatabasePageAPI(app=self), RoleAPI.Editor)
 
     def apps(self) -> list[LinkAPI]:
         return [
