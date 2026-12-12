@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from datetime import datetime
+from dataclasses import dataclass
+from typing import ClassVar, Union
+
+from Library.Database.Dataframe import pl
+from Library.Database.Database import PrimaryKey, ForeignKey
+from Library.Database.Datapoint import DatapointAPI
+from Library.Notification.Channel import ChannelType
+from Library.Utility.Enumeration import EnumerationAPI
+
+class Severity(EnumerationAPI):
+
+    Info = 0
+    Warning = 1
+    Critical = 2
+
+class Delivery(EnumerationAPI):
+
+    Pending = 0
+    Sent = 1
+    Failed = 2
+
+@dataclass
+class RecipientAPI(DatapointAPI):
+
+    Schema: ClassVar[str] = "Notification"
+    Table: ClassVar[str] = "Recipient"
+    Enums: ClassVar[dict] = {"EmailFrom": Severity}
+
+    Nullable: ClassVar[tuple] = ("Email", "Chat", "EmailFrom")
+
+    UID: Union[str, None] = None
+    Name: Union[str, None] = None
+    Audience: Union[str, None] = None
+    Email: Union[str, None] = None
+    Chat: Union[str, None] = None
+    EmailFrom: Union[str, Severity, None] = None
+    Enabled: Union[bool, None] = None
+
+    @property
+    def Structure(self) -> dict:
+        return {
+            self.ID.UID: PrimaryKey(pl.String),
+            self.ID.Name: pl.String(),
+            self.ID.Audience: pl.String(),
+            self.ID.Email: pl.String(),
+            self.ID.Chat: pl.String(),
+            self.ID.EmailFrom: pl.String(),
+            self.ID.Enabled: pl.Boolean(),
+            **super().Structure
+        }
+
+@dataclass
+class MessageAPI(DatapointAPI):
+
+    Schema: ClassVar[str] = "Notification"
+    Table: ClassVar[str] = "Message"
+    Enums: ClassVar[dict] = {"Severity": Severity, "Status": Delivery}
+
+    Nullable: ClassVar[tuple] = ("Source", "SentAt")
+
+    UID: Union[str, None] = None
+    Audience: Union[str, None] = None
+    Severity: Union[str, Severity, None] = None
+    Text: Union[str, None] = None
+    Source: Union[str, None] = None
+    CreatedAt: Union[datetime, None] = None
+    Status: Union[str, Delivery, None] = None
+    SentAt: Union[datetime, None] = None
+
+    @property
+    def Structure(self) -> dict:
+        return {
+            self.ID.UID: PrimaryKey(pl.String),
+            self.ID.Audience: pl.String(),
+            self.ID.Severity: pl.String(),
+            self.ID.Text: pl.String(),
+            self.ID.Source: pl.String(),
+            self.ID.CreatedAt: pl.Datetime(),
+            self.ID.Status: pl.String(),
+            self.ID.SentAt: pl.Datetime(),
+            **super().Structure
+        }
+
+@dataclass
+class DeliveryAPI(DatapointAPI):
+
+    Schema: ClassVar[str] = "Notification"
+    Table: ClassVar[str] = "Delivery"
+    Enums: ClassVar[dict] = {"Channel": ChannelType, "Status": Delivery}
+
+    Nullable: ClassVar[tuple] = ("SentAt", "Error")
+
+    Message: Union[str, None] = None
+    Recipient: Union[str, None] = None
+    Channel: Union[str, ChannelType, None] = None
+    Status: Union[str, Delivery, None] = None
+    Attempts: Union[int, None] = None
+    SentAt: Union[datetime, None] = None
+    Error: Union[str, None] = None
+
+    @property
+    def Structure(self) -> dict:
+        return {
+            self.ID.Message: ForeignKey(pl.String, reference=MessageAPI.reference("ON DELETE CASCADE"), primary=True),
+            self.ID.Recipient: ForeignKey(pl.String, reference=RecipientAPI.reference("ON DELETE CASCADE"), primary=True),
+            self.ID.Channel: PrimaryKey(pl.String),
+            self.ID.Status: pl.String(),
+            self.ID.Attempts: pl.Int64(),
+            self.ID.SentAt: pl.Datetime(),
+            self.ID.Error: pl.String(),
+            **super().Structure
+        }
