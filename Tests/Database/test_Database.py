@@ -6,7 +6,7 @@ from Library.Database.Database import DatabaseAPI
 from Library.Database.Microsoft import MicrosoftDatabaseAPI
 from Library.Database.Oracle import OracleDatabaseAPI
 from Library.Database.Postgres import PostgresDatabaseAPI
-from Library.Database import QueryAPI, PrimaryKey, ForeignKey
+from Library.Database import QueryAPI, IdentityKey, PrimaryKey, ForeignKey, Text
 _DATABASES_ = (
     "test_database",
     "test_database_renamed",
@@ -121,9 +121,69 @@ def test_structure_mismatch(db):
     api = db(database="test_database")
     api.create(schema="test_schema")
     api.create(schema="test_schema", table="test_table", structure={"id": pl.Int64})
+    api.insert(schema="test_schema", table="test_table", data={"id": 1})
+    with pytest.raises(RuntimeError, match="migrate"):
+        api.create(schema="test_schema", table="test_table", structure={"id": pl.Int64, "name": pl.String})
+    df = api.executeone(QueryAPI("SELECT * FROM test_schema.test_table")).fetchall()
+    assert df.columns == ["id"] and df["id"].to_list() == [1]
+    api.remove(schema="test_schema", table="test_table")
     api.create(schema="test_schema", table="test_table", structure={"id": pl.Int64, "name": pl.String})
     df = api.executeone(QueryAPI("SELECT * FROM test_schema.test_table LIMIT 0")).fetchall()
     assert "name" in df.columns
+    api.disconnect()
+    admin.disconnect()
+
+def test_create_never_drops_a_table_for_column_order_alone(db):
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    api.create(structure={"a": pl.Int64, "b": pl.String})
+    api.insert(data={"a": 1, "b": "x"})
+    assert api.diff(structure={"b": pl.String, "a": pl.Int64})
+    with pytest.raises(RuntimeError, match="migrate"): api.create(structure={"b": pl.String, "a": pl.Int64})
+    assert api.records() == [{"a": 1, "b": "x"}]
+    api.migrate(structure={"b": pl.String, "a": pl.Int64})
+    df = api.select()
+    assert df.columns == ["b", "a"] and df.row(0) == ("x", 1)
+    api.disconnect()
+    admin.disconnect()
+
+def test_create_runs_the_statement_ddl_builds_on_a_live_server(db):
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    structure = {"UID": IdentityKey(pl.Int64), "Name": PrimaryKey(pl.String), "Content": Text}
+    api.create(structure=structure)
+    assert not api.diff(structure=structure)
+    api.delete()
+    api.executeone(QueryAPI(api.ddl(structure=structure)))
+    assert not api.diff(structure=structure)
+    api.disconnect()
+    admin.disconnect()
+
+def test_text_holds_more_than_a_bounded_string_and_reads_back_as_one(db):
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    api.create(structure={"id": PrimaryKey(pl.Int64), "body": Text})
+    body = "x" * 10_000
+    api.insert(data={"id": 1, "body": body})
+    df = api.select()
+    assert df.schema["body"] == pl.String and df["body"].to_list() == [body]
+    assert api.executeone(QueryAPI("SELECT data_type FROM information_schema.columns WHERE table_name = 'test_table' AND column_name = 'body'")).fetchall(legacy=False).item() == "text"
+    assert api.diff(structure={"id": PrimaryKey(pl.Int64), "body": pl.String})
+    api.disconnect()
+    admin.disconnect()
+
+def test_insert_returning_reads_back_a_generated_identity(db):
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    api.create(structure={"UID": IdentityKey(pl.Int64, primary=True), "Name": pl.String})
+    df = api.insert(data=[{"Name": "A"}, {"Name": "B"}], returning=["UID", "Name"])
+    assert df["UID"].to_list() == [1, 2] and df["Name"].to_list() == ["A", "B"]
+    assert api.insert(data={"Name": "C"}, returning="UID")["UID"].to_list() == [3]
+    assert len(api.select()) == 3
     api.disconnect()
     admin.disconnect()
 

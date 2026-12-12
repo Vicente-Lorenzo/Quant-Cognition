@@ -43,6 +43,15 @@ class ForeignKey:
     reference: str
     primary: bool = False
 
+class Text:
+    """
+    Marks a structure column as unbounded text: declare the column as the class itself (`"Content": Text`).
+
+    A plain string column becomes a bounded type on some dialects (`VARCHAR2(4000)` on Oracle), too short for
+    free text such as a log record. `Text` maps to each dialect's unbounded type (`TEXT` on Postgres,
+    `NVARCHAR(MAX)` on SQL Server, `CLOB` on Oracle) and reads back as a string column.
+    """
+
 class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     """
     Abstract base class for database integrations.
@@ -64,6 +73,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         str: pl.String,
         datetime.date: pl.Date,
         datetime.datetime: pl.Datetime,
+        Text: pl.String
     }
 
     _CHECK_DATATYPE_MAPPING_: Union[dict, None] = None
@@ -225,8 +235,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     @classmethod
     def _mapped_(cls, mapping: dict, dtype) -> str:
+        """
+        Looks a structure dtype up in a dialect's type table.
+
+        Args:
+            mapping: The dialect's check or create type table.
+            dtype: A structure dtype, key wrapper or plain type.
+
+        Returns:
+            The dialect's type name.
+        """
         inner = dtype.dtype if isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)) else dtype
-        return mapping[inner] if isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
+        # Text and an aware Datetime have their own entries; normalizing first would fold them into String and naive Datetime.
+        return mapping[inner] if inner is Text or isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
 
     def _target_(self, schema: str, table: str) -> str:
         ql, qr = self._quote_
@@ -441,9 +462,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             self._log_.alert(lambda: f"{operation} Operation: Created {schema} Schema")
 
     def _build_(self, operation: str, table: Any, kwargs: dict, structure: dict, recreate: bool = False) -> None:
+        """
+        Creates a table from its structure, dropping it first when it is rebuilt.
+
+        Args:
+            operation: The operation name the log lines carry.
+            table: The table name.
+            kwargs: The database, schema and table the statements run against.
+            structure: The table structure definition.
+            recreate: If True, drops the existing table first.
+        """
         if recreate: self.executeone(self._DELETE_TABLE_QUERY_, **kwargs, admin=False).commit()
         else: self._log_.warning(lambda: f"{operation} Operation: Missing {table} Table")
-        self.executeone(self._CREATE_TABLE_QUERY_, definitions=self._create_(structure=structure), **kwargs, admin=False).commit()
+        # The statement is ddl()'s, so what a reviewer reads is what runs.
+        statement = self.ddl(database=kwargs.get("database"), schema=kwargs.get("schema"), table=table, structure=structure)
+        self.executeone(QueryAPI(statement), **kwargs, admin=False).commit()
         self._log_.alert(lambda: f"{operation} Operation: {'Recreated' if recreate else 'Created'} {table} Table")
 
     def _repoint_(self, owner: str, name: str, clause: str, database: Any, table: Any) -> None:
@@ -973,6 +1006,11 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         :param table: Target table.
         :param structure: The table structure definition.
         :return: Self reference.
+        :raises RuntimeError: If the table exists, differs from the structure and holds rows.
+
+        An existing table that differs from the structure, column order included, is rebuilt only while it
+        is empty. The rebuild drops it with every inbound foreign key, so a table holding rows is refused:
+        `migrate()` changes it without losing them, copying the rows and checking their count.
         """
         routed = self._route_("create", database, schema, table, structure=structure)
         if isinstance(routed, list): return self
@@ -987,9 +1025,40 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 self._build_("Create", table, kwargs, structure_val)
             elif self.diff(database=database, schema=schema, table=table, structure=structure_val):
                 self._log_.warning(lambda: f"Create Operation: Mismatched {table} Structure")
-                self.executeone(self._DELETE_TABLE_QUERY_, **kwargs, admin=False).commit()
-                self._build_("Create", table, kwargs, structure_val)
+                # One row is enough to refuse, so the check reads at most one instead of counting the table.
+                if self.first(database=database, schema=schema, table=table, columns="1") is not None:
+                    raise RuntimeError(f"Create Operation: Refused to rebuild {table} · It holds rows · Use migrate() to change its structure")
+                self._build_("Create", table, kwargs, structure_val, recreate=True)
         return self
+
+    def ddl(self, *,
+            database: Union[str, None, Missing] = MISSING,
+            schema: Union[str, None, Missing] = MISSING,
+            table: Union[str, None, Missing] = MISSING,
+            structure: Union[dict, None, Missing] = MISSING) -> str:
+        """
+        Builds the statement `create()` runs for a table, without a connection.
+
+        Args:
+            database: Target database; the statement does not name it (the connection does), so it is accepted
+                only to mirror `create()`.
+            schema: Target schema, defaulting to the handle's.
+            table: Target table, defaulting to the handle's.
+            structure: The table structure definition, defaulting to the handle's.
+
+        Returns:
+            The dialect's `CREATE TABLE` statement.
+
+        Raises:
+            ValueError: If the schema, the table or the structure is missing.
+        """
+        schema = schema if schema is not MISSING else self._schema_
+        table = table if table is not MISSING else self._table_
+        structure = structure if structure is not MISSING else self._STRUCTURE_
+        if not schema or not table: raise ValueError("Schema and Table must be provided to build a Table definition")
+        if not structure: raise ValueError("Structure must be provided to build a Table definition")
+        statement, _ = self._CREATE_TABLE_QUERY_.compile(self._PARAMETER_TOKEN_, schema=schema, table=table, definitions=self._create_(structure=structure))
+        return statement
 
     def delete(self, *,
                database: Union[str, Sequence, None, Missing] = MISSING,
@@ -1400,6 +1469,30 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 parameters[name] = value
         return " AND ".join(conditions) or None, parameters or None
 
+    def compare(self, column: str, operator: str, value: Any) -> tuple[str, dict]:
+        """
+        Builds one parameterized comparison on a column, quoted for this dialect.
+
+        Args:
+            column: The column name.
+            operator: One of `=`, `<>`, `<`, `<=`, `>`, `>=` and `LIKE`.
+            value: The value compared against; never None (`where()` matches NULL).
+
+        Returns:
+            The condition and its parameters. Join several with ` AND ` and merge their parameters, `where()`'s
+            included: the parameter is named after the column and the operator, so it never collides with
+            `where()`'s, which is named after the column alone.
+
+        Raises:
+            ValueError: If the operator is not one of the accepted ones, or the value is None.
+        """
+        # The operator is written into the SQL verbatim, so only a fixed set is accepted; each names its parameter.
+        suffixes = {"=": "eq", "<>": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge", "LIKE": "like"}
+        if operator not in suffixes: raise ValueError(f"Operator must be one of {', '.join(suffixes)}: {operator}")
+        if value is None: raise ValueError(f"Value must not be None to compare {column} · Use where() to match NULL")
+        name = f"{column}_{suffixes[operator]}"
+        return f"{self._quoted_(column)} {operator} {QueryAPI.named(name)}", {name: value}
+
     def fingerprint(self, *,
                     database: Union[str, Sequence, None, Missing] = MISSING,
                     schema: Union[str, Sequence, None, Missing] = MISSING,
@@ -1469,27 +1562,120 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         time.sleep(timeout)
         return False
 
+    def _chunks_(self, records: list, columns: Sequence[str]) -> list:
+        """
+        Splits records into the multi-row statements one execution can bind.
+
+        Args:
+            records: The rows, as dictionaries.
+            columns: The columns each row binds.
+
+        Returns:
+            The chunks, each small enough to stay under the driver's parameter limit.
+        """
+        size = max(1, self._PARAMETER_LIMIT_ // max(1, len(columns)))
+        return [records[start:start + size] for start in range(0, len(records), size)]
+
+    def _bindings_(self, chunk: list, columns: Sequence[str]) -> dict:
+        """
+        Names a chunk's values the way `_values_` numbers its placeholders.
+
+        Args:
+            chunk: The rows of one statement.
+            columns: The columns each row binds.
+
+        Returns:
+            The row itself for a single row, else every value under its column and row index.
+        """
+        return chunk[0] if len(chunk) == 1 else {self._binding_(column, index): row[column] for index, row in enumerate(chunk) for column in columns}
+
+    def _returning_(self, target: str, columns: Sequence[str], returning: Sequence[str], rows: int = 1) -> str:
+        """
+        Builds a multi-row insert that returns columns of the inserted rows.
+
+        Args:
+            target: The quoted table.
+            columns: The inserted columns.
+            returning: The columns to return, generated identities among them.
+            rows: The number of rows the statement inserts.
+
+        Returns:
+            The statement; the default is the `RETURNING` form, a dialect without it overrides this.
+        """
+        return f"INSERT INTO {target} ({self._quoted_(*columns)}) VALUES {self._values_(columns, rows)} RETURNING {self._quoted_(*returning)}"
+
+    def _inserted_(self, target: str, columns: Sequence[str], returning: Sequence[str], chunk: list, database: Any, schema: Any, table: Any) -> pl.DataFrame:
+        """
+        Inserts one chunk and reads back its returning columns.
+
+        Args:
+            target: The quoted table.
+            columns: The inserted columns.
+            returning: The columns to return.
+            chunk: The rows of one statement.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            One row of returned columns per inserted row. A dialect that cannot return from an insert overrides this.
+        """
+        sql = self._returning_(target, columns, returning, rows=len(chunk))
+        return self.executeone(QueryAPI(sql), database=database, schema=schema, table=table, admin=False, **self._bindings_(chunk, columns)).fetchall(legacy=False)
+
+    def _upserted_(self, target: str, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str], returning: Sequence[str], chunk: list, database: Any, schema: Any, table: Any) -> pl.DataFrame:
+        """
+        Upserts one chunk and reads back its returning columns.
+
+        Args:
+            target: The quoted table.
+            columns: The upserted columns.
+            keys: The conflict key.
+            exclude: Columns left alone when a row is updated.
+            returning: The columns to return.
+            chunk: The rows of one statement.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            One row of returned columns per upserted row. A dialect whose upsert cannot return overrides this.
+        """
+        sql = self._upsert_(target, columns, keys, exclude, returning, rows=len(chunk))
+        return self.executeone(QueryAPI(sql), database=database, schema=schema, table=table, admin=False, **self._bindings_(chunk, columns)).fetchall(legacy=False)
+
     def insert(self, *,
                database: Union[str, Sequence, None, Missing] = MISSING,
                schema: Union[str, Sequence, None, Missing] = MISSING,
                table: Union[str, Sequence, None, Missing] = MISSING,
-               data: Any = None) -> Self:
+               data: Any = None,
+               returning: Union[str, Sequence[str], None] = None) -> Union[Self, pd.DataFrame, pl.DataFrame]:
         """
         Inserts data into a table.
         :param database: Target database.
         :param schema: Target schema.
         :param table: Target table.
         :param data: The data to insert.
-        :return: Self reference.
+        :param returning: Columns to return from the inserted rows (e.g. a generated identity). When set, returns a DataFrame instead of self.
+        :return: Self reference, or a DataFrame of returned columns when ``returning`` is set.
+        :raises ValueError: If ``returning`` is set with several targets or with positional rows.
         """
         if data is None: raise ValueError("Data must be provided to insert rows")
-        routed = self._route_("insert", database, schema, table, data=data)
-        if isinstance(routed, list): return self
+        routed = self._route_("insert", database, schema, table, data=data, returning=returning)
+        if isinstance(routed, list):
+            if returning: raise ValueError("returning is not supported with multiple targets")
+            return self
         database, schema, table = routed
         self._require_(database, schema, table, "insert rows")
         columns, records, multiple = self.parse(data)
         if not records: return self
         target = self._target_(schema, table)
+        if returning:
+            if not columns: raise ValueError("Dictionary or DataFrame structure required for inserts that return columns")
+            returning_cols = [returning] if isinstance(returning, str) else list(returning)
+            frames = [self._inserted_(target, columns, returning_cols, chunk, database, schema, table) for chunk in self._chunks_(records, columns)]
+            self._log_.alert(lambda: f"Insert Operation: Processed {len(records)} rows in {table} Table")
+            return self.frame(self._concat_(frames), legacy=self._legacy_)
         if columns:
             cols_str = self._quoted_(*columns)
             vals_str = ", ".join(QueryAPI.named(c) for c in columns)
@@ -1577,16 +1763,9 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             self.execute(QueryAPI(sql), records, database=database, schema=schema, table=table, admin=False)
             self._log_.alert(lambda: f"Upsert Operation: Processed {len(records)} rows in {table} Table")
             return self
-        chunk_size = max(1, self._PARAMETER_LIMIT_ // max(1, len(columns)))
-        frames: list = []
-        for start in range(0, len(records), chunk_size):
-            chunk = records[start:start + chunk_size]
-            sql = self._upsert_(target, columns, keys, exclude or (), returning_cols, rows=len(chunk))
-            bindings = chunk[0] if len(chunk) == 1 else {self._binding_(c, i): rec[c] for i, rec in enumerate(chunk) for c in columns}
-            db = self.executeone(QueryAPI(sql), database=database, schema=schema, table=table, admin=False, **bindings)
-            frames.append(db.fetchall(legacy=False))
+        frames = [self._upserted_(target, columns, keys, exclude or (), returning_cols, chunk, database, schema, table) for chunk in self._chunks_(records, columns)]
         self._log_.alert(lambda: f"Upsert Operation: Processed {len(records)} rows in {table} Table")
-        return self.frame(self._concat_(frames) if frames else pl.DataFrame(), legacy=self._legacy_)
+        return self.frame(self._concat_(frames), legacy=self._legacy_)
 
     def copy(self, *,
              database: Union[str, Sequence, None, Missing] = MISSING,

@@ -1,4 +1,6 @@
+import re
 import json
+import typing
 import functools
 import dataclasses
 from enum import Enum
@@ -25,6 +27,22 @@ class DatametaAPI:
     @staticmethod
     @functools.cache
     def _resolve_(cls: type, name: Union[str, None], full: bool, item: str) -> Any:
+        """
+        Resolves an attribute of a dataclass to its column name, or to the metadata of the dataclass it holds.
+
+        Args:
+            cls: The dataclass.
+            name: The name the metadata carries so far, None at the root.
+            full: If True, names are dotted paths from the root.
+            item: The attribute.
+
+        Returns:
+            The column name, or a `DatametaAPI` over the nested dataclass. Cached, so the answer must not depend
+            on the order subclasses were registered in.
+
+        Raises:
+            AttributeError: If the dataclass has no such field or property.
+        """
         attrs = {k: v for base in reversed(cls.mro()) if base is not object for k, v in base.__dict__.items()}
         fs = attrs.get("__dataclass_fields__", {})
         is_prop = item in attrs and isinstance(attrs[item], property)
@@ -33,24 +51,52 @@ class DatametaAPI:
         if not (is_prop or is_field or is_private_field):
             raise AttributeError(f"'{cls.__name__}' object has no attribute '{item}'")
         attr_val = f"{name}.{item}" if name and full else name if name else item
-        t_str = ""
+        annotation = ""
         if is_prop:
-            t_str = str(attrs[item].fget.__annotations__.get("return", ""))
+            annotation = attrs[item].fget.__annotations__.get("return", "")
         elif is_field:
-            t_str = str(fs[item].type)
-            if "InitVar" in t_str and is_private_field:
-                t_str = str(attrs.get("__annotations__", {}).get(item, ""))
+            annotation = fs[item].type
+            if "InitVar" in str(annotation) and is_private_field:
+                annotation = attrs.get("__annotations__", {}).get(item, "")
         elif is_private_field:
-            t_str = str(attrs.get("__annotations__", {}).get(item, ""))
-        result = attr_val
-        def get_all_subclasses(c):
-            subs = c.__subclasses__()
-            return subs + [s for child in subs for s in get_all_subclasses(child)]
-        for child_class in get_all_subclasses(DataclassAPI):
-            if child_class.__name__ in t_str:
-                result = DatametaAPI(cls=child_class, name=attr_val, full=full)
-                break
-        return result
+            annotation = attrs.get("__annotations__", {}).get(item, "")
+        nested = DatametaAPI._nested_(annotation)
+        return DatametaAPI(cls=nested, name=attr_val, full=full) if nested is not None else attr_val
+
+    @staticmethod
+    def _descendants_(cls: type) -> list:
+        """
+        Lists every subclass of a class, depth first.
+
+        Args:
+            cls: The root class.
+
+        Returns:
+            The subclasses, children before grandchildren.
+        """
+        children = cls.__subclasses__()
+        return children + [grandchild for child in children for grandchild in DatametaAPI._descendants_(child)]
+
+    @staticmethod
+    def _nested_(annotation: Any) -> Union[type, None]:
+        """
+        Finds the dataclass an annotation names, so a field holding one resolves to its metadata.
+
+        Args:
+            annotation: A class, a typing construct such as a Union, or a string under postponed annotations.
+
+        Returns:
+            The `DataclassAPI` subclass named, or None.
+
+        A class object is matched by identity, a string by whole identifiers: one class name can sit inside
+        another (`TypeAPI` in `SecurityTypeAPI`), so a substring match picks whichever registered first.
+        """
+        if isinstance(annotation, type) and not typing.get_args(annotation): return annotation if issubclass(annotation, DataclassAPI) else None
+        if not isinstance(annotation, str):
+            for argument in typing.get_args(annotation):
+                if (found := DatametaAPI._nested_(argument)) is not None: return found
+        names = set(re.findall(r"[A-Za-z_]\w*", str(annotation)))
+        return next((child for child in DatametaAPI._descendants_(DataclassAPI) if child.__name__ in names), None)
 
     def __getattr__(self, item: str) -> Any:
         return self._resolve_(self._cls_, self._name_, self._full_, item)

@@ -1,20 +1,14 @@
 import pytest
 from datetime import datetime
 
-from Library.Database.Datapoint import DatapointAPI
-
-def override_databases(cls, db_name):
-    cls.Database = db_name
-    for sub in cls.__subclasses__():
-        override_databases(sub, db_name)
-
-override_databases(DatapointAPI, "Tests")
 from Library.Database.Query import QueryAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Universe.Universe import UniverseAPI
 from Library.Market.Market import MarketAPI
 from Library.Book.Book import BookAPI
 from Script.Setup.Enum import OUTPUT_PATH
+
+DATABASE = "Tests"
 
 def pytest_addoption(parser):
     parser.addoption("--golden", action="store_true", default=False, help="Replay every golden under Tests/Golden against the Quant database")
@@ -33,11 +27,11 @@ def db():
     admin = PostgresDatabaseAPI(admin=True)
     try:
         admin.connect()
-        if not admin.exists(database=DatapointAPI.Database):
-            admin.create(database=DatapointAPI.Database)
+        if not admin.exists(database=DATABASE):
+            admin.create(database=DATABASE)
     finally:
         admin.disconnect()
-    conn = PostgresDatabaseAPI(database=DatapointAPI.Database)
+    conn = PostgresDatabaseAPI(database=DATABASE)
     try:
         conn.connect()
         conn.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{UniverseAPI.Schema}" CASCADE'))

@@ -5,8 +5,8 @@ from collections.abc import Sequence
 
 from Library.Database.Dataframe import pl
 from Library.Database.Query import QueryAPI
-from Library.Database.Database import DatabaseAPI
 from Library.Utility.Typing import MISSING, Missing
+from Library.Database.Database import DatabaseAPI, Text
 
 class OracleDatabaseAPI(DatabaseAPI):
     """
@@ -52,7 +52,9 @@ class OracleDatabaseAPI(DatabaseAPI):
 
         pl.Enum: "VARCHAR2",
         pl.Categorical: "VARCHAR2",
-        pl.Object: "VARCHAR2"
+        pl.Object: "VARCHAR2",
+
+        Text: "CLOB"
     }
 
     _CREATE_DATATYPE_MAPPING_: dict = {
@@ -89,7 +91,9 @@ class OracleDatabaseAPI(DatabaseAPI):
 
         pl.Enum: "VARCHAR2(4000)",
         pl.Categorical: "VARCHAR2(4000)",
-        pl.Object: "VARCHAR2(4000)"
+        pl.Object: "VARCHAR2(4000)",
+
+        Text: "CLOB"
     }
 
     _DESCRIPTION_DATATYPE_MAPPING_: tuple = (
@@ -152,6 +156,8 @@ class OracleDatabaseAPI(DatabaseAPI):
             dsn=dsn
         )
         connection.autocommit = self._autocommit_
+        # Text columns are CLOBs; fetched as strings they read like any other string column.
+        connection.outputtypehandler = self._text_
         return connection
 
     @property
@@ -162,8 +168,33 @@ class OracleDatabaseAPI(DatabaseAPI):
         return f"TO_CHAR({column})"
 
     @staticmethod
+    def _text_(cursor: Any, metadata: Any) -> Any:
+        """
+        Fetches a CLOB or NCLOB column as a string instead of a LOB locator.
+
+        Args:
+            cursor: The cursor the column is fetched through.
+            metadata: The column's description.
+
+        Returns:
+            A string variable for a character LOB, else None to keep the driver's default.
+        """
+        return cursor.var(oracledb.DB_TYPE_LONG, arraysize=cursor.arraysize) if metadata.type_code in (oracledb.DB_TYPE_CLOB, oracledb.DB_TYPE_NCLOB) else None
+
+    @staticmethod
     def _bytes_(cursor: Any, metadata: Any) -> Any:
-        return cursor.var(oracledb.DB_TYPE_LONG_RAW, arraysize=cursor.arraysize) if metadata.type_code is oracledb.DB_TYPE_BLOB else None
+        """
+        Fetches a BLOB column as raw bytes, and a character LOB as a string.
+
+        Args:
+            cursor: The cursor the column is fetched through.
+            metadata: The column's description.
+
+        Returns:
+            A raw variable for a BLOB, else what `_text_` decides; a cursor handler replaces the connection's.
+        """
+        if metadata.type_code is oracledb.DB_TYPE_BLOB: return cursor.var(oracledb.DB_TYPE_LONG_RAW, arraysize=cursor.arraysize)
+        return OracleDatabaseAPI._text_(cursor, metadata)
 
     def _raw_(self) -> Any:
         cursor = self._connection_.cursor()
@@ -257,7 +288,85 @@ class OracleDatabaseAPI(DatabaseAPI):
     def _row_(name: str, datatype: str, is_pk: int, is_fk: int) -> str:
         return f"SELECT '{name}' AS column_name, '{datatype}' AS data_type, {is_pk} AS is_pk, {is_fk} AS is_fk FROM dual"
 
+    def _located_(self, target: str, returning: Sequence[str]) -> str:
+        """
+        Builds the read-back of one inserted row by its ROWID.
+
+        Args:
+            target: The quoted table.
+            returning: The columns to read back.
+
+        Returns:
+            The select, bound on `returning_rowid`.
+        """
+        return f"SELECT {self._quoted_(*returning)} FROM {target} WHERE ROWID = {QueryAPI.named('returning_rowid')}"
+
+    def _keyed_(self, target: str, keys: Sequence[str], returning: Sequence[str], rows: int = 1) -> str:
+        """
+        Builds the read-back of upserted rows by their key.
+
+        Args:
+            target: The quoted table.
+            keys: The conflict key the rows were merged on.
+            returning: The columns to read back.
+            rows: The number of rows the merge carried.
+
+        Returns:
+            The select, bound on the same names as the merge, so one set of bindings serves both.
+        """
+        matches = " OR ".join("(" + " AND ".join(f"{self._quoted_(key)} = {QueryAPI.named(self._binding_(key, MISSING if rows == 1 else index))}" for key in keys) + ")" for index in range(rows))
+        return f"SELECT {self._quoted_(*returning)} FROM {target} WHERE {matches}"
+
+    def _inserted_(self, target: str, columns: Sequence[str], returning: Sequence[str], chunk: list, database: Any, schema: Any, table: Any) -> pl.DataFrame:
+        """
+        Inserts one chunk row by row, reading each row back by the ROWID the driver reports.
+
+        Args:
+            target: The quoted table.
+            columns: The inserted columns.
+            returning: The columns to return.
+            chunk: The rows of one statement.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            One row of returned columns per inserted row.
+        """
+        # RETURNING INTO binds output variables row by row; the ROWID read-back needs no driver-specific binding.
+        insert = QueryAPI(self._insert_(target, self._quoted_(*columns), ", ".join(QueryAPI.named(column) for column in columns)))
+        located = QueryAPI(self._located_(target, returning))
+        frames = []
+        for row in chunk:
+            rowid = self.executeone(insert, database=database, schema=schema, table=table, admin=False, **row)._cursor_.lastrowid
+            frames.append(self.executeone(located, database=database, schema=schema, table=table, admin=False, returning_rowid=rowid).fetchall(legacy=False))
+        return self._concat_(frames)
+
+    def _upserted_(self, target: str, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str], returning: Sequence[str], chunk: list, database: Any, schema: Any, table: Any) -> pl.DataFrame:
+        """
+        Upserts one chunk, then selects its returning columns by the key.
+
+        Args:
+            target: The quoted table.
+            columns: The upserted columns.
+            keys: The conflict key.
+            exclude: Columns left alone when a row is updated.
+            returning: The columns to return.
+            chunk: The rows of one statement.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            One row of returned columns per upserted row.
+        """
+        # MERGE has no RETURNING before Oracle 23; the key the merge matched on finds the same rows again.
+        bindings = self._bindings_(chunk, columns)
+        self.executeone(QueryAPI(self._upsert_(target, columns, keys, exclude, (), rows=len(chunk))), database=database, schema=schema, table=table, admin=False, **bindings)
+        return self.executeone(QueryAPI(self._keyed_(target, keys, returning, rows=len(chunk))), database=database, schema=schema, table=table, admin=False, **bindings).fetchall(legacy=False)
+
     def _upsert_(self, target: str, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str] = (), returning: Sequence[str] = (), rows: int = 1) -> str:
+        # The statement itself cannot return: _upserted_ reads the rows back by key instead.
         if returning: raise NotImplementedError("Oracle MERGE does not support RETURNING via this driver path")
         source = " UNION ALL ".join("SELECT " + ", ".join(f"{QueryAPI.named(self._binding_(column, MISSING if rows == 1 else index))} AS {self._quoted_(column)}" for column in columns) + " FROM dual" for index in range(rows))
         return f"MERGE INTO {target} target USING ({source}) source ON ({self._pairs_(keys, 'target.', 'source.', ' AND ')}){self._matched_(columns, keys, exclude)}"

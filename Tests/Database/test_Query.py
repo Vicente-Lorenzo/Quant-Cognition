@@ -70,3 +70,7 @@ def test_numbered_placeholders():
     assert query == "SELECT * FROM t WHERE a = :1 AND b = :2 AND c = :3"
     assert configuration == [0, "x", 1]
     assert parameters == ("A", "B", "C")
+
+def test_interpolation_keeps_literal_braces():
+    query, configuration = QueryAPI("SELECT CAST('{a,b}' AS text[]) FROM \"::schema::\".\"::table::\" WHERE c = :c:").compile(PostgresDatabaseAPI._PARAMETER_TOKEN_, schema="S", table="T")
+    assert query == "SELECT CAST('{a,b}' AS text[]) FROM \"S\".\"T\" WHERE c = %s" and configuration == ["c"]

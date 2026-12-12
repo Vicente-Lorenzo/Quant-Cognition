@@ -18,7 +18,6 @@ def setup_universe(db):
     for kind in (ContractAPI, SecurityAPI, TickerAPI, ProviderAPI, CategoryAPI): db.executeone(QueryAPI(f'TRUNCATE TABLE "{UniverseAPI.Schema}"."{kind.Table}" CASCADE')).commit()
 
 def test_universe_constants():
-    assert UniverseAPI.Database == "Tests"
     assert UniverseAPI.Schema == "Universe"
 
 def test_bulk_population_integrity(db):

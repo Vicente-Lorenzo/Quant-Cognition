@@ -1,6 +1,6 @@
 import pytest
 
-from Library.Auth import AuthAPI, RoleAPI, PasswordAPI, UserAPI, IdentityAPI, AnonymousAPI
+from Library.Auth import AuthAPI, RoleAPI, PasswordAPI, IdentityAPI, AnonymousAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Script.Setup.Auth import setup_auth
@@ -9,7 +9,6 @@ DATABASE = "Tests"
 
 @pytest.fixture(scope="module")
 def auth():
-    UserAPI.Database = DATABASE
     admin = PostgresDatabaseAPI(admin=True)
     try:
         admin.connect()

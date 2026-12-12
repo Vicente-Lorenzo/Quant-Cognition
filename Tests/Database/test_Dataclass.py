@@ -1,4 +1,5 @@
 import pytest
+from typing import Union
 from dataclasses import dataclass, InitVar
 from enum import Enum
 from Library.Database.Dataclass import DataclassAPI
@@ -65,3 +66,26 @@ def test_dataclass_data_structures():
     assert 5 in t
     assert "B" in t
     assert "n1" in t
+
+@dataclass(kw_only=True)
+class TypeAPI(DataclassAPI):
+
+    kind: str = ""
+
+@dataclass(kw_only=True)
+class SecurityTypeAPI(DataclassAPI):
+
+    asset: str = ""
+
+@dataclass(kw_only=True)
+class HolderClass(DataclassAPI):
+
+    security: Union[SecurityTypeAPI, None] = None
+    plain: Union[TypeAPI, None] = None
+    postponed: "Union[SecurityTypeAPI, None]" = None
+
+def test_nested_metadata_matches_whole_class_names():
+    assert HolderClass.ID.security.asset == "security"
+    assert HolderClass.ID.plain.kind == "plain"
+    assert HolderClass.ID.postponed.asset == "postponed"
+    with pytest.raises(AttributeError): _ = HolderClass.ID.security.kind

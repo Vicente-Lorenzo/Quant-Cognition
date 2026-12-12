@@ -6,8 +6,8 @@ from collections.abc import Sequence
 
 from Library.Database.Dataframe import pl
 from Library.Database.Query import QueryAPI
-from Library.Database.Database import DatabaseAPI
 from Library.Utility.Typing import MISSING, Missing
+from Library.Database.Database import DatabaseAPI, Text
 
 class MicrosoftDatabaseAPI(DatabaseAPI):
     """
@@ -52,7 +52,9 @@ class MicrosoftDatabaseAPI(DatabaseAPI):
 
         pl.Enum: "nvarchar",
         pl.Categorical: "nvarchar",
-        pl.Object: "nvarchar"
+        pl.Object: "nvarchar",
+
+        Text: "nvarchar"
     }
 
     _CREATE_DATATYPE_MAPPING_: dict = {
@@ -89,13 +91,17 @@ class MicrosoftDatabaseAPI(DatabaseAPI):
 
         pl.Enum: "NVARCHAR(MAX)",
         pl.Categorical: "NVARCHAR(MAX)",
-        pl.Object: "NVARCHAR(MAX)"
+        pl.Object: "NVARCHAR(MAX)",
+
+        Text: "NVARCHAR(MAX)"
     }
 
+    # pymssql describes every type outside its first four groups as BINARY (DATE, TIME, DATETIME2,
+    # DATETIMEOFFSET and UNIQUEIDENTIFIER among them), and a Binary schema reads those values as NULL;
+    # VARBINARY values arrive as bytes, which polars infers as Binary unaided, so BINARY is left unmapped.
     _DESCRIPTION_DATATYPE_MAPPING_: tuple = (
         (pymssql.DATETIME, pl.Datetime),
-        (pymssql.STRING, pl.String),
-        (pymssql.BINARY, pl.Binary)
+        (pymssql.STRING, pl.String)
     )
 
     def __init__(self, *,
@@ -248,6 +254,21 @@ class MicrosoftDatabaseAPI(DatabaseAPI):
         records = self._records_(frame)
         if records and records[0].get("token") is not None: return str(records[0]["token"])
         return None
+
+    def _returning_(self, target: str, columns: Sequence[str], returning: Sequence[str], rows: int = 1) -> str:
+        """
+        Builds a multi-row insert that returns columns of the inserted rows through `OUTPUT INSERTED`.
+
+        Args:
+            target: The quoted table.
+            columns: The inserted columns.
+            returning: The columns to return, generated identities among them.
+            rows: The number of rows the statement inserts.
+
+        Returns:
+            The statement; SQL Server has no `RETURNING`, and its `OUTPUT` clause sits before `VALUES`.
+        """
+        return f"INSERT INTO {target} ({self._quoted_(*columns)}) OUTPUT {self._quoted_(*returning, prefix='inserted.')} VALUES {self._values_(columns, rows)};"
 
     def _upsert_(self, target: str, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str] = (), returning: Sequence[str] = (), rows: int = 1) -> str:
         sql = f"MERGE INTO {target} AS target USING (VALUES {self._values_(columns, rows)}) AS source({self._quoted_(*columns)}) ON {self._pairs_(keys, 'target.', 'source.', ' AND ')}{self._matched_(columns, keys, exclude)}"

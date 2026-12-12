@@ -3,7 +3,8 @@ from Library.Database.Database import (
     DatabaseAPI,
     IdentityKey,
     PrimaryKey,
-    ForeignKey
+    ForeignKey,
+    Text
 )
 
 from Library.Database import Oracle
@@ -21,6 +22,7 @@ __all__ = [
     "IdentityKey",
     "PrimaryKey",
     "ForeignKey",
+    "Text",
     *Oracle.__all__,
     *Postgres.__all__,
     *Microsoft.__all__

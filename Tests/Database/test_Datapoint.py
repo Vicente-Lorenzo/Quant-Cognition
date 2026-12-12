@@ -2,13 +2,12 @@ from typing import Union
 import pytest
 from dataclasses import dataclass
 from Library.Database.Dataframe import pl
-from Library.Database.Database import PrimaryKey
+from Library.Database.Database import IdentityKey, PrimaryKey
 from Library.Database.Datapoint import DatapointAPI
 
 @dataclass
 class MockDatapoint(DatapointAPI):
 
-    Database = DatapointAPI.Database
     Schema = "TestSchema"
     Table = "MockDatapoint"
     TestID: Union[int, None] = None
@@ -101,3 +100,30 @@ def test_loading_an_armed_instance_writes_nothing(test_db, monkeypatch):
     monkeypatch.setattr(MockDatapoint, "_execute_", lambda self, by: writes.append(self.TestID))
     loaded = MockDatapoint(TestID=12, db=test_db, autoload=True, autosave=True)
     assert loaded.Value == "Stored" and writes == []
+
+@dataclass
+class IdentityDatapoint(DatapointAPI):
+
+    Schema = "TestSchema"
+    Table = "IdentityDatapoint"
+    Value: Union[str, None] = None
+
+    @property
+    def Structure(self) -> dict:
+        return {
+            self.ID.UID: IdentityKey(pl.Int64, primary=True),
+            self.ID.Value: pl.String(),
+            **super().Structure
+        }
+
+def test_a_primary_identity_is_read_back_and_saved_once(test_db):
+    obj = IdentityDatapoint(Value="First", db=test_db, migrate=True)
+    obj.save(by="Tester")
+    assert isinstance(obj.UID, int)
+    obj.Value = "Second"
+    obj.save(by="Tester")
+    rows = test_db.records(schema=IdentityDatapoint.Schema, table=IdentityDatapoint.Table)
+    assert len(rows) == 1 and rows[0]["UID"] == obj.UID and rows[0]["Value"] == "Second"
+    other = IdentityDatapoint(Value="Other", db=test_db)
+    other.save(by="Tester")
+    assert other.UID != obj.UID and IdentityDatapoint(UID=obj.UID, db=test_db, autoload=True).Value == "Second"

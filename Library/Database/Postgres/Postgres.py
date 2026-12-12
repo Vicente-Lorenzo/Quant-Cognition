@@ -6,8 +6,8 @@ from collections.abc import Sequence
 from psycopg.types.datetime import TimestampBinaryLoader, TimestampLoader
 
 from Library.Database.Dataframe import pl
-from Library.Database.Database import DatabaseAPI
 from Library.Utility.Typing import MISSING, Missing
+from Library.Database.Database import DatabaseAPI, Text
 
 class PostgresDatabaseAPI(DatabaseAPI):
     """
@@ -52,7 +52,9 @@ class PostgresDatabaseAPI(DatabaseAPI):
 
         pl.Enum: "character varying",
         pl.Categorical: "character varying",
-        pl.Object: "character varying"
+        pl.Object: "character varying",
+
+        Text: "text"
     }
 
     _CREATE_DATATYPE_MAPPING_: dict = {
@@ -89,7 +91,9 @@ class PostgresDatabaseAPI(DatabaseAPI):
 
         pl.Enum: "VARCHAR",
         pl.Categorical: "VARCHAR",
-        pl.Object: "VARCHAR"
+        pl.Object: "VARCHAR",
+
+        Text: "TEXT"
     }
 
     _DESCRIPTION_DATATYPE_MAPPING_: tuple = (

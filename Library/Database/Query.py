@@ -4,7 +4,6 @@ import re
 from typing import Union, Callable
 
 from Library.Utility.File import FileAPI
-from Library.Utility.Typing import format
 
 class QueryAPI(FileAPI):
     """
@@ -43,8 +42,8 @@ class QueryAPI(FileAPI):
             if missing:
                 k = next(iter(missing))
                 raise KeyError(f"Missing interpolation parameter '{k}' for ::{k}:: placeholder")
-            query = self._INTERPOLATION_PARAMETER_TOKEN_.sub(r"{\1}", query)
-            query = format(query, **kwargs)
+            # Substitute the tokens alone: a str.format pass would also read the SQL's own braces (an array literal '{a,b}').
+            query = self._INTERPOLATION_PARAMETER_TOKEN_.sub(lambda match: str(kwargs[match.group(1)]), query)
         configuration: list[Union[int, str]] = []
         parameters_index: int = 0
         positional_index: int = 0

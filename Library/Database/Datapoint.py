@@ -14,7 +14,6 @@ from Library.Utility.Typing import MISSING
 @dataclass
 class DatapointAPI(DataclassAPI):
 
-    Database: ClassVar[str] = "Quant"
     Schema: ClassVar[str]
     Table: ClassVar[str]
     Enums: ClassVar[dict] = {}
@@ -117,19 +116,50 @@ class DatapointAPI(DataclassAPI):
         try: self._execute_(by)
         finally: state["_autosave_"] = armed
 
+    def _assign_(self, result: Any, columns: list[str]) -> None:
+        """
+        Writes the columns a save returned, generated identities among them, back onto the record.
+
+        Args:
+            result: The frame the insert or upsert returned, or the database handle when it returned nothing.
+            columns: The returned columns to assign.
+        """
+        if not columns or not hasattr(result, "is_empty") or result.is_empty(): return
+        row = result.row(0, named=True)
+        for column in columns:
+            if row.get(column) is not None: setattr(self, column, row[column])
+
     def _execute_(self, by: str) -> None:
+        """
+        Writes the record, choosing the statement from the keys it declares and holds.
+
+        Args:
+            by: The name stamped into UpdatedBy.
+
+        A primary identity key the database has not generated yet is inserted without it and read back; once
+        set, the row is updated by it. A natural key upserts, reading back any other identity. An identity alone
+        updates by it; anything else upserts on the first key the structure offers.
+        """
         self._stamp_(by)
         natural_key = self.natural_keys()
         identity_cols = self.identity_keys()
+        generated = [str(n) for n, d in self.Structure.items() if isinstance(d, IdentityKey) and d.primary]
         columns = {str(name) for name in self.Structure}
         data = {k: v for k, v in self.dict(include_fields=True, include_initvar_fields=False, include_properties=False, include_override_fields=True).items() if v is not None and v is not MISSING and k in columns}
-        if natural_key and all(data.get(k) is not None for k in natural_key):
+        if generated and not all(data.get(k) is not None for k in generated):
+            # An unset primary identity cannot key an upsert: insert without it and take the database's value.
+            insert_data = {k: v for k, v in data.items() if k not in generated and k not in identity_cols}
+            self._assign_(self._db_.insert(schema=self.Schema, table=self.Table, data=insert_data, returning=generated + identity_cols), generated + identity_cols)
+        elif generated:
+            # A generated identity rejects an explicit value even on a conflict, so a set one updates by it.
+            update_data = {k: v for k, v in data.items() if k not in generated and k not in identity_cols}
+            if update_data:
+                condition, parameters = self._db_.where(**{k: data[k] for k in generated})
+                self._db_.update(schema=self.Schema, table=self.Table, data=update_data, condition=condition, parameters=parameters)
+        elif natural_key and all(data.get(k) is not None for k in natural_key):
             insert_data = {k: v for k, v in data.items() if k not in identity_cols}
             result = self._db_.upsert(schema=self.Schema, table=self.Table, data=insert_data, key=natural_key, returning=identity_cols if identity_cols else None)
-            if identity_cols and hasattr(result, "is_empty") and not result.is_empty():
-                row = result.row(0, named=True)
-                for col in identity_cols:
-                    if row.get(col) is not None: setattr(self, col, row[col])
+            self._assign_(result, identity_cols)
         elif identity_cols and all(data.get(k) is not None for k in identity_cols):
             update_data = {k: v for k, v in data.items() if k not in identity_cols}
             if update_data:
