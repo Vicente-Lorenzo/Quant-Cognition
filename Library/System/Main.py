@@ -8,12 +8,15 @@ from typing import Union
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from Library.Book.Account import AccountType, MarginMode, StopOutMode
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Strategy import LadderAPI, RewardType, StrategyAPI, StrategyType
 from Library.Strategy.Catalog import CatalogAPI
+from Library.Strategy.Markets import MarketsAPI
+from Library.Strategy.Syntax import SweepAPI
 from Library.System import BacktestingAPI, ElectionMode, FitnessType, LearningAPI, OptimizationAPI, RealtimeAPI, SelectionMode, SystemAPI, SystemType
-from Library.Universe import CommissionType, SecurityAPI, SpreadType, SwapType, TimeframeAPI
+from Library.Universe import CommissionType, SecurityAPI, SpreadType, SwapType, TickerAPI, TimeframeAPI
 from Library.Utility import MISSING, Missing, Parameter, inspect_temporary, profiler, timer
 from Library.Utility.Datetime import utc_now
 from Library.Utility.IO import mkdir, read_yaml, write_text, write_yaml
@@ -23,7 +26,6 @@ from Library.Utility.Runtime import find_packages, find_revision, join_arguments
 
 class SystemCommandAPI(CommandAPI):
 
-
     def __init__(self) -> None:
         super().__init__(name="System", refusals=())
 
@@ -32,7 +34,7 @@ class SystemCommandAPI(CommandAPI):
         system = SystemType(args.system)
         match system:
             case SystemType.Live | SystemType.Simulation | SystemType.Testing:
-                params: Parameter = resolve("Realtime")
+                params: Parameter = resolve("Realtime", args.parameters)
                 return RealtimeAPI(
                     system=system,
                     strategy=strategy,
@@ -40,13 +42,16 @@ class SystemCommandAPI(CommandAPI):
                     timeframe=timeframe,
                     parameters=params,
                     iid=args.iid,
+                    symbols=args.ticker.split(","),
                     risk_free=args.risk_free,
                     benchmark=args.benchmark,
                     report=args.report,
                     export=args.export,
                     plot=args.plot,
                     run=args.run,
-                    description=args.description
+                    description=args.description,
+                    timeout=args.timeout,
+                    deployment=args.deployment
                 )
             case SystemType.Backtesting:
                 params: Parameter = resolve("Backtesting", args.parameters)
@@ -58,8 +63,8 @@ class SystemCommandAPI(CommandAPI):
                     parameters=params,
                     start=args.start,
                     stop=args.stop,
-                    account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge),
-                    spread=(SpreadType(args.spread_type), args.spread_value),
+                    account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge, args.account_type, args.account_digits, args.account_stop_out_level, args.account_margin_mode, args.account_stop_out_mode, tuple(args.account_margin_call)),
+                    spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
                     risk_free=args.risk_free,
@@ -68,7 +73,8 @@ class SystemCommandAPI(CommandAPI):
                     export=args.export,
                     plot=args.plot,
                     run=args.run,
-                    description=args.description
+                    description=args.description,
+                    revival=args.revive
                 )
             case SystemType.Optimization:
                 params: Parameter = resolve("Backtesting", args.parameters)
@@ -82,8 +88,8 @@ class SystemCommandAPI(CommandAPI):
                     space=space,
                     start=args.start,
                     stop=args.stop,
-                    account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge),
-                    spread=(SpreadType(args.spread_type), args.spread_value),
+                    account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge, args.account_type, args.account_digits, args.account_stop_out_level, args.account_margin_mode, args.account_stop_out_mode, tuple(args.account_margin_call)),
+                    spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
                     fitness=args.fitness,
@@ -114,14 +120,14 @@ class SystemCommandAPI(CommandAPI):
                     parameters=params,
                     start=args.start,
                     stop=args.stop,
-                    account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge),
-                    spread=(SpreadType(args.spread_type), args.spread_value),
+                    account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge, args.account_type, args.account_digits, args.account_stop_out_level, args.account_margin_mode, args.account_stop_out_mode, tuple(args.account_margin_call)),
+                    spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
                     reward=args.reward,
                     episodes=args.episodes,
                     epochs=args.epochs,
-                    train_frequency=args.train_frequency,
+                    gradient_frequency=args.gradient_frequency,
                     gradient_steps=args.gradient_steps,
                     purge=args.purge,
                     embargo=args.embargo,
@@ -154,37 +160,74 @@ class SystemCommandAPI(CommandAPI):
                 )
 
     @staticmethod
-    def _parameters_(ladder: LadderAPI, strategy: type[StrategyAPI], rungs: tuple, trails: dict, folder: Path, kind: str, pinned: Union[str, Missing] = MISSING) -> Parameter:
+    def _pinned_(pinned: str, ticker: str) -> Union[str, Path]:
+        return Path(pinned) / f"{ticker}.yml" if Path(pinned).is_dir() else pinned
+
+    @classmethod
+    def _parameters_(cls, ladder: LadderAPI, strategy: type[StrategyAPI], rungs: tuple, trails: dict, folder: Path, kind: str, pinned: Union[str, Missing] = MISSING, several: bool = False) -> Parameter:
         if pinned is MISSING: parameters, trails[kind] = ladder.parameterize(strategy, kind, *rungs)
-        else: parameters, trails[kind] = ladder.pin(strategy, kind, pinned, folder / SystemAPI.INPUT / SystemAPI.PARAMETERS)
+        elif not several: parameters, trails[kind] = ladder.pin(strategy, kind, pinned, folder / SystemAPI.INPUT / SystemAPI.PARAMETERS)
+        else: parameters, trails[kind] = ladder.pin(strategy, kind, cls._pinned_(pinned, rungs[2]), folder / SystemAPI.INPUT / Path(SystemAPI.PARAMETERS).stem / f"{rungs[2]}.yml")
         return parameters
 
-    @staticmethod
-    def _contract_(security: SecurityAPI, pinned: Union[str, Missing] = MISSING) -> None:
+    @classmethod
+    def _contract_(cls, security: SecurityAPI, pinned: Union[str, Missing] = MISSING) -> None:
         if pinned is MISSING: return
         if security.Contract is None: raise ValueError(f"Contract Pin: Failed · Due to {security.Ticker.UID if security.Ticker else 'the security'} having no contract")
-        security.Contract.pin(read_yaml(Path(pinned), safe=False))
+        security.Contract.pin(read_yaml(Path(cls._pinned_(pinned, security.Ticker.UID)), safe=False))
 
     @staticmethod
     def _scope_(provider, category, ticker, timeframe) -> tuple:
         return (provider.UID, category.UID, ticker.UID, TimeframeAPI.normalize(timeframe.UID))
 
     @staticmethod
-    def _snapshot_(folder: Path, args: Namespace, parameters, log: LoggingAPI, trails: Union[dict, None] = None, rungs: tuple = ()) -> None:
+    def _kind_(args: Namespace) -> tuple[str, Union[str, Missing]]:
+        match SystemType(args.system):
+            case SystemType.Live | SystemType.Simulation | SystemType.Testing: return "Realtime", args.parameters
+            case SystemType.Learning: return "Learning", args.parameters
+        return "Backtesting", args.parameters
+
+    @classmethod
+    def _declared_(cls, ladder: LadderAPI, strategy: type[StrategyAPI], args: Namespace, rungs: tuple) -> Parameter:
+        kind, pinned = cls._kind_(args)
+        if pinned is MISSING: return ladder.parameterize(strategy, kind, *rungs)[0]
+        return ladder.pin(strategy, kind, cls._pinned_(pinned, rungs[2]), Path(pinned))[0]
+
+    @staticmethod
+    def _defaults_(parameters: Parameter) -> list:
+        node = parameters.PortfolioManagement
+        value = node["Tickers"] if node else None
+        if not value: return []
+        return [str(each).strip() for each in (value if isinstance(value, (list, tuple)) else [value]) if str(each).strip()]
+
+    @staticmethod
+    def _tickers_(chart: str, defaults: list, given: list) -> list:
+        spelled = {TickerAPI.normalize(name): name for name in [*reversed(defaults), *reversed([chart, *given])]}
+        return [spelled[key] for key in dict.fromkeys(TickerAPI.normalize(name) for name in [chart, *defaults, *given])]
+
+    @staticmethod
+    def _frames_(parameters: Parameter, timeframe: TimeframeAPI) -> int:
+        return len({each for market in MarketsAPI.declare(parameters.MarketManagement, timeframe.UID) for each in market.Timeframes})
+
+    @staticmethod
+    def _snapshot_(folder: Path, args: Namespace, parameters, log: LoggingAPI, trails: Union[dict, None] = None, rungs: Union[tuple, dict] = ()) -> None:
         try:
             entry = folder / SystemAPI.INPUT
             mkdir(entry, safe=False)
-            data = getattr(parameters, "data", None)
-            if data is not None: write_yaml(entry / SystemAPI.PARAMETERS, data, safe=False)
+            if isinstance(parameters, dict):
+                for ticker, each in parameters.items():
+                    data = getattr(each, "data", None)
+                    if data is not None: write_yaml(entry / Path(SystemAPI.PARAMETERS).stem / f"{ticker}.yml", data, safe=False, sets=SweepAPI)
+            elif (data := getattr(parameters, "data", None)) is not None: write_yaml(entry / SystemAPI.PARAMETERS, data, safe=False, sets=SweepAPI)
             start, stop = getattr(args, "start", None), getattr(args, "stop", None)
             contract = getattr(args, "contract", MISSING)
-            manifest = {"System": args.system, "Strategy": args.strategy, "Provider": args.provider, "Ticker": args.ticker,
+            manifest = {"System": args.system, "Strategy": args.strategy, "Provider": args.provider, "Ticker": args.ticker, "Chart": getattr(args, "chart", None),
                         "Timeframe": args.timeframe, "Start": None if start is None else str(start), "Stop": None if stop is None else str(stop),
                         "Description": args.description, "User": args.user, "StartedAt": utc_now().isoformat(),
                         "Command": join_arguments(sys.argv[1:]),
                         "Parameters": trails or None,
                         "Contract": contract if contract is not MISSING else None,
-                        "Scope": list(rungs) or None,
+                        "Scope": (rungs if isinstance(rungs, dict) else list(rungs)) or None,
                         "Revision": find_revision(traceback_root()) or None,
                         "Packages": find_packages("torch", "numpy", "polars", "pandas")}
             write_text(folder / SystemAPI.MANIFEST, json.dumps({key: value for key, value in manifest.items() if value is not None}, indent=2), safe=False)
@@ -192,19 +235,82 @@ class SystemCommandAPI(CommandAPI):
             log.warning(lambda error=error: f"Snapshot Operation: Failed · {error}")
 
     def arguments(self, parser: ArgumentParser) -> None:
-        base_parser = ArgumentParser(add_help=False)
-        base_parser.add_argument("--console", type=str, default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
-        base_parser.add_argument("--file", type=str, default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
-        base_parser.add_argument("--storage", type=str, default=VerboseLevel.Warning.name, choices=VerboseLevel.names())
-        base_parser.add_argument("--strategy", type=str, default=StrategyType.Trend.name, choices=StrategyType.names())
-        base_parser.add_argument("--provider", type=str, default="Spotware")
-        base_parser.add_argument("--ticker", type=str, default="EURUSD")
-        base_parser.add_argument("--timeframe", type=str, default="Daily")
+        identity_parser = ArgumentParser(add_help=False)
+        identity_parser.add_argument("--strategy", type=str, default=StrategyType.Trend.name, choices=StrategyType.names())
+        identity_parser.add_argument("--provider", type=str, default="Spotware")
+        identity_parser.add_argument("--ticker", type=str, default="EURUSD")
+        identity_parser.add_argument("--chart", type=str, default=MISSING)
+        identity_parser.add_argument("--timeframe", type=str, default="Daily")
+        period_parser = ArgumentParser(add_help=False)
+        period_parser.add_argument("--start", type=str, required=True)
+        period_parser.add_argument("--stop", type=str, required=True)
         resolution_parser = ArgumentParser(add_help=False)
         resolution_parser.add_argument("--resolution", type=str, default=MISSING)
-        parameter_parser = ArgumentParser(add_help=False)
-        parameter_parser.add_argument("--parameters", type=str, default=MISSING, metavar="PATH")
-        parameter_parser.add_argument("--contract", type=str, default=MISSING, metavar="PATH")
+        laboratory_parser = ArgumentParser(add_help=False)
+        laboratory_parser.add_argument("--revive", type=int, default=0, metavar="CYCLES", help="Crash the strategy every CYCLES cycles and bring it back from its saved state · the crash laboratory")
+        input_parser = ArgumentParser(add_help=False)
+        input_parser.add_argument("--parameters", type=str, default=MISSING, metavar="PATH")
+        input_parser.add_argument("--contract", type=str, default=MISSING, metavar="PATH")
+        realtime_parser = ArgumentParser(add_help=False)
+        realtime_parser.add_argument("--parameters", type=str, default=MISSING, metavar="PATH")
+        realtime_parser.add_argument("--iid", type=str, default=None)
+        realtime_parser.add_argument("--timeout", type=float, default=0.0)
+        realtime_parser.add_argument("--deployment", type=str, default=None)
+        account_parser = ArgumentParser(add_help=False)
+        account_parser.add_argument("--account-asset", type=str, default="EUR")
+        account_parser.add_argument("--account-balance", type=float, default=10000.0)
+        account_parser.add_argument("--account-type", type=str, default=MISSING, choices=AccountType.names())
+        account_parser.add_argument("--account-leverage", type=float, default=30.0)
+        account_parser.add_argument("--account-margin-mode", type=str, default=MarginMode.Max.name, choices=MarginMode.names())
+        account_parser.add_argument("--account-stop-out-level", type=float, default=50.0)
+        account_parser.add_argument("--account-stop-out-mode", type=str, default=StopOutMode.Fair.name, choices=StopOutMode.names())
+        account_parser.add_argument("--account-margin-call", type=float, nargs="*", default=[], metavar="LEVEL")
+        account_parser.add_argument("--account-digits", type=int, default=MISSING)
+        account_parser.add_argument("--bridge", type=str, default=MISSING)
+        cost_parser = ArgumentParser(add_help=False)
+        cost_parser.add_argument("--spread-type", type=str, default=SpreadType.Accurate.name, choices=SpreadType.names())
+        cost_parser.add_argument("--spread-value", type=float, default=MISSING)
+        cost_parser.add_argument("--spread-seed", type=int, default=None)
+        cost_parser.add_argument("--commission-type", type=str, default=CommissionType.Accurate.name, choices=CommissionType.names())
+        cost_parser.add_argument("--commission-value", type=float, default=MISSING)
+        cost_parser.add_argument("--swap-type", type=str, default=SwapType.Accurate.name, choices=SwapType.names())
+        cost_parser.add_argument("--swap-buy", type=float, default=MISSING)
+        cost_parser.add_argument("--swap-sell", type=float, default=MISSING)
+        walk_parser = ArgumentParser(add_help=False)
+        walk_parser.add_argument("--training", type=int, default=0)
+        walk_parser.add_argument("--validation", type=int, default=0)
+        walk_parser.add_argument("--testing", type=int, default=0)
+        walk_parser.add_argument("--rolling", action="store_true", default=False)
+        walk_parser.add_argument("--continuous", action="store_true", default=False)
+        walk_parser.add_argument("--purge", type=int, default=None)
+        walk_parser.add_argument("--embargo", type=int, default=None)
+        optimization_scoring_parser = ArgumentParser(add_help=False)
+        optimization_scoring_parser.add_argument("--fitness", type=str, default=FitnessType.AnnualizedReturn.name, choices=FitnessType.names())
+        optimization_scoring_parser.add_argument("--selection", type=str, default=SelectionMode.Best.name, choices=SelectionMode.names(), help="which candidate wins each fold")
+        optimization_scoring_parser.add_argument("--election", type=str, default=ElectionMode.Frequency.name, choices=ElectionMode.names(), help="which fold winner the run keeps across folds")
+        learning_scoring_parser = ArgumentParser(add_help=False)
+        learning_scoring_parser.add_argument("--fitness", type=str, default=FitnessType.AnnualizedReturn.name, choices=FitnessType.names())
+        learning_scoring_parser.add_argument("--selection", type=str, default=SelectionMode.Best.name, choices=SelectionMode.names(), help="which candidate wins each fold")
+        learning_scoring_parser.add_argument("--election", type=str, default=ElectionMode.Last.name, choices=ElectionMode.names(), help="which fold winner the run keeps across folds")
+        learning_scoring_parser.add_argument("--patience", type=int, default=0)
+        learning_scoring_parser.add_argument("--activity", type=int, default=0)
+        learning_scoring_parser.add_argument("--balance", type=int, default=0)
+        learning_scoring_parser.add_argument("--ratio", type=float, default=0.0)
+        learning_scoring_parser.add_argument("--final", action="store_true", default=False)
+        learning_parser = ArgumentParser(add_help=False)
+        learning_parser.add_argument("--reward", type=str, default=RewardType.LogReturn.name, choices=RewardType.names())
+        learning_parser.add_argument("--episodes", type=int, default=1)
+        learning_parser.add_argument("--epochs", type=int, default=1)
+        learning_parser.add_argument("--gradient-frequency", type=int, default=1)
+        learning_parser.add_argument("--gradient-steps", type=int, default=1)
+        learning_parser.add_argument("--seed", type=int, default=None)
+        learning_parser.add_argument("--seeds", type=int, default=1)
+        learning_parser.add_argument("--mirror", action="store_true", default=False)
+        learning_parser.add_argument("--mirror-ratio", type=float, default=0.5)
+        worker_parser = ArgumentParser(add_help=False)
+        worker_parser.add_argument("--workers", type=int, default=1)
+        thread_parser = ArgumentParser(add_help=False)
+        thread_parser.add_argument("--threads", type=int, default=None)
         output_parser = ArgumentParser(add_help=False)
         output_parser.add_argument("--risk-free", type=float, default=0.0)
         output_parser.add_argument("--benchmark", type=str, nargs="?", const="", default=None)
@@ -215,68 +321,17 @@ class SystemCommandAPI(CommandAPI):
         output_parser.add_argument("--description", type=str, default=None)
         output_parser.add_argument("--user", type=str, default=None)
         output_parser.add_argument("--profile", nargs="?", const=True, default=False, metavar="PATH")
-        period_parser = ArgumentParser(add_help=False)
-        period_parser.add_argument("--start", type=str, required=True)
-        period_parser.add_argument("--stop", type=str, required=True)
-        account_parser = ArgumentParser(add_help=False)
-        account_parser.add_argument("--account-asset", type=str, default="EUR")
-        account_parser.add_argument("--account-balance", type=float, default=10000.0)
-        account_parser.add_argument("--account-leverage", type=float, default=30.0)
-        account_parser.add_argument("--bridge", type=str, default=MISSING)
-        realtime_parser = ArgumentParser(add_help=False)
-        realtime_parser.add_argument("--iid", type=str, default=None)
-        fee_parser = ArgumentParser(add_help=False)
-        fee_parser.add_argument("--spread-type", type=str, default=SpreadType.Auto.name, choices=SpreadType.names())
-        fee_parser.add_argument("--spread-value", type=float, default=MISSING)
-        fee_parser.add_argument("--commission-type", type=str, default=CommissionType.Auto.name, choices=CommissionType.names())
-        fee_parser.add_argument("--commission-value", type=float, default=MISSING)
-        fee_parser.add_argument("--swap-type", type=str, default=SwapType.Auto.name, choices=SwapType.names())
-        fee_parser.add_argument("--swap-buy", type=float, default=MISSING)
-        fee_parser.add_argument("--swap-sell", type=float, default=MISSING)
+        logging_parser = ArgumentParser(add_help=False)
+        logging_parser.add_argument("--console", type=str, default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
+        logging_parser.add_argument("--file", type=str, default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
+        logging_parser.add_argument("--storage", type=str, default=VerboseLevel.Warning.name, choices=VerboseLevel.names())
         system_parser = parser.add_subparsers(dest="system", required=True)
-        system_parser.add_parser(SystemType.Live.name, parents=[base_parser, realtime_parser, output_parser])
-        system_parser.add_parser(SystemType.Simulation.name, parents=[base_parser, realtime_parser, output_parser])
-        system_parser.add_parser(SystemType.Testing.name, parents=[base_parser, realtime_parser, output_parser])
-        system_parser.add_parser(SystemType.Backtesting.name, parents=[base_parser, resolution_parser, parameter_parser, period_parser, account_parser, fee_parser, output_parser])
-        optimization_parser = system_parser.add_parser(SystemType.Optimization.name, parents=[base_parser, resolution_parser, parameter_parser, period_parser, account_parser, fee_parser, output_parser])
-        optimization_parser.add_argument("--fitness", type=str, default=FitnessType.AnnualizedReturn.name, choices=FitnessType.names())
-        optimization_parser.add_argument("--selection", type=str, default=SelectionMode.Best.name, choices=SelectionMode.names())
-        optimization_parser.add_argument("--election", type=str, default=ElectionMode.Frequency.name, choices=ElectionMode.names())
-        optimization_parser.add_argument("--purge", type=int, default=None)
-        optimization_parser.add_argument("--embargo", type=int, default=None)
-        optimization_parser.add_argument("--training", type=int, default=0)
-        optimization_parser.add_argument("--validation", type=int, default=0)
-        optimization_parser.add_argument("--testing", type=int, default=0)
-        optimization_parser.add_argument("--rolling", action="store_true")
-        optimization_parser.add_argument("--continuous", action="store_true", default=False)
-        optimization_parser.add_argument("--workers", type=int, default=1)
-        learning_parser = system_parser.add_parser(SystemType.Learning.name, parents=[base_parser, parameter_parser, period_parser, account_parser, fee_parser, output_parser])
-        learning_parser.add_argument("--reward", type=str, default=RewardType.LogReturn.name, choices=RewardType.names())
-        learning_parser.add_argument("--episodes", type=int, default=1)
-        learning_parser.add_argument("--epochs", type=int, default=1)
-        learning_parser.add_argument("--train-frequency", type=int, default=1)
-        learning_parser.add_argument("--gradient-steps", type=int, default=1)
-        learning_parser.add_argument("--purge", type=int, default=None)
-        learning_parser.add_argument("--embargo", type=int, default=None)
-        learning_parser.add_argument("--training", type=int, default=0)
-        learning_parser.add_argument("--validation", type=int, default=0)
-        learning_parser.add_argument("--testing", type=int, default=0)
-        learning_parser.add_argument("--rolling", action="store_true", default=False)
-        learning_parser.add_argument("--continuous", action="store_true", default=False)
-        learning_parser.add_argument("--fitness", type=str, default=FitnessType.AnnualizedReturn.name, choices=FitnessType.names())
-        learning_parser.add_argument("--selection", type=str, default=SelectionMode.Best.name, choices=SelectionMode.names())
-        learning_parser.add_argument("--election", type=str, default=ElectionMode.Last.name, choices=ElectionMode.names())
-        learning_parser.add_argument("--patience", type=int, default=0)
-        learning_parser.add_argument("--activity", type=int, default=0)
-        learning_parser.add_argument("--balance", type=int, default=0)
-        learning_parser.add_argument("--ratio", type=float, default=0.0)
-        learning_parser.add_argument("--mirror", action="store_true", default=False)
-        learning_parser.add_argument("--mirror-ratio", type=float, default=0.5)
-        learning_parser.add_argument("--final", action="store_true", default=False)
-        learning_parser.add_argument("--seed", type=int, default=None)
-        learning_parser.add_argument("--seeds", type=int, default=1)
-        learning_parser.add_argument("--workers", type=int, default=1)
-        learning_parser.add_argument("--threads", type=int, default=None)
+        system_parser.add_parser(SystemType.Live.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Simulation.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Testing.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, laboratory_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Optimization.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, walk_parser, optimization_scoring_parser, worker_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Learning.name, parents=[identity_parser, period_parser, input_parser, account_parser, cost_parser, walk_parser, learning_scoring_parser, learning_parser, worker_parser, thread_parser, output_parser, logging_parser])
 
     @staticmethod
     def _tracked_(security: SecurityAPI) -> SecurityAPI:
@@ -286,7 +341,7 @@ class SystemCommandAPI(CommandAPI):
     def run(self, args: Namespace) -> int:
         ladder: LadderAPI = LadderAPI()
         log: LoggingAPI = LoggingAPI("Execution Management")
-        log.set_shared_tags(args.provider, args.ticker, args.timeframe)
+        log.set_shared_tags(args.provider)
         log.console.set_level(VerboseLevel[args.console])
         log.file.set_level(VerboseLevel[args.file])
         log.storage.set_level(VerboseLevel[args.storage])
@@ -299,21 +354,40 @@ class SystemCommandAPI(CommandAPI):
         @timer
         @log.guard
         def execute() -> None:
-            with PostgresDatabaseAPI(database="Quant") as db:
-                security = self._tracked_(SecurityAPI(Provider=args.provider, Ticker=args.ticker, db=db, autoload=True))
-                self._contract_(security, getattr(args, "contract", MISSING))
-                timeframe = TimeframeAPI(UID=TimeframeAPI.normalize(args.timeframe), db=db, autoload=True)
-                category = security.Category
-                if category is None: raise ValueError(f"Security {security.Provider.UID} {security.Ticker.UID}: Failed · Due to missing Category")
-                strategy = CatalogAPI.CATALOG[args.strategy]
-                rungs = self._scope_(security.Provider, category, security.Ticker, timeframe)
-                trails = {}
-                resolve = partial(self._parameters_, ladder, strategy, rungs, trails, folder)
-                system = self._system_(args, strategy, security, timeframe, resolve)
-                if system is None: return
-                self._snapshot_(folder, args, getattr(system, "_parameters_", None), log, trails, rungs)
-                with system:
-                    system.run()
+            bound = False
+            try:
+                with PostgresDatabaseAPI(database="Quant") as db:
+                    given = [ticker.strip() for ticker in (args.ticker or "").replace(";", ",").split(",") if ticker.strip()]
+                    args.chart = args.chart or (given[0] if given else MISSING)
+                    if not args.chart: raise ValueError("Security Lookup: Refused · No chart and no ticker")
+                    chart = args.chart
+                    timeframe = TimeframeAPI(UID=TimeframeAPI.normalize(args.timeframe), db=db, autoload=True)
+                    strategy = CatalogAPI.CATALOG[args.strategy]
+                    host = SecurityAPI(Provider=args.provider, Ticker=chart, db=db, autoload=True)
+                    if host.Category is None: raise ValueError(f"Security {host.Provider.UID} {host.Ticker.UID}: Failed · Due to missing Category")
+                    declared = self._declared_(ladder, strategy, args, self._scope_(host.Provider, host.Category, host.Ticker, timeframe))
+                    tickers = self._tickers_(chart, self._defaults_(declared), given)
+                    args.ticker = ",".join(tickers)
+                    several = len(tickers) > 1
+                    log.set_shared_tags(args.provider, f"{chart} ({'Multi' if several else 'Single'})", f"{args.timeframe} ({'Multi' if self._frames_(declared, timeframe) > 1 else 'Single'})")
+                    securities = [self._tracked_(SecurityAPI(Provider=args.provider, Ticker=ticker, db=db, autoload=True)) for ticker in tickers]
+                    for security in securities: self._contract_(security, getattr(args, "contract", MISSING))
+                    for security in securities:
+                        if security.Category is None: raise ValueError(f"Security {security.Provider.UID} {security.Ticker.UID}: Failed · Due to missing Category")
+                    rungs = {security.Ticker.UID: self._scope_(security.Provider, security.Category, security.Ticker, timeframe) for security in securities}
+                    trails = {ticker: {} for ticker in rungs}
+                    resolvers = [partial(self._parameters_, ladder, strategy, rungs[ticker], trails[ticker], folder, several=several) for ticker in rungs]
+                    resolve = (lambda kind, pinned=MISSING: [each(kind, pinned) for each in resolvers]) if several else resolvers[0]
+                    system = self._system_(args, strategy, securities if several else securities[0], timeframe, resolve)
+                    if system is None: return
+                    if several: self._snapshot_(folder, args, dict(zip(rungs, getattr(system, "_lane_parameters_", ()))), log, trails, {ticker: list(each) for ticker, each in rungs.items()})
+                    else: self._snapshot_(folder, args, getattr(system, "_parameters_", None), log, next(iter(trails.values())), next(iter(rungs.values())))
+                    bound = True
+                    with system:
+                        system.run()
+            except Exception:
+                if not bound and getattr(args, "iid", None): RealtimeAPI.refuse(args.iid, log)
+                raise
         if args.profile: profiler(execute, args.profile)()
         else: execute()
         return 0

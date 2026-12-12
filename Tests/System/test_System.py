@@ -38,7 +38,7 @@ def test_a_run_records_its_contract_once_and_again_only_when_the_terms_change(tm
     from Library.Universe.Ticker import ContractType
     from Library.Utility.IO import read_yaml
     contract = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-2.445)).Contract
-    system = SimpleNamespace(_security_=SimpleNamespace(Contract=contract), _run_=tmp_path, _contract_snapshot_=None, _log_=LoggingAPI(), INPUT=SystemAPI.INPUT, CONTRACT=SystemAPI.CONTRACT)
+    system = SimpleNamespace(_security_=SimpleNamespace(Contract=contract), _run_=tmp_path, _contract_snapshot_=None, _log_=LoggingAPI(), _several_=False, INPUT=SystemAPI.INPUT, CONTRACT=SystemAPI.CONTRACT)
     path = tmp_path / SystemAPI.INPUT / SystemAPI.CONTRACT
     SystemAPI._record_contract_(system)
     assert read_yaml(path, safe=False)["SwapLong"] == -2.445
@@ -55,3 +55,92 @@ def test_a_run_without_a_folder_records_nothing(tmp_path):
     system = SimpleNamespace(_security_=SimpleNamespace(Contract=ContractAPI()), _run_=None, _contract_snapshot_=None)
     SystemAPI._record_contract_(system)
     assert system._contract_snapshot_ is None
+
+def _book_(*positions):
+    from datetime import datetime
+    from Library.Book.Book import BookAPI
+    from Library.Book.Position import PositionAPI
+    book = BookAPI()
+    for uid, direction, volume, minute in positions: book.open_position(None, PositionAPI(UID=uid, Direction=direction, Volume=volume, EntryTimestamp=datetime(2026, 10, 9, 12, minute)))
+    return book
+
+def _policy_(account_type, mode, book):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from Library.Book.Account import AccountAPI
+    return SimpleNamespace(account=AccountAPI(AccountType=account_type), book=book, _book_of_=lambda action: book, _parameters_of_=lambda action: None, _position_mode_=lambda parameters=None: mode, _log_=MagicMock())
+
+def test_a_position_mode_accepts_only_the_accounts_it_can_trade_on():
+    from Library.Book.Account import AccountType
+    from Library.Book.Position import PositionMode
+    assert [mode.name for mode in PositionMode if mode.accepts(AccountType.Netted)] == ["Netting", "Native"]
+    assert [mode.name for mode in PositionMode if mode.accepts(AccountType.Hedged)] == ["Hedging", "Hybrid", "Native"]
+    assert [mode.account().name for mode in PositionMode] == ["Hedged", "Netted", "Hedged", "Hedged"]
+
+def test_a_strategy_is_refused_on_an_account_its_position_mode_cannot_trade_on():
+    import pytest
+    from types import SimpleNamespace
+    from Library.Book.Account import AccountType
+    from Library.Book.Position import PositionMode
+    system = SimpleNamespace(_several_=False, _parameters_=None, _position_mode_=lambda parameters=None: PositionMode.Hybrid)
+    with pytest.raises(ValueError, match="Position Mode Hybrid: Refused · Needs a Hedged account · Got Netted"): SystemAPI._admit_(system, AccountType.Netted)
+    SystemAPI._admit_(system, AccountType.Hedged)
+
+def test_each_security_is_offset_and_admitted_under_its_own_position_mode():
+    import pytest
+    from types import MethodType, SimpleNamespace
+    from unittest.mock import MagicMock
+    from Library.Book.Account import AccountAPI, AccountType
+    from Library.Book.Position import PositionType
+    from Library.Market.Price import Direction
+    from Library.Protocol.Action import OpenSellPositionActionAPI
+    from Library.System.Lane import LaneAPI
+    from Library.Utility.Parameter import Parameter
+    lane = lambda index, ticker, mode, book: LaneAPI(Index=index, Ticker=ticker, Security=None, Parameters=Parameter({"PortfolioManagement": {"PositionMode": [mode]}}, "."), Strategy=None, Markets={}, Indicators={}, Book=book)
+    lanes = [lane(0, "EURUSD", "Native", _book_((1, Direction.Buy, 10000.0, 0))), lane(1, "GBPUSD", "Hybrid", _book_((2, Direction.Buy, 10000.0, 0)))]
+    system = SimpleNamespace(account=AccountAPI(AccountType=AccountType.Hedged), lanes=lanes, _several_=True, _lane_parameters_=[each.Parameters for each in lanes], _log_=MagicMock())
+    system._lane_at_ = MethodType(SystemAPI._lane_at_, system)
+    system._parameters_of_ = MethodType(SystemAPI._parameters_of_, system)
+    system._book_of_ = MethodType(SystemAPI._book_of_, system)
+    system._position_mode_ = MethodType(SystemAPI._position_mode_, system)
+    sell = lambda ticker: OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=10000.0, StopLoss=None, TakeProfit=None, Net=True, Security=ticker)
+    assert [(type(action).__name__, action.PositionID, action.Security) for action in SystemAPI._offset_(system, [sell("GBPUSD"), sell("EURUSD")])] == [("CloseBuyPositionActionAPI", 2, "GBPUSD")]
+    system._log_.error.assert_called_once()
+    SystemAPI._admit_(system, AccountType.Hedged)
+    with pytest.raises(ValueError, match="Position Mode Hybrid: Refused · Needs a Hedged account · Got Netted"): SystemAPI._admit_(system, AccountType.Netted)
+
+def test_offsets_take_the_oldest_opposite_positions_first():
+    from Library.Market.Price import Direction
+    book = _book_((3, Direction.Buy, 5000.0, 2), (1, Direction.Buy, 10000.0, 0), (7, Direction.Sell, 4000.0, 1))
+    plan, left = book.offsets(Direction.Sell, 12000.0, {})
+    assert ([(position.UID, volume) for position, volume in plan], left) == ([(1, 10000.0), (3, 2000.0)], 0.0)
+    plan, left = book.offsets(Direction.Sell, 20000.0, {1: 10000.0})
+    assert ([(position.UID, volume) for position, volume in plan], left) == ([(3, 5000.0)], 15000.0)
+
+def test_a_hybrid_net_open_closes_the_oldest_opposite_positions_and_opens_the_remainder():
+    from dataclasses import replace
+    from Library.Book.Account import AccountType
+    from Library.Book.Position import PositionMode, PositionType
+    from Library.Market.Price import Direction
+    from Library.Protocol.Action import OpenSellPositionActionAPI
+    system = _policy_(AccountType.Hedged, PositionMode.Hybrid, _book_((1, Direction.Buy, 10000.0, 0), (3, Direction.Buy, 5000.0, 2)))
+    sell = OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=20000.0, StopLoss=1.8, TakeProfit=None, Net=True)
+    steps = lambda actions: [(type(action).__name__, getattr(action, "PositionID", None), getattr(action, "Volume", None)) for action in actions]
+    assert steps(SystemAPI._offset_(system, [sell])) == [("CloseBuyPositionActionAPI", 1, None), ("CloseBuyPositionActionAPI", 3, None), ("OpenSellPositionActionAPI", None, 5000.0)]
+    assert SystemAPI._offset_(system, [sell])[-1] == replace(sell, Volume=5000.0, Net=False)
+    assert steps(SystemAPI._offset_(system, [replace(sell, Volume=12000.0)])) == [("CloseBuyPositionActionAPI", 1, None), ("DecreaseBuyPositionVolumeActionAPI", 3, 3000.0)]
+    assert steps(SystemAPI._offset_(system, [replace(sell, Volume=12000.0), replace(sell, Volume=4000.0)])) == [("CloseBuyPositionActionAPI", 1, None), ("DecreaseBuyPositionVolumeActionAPI", 3, 3000.0), ("CloseBuyPositionActionAPI", 3, None), ("OpenSellPositionActionAPI", None, 1000.0)]
+    assert steps(SystemAPI._offset_(system, [replace(sell, Volume=1000.0, Net=False)])) == [("OpenSellPositionActionAPI", None, 1000.0)]
+
+def test_a_net_open_is_left_to_a_netted_account_and_refused_outside_the_hybrid_mode():
+    from Library.Book.Account import AccountType
+    from Library.Book.Position import PositionMode, PositionType
+    from Library.Market.Price import Direction
+    from Library.Protocol.Action import OpenBuyPositionActionAPI, OpenSellPositionActionAPI
+    book = _book_((1, Direction.Buy, 10000.0, 0))
+    sell = OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=5000.0, StopLoss=None, TakeProfit=None, Net=True)
+    assert SystemAPI._offset_(_policy_(AccountType.Netted, PositionMode.Netting, book), [sell]) == [sell]
+    hedging = _policy_(AccountType.Hedged, PositionMode.Hedging, book)
+    assert SystemAPI._offset_(hedging, [sell]) == [] and hedging._log_.error.called
+    buy = OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=5000.0, StopLoss=None, TakeProfit=None, Net=True)
+    assert SystemAPI._offset_(_policy_(AccountType.Hedged, PositionMode.Hybrid, book), [buy]) == [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=5000.0, StopLoss=None, TakeProfit=None)]

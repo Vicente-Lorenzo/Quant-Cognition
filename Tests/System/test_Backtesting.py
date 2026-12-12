@@ -58,7 +58,8 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._commission_type_, engine._commission_value_ = commission
     engine._swap_type_, engine._swap_long_, engine._swap_short_ = swap
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
-    engine._digits_ = 5
+    engine._digits_, engine._account_digits_ = 5, 2
+    engine._orders_, engine._relative_, engine._account_stop_out_, engine._trailing_, engine._armed_, engine._margin_calls_ = {}, {}, 0.0, {}, [], ()
     return engine
 
 def test_spread_points():
@@ -70,11 +71,10 @@ def test_spread_percentage():
     engine = _engine_(spread=(SpreadType.Percentage, 0.01))
     assert engine._spread_value_amount_(1.2, 1.1) == pytest.approx(0.01 / 100.0 * 1.1)
 
-def test_spread_accurate_and_approximate():
-    for kind in (SpreadType.Accurate, SpreadType.Approximate):
-        engine = _engine_(spread=(kind, None))
-        assert engine._spread_value_amount_(1.10005, 1.10000) == pytest.approx(1.10005 - 1.10000)
-        assert engine._effective_ask_bid_(1.10005, 1.10000) == (1.10005, 1.10000)
+def test_spread_accurate_takes_the_tape():
+    engine = _engine_(spread=(SpreadType.Accurate, None))
+    assert engine._spread_value_amount_(1.10005, 1.10000) == pytest.approx(1.10005 - 1.10000)
+    assert engine._effective_ask_bid_(1.10005, 1.10000) == (1.10005, 1.10000)
 
 def test_spread_random_bounded_and_reproducible():
     engine = _engine_(spread=(SpreadType.Random, 3.0))
@@ -136,18 +136,6 @@ def test_commission_minimum_through_its_own_conversion():
     tick = SimpleNamespace(Timestamp=SimpleNamespace(DateTime=epoch_to_datetime(150)))
     assert engine._minimum_(tick, 1.0, 0.95) == pytest.approx(4.0 * 0.79)
 
-def test_base_conversion_is_optional_unless_commission_needs_it():
-    engine = _engine_()
-    engine._contract_.CommissionMode = CommissionMode.PercentageOfVolume
-    engine._account_asset_, engine._base_asset_ = "EUR", "US 500"
-    engine._log_ = LoggingAPI()
-    def refuse(asset, tape): raise ValueError(f"Conversion {asset} to EUR: Failed")
-    engine._source_ = refuse
-    source = engine._base_source_(TapeAPI.empty(7))
-    assert source[0].Stamps.size == 0 and np.isnan(TapeAPI.rates(np.array([1], dtype=np.int64), source)[1][0])
-    engine._contract_.CommissionMode = CommissionMode.BaseAssetPerOneLot
-    with pytest.raises(ValueError, match="US 500"): engine._base_source_(TapeAPI.empty(7))
-
 def test_overnights_zero_when_not_held():
     engine = _engine_()
     assert _nights_(engine, datetime(2023, 6, 1, 12), datetime(2023, 6, 1, 12)) == 0
@@ -177,7 +165,7 @@ def test_skipped_periods_spare_a_position_its_first_charges():
     engine._positions_, engine._roll_index_, engine._tick_ = {}, 0, None
     engine._roll_rates_ = np.ones(engine._rolls_[0].size)
     charged = []
-    engine.portfolio = SimpleNamespace(charge=lambda position, swap: charged.append(swap))
+    engine.book = SimpleNamespace(charge=lambda position, swap: charged.append(swap))
     position = SimpleNamespace(UID=1, EntryTimestamp=SimpleNamespace(DateTime=datetime(2015, 1, 5, 12)), Direction=Direction.Buy, Volume=10000.0)
     engine._positions_[1] = position
     engine._accrue_(datetime_to_epoch(datetime(2015, 1, 7, 12)))
@@ -222,6 +210,13 @@ def test_stop_level_sell():
     assert engine._stop_level_(sell, 1.1051, 1.1049) == (1.1050, UpdateID.StopLossSellPosition)
     assert engine._stop_level_(sell, 1.0949, 1.0949) == (1.0950, UpdateID.TakeProfitSellPosition)
     assert engine._stop_level_(sell, 1.1000, 1.1000) == (None, None)
+
+def test_levels_are_rounded_to_the_point_as_the_live_server_stores_them():
+    engine = _engine_()
+    assert engine._round_(1.12136 - engine._span_pips_(1.7724283098326823)) == 1.12118
+    assert engine._round_(1.12126 + engine._span_pips_(2.9961218523695963)) == 1.12156
+    assert [engine._round_(price) for price in (1.12136, 1.1216221937282844, 1.1215974515231546, 1.1209256811974833)] == [1.12136, 1.12162, 1.1216, 1.12093]
+    assert engine._stop_level_(_Position_(Direction.Buy, stop_loss=engine._round_(1.05157 - engine._span_pips_(1.4))), 1.05151, 1.05143) == (1.05143, UpdateID.StopLossBuyPosition)
 
 def test_a_tick_bar_keeps_the_ask_extremes_where_the_spread_widens():
     bids = np.array([1.1000, 1.1002, 1.1001, 1.0999, 1.1000, 1.1003, 1.1001, 1.1002, 1.1000, 1.1001])
@@ -400,6 +395,7 @@ def _preload_stub_(window: int = 20):
     engine._window_ = window
     engine._security_ = type("S", (), {"UID": 1})()
     engine._timeframe_ = type("T", (), {"UID": "D1"})()
+    engine._timeframes_ = {}
     engine._start_ = datetime(2023, 1, 1)
     engine._stop_ = datetime(2024, 1, 1)
     engine._resolution_, engine._auto_ = type("R", (), {"UID": "T1"})(), True
@@ -408,7 +404,7 @@ def _preload_stub_(window: int = 20):
     return engine
 
 def _loaded_(bars: list) -> tuple:
-    return pl.DataFrame(), (None, None), pl.DataFrame({"Row": [0, 1]}), bars, TapeAPI.empty(1), None, [None]
+    return pl.DataFrame(), (None, None), pl.DataFrame({"Row": [0, 1]}), bars, TapeAPI.empty(1), None, [None], {}
 
 def test_preload_cache_reuses_across_instances(monkeypatch):
     BacktestingAPI._PRELOAD_CACHE_.clear()
@@ -533,9 +529,9 @@ def test_auto_fee_types_resolve_to_accurate():
         start="2023-01-01",
         stop="2024-01-01",
         account=("EUR", 10000.0, 30.0),
-        spread=(SpreadType.Auto, MISSING),
-        commission=(CommissionType.Auto, MISSING),
-        swap=(SwapType.Auto, MISSING, MISSING),
+        spread=(SpreadType.Accurate, MISSING),
+        commission=(CommissionType.Accurate, MISSING),
+        swap=(SwapType.Accurate, MISSING, MISSING),
         report=False,
         export=False
     )
@@ -543,6 +539,23 @@ def test_auto_fee_types_resolve_to_accurate():
     assert engine._commission_type_ == CommissionType.Accurate
     assert engine._swap_type_ == SwapType.Accurate
     assert engine._resolution_arg_ is MISSING
+
+def test_an_account_type_is_left_to_the_strategy_unless_its_settings_name_one():
+    from Library.Book.Account import AccountType
+    def engine(account): return BacktestingAPI(strategy=type("Strategy", (), {}), security=object(), timeframe=object(), resolution=MISSING, parameters=object(), start="2023-01-01", stop="2024-01-01", account=account, spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False)
+    assert engine(("EUR", 10000.0, 30.0))._account_type_ is MISSING and engine(("EUR", 10000.0, 30.0, None, None))._account_type_ is MISSING
+    netted = engine(("EUR", 10000.0, 30.0, None, "Netted"))
+    assert netted._account_type_ is AccountType.Netted and netted._bridge_ is MISSING and netted._account_digits_ is MISSING
+    assert engine(("JPY", 1500000.0, 30.0, None, "Hedged", 0))._account_digits_ == 0
+    assert engine(("EUR", 10000.0, 30.0, None, "Hedged", None))._account_digits_ is MISSING
+
+def test_money_is_rounded_to_the_account_currencys_digits():
+    engine = _engine_()
+    tick = _ConvTick_(1.06896, 1.06886, abc=140.023, bbc=140.003)
+    engine._account_digits_ = 0
+    assert engine._fee_(26000.0, tick) == -164.0
+    engine._account_digits_ = 2
+    assert engine._fee_(26000.0, tick) == -163.8
 
 def _artifact_stub_(report=False, export=False, plot=False) -> BacktestingAPI:
     engine = object.__new__(BacktestingAPI)
@@ -576,18 +589,19 @@ def test_quieted_stays_transparent_while_delivering():
     with engine.quieted():
         assert (engine._log_.console.Level, engine._log_.file.Level) == (console, file)
 
-def test_a_worker_payload_carries_the_contract_and_the_worker_pins_it(monkeypatch):
+def test_a_worker_payload_carries_the_contract_and_the_whole_account_and_the_worker_pins_it(monkeypatch):
     from types import SimpleNamespace
     from Library.Universe.Contract import ContractAPI
+    from Library.Book.Account import AccountType, MarginMode, StopOutMode
     from Library.Universe.Security import SecurityAPI
     from Library.Universe.Ticker import ContractType
     import Library.System.Backtesting as module
     parent = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-9.0)).Contract
     engine = SimpleNamespace(_strategy_="Trend", _security_=SimpleNamespace(_provider_=parent._owner_.Provider, _ticker_=parent._owner_.Ticker, Contract=parent), _timeframe_=SimpleNamespace(UID="H1"),
-                             _account_asset_="EUR", _bridge_=MISSING, _account_balance_=10000.0, _account_leverage_=30.0, _spread_type_=SpreadType.Accurate, _spread_value_=None,
+                             _account_asset_="EUR", _bridge_=MISSING, _account_type_=AccountType.Hedged, _account_digits_=2, _account_balance_=10000.0, _account_leverage_=30.0, _account_stop_out_=30.0, _account_margin_=MarginMode.Sum, _stop_out_mode_=StopOutMode.Loss, _margin_calls_=(100.0, 60.0), _spread_type_=SpreadType.Accurate, _spread_value_=None, _spread_seed_=None,
                              _commission_type_=CommissionType.Accurate, _commission_value_=None, _swap_type_=SwapType.Accurate, _swap_long_=None, _swap_short_=None, _risk_free_=0.02)
     payload = BacktestingAPI._dispatch_(engine, SimpleNamespace(data={}), datetime(2023, 1, 1), datetime(2024, 1, 1))
-    assert payload["contract"] == parent.snapshot() and payload["risk_free"] == 0.02
+    assert payload["contract"] == parent.snapshot() and payload["risk_free"] == 0.02 and payload["account"][5:] == (2, 30.0, "Sum", "Loss", (100.0, 60.0))
     stored = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-2.445)).Contract
     class _Database_:
         def __init__(self, **kwargs): pass

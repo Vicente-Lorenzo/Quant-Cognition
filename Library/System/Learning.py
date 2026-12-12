@@ -8,7 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import Union, TYPE_CHECKING
+from typing import Any, Union, TYPE_CHECKING
 
 from Library.Database.Dataframe import np, pl
 from Library.Market.Bar import BarAPI
@@ -26,6 +26,7 @@ from Library.Statistic.Label import (
 )
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
 from Library.Strategy.Model.Reward import RewardType
+from Library.Strategy.Markets import MarketsAPI
 from Library.System.Backtesting import BacktestingAPI, DatasetAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, elect, select
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -66,6 +67,7 @@ class _FrozenTechnicalAPI_:
 
     def __init__(self, results: dict) -> None:
         self._cursor_ = [-1]
+        self._named_ = {}
         self._indicators_ = []
         for name, (values, start, window) in results.items():
             indicator = _FrozenIndicatorAPI_(name, values, self._cursor_, start, window)
@@ -80,6 +82,11 @@ class _FrozenTechnicalAPI_:
 
     def update_offset(self, offset: int = 1) -> None:
         pass
+
+    def __getattr__(self, name: str) -> Any:
+        named = self.__dict__.get("_named_")
+        if named is not None and name in named: return named[name]
+        raise AttributeError(f"{type(self).__name__} has no attribute or market {name!r}")
 
 class LearningAPI(BacktestingAPI):
 
@@ -99,7 +106,7 @@ class LearningAPI(BacktestingAPI):
                  reward: Union[str, RewardType],
                  episodes: int,
                  epochs: int = 1,
-                 train_frequency: int = 1,
+                 gradient_frequency: int = 1,
                  gradient_steps: int = 1,
                  purge: Union[int, None] = None,
                  embargo: Union[int, None] = None,
@@ -133,12 +140,13 @@ class LearningAPI(BacktestingAPI):
                  shelf: Union[dict, Missing] = MISSING,
                  history: Union[dict, Missing] = MISSING) -> None:
         super().__init__(strategy=strategy, security=security, timeframe=timeframe, resolution=timeframe, parameters=parameters, start=start, stop=stop, account=account, spread=spread, commission=commission, swap=swap, risk_free=risk_free, benchmark=benchmark, report=False, export=False, plot=False, run=run, description=description, readers=readers, shelf=shelf, history=history)
+        if self._several_: raise ValueError("Learning: Refused · Several securities are not supported in Learning yet")
         self._walk_forward_(deliverables=(report, export, plot), fitness=fitness, selection=selection, election=election, training=training, validation=validation, testing=testing, rolling=rolling, continuous=continuous, purge=purge, embargo=embargo)
         self._reward_type_: RewardType = RewardType.parse(reward)
         self._episodes_: int = episodes
         self._tracker_: Union[ProgressAPI, None] = None
         self._epochs_: int = epochs
-        self._train_frequency_: int = train_frequency
+        self._gradient_frequency_: int = gradient_frequency
         self._gradient_steps_: int = gradient_steps
         self._patience_: int = patience
         self._activity_: int = activity
@@ -157,6 +165,7 @@ class LearningAPI(BacktestingAPI):
         self._mirroring_: bool = False
 
     def _connect_(self) -> None:
+        if len(MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)) > 1: raise ValueError("Learning: Refused · Several markets in one strategy are not supported in Learning yet")
         super()._connect_()
         dataset = getattr(self, "_dataset_", None)
         if dataset is not None and not dataset.IndicatorResults:
@@ -166,6 +175,7 @@ class LearningAPI(BacktestingAPI):
             frozen = _FrozenTechnicalAPI_(dataset.IndicatorResults)
             self.indicator.Technical = frozen
             self.technical = frozen
+            self._name_markets_()
 
     def _weights_directory_(self) -> Path:
         directory = self._run_ / self.OUTPUT / "Weights" if self._run_ is not None else DDPGStrategyAPI._DEFAULT_WEIGHTS_ / f"{self._security_.UID} {self._timeframe_.UID} {self._strategy_.__name__}"
@@ -261,18 +271,18 @@ class LearningAPI(BacktestingAPI):
     def _capture_(self) -> Union[dict, None]:
         indicators = getattr(self.technical, "_indicators_", None)
         if not indicators: return None
-        total = len(self._dataset_.ExecutionBars)
+        closed = max(0, len(self._dataset_.ExecutionBars) - 1)
         results = {}
         for indicator in indicators:
             values = indicator.Result.dataframe().to_numpy()
-            results[indicator.Name] = (values, max(0, values.size - total), getattr(indicator, "Window", None))
+            results[indicator.Name] = (values, max(0, values.size - closed), getattr(indicator, "Window", None))
         return results or None
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
         self._strategy_.Training = True
         self._strategy_.Reward = self._reward_type_
         self._strategy_.Epochs = self._epochs_
-        self._strategy_.TrainFrequency = self._train_frequency_
+        self._strategy_.GradientFrequency = self._gradient_frequency_
         self._strategy_.GradientSteps = self._gradient_steps_
         self._strategy_.Seed = seed
         self._strategy_.Weights = weights
@@ -330,7 +340,7 @@ class LearningAPI(BacktestingAPI):
             "reward": self._reward_type_,
             "episodes": self._episodes_,
             "epochs": self._epochs_,
-            "train_frequency": self._train_frequency_,
+            "gradient_frequency": self._gradient_frequency_,
             "gradient_steps": self._gradient_steps_,
             "training": self._training_,
             "validation": self._validation_,
@@ -370,7 +380,7 @@ class LearningAPI(BacktestingAPI):
             "Start": self._range_start_.isoformat(),
             "Stop": self._range_stop_.isoformat(),
             "NetReturn": self._net_return_(),
-            "AccountReturn": self._account_return_() * 100.0 if self.portfolio is not None and self.portfolio.InitialBalance else None,
+            "AccountReturn": self._account_return_() * 100.0 if self.book is not None and self.book.InitialBalance else None,
             "AnnualizedReturn": self._metric_(NETRETURNANNPERC),
             "Sharpe": self._metric_(SHARPERATIOANN),
             "Sortino": self._metric_(SORTINORATIOANN),
@@ -394,7 +404,7 @@ class LearningAPI(BacktestingAPI):
             "RewardScale": self.strategy._reward_._scale_,
             "Episodes": self._episodes_,
             "Epochs": self._epochs_,
-            "TrainFrequency": self._train_frequency_,
+            "GradientFrequency": self._gradient_frequency_,
             "GradientSteps": self._gradient_steps_,
             "Training": self._training_,
             "Validation": self._validation_,
@@ -581,7 +591,7 @@ class LearningAPI(BacktestingAPI):
         log = LoggingAPI("Worker")
         log.file.set_level(VerboseLevel.Debug)
         security, timeframe = LearningAPI._worker_(payload, log)
-        learner = LearningAPI(strategy=payload["strategy"], security=security, timeframe=timeframe, parameters=Parameter(payload["parameters"], "."), start=payload["start"], stop=payload["stop"], account=payload["account"], spread=payload["spread"], commission=payload["commission"], swap=payload["swap"], reward=payload["reward"], episodes=payload["episodes"], epochs=payload["epochs"], train_frequency=payload["train_frequency"], gradient_steps=payload["gradient_steps"], training=payload["training"], validation=payload["validation"], testing=payload["testing"], rolling=payload["rolling"], continuous=payload["continuous"], fitness=payload["fitness"], selection=payload["selection"], election=payload["election"], patience=payload["patience"], activity=payload.get("activity", 0), balance=payload.get("balance", 0), ratio=payload.get("ratio", 0.0), mirror=payload.get("mirror", False), mirror_ratio=payload.get("mirror_ratio", 0.5), final=payload.get("final", False), seed=payload["seed"], seeds=1, workers=1, risk_free=payload["risk_free"], report=False, export=False, readers=payload["readers"], shelf=ShareAPI.attach(payload["shelf"]), history=payload["history"])
+        learner = LearningAPI(strategy=payload["strategy"], security=security, timeframe=timeframe, parameters=Parameter(payload["parameters"], "."), start=payload["start"], stop=payload["stop"], account=payload["account"], spread=payload["spread"], commission=payload["commission"], swap=payload["swap"], reward=payload["reward"], episodes=payload["episodes"], epochs=payload["epochs"], gradient_frequency=payload["gradient_frequency"], gradient_steps=payload["gradient_steps"], training=payload["training"], validation=payload["validation"], testing=payload["testing"], rolling=payload["rolling"], continuous=payload["continuous"], fitness=payload["fitness"], selection=payload["selection"], election=payload["election"], patience=payload["patience"], activity=payload.get("activity", 0), balance=payload.get("balance", 0), ratio=payload.get("ratio", 0.0), mirror=payload.get("mirror", False), mirror_ratio=payload.get("mirror_ratio", 0.5), final=payload.get("final", False), seed=payload["seed"], seeds=1, workers=1, risk_free=payload["risk_free"], report=False, export=False, readers=payload["readers"], shelf=ShareAPI.attach(payload["shelf"]), history=payload["history"])
         if payload.get("frozen"): learner._frozen_ = ParcelAPI.attach(payload["frozen"])
         try:
             return learner._train_seed_(payload["seed"], Path(payload["weights"]), payload["folds"], payload["test"])

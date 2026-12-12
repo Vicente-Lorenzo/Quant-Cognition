@@ -8,7 +8,7 @@ from typing import Any, Union
 
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.Strategy.Range import RangeAPI
-from Library.Strategy.Syntax import SyntaxAPI
+from Library.Strategy.Syntax import SweepAPI, SyntaxAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
 
@@ -43,7 +43,7 @@ class CandidateAPI:
 class SpaceAPI:
 
     AUTOMATIC = "Auto"
-    SECTIONS = ("MoneyManagement", "RiskManagement", "SignalManagement", "TechnicalManagement", "FundamentalManagement", "SentimentalManagement", "PortfolioManagement")
+    SECTIONS = ("MarketManagement", "MoneyManagement", "RiskManagement", "SignalManagement", "TechnicalManagement", "FundamentalManagement", "SentimentalManagement", "PortfolioManagement")
 
     _STAGE_ = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$")
     _INHERIT_ = re.compile(r"^\s*Result\s*=\s*(\d+)\s*$")
@@ -55,7 +55,9 @@ class SpaceAPI:
             target = data.get(section)
             if not isinstance(target, dict): continue
             for name, slots in block.items():
-                if name in target: target[name] = list(slots)
+                market, _, inner = name.rpartition(".")
+                holder = target.get(market) if market else target
+                if isinstance(holder, dict) and inner in holder: holder[inner] = list(slots)
         return Parameter(data, base.path)
 
     @classmethod
@@ -131,9 +133,11 @@ class SpaceAPI:
         for section in cls.SECTIONS:
             data = sections.get(section)
             if not isinstance(data, dict): continue
-            for name, slots in data.items():
+            nested = ((f"{name}.{inner}", value) for name, slots in data.items() if isinstance(slots, dict) for inner, value in slots.items())
+            for name, slots in [*((name, slots) for name, slots in data.items() if not isinstance(slots, dict)), *nested]:
+                if isinstance(slots, SweepAPI): slots = [slots]
                 if not isinstance(slots, list) or not slots: continue
-                options = [slot if isinstance(slot, list) else [slot] for slot in slots]
+                options = [list(slot) if isinstance(slot, SweepAPI) else [slot] for slot in slots]
                 if not all(options): continue
                 space.setdefault(section, {})[name] = options
         return space

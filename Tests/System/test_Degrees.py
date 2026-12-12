@@ -5,6 +5,7 @@ import pytest
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.System.Optimization import OptimizationAPI
 from Library.System.Space import SpaceAPI
+from Library.Strategy.Syntax import SweepAPI
 
 class Block:
 
@@ -14,11 +15,11 @@ class Block:
     def __getattr__(self, name):
         return None
 
-STAGED = Block(TechnicalManagement={"1": {"Baseline": [["WMA", "HMA", "DEMA"]], "Volatility": ["ATR", 14]},
-                                    "2": {"Filter1": [["Overlap", "Momentum"]]},
-                                    "3": {"Baseline": ["Result=1"], "Filter2": [["Overlap"]]}},
+STAGED = Block(TechnicalManagement={"1": {"Baseline": [SweepAPI("WMA", "HMA", "DEMA")], "Volatility": ["ATR", 14]},
+                                    "2": {"Filter1": [SweepAPI("Overlap", "Momentum")]},
+                                    "3": {"Baseline": ["Result=1"], "Filter2": [SweepAPI("Overlap")]}},
               MoneyManagement={"1-3": {"RiskPercentage": [2.0]}})
-FLAT = Block(TechnicalManagement={"Baseline": [["SMA", "EMA"], [10, 20]]})
+FLAT = Block(TechnicalManagement={"Baseline": [SweepAPI("SMA", "EMA"), SweepAPI(10, 20)]})
 
 def test_a_flat_space_is_not_staged():
     assert SpaceAPI.staged(FLAT) is False
@@ -43,11 +44,11 @@ def test_a_gap_in_the_numbering_is_rejected():
 
 def test_a_section_mixing_stages_with_parameters_is_rejected():
     with pytest.raises(ValueError):
-        SpaceAPI.unpack_stages(Block(TechnicalManagement={"1": {"Baseline": [["SMA"]]}, "Filter1": [["TT"]]}))
+        SpaceAPI.unpack_stages(Block(TechnicalManagement={"1": {"Baseline": [SweepAPI("SMA")]}, "Filter1": [SweepAPI("TT")]}))
 
 def test_a_flat_section_is_constant_across_every_stage():
-    mixed = Block(TechnicalManagement={"1": {"Baseline": [["SMA"]]}, "2": {"Filter1": [["TT"]]}},
-                  MoneyManagement={"RiskPercentage": [[0.5, 1.0]]})
+    mixed = Block(TechnicalManagement={"1": {"Baseline": [SweepAPI("SMA")]}, "2": {"Filter1": [SweepAPI("TT")]}},
+                  MoneyManagement={"RiskPercentage": [SweepAPI(0.5, 1.0)]})
     assert SpaceAPI.staged(mixed) is True
     plan = SpaceAPI.unpack_stages(mixed)
     assert [sorted(stage) for stage in plan] == [["MoneyManagement", "TechnicalManagement"]] * 2
@@ -73,10 +74,10 @@ def test_inheritance_from_a_barren_stage_is_rejected():
         SpaceAPI.resolve_inheritance({"TechnicalManagement": {"Baseline": ["Result=1"]}}, [{}], 1)
 
 def test_staging_turns_a_product_into_a_sum():
-    product = Block(TechnicalManagement={"Baseline": [["WMA", "HMA", "DEMA"]], "Filter1": [["Overlap", "Momentum"]],
-                                         "Filter2": [["Overlap", "Momentum"]]})
-    summed = Block(TechnicalManagement={"1": {"Baseline": [["WMA", "HMA", "DEMA"]]}, "2": {"Filter1": [["Overlap", "Momentum"]]},
-                                        "3": {"Filter2": [["Overlap", "Momentum"]]}})
+    product = Block(TechnicalManagement={"Baseline": [SweepAPI("WMA", "HMA", "DEMA")], "Filter1": [SweepAPI("Overlap", "Momentum")],
+                                         "Filter2": [SweepAPI("Overlap", "Momentum")]})
+    summed = Block(TechnicalManagement={"1": {"Baseline": [SweepAPI("WMA", "HMA", "DEMA")]}, "2": {"Filter1": [SweepAPI("Overlap", "Momentum")]},
+                                        "3": {"Filter2": [SweepAPI("Overlap", "Momentum")]}})
     assert SpaceAPI.measure_plan(SpaceAPI.unpack_plan(product)) == 12
     assert SpaceAPI.measure_plan(SpaceAPI.unpack_plan(summed)) == 7
 
@@ -172,9 +173,9 @@ class _Engine_(OptimizationAPI):
         self._winner_ = candidate
 
 def test_stages_without_result_do_not_propagate():
-    space = Block(TechnicalManagement={'1': {'Baseline': [['WMA', 'HMA']]},
-                                       '2': {'Filter1': [['TT', 'TF']]},
-                                       '3': {'Filter2': [['TT', 'TF']]}})
+    space = Block(TechnicalManagement={'1': {'Baseline': [SweepAPI('WMA', 'HMA')]},
+                                       '2': {'Filter1': [SweepAPI('TT', 'TF')]},
+                                       '3': {'Filter2': [SweepAPI('TT', 'TF')]}})
     engine = _Engine_(space)
     engine.run()
     assert all(set(applied) == {'Baseline'} for applied in engine.seen[:2])
@@ -182,24 +183,24 @@ def test_stages_without_result_do_not_propagate():
     assert all(set(applied) == {'Filter2'} for applied in engine.seen[4:6])
 
 def test_a_repeated_stage_searches_independently_again():
-    space = Block(TechnicalManagement={'1': {'Baseline': [['WMA', 'HMA']]},
-                                       '2': {'Filter1': [['TT', 'TF']]},
-                                       '3': {'Baseline': [['WMA', 'HMA']]}})
+    space = Block(TechnicalManagement={'1': {'Baseline': [SweepAPI('WMA', 'HMA')]},
+                                       '2': {'Filter1': [SweepAPI('TT', 'TF')]},
+                                       '3': {'Baseline': [SweepAPI('WMA', 'HMA')]}})
     engine = _Engine_(space)
     engine.run()
     assert all(set(applied) == {'Baseline'} for applied in engine.seen[4:6])
 
 def test_only_result_pulls_an_earlier_winner_into_a_later_stage():
-    space = Block(TechnicalManagement={'1': {'Baseline': [['WMA', 'HMA']]},
-                                       '2': {'Baseline': ['Result=1'], 'Filter1': [['TT', 'TF']]}})
+    space = Block(TechnicalManagement={'1': {'Baseline': [SweepAPI('WMA', 'HMA')]},
+                                       '2': {'Baseline': ['Result=1'], 'Filter1': [SweepAPI('TT', 'TF')]}})
     engine = _Engine_(space)
     engine.run()
     assert all(set(applied) == {'Baseline', 'Filter1'} for applied in engine.seen[2:])
     assert all(applied['Baseline'] == ['WMA'] for applied in engine.seen[2:])
 
 def test_the_fold_winner_is_the_union_of_every_stage_decision():
-    space = Block(TechnicalManagement={'1': {'Baseline': [['WMA', 'HMA']]},
-                                       '2': {'Filter1': [['TT', 'TF']]}})
+    space = Block(TechnicalManagement={'1': {'Baseline': [SweepAPI('WMA', 'HMA')]},
+                                       '2': {'Filter1': [SweepAPI('TT', 'TF')]}})
     engine = _Engine_(space)
     engine.run()
     overrides = engine.stages[0]['Parameters']
@@ -214,8 +215,8 @@ def test_a_range_in_the_leading_slot_refines():
     assert SpaceAPI.rounds_parameter(options) == 3
     assert [value[0] for value in SpaceAPI.expand_parameter(options, [1.5], 1)] == [1.0, 1.25, 1.5, 1.75, 2.0]
 
-def test_a_plain_list_in_the_leading_slot_is_untouched():
-    options = SpaceAPI.unpack_section({'MoneyManagement': {'RiskPercentage': [[0.5, 1.0, 1.5]]}})['MoneyManagement']['RiskPercentage']
+def test_a_sweep_in_the_leading_slot_is_untouched():
+    options = SpaceAPI.unpack_section({'MoneyManagement': {'RiskPercentage': [SweepAPI(0.5, 1.0, 1.5)]}})['MoneyManagement']['RiskPercentage']
     assert SpaceAPI.rounds_parameter(options) == 1
     assert [value[0] for value in SpaceAPI.expand_parameter(options)] == [0.5, 1.0, 1.5]
 
@@ -235,3 +236,21 @@ def test_the_refusal_names_the_offending_parameter():
 def test_auto_still_expands_wherever_a_ladder_exists():
     assert len(SpaceAPI.expand_parameter([["SMA"], ["Auto"]])) == 20
     assert len(SpaceAPI.expand_parameter([["SMA", "EMA"], ["Auto"]])) == 40
+
+def test_a_list_in_a_slot_is_one_value_and_a_sweep_beside_it_still_expands():
+    options = SpaceAPI.unpack_section({'MarketManagement': {}, 'MoneyManagement': {'Basket': [["EURUSD", "GBPUSD"], SweepAPI("H1", "H4")]}})['MoneyManagement']['Basket']
+    assert options == [[["EURUSD", "GBPUSD"]], ["H1", "H4"]]
+    assert SpaceAPI.expand_parameter(options) == [[["EURUSD", "GBPUSD"], "H1"], [["EURUSD", "GBPUSD"], "H4"]]
+
+def test_a_bare_sweep_is_one_slot():
+    assert SpaceAPI.unpack_section({'MoneyManagement': {'RiskPercentage': SweepAPI(0.5, 1.0)}})['MoneyManagement']['RiskPercentage'] == [[0.5, 1.0]]
+
+def test_an_indicator_nested_under_its_market_is_swept_and_applied_by_its_dotted_name():
+    from Library.Utility.Parameter import Parameter
+    space = SpaceAPI.unpack_section({"TechnicalManagement": {"Signal": {"ATR": ["ATR", 14], "Baseline": ["SMA", SweepAPI(10, 20)]}, "Daily": {"Trend": [SweepAPI("SMA", "EMA"), 20]}}})
+    assert list(space["TechnicalManagement"]) == ["Signal.ATR", "Signal.Baseline", "Daily.Trend"]
+    grid = SpaceAPI.build_grid(space)
+    assert len(grid) == 4 and grid[0].label().startswith("Daily.Trend=SMA/20")
+    base = Parameter({"TechnicalManagement": {"Signal": {"ATR": ["ATR", 14], "Baseline": ["SMA", 20]}, "Daily": {"Trend": ["SMA", 20]}}}, "test.yml")
+    applied = SpaceAPI.apply_candidate(base, grid[-1]).data["TechnicalManagement"]
+    assert applied == {"Signal": {"ATR": ["ATR", 14], "Baseline": ["SMA", 20]}, "Daily": {"Trend": ["EMA", 20]}}

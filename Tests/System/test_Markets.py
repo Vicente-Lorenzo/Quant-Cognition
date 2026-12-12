@@ -1,0 +1,126 @@
+from unittest.mock import MagicMock
+
+import pytest
+
+from Library.Utility.Parameter import Parameter
+from Library.Protocol.Update import UpdateID
+from Library.Strategy.Strategy import StrategyAPI
+from Library.System.Realtime import RealtimeAPI
+from Library.System.System import SystemAPI, SystemType
+from Library.Universe.Timeframe import Timeframe, TimeframeAPI
+
+class _Stub_(StrategyAPI):
+
+    def risk_management(self) -> None:
+        return None
+
+    def signal_management(self):
+        machine = self.machine("Signal Management")
+        machine.state(name="Waiting").on(market="Signal", event=UpdateID.BarClosed, action=lambda update: None)
+        return machine
+
+def _system_(sections: dict, timeframe: str = "H1") -> RealtimeAPI:
+    security = MagicMock()
+    security.Ticker.UID = "EURUSD"
+    system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=security, timeframe=TimeframeAPI(UID=timeframe), parameters=Parameter(sections, "test.yml"), iid="12345", database="Quant")
+    system._transport_, system._db_ = MagicMock(), MagicMock()
+    return system
+
+def _connected_(sections: dict, timeframe: str = "H1") -> RealtimeAPI:
+    system = _system_(sections, timeframe)
+    system._assemble_()
+    SystemAPI._connect_(system)
+    return system
+
+def test_a_strategy_without_markets_runs_on_one_market_named_default():
+    system = _connected_({"TechnicalManagement": {"ATR": ["ATR", 14]}})
+    assert system.market.Name == "Default" and system.market.Default is system.market
+    assert system.technical.Default is system.technical and system.technical.ATR.Name == "ATR"
+    assert list(system.strategy.Markets) == ["Default"] and system.strategy.Markets["Default"].Timeframes == (Timeframe.H1,)
+
+def test_a_declared_market_names_the_update_and_wires_its_transitions():
+    system = _connected_({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}}})
+    assert system.market.Signal is system.market and system.technical.Signal.ATR is system.technical.ATR
+    machine = system.strategy.signal_management()
+    assert machine.handles(UpdateID.BarClosed, "Signal") and not machine.handles(UpdateID.BarClosed, "Default")
+
+def test_an_unknown_market_name_is_still_an_attribute_error():
+    system = _connected_({})
+    with pytest.raises(AttributeError, match="no attribute or market 'Daily'"):
+        system.market.Daily
+
+@pytest.mark.parametrize("sections, refusal", [({"MarketManagement": {"Signal": [["EURUSD", "GBPUSD"], "H1"]}}, "Several securities"),
+                                               ({"MarketManagement": {"Signal": "D1"}}, "must be the finest declared · D1"),
+                                               ({"MarketManagement": {"Signal": "H1", "Daily": "D1"}, "TechnicalManagement": {"ATR": ["ATR", 14]}}, "every indicator nests under its market"),
+                                               ({"MarketManagement": {"Signal": "M45", "Hour": "H1"}}, "must be the finest declared · M45"),
+                                               ({"MarketManagement": {"Signal": "H1", "Ticks": "T10"}}, "must be the finest declared · T10"),
+                                               ({"MarketManagement": {"Context": ["EURUSD", ["H1", "D1"]]}}, "One market on several timeframes"),
+                                               ({"MarketManagement": {"Signal": ["GBPUSD", "H1"]}}, "Declares GBPUSD but the run trades EURUSD"),
+                                               ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Daily": {"ATR": ["ATR", 14]}}}, "Daily names no market"),
+                                               ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}, "SMA": ["SMA", 20]}}, "SMA names no market")])
+def test_what_one_market_cannot_hold_yet_is_refused_by_name(sections, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        _system_(sections)._assemble_()
+
+def test_a_market_named_like_an_indicator_is_refused():
+    system = _system_({"MarketManagement": {"ATR": "H1"}, "TechnicalManagement": {"ATR": {"ATR": ["ATR", 14]}}})
+    system._assemble_()
+    with pytest.raises(ValueError, match="already has an attribute or indicator named ATR"):
+        SystemAPI._connect_(system)
+
+def test_a_closed_bar_becomes_the_markets_last_bar_and_names_its_source():
+    system = _connected_({"MarketManagement": {"Signal": "H1"}})
+    bar, seen = MagicMock(), []
+    system.receive_update_id = MagicMock(side_effect=[UpdateID.BarClosed, UpdateID.Complete])
+    system._receive_update_market_bar_ = lambda: ("Signal", bar)
+    engine = MagicMock()
+    engine.perform.side_effect = lambda event, update, source=None: seen.append((event, source)) or []
+    system._process_updates_(engine)
+    assert system.market.Bar is bar and seen[0] == (UpdateID.BarClosed, "Signal")
+
+def test_several_timeframes_on_the_runs_security_get_a_market_and_indicators_each():
+    system = _connected_({"MarketManagement": {"Daily": "D1", "Signal": "H1", "Hour": "H4"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}, "Daily": {"Trend": ["SMA", 20]}}})
+    assert list(system.markets) == ["Daily", "Signal", "Hour"] and system.market is system.markets["Daily"]
+    assert system.markets["Signal"].Daily is system.markets["Daily"] and system.indicators["Signal"].Technical.Daily.Trend.Name == "Trend"
+    assert system._indicator_window_() == system._measure_(system.indicators["Signal"]) == 14
+    assert system._indicator_window_("D1") == system._measure_(system.indicators["Daily"]) > 14
+    assert system._settling_ == {"Signal": 0, "Hour": 1, "Daily": 2} and system._deciding_ == {"Daily": 0, "Signal": 1, "Hour": 2}
+
+def test_the_system_initializes_every_markets_data_and_indicators():
+    system = _connected_({"MarketManagement": {"Signal": "H1", "Daily": "D1"}})
+    for name in system.markets:
+        system.markets[name] = MagicMock()
+        system.indicators[name] = MagicMock()
+    frame = MagicMock(height=3)
+    system._initialize_({"Signal": frame})
+    system.markets["Signal"].init_data.assert_called_once_with(frame)
+    system.markets["Daily"].init_data.assert_not_called()
+    for name in system.markets: system.indicators[name].Technical.init_data.assert_called_once_with(system.markets[name])
+
+def test_bars_closing_together_settle_finest_first_and_decide_in_declaration_order():
+    system = _connected_({"MarketManagement": {"Daily": "D1", "Signal": "H1"}})
+    queue = [("Daily", "daily bar"), ("Signal", "hourly bar")]
+    system.receive_update_id = MagicMock(side_effect=[UpdateID.BarClosed, UpdateID.BarClosed, UpdateID.Complete])
+    system._receive_update_market_bar_ = lambda: queue.pop(0)
+    calls = []
+    engine = MagicMock()
+    engine.settle.side_effect = lambda event, update, source: calls.append(("settle", source)) or []
+    engine.decide.side_effect = lambda event, update, source: calls.append(("decide", source)) or []
+    engine.perform.side_effect = lambda event, update, source=None: []
+    system._process_updates_(engine)
+    assert calls == [("settle", "Signal"), ("settle", "Daily"), ("decide", "Daily"), ("decide", "Signal")]
+    assert system.markets["Daily"].Bar == "daily bar" and system.markets["Signal"].Bar == "hourly bar"
+
+def test_a_timeframe_that_would_close_inside_the_finest_is_refused():
+    with pytest.raises(ValueError, match="M45 does not nest in M30"):
+        _system_({"MarketManagement": {"Fast": "M30", "Slow": "M45"}}, "M30")._assemble_()
+
+def test_a_strategy_whose_machine_never_ends_fails_at_shutdown_instead_of_spinning():
+    system = _connected_({"MarketManagement": {"Signal": "H1"}})
+    system.receive_update_id = MagicMock(return_value=UpdateID.Shutdown)
+    machine = system.strategy.machine("Signal Management")
+    machine.state(name="Watching")
+    system.strategy.signal_management = lambda: machine
+    system._process_actions_ = MagicMock()
+    with pytest.raises(RuntimeError, match="Signal Management never reached an end state"):
+        system.deploy()

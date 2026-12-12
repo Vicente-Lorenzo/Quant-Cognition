@@ -3,10 +3,11 @@ from datetime import datetime, timedelta
 import pytest
 
 from Library.Market.Price import Direction
-from Library.Portfolio.Position import PositionType
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Position import PositionType
+from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID
+from Library.Utility.Math import quantize
 from Tests.System.test_Netting import ASK, BID, _Tick_, _engine_
 
 def _hedging_():
@@ -52,7 +53,7 @@ def test_closing_one_position_leaves_the_others_untouched():
     assert {uid: (position.Volume, position.EntryPrice.Price, position.CommissionPnL.PnL) for uid, position in engine._positions_.items()} == before
     trade = _trades_(engine)[-1]
     assert trade.Position.UID == first if hasattr(trade.Position, "UID") else trade.Position == first
-    assert trade.GrossPnL.PnL == pytest.approx((1.10100 - ASK) * 1000.0 / 1.10102)
+    assert trade.GrossPnL.PnL == pytest.approx(quantize((1.10100 - ASK) * 1000.0 / 1.10102), abs=1e-9)
 
 def test_stop_losses_fire_for_each_position_alone():
     engine = _hedging_()
@@ -73,4 +74,10 @@ def test_opposite_positions_lock_the_pnl_to_the_spread():
     engine._tick_ = _Tick_(1.12002, 1.12000, datetime(2024, 1, 2, 12, 0))
     for uid in list(engine._positions_): engine._emit_close_(engine._positions_[uid], engine._tick_, UpdateID.ClosedBuyPosition)
     gross = sum(trade.GrossPnL.PnL for trade in _trades_(engine))
-    assert gross == pytest.approx(-(ASK - BID) * 5000.0 / 1.12002 - (1.12002 - 1.12000) * 5000.0 / 1.12002, abs=1e-6)
+    assert gross == pytest.approx(quantize((1.12000 - ASK) * 5000.0 / 1.12002) + quantize((BID - 1.12002) * 5000.0 / 1.12002), abs=1e-9)
+
+def test_a_volume_in_hundredths_of_a_unit_opens_like_a_whole_one():
+    engine = _hedging_()
+    engine._contract_.VolumeMin, engine._contract_.VolumeStep = 0.01, 0.01
+    for volume in (0.29, 0.37, 2.69): _open_(engine, Direction.Buy, volume)
+    assert [position.Volume for position in engine._positions_.values()] == [0.29, 0.37, 2.69]

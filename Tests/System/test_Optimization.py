@@ -5,6 +5,7 @@ from Library.System.Selection import ElectionMode, SelectionMode, select
 from Library.System import Optimization
 from Library.System.Optimization import OptimizationAPI
 from Library.System.Space import CandidateAPI, SpaceAPI
+from Library.Strategy.Syntax import SweepAPI
 from Library.Utility.Memory import ParcelAPI
 
 SPACE = {"MoneyManagement": {"RiskPercentage": [[0.5, 1.0]]},
@@ -74,7 +75,7 @@ def test_unpack_space_ignores_absent_and_empty_sections():
 
         def __init__(self, **sections):
             for name, block in sections.items(): setattr(self, name, block)
-    holder = Holder(MoneyManagement=Block({"RiskPercentage": [[0.5, 1.0]], "Ignored": None}),
+    holder = Holder(MoneyManagement=Block({"RiskPercentage": [SweepAPI(0.5, 1.0)], "Ignored": None}),
                     RiskManagement=Block({}))
     space = SpaceAPI.unpack_section(SpaceAPI.flatten_space(holder))
     assert space == {"MoneyManagement": {"RiskPercentage": [[0.5, 1.0]]}}
@@ -86,7 +87,7 @@ def test_unpack_space_wraps_a_bare_slot_into_options():
     class Holder:
 
         def __init__(self, block): self.TechnicalManagement = block
-    space = SpaceAPI.unpack_section(SpaceAPI.flatten_space(Holder(Block({"ATR": ["ATR", [14, 21]]}))))
+    space = SpaceAPI.unpack_section(SpaceAPI.flatten_space(Holder(Block({"ATR": ["ATR", SweepAPI(14, 21)]}))))
     assert space["TechnicalManagement"]["ATR"] == [["ATR"], [14, 21]]
 
 def test_label_is_stable_and_readable():

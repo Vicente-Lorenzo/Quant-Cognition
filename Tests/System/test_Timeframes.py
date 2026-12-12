@@ -1,0 +1,97 @@
+from collections import defaultdict
+
+import pytest
+
+from Library.Database import PostgresDatabaseAPI
+from Library.Market.Tape import TapeAPI
+from Library.Protocol.Update import UpdateID
+from Library.Strategy.Strategy import StrategyAPI
+from Library.System.Backtesting import BacktestingAPI
+from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Security import SecurityAPI
+from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Datetime import datetime_to_epoch
+from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
+
+MARKETS = {"Signal": "H1", "Four": "H4", "Daily": "D1"}
+
+class _Recorder_(StrategyAPI):
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.Seen, self.Filters = [], []
+
+    def risk_management(self) -> None:
+        return None
+
+    def signal_management(self):
+        machine = self.machine("Signal Management")
+        watching, termination = machine.state(name="Watching"), machine.state(name="Termination", end=True)
+        watching.on(event=UpdateID.BarClosed, action=self._record_)
+        watching.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
+        return machine
+
+    def _record_(self, update) -> None:
+        self.Seen.append((update.Market.Name, update.Bar, {name: getattr(update.Market, name).Bar for name in self.Markets}))
+        trend = update.Technical.Daily.Trend
+        self.Filters.append((trend.filter_buy(), trend.filter_buy(update.Market.Daily), trend.signal_sell(), trend.signal_sell(update.Market.Daily)))
+
+def _close_(bar):
+    return bar.ClosePoint.BidTick.Timestamp.DateTime
+
+@pytest.fixture(scope="module")
+def recorded():
+    try:
+        with PostgresDatabaseAPI(database="Quant") as db:
+            security = SecurityAPI(Provider="Spotware", Ticker="EURUSD", db=db, autoload=True)
+            timeframe = TimeframeAPI(UID="H1", db=db, autoload=True)
+            if TapeAPI.first(db, security.UID) is None: pytest.skip("No EURUSD tape")
+    except Exception as error: pytest.skip(f"Quant database unavailable · {error}")
+    system = BacktestingAPI(strategy=_Recorder_, security=security, timeframe=timeframe, resolution=MISSING, parameters=Parameter({"MarketManagement": MARKETS, "TechnicalManagement": {"Daily": {"Trend": ["SMA", 3]}}}, "test.yml"),
+                            start="2024-03-03", stop="2024-03-16", account=("USD", 10000.0, 30.0, None), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
+                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False)
+    with system: system.run()
+    return system.strategy.Seen, security, system.strategy.Filters
+
+def test_every_market_closes_on_its_own_clock(recorded):
+    seen = recorded[0]
+    counts = defaultdict(int)
+    for name, _, _ in seen: counts[name] += 1
+    assert counts["Daily"] in (9, 10) and 5 * counts["Daily"] <= counts["Four"] <= 6 * counts["Daily"] + 6 and 20 * counts["Daily"] <= counts["Signal"]
+
+def test_no_handler_ever_sees_a_bar_that_closes_after_its_event(recorded):
+    seen = recorded[0]
+    for _, bar, others in seen:
+        assert all(other is None or _close_(other) <= _close_(bar) for other in others.values())
+
+def test_bars_closing_together_are_all_settled_before_any_handler_and_decided_in_declaration_order(recorded):
+    seen = recorded[0]
+    instants = defaultdict(list)
+    for name, bar, others in seen: instants[_close_(bar)].append((name, others))
+    shared = [events for events in instants.values() if len(events) == 3]
+    assert len(shared) >= 9
+    for events in shared:
+        assert [name for name, _ in events] == list(MARKETS)
+        assert all(_close_(others[name]) == _close_(events[0][1]["Signal"]) for _, others in events for name in MARKETS)
+
+def test_a_daily_bar_closes_at_17_new_york_with_an_hourly_bar(recorded):
+    seen = recorded[0]
+    hourly = {_close_(bar) for name, bar, _ in seen if name == "Signal"}
+    assert all(_close_(bar) in hourly for name, bar, _ in seen if name == "Daily")
+    assert all(bar.Timestamp.DateTime.hour in (21, 22) for name, bar, _ in seen if name == "Daily")
+
+def test_a_context_market_delivers_exactly_the_bars_a_run_on_its_own_timeframe_builds(recorded):
+    seen, security = recorded[:2]
+    with PostgresDatabaseAPI(database="Quant") as db:
+        tape, bars = TapeAPI.span(db, security.UID, TimeframeAPI(UID="D1"), *(min(_close_(bar) for _, bar, _ in seen), max(_close_(bar) for _, bar, _ in seen)))
+    labels = {int(label): (int(close), int(high)) for label, close, high in zip(bars["Timestamp"], bars["Close"], bars["HighBid"])}
+    daily = [bar for name, bar, _ in seen if name == "Daily"]
+    for bar in daily:
+        close, high = labels[datetime_to_epoch(bar.Timestamp.DateTime)]
+        assert bar.ClosePoint.Bid.Price == tape.Bids[close] and bar.HighPoint.Bid.Price == tape.Bids[high]
+
+def test_an_indicator_reads_its_own_market_without_being_told(recorded):
+    filters = recorded[2]
+    assert filters and all(bare == told and bare_cross == told_cross for bare, told, bare_cross, told_cross in filters)
+    assert any(bare for bare, _, _, _ in filters) and not all(bare for bare, _, _, _ in filters)

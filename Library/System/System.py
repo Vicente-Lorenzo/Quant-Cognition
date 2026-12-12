@@ -2,28 +2,36 @@ from __future__ import annotations
 
 import json
 import bisect
+import hashlib
 
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
+from enum import Enum
+from dataclasses import fields, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Sequence, Union, TYPE_CHECKING
 
-from Library.Statistic.Composition import backtest
-from Library.Statistic.Label import BENCHMARK_LABEL
-from Library.Database.Dataframe import pl
+from Library.Statistic.Composition import backtest, excursion
+from Library.Statistic.Label import ACCOUNT_LABEL, BENCHMARK_LABEL, STATISTICS_METRICS_LABEL
+from Library.Database.Dataframe import DataframeAPI, pl
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Market.Bar import BarAPI
+from Library.Market.Price import Direction, PriceAPI
 from Library.Market.Market import MarketAPI
 from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
-from Library.Portfolio.Account import AccountAPI
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
-from Library.Portfolio.Position import PositionAPI, PositionStatus
-from Library.Portfolio.Statistic import aggregate_trades, generate_benchmark_report, generate_net_report, order_view, position_view, trade_view, deal_view
-from Library.Portfolio.Trade import TradeAPI
-from Library.Protocol.Action import ActionAPI, ActionID, CompleteActionAPI, ShutdownActionAPI
+from Library.Market.Timestamp import TimestampAPI
+from Library.Book.Account import AccountAPI, AccountType
+from Library.Book.Order import OrderAPI, OrderType
+from Library.Book.PnL import PnLAPI
+from Library.Book.Book import BookAPI
+from Library.Book.Ledger import LedgerAPI
+from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
+from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
+from Library.Book.Trade import TradeAPI
+from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, ShutdownActionAPI
 from Library.Protocol.Update import (
     UpdateID,
     CompleteUpdateAPI,
@@ -33,6 +41,8 @@ from Library.Protocol.Update import (
     ExecutionUpdateAPI,
     BarUpdateAPI,
     TickUpdateAPI,
+    ProposalAPI,
+    ProposalsUpdateAPI,
     OpenedBuyPositionUpdateAPI,
     OpenedSellPositionUpdateAPI,
     DecreasedBuyPositionVolumeUpdateAPI,
@@ -51,6 +61,9 @@ from Library.Protocol.Update import (
     TakeProfitSellPositionUpdateAPI,
     MarginCallBuyPositionUpdateAPI,
     MarginCallSellPositionUpdateAPI,
+    MarginCallDecreasedBuyPositionVolumeUpdateAPI,
+    MarginCallDecreasedSellPositionVolumeUpdateAPI,
+    MarginCallTriggerUpdateAPI,
     OpenedBuyStopOrderUpdateAPI,
     OpenedSellStopOrderUpdateAPI,
     ModifiedBuyStopOrderVolumeUpdateAPI,
@@ -101,19 +114,29 @@ from Library.Protocol.Update import (
     FilledSellStopLimitOrderUpdateAPI,
     ExpiredBuyStopLimitOrderUpdateAPI,
     ExpiredSellStopLimitOrderUpdateAPI,
+    ModifiedBuyStopOrderExpiryUpdateAPI,
+    ModifiedSellStopOrderExpiryUpdateAPI,
+    ModifiedBuyLimitOrderExpiryUpdateAPI,
+    ModifiedSellLimitOrderExpiryUpdateAPI,
+    ModifiedBuyStopLimitOrderExpiryUpdateAPI,
+    ModifiedSellStopLimitOrderExpiryUpdateAPI,
     DeniedUpdateAPI,
     ExceptionUpdateAPI
 )
+from Library.Strategy.Markets import MarketsAPI
+from Library.System.Lane import LaneAPI
 from Library.System.Lifecycle import LifecycleAPI
 from Library.Universe.Security import SecurityAPI
+from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import STAMP, datetime_to_epoch, epoch_to_datetime, parse_datetime, utc_now
 from Library.Utility.Enumeration import EnumerationAPI
-from Library.Utility.IO import mkdir, write_text, write_yaml
+from Library.Utility.IO import mkdir, read_text, write_text, write_yaml
+from Library.Utility.Math import EPSILON
 from Library.Utility.Memory import memory_to_string
 from Library.Utility.Path import inspect_destination
 from Library.Utility.Service import ServiceAPI
 from Library.Utility.Profiler import Timer
-from Library.Utility.Typing import MISSING
+from Library.Utility.Typing import MISSING, Missing
 
 if TYPE_CHECKING:
     from Library.Engine import MachineAPI
@@ -121,8 +144,8 @@ if TYPE_CHECKING:
     from Library.Indicator.Sentimental import SentimentalAPI
     from Library.Indicator.Technical import TechnicalAPI
     from Library.Utility.Parameter import Parameter
+    from Library.Strategy.Portfolio import PortfolioAPI
     from Library.Strategy.Strategy import StrategyAPI
-    from Library.Universe.Timeframe import TimeframeAPI
 
 class SystemType(EnumerationAPI):
 
@@ -148,18 +171,21 @@ class SystemAPI(ServiceAPI, ABC):
 
     def __init__(self,
                  strategy: type[StrategyAPI],
-                 security: SecurityAPI,
+                 security: Union[SecurityAPI, Sequence[SecurityAPI]],
                  timeframe: TimeframeAPI,
-                 parameters: Parameter,
+                 parameters: Union[Parameter, Sequence[Parameter]],
                  risk_free: float = 0.0,
                  benchmark: Union[str, Sequence, None] = None,
                  report: bool = True,
                  export: bool = True,
                  plot: bool = False,
                  run: Union[str, Path, None] = None,
-                 description: Union[str, None] = None) -> None:
+                 description: Union[str, None] = None,
+                 revival: int = 0) -> None:
         super().__init__()
         self._connected_: bool = False
+        self._revival_: int = revival
+        self._cycles_: int = 0
         self._run_: Union[Path, None] = Path(run) if run else None
         self._reporting_: bool = report
         self._exporting_: bool = export
@@ -168,24 +194,49 @@ class SystemAPI(ServiceAPI, ABC):
         self._failures_: list = []
         self._risk_free_: float = risk_free
         self._benchmarking_: bool = benchmark is not None
-        self._benchmark_: tuple = tuple(entry.strip() for entry in (benchmark.split(",") if isinstance(benchmark, str) else benchmark or ()) if entry and entry.strip())
+        self._benchmark_: tuple = tuple(entry.strip() for entry in (benchmark.replace(";", ",").split(",") if isinstance(benchmark, str) else benchmark or ()) if entry and entry.strip())
         self._strategy_: type[StrategyAPI] = strategy
-        self._security_: SecurityAPI = security
+        self._securities_: tuple = tuple(security) if isinstance(security, (list, tuple)) else (security,)
+        self._several_: bool = len(self._securities_) > 1
+        self._lane_parameters_: tuple = tuple(parameters) if isinstance(parameters, (list, tuple)) else (parameters,) * len(self._securities_)
+        if len(self._lane_parameters_) != len(self._securities_): raise ValueError(f"Lanes: Refused · {len(self._securities_)} securities but {len(self._lane_parameters_)} parameter sets")
+        self._security_: SecurityAPI = self._securities_[0]
         self._timeframe_: TimeframeAPI = timeframe
-        self._parameters_: Parameter = parameters
+        self._parameters_: Parameter = self._lane_parameters_[0]
         self._contract_snapshot_: Union[dict, None] = None
+        self._markets_: tuple = ()
+        self._shutdown_: bool = False
+        self._timeframes_: dict = {}
+        self._settling_: dict = {}
+        self._deciding_: dict = {}
+        self._traces_: dict = {}
 
         self.account: Union[AccountAPI, None] = None
-        self.security: SecurityAPI = security
+        self.security: SecurityAPI = self._security_
+        self.lanes: list[LaneAPI] = []
+        self.ledger: Union[BookAPI, None] = None
+        self._lane_: int = 0
+        self._engine_: Union[LifecycleAPI, None] = None
+        self.markets: dict = {}
+        self.indicators: dict = {}
         self.market: Union[MarketAPI, None] = None
         self.indicator: Union[IndicatorAPI, None] = None
         self.technical: Union[TechnicalAPI, None] = None
         self.fundamental: Union[FundamentalAPI, None] = None
         self.sentimental: Union[SentimentalAPI, None] = None
-        self.portfolio: Union[PortfolioAPI, None] = None
+        self.book: Union[BookAPI, None] = None
         self.strategy: Union[StrategyAPI, None] = None
+        self.portfolio: Union[PortfolioAPI, None] = None
+        self._reviewing_: bool = False
+        self._proposed_: list = []
+        self._boundary_: Union[datetime, None] = None
+        self._released_: Union[datetime, None] = None
+        self._frontier_: list = []
+        self._closures_: list = []
+        self._event_: Union[UpdateID, None] = None
         self.statistics = None
         self.benchmarks = None
+        self._annotations_: dict = {}
 
         self._initialization_timer_: Timer = Timer()
         self._execution_timer_: Timer = Timer()
@@ -199,19 +250,101 @@ class SystemAPI(ServiceAPI, ABC):
     def disconnected(self) -> bool:
         return not self._connected_
 
+    @staticmethod
+    def _nests_(coarse: TimeframeAPI, fine: TimeframeAPI) -> bool:
+        if coarse.UID == fine.UID: return True
+        if fine.Unit in ("D", "W", "MN"): return fine.UID == "D1" and coarse.Unit in ("D", "W", "MN")
+        if coarse.Unit in ("D", "W", "MN"): return 1440 % fine.Minutes == 0
+        return coarse.Minutes % fine.Minutes == 0
+
+    def _declare_(self) -> None:
+        self._markets_ = MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)
+        ticker = self._security_.Ticker.UID if self._security_ is not None and self._security_.Ticker else None
+        for market in self._markets_:
+            if len(market.Securities) > 1: raise ValueError(f"Market {market.Name}: Refused · Several securities in one strategy are not supported yet")
+            if market.Securities and self._several_: raise ValueError(f"Market {market.Name}: Refused · Names {market.Securities[0]} in a run of several securities · a market follows the run's securities")
+            if market.Securities and market.Securities[0] != ticker: raise ValueError(f"Market {market.Name}: Refused · Declares {market.Securities[0]} but the run trades {ticker}")
+            if len(market.Timeframes) > 1: raise ValueError(f"Market {market.Name}: Refused · One market on several timeframes is not supported yet · declare one market per timeframe")
+        for parameters in self._lane_parameters_[1:]:
+            if MarketsAPI.declare(parameters.MarketManagement, self._timeframe_.UID) != self._markets_: raise ValueError("Market Management: Refused · Every security of a run declares the same markets")
+        timeframes = {market.Name: TimeframeAPI(UID=market.Timeframes[0]) for market in self._markets_}
+        finest = min(timeframes.values())
+        if finest.UID != self._timeframe_.UID: raise ValueError(f"Market Management: Refused · The run's timeframe {self._timeframe_.UID} must be the finest declared · {finest.UID}")
+        if len({timeframe.UID for timeframe in timeframes.values()}) > 1:
+            if any(timeframe.IsTick for timeframe in timeframes.values()): raise ValueError("Market Management: Refused · A tick market runs alone for now")
+            for name, timeframe in timeframes.items():
+                if not self._nests_(timeframe, finest): raise ValueError(f"Market {name}: Refused · {timeframe.UID} does not nest in {finest.UID} · its bars would close inside one of them")
+        self._settling_ = {name: rank for rank, name in enumerate(sorted(timeframes, key=lambda name: timeframes[name]))}
+        self._deciding_ = {market.Name: rank for rank, market in enumerate(self._markets_)}
+        self._timeframes_ = timeframes
+
+    def _section_(self, parameter: Union[Parameter, None], name: str) -> Union[Parameter, None]:
+        names = [market.Name for market in self._markets_]
+        if not parameter or not any(isinstance(value, dict) for value in parameter.values()):
+            if parameter and len(names) > 1: raise ValueError(f"Indicator Management: Refused · With several markets every indicator nests under its market's name · Markets {' · '.join(names)}")
+            return parameter
+        unknown = [str(key) for key, value in parameter.items() if not isinstance(value, dict) or key not in names]
+        if unknown: raise ValueError(f"Indicator Management: Refused · {' · '.join(unknown)} names no market · Markets {' · '.join(names)}")
+        return parameter[name] if name in parameter.keys() else None
+
+    def _name_markets_(self) -> None:
+        if not self.markets: return
+        groups = [self.markets, *({name: getattr(indicator, kind) for name, indicator in self.indicators.items() if getattr(indicator, kind) is not None} for kind in ("Technical", "Fundamental", "Sentimental"))]
+        for group in groups:
+            for each in group.values(): each._named_ = {}
+            for each in group.values():
+                clash = next((name for name in self.markets if hasattr(each, name)), None)
+                if clash is not None: raise ValueError(f"Market {clash}: Refused · {type(each).__name__} already has an attribute or indicator named {clash}")
+            for each in group.values(): each._named_ = group
+        for name, market in self.markets.items(): market.Name = name
+
+    @staticmethod
+    def _portfolio_(section: Union[Parameter, None]) -> type[PortfolioAPI]:
+        from Library.Strategy.Catalog import CatalogAPI
+        return CatalogAPI.portfolio(section)
+
+    def _lane_of_(self, index: int, security: SecurityAPI, parameters: Parameter) -> LaneAPI:
+        strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
+        strategy.Markets = {market.Name: market for market in self._markets_}
+        if self._several_: strategy.tag(self._ticker_(security))
+        markets = {market.Name: MarketAPI(mode=self._strategy_.Pricing) for market in self._markets_}
+        indicators = {market.Name: IndicatorAPI(technical=self._section_(parameters.TechnicalManagement, market.Name), fundamental=self._section_(parameters.FundamentalManagement, market.Name), sentimental=self._section_(parameters.SentimentalManagement, market.Name)) for market in self._markets_}
+        book = BookAPI()
+        book.RiskFree = self._risk_free_
+        first = self._markets_[0].Name
+        return LaneAPI(Index=index, Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
+
     def _assemble_(self) -> None:
-        self.strategy = self._strategy_(money_management=self._parameters_.MoneyManagement, risk_management=self._parameters_.RiskManagement, signal_management=self._parameters_.SignalManagement, technical_management=self._parameters_.TechnicalManagement, fundamental_management=self._parameters_.FundamentalManagement, sentimental_management=self._parameters_.SentimentalManagement, portfolio_management=self._parameters_.PortfolioManagement)
-        self.market = MarketAPI(mode=self._strategy_.Pricing)
-        self.indicator = IndicatorAPI(technical=self._parameters_.TechnicalManagement, fundamental=self._parameters_.FundamentalManagement, sentimental=self._parameters_.SentimentalManagement)
-        self.portfolio = PortfolioAPI()
-        self.portfolio.RiskFree = self._risk_free_
+        self._declare_()
+        parameters = self._lane_parameters_ if self._several_ else (self._parameters_,)
+        self.lanes = [self._lane_of_(index, security, each) for index, (security, each) in enumerate(zip(self._securities_, parameters))]
+        lane, self._lane_ = self.lanes[0], 0
+        self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = lane.Security, lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator, lane.Book
+        self.portfolio = self._portfolio_(self._parameters_.PortfolioManagement)(portfolio_management=self._parameters_.PortfolioManagement)
+        self.portfolio.Markets = self.strategy.Markets
+        self.ledger = self.book
+        if self._several_:
+            self.ledger = LedgerAPI()
+            self.ledger.RiskFree = self._risk_free_
+            for each in self.lanes: self.ledger.join(each.Ticker, each.Book)
 
     def _connect_(self) -> None:
-        if self.indicator is not None:
-            self.technical = self.indicator.Technical
-            self.fundamental = self.indicator.Fundamental
-            self.sentimental = self.indicator.Sentimental
+        for lane in reversed(self.lanes):
+            self._enter_(lane.Index)
+            if self.indicator is not None:
+                self.technical = lane.Technical = self.indicator.Technical
+                self.fundamental = lane.Fundamental = self.indicator.Fundamental
+                self.sentimental = lane.Sentimental = self.indicator.Sentimental
+            self._name_markets_()
         self._connected_ = True
+
+    def _enter_(self, index: int) -> None:
+        if index == self._lane_: return
+        lane = self.lanes[index]
+        self._lane_ = index
+        self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator = lane.Security, lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator
+        self.technical, self.fundamental, self.sentimental, self.book = lane.Technical, lane.Fundamental, lane.Sentimental, lane.Book
+        if self._engine_ is not None: self._engine_.focus(index)
 
     def _disconnect_(self) -> None:
         self._connected_ = False
@@ -249,6 +382,17 @@ class SystemAPI(ServiceAPI, ABC):
         write(path, content, safe=False)
         return path
 
+    def _annotate_(self, **fields) -> None:
+        fields = {key: value for key, value in fields.items() if value is not None and self._annotations_.get(key) != value}
+        if self._run_ is None or not fields: return
+        path = self._run_ / self.MANIFEST
+        try:
+            manifest = json.loads(read_text(path)) if path.is_file() else {}
+            write_text(path, json.dumps({**manifest, **fields}, indent=2), safe=False)
+            self._annotations_.update(fields)
+        except Exception as error:
+            self._log_.warning(lambda error=error: f"Manifest Operation: Failed · {error}")
+
     def _publish_(self, name: str, sections: dict) -> Union[Path, None]:
         if self._run_ is None or not sections: return None
         try:
@@ -259,12 +403,13 @@ class SystemAPI(ServiceAPI, ABC):
             self._log_.warning(lambda error=error: f"Publish Operation: Failed · {error}")
             return None
 
-    def _record_contract_(self) -> None:
-        contract = self._security_.Contract if self._security_ is not None else None
+    def _record_contract_(self, security: Union[SecurityAPI, Missing] = MISSING) -> None:
+        security = self._security_ if security is MISSING else security
+        contract = security.Contract if security is not None else None
         if self._run_ is None or contract is None: return
         snapshot = contract.snapshot()
         if snapshot == self._contract_snapshot_: return
-        path = self._run_ / self.INPUT / self.CONTRACT
+        path = self._run_ / self.INPUT / (self.CONTRACT if not self._several_ else Path(Path(self.CONTRACT).stem, f"{self._ticker_(security)}.yml"))
         try:
             write_yaml(path, snapshot, safe=False)
             self._contract_snapshot_ = snapshot
@@ -293,7 +438,10 @@ class SystemAPI(ServiceAPI, ABC):
                 folder.mkdir(parents=True)
             for name, table in tables.items():
                 try:
-                    self._stringify_(table).write_csv(str(folder / f"{name.lower()}.csv"))
+                    *scope, leaf = name.split("/")
+                    path = folder.joinpath(*scope, f"{leaf}.csv")
+                    if scope: mkdir(path.parent, safe=False)
+                    self._stringify_(table).write_csv(str(path))
                 except Exception as error:
                     self._log_.error(lambda n=name, e=error: f"Export Operation: Failed · {n} · {e}")
                     self._failures_.append(f"Export {name}: {error}")
@@ -302,9 +450,10 @@ class SystemAPI(ServiceAPI, ABC):
             self._log_.error(lambda error=error: f"Export Operation: Failed · {error}")
             self._failures_.append(f"Export: {error}")
 
-    def _bars_(self) -> list:
-        if self.market is None: return []
-        frame = self.market.dataframe()
+    def _bars_(self, market: Union[MarketAPI, Missing] = MISSING) -> list:
+        market = self.market if market is MISSING else market
+        if market is None: return []
+        frame = market.dataframe()
         if frame is None or frame.is_empty(): return []
         columns = (str(BarAPI.ID.Timestamp), str(BarAPI.OID.OpenPoint.BidTick.Bid), str(BarAPI.OID.HighPoint.BidTick.Bid), str(BarAPI.OID.LowPoint.BidTick.Bid), str(BarAPI.OID.ClosePoint.BidTick.Bid), str(BarAPI.OID.OpenPoint.BidTick.Timestamp))
         if any(column not in frame.columns for column in columns): return []
@@ -312,13 +461,13 @@ class SystemAPI(ServiceAPI, ABC):
         return list(zip(*(frame[column].to_list() for column in columns)))
 
     @staticmethod
-    def _curves_(portfolio: PortfolioAPI, trades: pl.DataFrame) -> tuple[list, list]:
-        equity = portfolio.EquityCurve.Track
+    def _curves_(book: BookAPI, trades: pl.DataFrame) -> tuple[list, list]:
+        equity = book.EquityCurve.Track
         balance = []
         exit_stamp, exit_balance = str(TradeAPI.ID.ExitTimestamp), str(TradeAPI.ID.ExitBalance)
         if not trades.is_empty() and exit_stamp in trades.columns and exit_balance in trades.columns:
             balance = [(stamp, value) for stamp, value in zip(trades[exit_stamp].to_list(), trades[exit_balance].to_list()) if stamp is not None and value is not None]
-        opening = portfolio.InitialBalance
+        opening = book.InitialBalance
         if opening is not None and equity: balance.insert(0, (equity[0][0], opening))
         return equity, balance
 
@@ -328,15 +477,30 @@ class SystemAPI(ServiceAPI, ABC):
         index = bisect.bisect_right(bars, stamp, key=lambda bar: bar[5]) - 1
         return bars[index][0] if index >= 0 else None
 
+    def _prices_(self, markets: dict) -> dict:
+        return {name: self._bars_(market) for name, market in markets.items()}
+
     def _markers_(self, trades: pl.DataFrame, bars: list) -> list:
         if trades.is_empty(): return []
         fields = (str(TradeAPI.ID.UID), str(TradeAPI.ID.Direction), str(TradeAPI.ID.EntryTimestamp), str(TradeAPI.ID.ExitTimestamp), str(TradeAPI.ID.EntryPrice), str(TradeAPI.ID.ExitPrice), str(TradeAPI.ID.NetPnL))
         if any(field not in trades.columns for field in fields): return []
         return [(row[0], str(row[1]), self._label_at_(row[2], bars), self._label_at_(row[3], bars), row[4], row[5], row[6] or 0.0) for row in zip(*(trades[field].to_list() for field in fields))]
 
+    def _units_(self, account: Union[AccountAPI, None], security: Union[SecurityAPI, Missing] = MISSING) -> tuple:
+        ticker = getattr(self._security_ if security is MISSING else security, "Ticker", None)
+        return getattr(account, "Asset", None) or None, getattr(ticker, "Unit", None), getattr(ticker, "QuoteAsset", None)
+
     @staticmethod
     def _ticker_(security: SecurityAPI) -> str:
         return str(getattr(getattr(security, "Ticker", None), "UID", None) or "Security")
+
+    @staticmethod
+    def _securitize_(frame: pl.DataFrame, ticker: str) -> pl.DataFrame:
+        return frame.select(pl.lit(ticker, dtype=pl.String).alias(str(PositionAPI.ID.Security)), pl.all())
+
+    @staticmethod
+    def _travels_(ticker: str, bars: list, marked: list, currency: str) -> list:
+        return [{str(PositionAPI.ID.Security): ticker, **row} for row in excursion(bars, marked, currency)]
 
     @staticmethod
     def _label_(security: SecurityAPI, suffix: Union[str, None] = None) -> str:
@@ -355,14 +519,17 @@ class SystemAPI(ServiceAPI, ABC):
 
     @classmethod
     def _widest_(cls, parameters: Parameter) -> int:
-        return cls._measure_(IndicatorAPI(technical=parameters.TechnicalManagement, fundamental=parameters.FundamentalManagement, sentimental=parameters.SentimentalManagement))
+        sections = [parameters.TechnicalManagement, parameters.FundamentalManagement, parameters.SentimentalManagement]
+        nested = [name for section in sections if section for name, value in section.items() if isinstance(value, dict)]
+        if not nested: return cls._measure_(IndicatorAPI(technical=sections[0], fundamental=sections[1], sentimental=sections[2]))
+        return max(cls._measure_(IndicatorAPI(*(section[name] if section and name in section.keys() else None for section in sections))) for name in dict.fromkeys(nested))
 
-    def _indicator_window_(self) -> int:
-        return self._measure_(self.indicator)
+    def _indicator_window_(self, timeframe: Union[str, Missing] = MISSING) -> int:
+        clock = timeframe if timeframe is not MISSING else self._timeframe_.UID
+        return max((self._measure_(self.indicators[name]) for name, each in self._timeframes_.items() if each.UID == clock), default=self._measure_(self.indicator))
 
-    def _benchmarks_(self, start, stop, bars: list) -> dict:
-        benchmarks = {}
-        if bars: benchmarks[self._label_(self._security_, "Buy & Hold")] = [(bar[0], bar[4]) for bar in bars]
+    def _benchmarks_(self, start, stop, holds: list) -> dict:
+        benchmarks = {self._label_(security, "Buy & Hold"): [(bar[0], bar[4]) for bar in bars] for security, bars in holds if bars}
         database = getattr(self, "_db_", None)
         if not self._benchmark_: return benchmarks
         if database is None:
@@ -387,9 +554,15 @@ class SystemAPI(ServiceAPI, ABC):
     def _analysis_(self) -> dict:
         return {}
 
-    def _plot_(self, portfolio: PortfolioAPI, account: Union[AccountAPI, None], start, stop, benchmarks: dict, tables: dict, bars: list, trades: pl.DataFrame) -> None:
-        equity, balance = self._curves_(portfolio, trades)
-        ticker = self._ticker_(self._security_)
+    def _plot_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop, benchmarks: dict, tables: dict, bars: list, trades: pl.DataFrame, strategy: Union[StrategyAPI, None], marked: list, travels: list) -> None:
+        try: self._draw_(book, account, start, stop, benchmarks, tables, bars, trades, strategy, marked, travels)
+        except Exception as error:
+            self._log_.error(lambda error=error: f"Plot Operation: Failed · {error}")
+            self._failures_.append(f"Plot: {error}")
+
+    def _draw_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop, benchmarks: dict, tables: dict, bars: list, trades: pl.DataFrame, strategy: Union[StrategyAPI, None], marked: list, travels: list) -> None:
+        equity, balance = self._curves_(book, trades)
+        ticker = " · ".join(lane.Ticker for lane in self.lanes) if self._several_ else self._ticker_(self._security_)
         title = f"{self.__class__.__name__} · {self._strategy_.__name__} · {ticker} {self._timeframe_.UID} · {start} → {stop}"
         workspace = backtest(
             title=title,
@@ -399,12 +572,13 @@ class SystemAPI(ServiceAPI, ABC):
             bars=bars,
             equity=equity,
             balance=balance,
-            signals=self.strategy.Signals if self.strategy is not None else [],
-            trades=self._markers_(trades, bars),
+            signals=strategy.Signals if strategy is not None else [],
+            trades=marked,
             benchmarks=benchmarks,
-            directional=(self.strategy.DirectionalEntryThreshold, self.strategy.DirectionalExitThreshold) if self.strategy is not None else MISSING,
-            volumetric=(self.strategy.VolumeEntryThreshold, self.strategy.VolumeExitThreshold) if self.strategy is not None else MISSING,
-            sheets=tables)
+            directional=(strategy.DirectionalEntryThreshold, strategy.DirectionalExitThreshold) if strategy is not None else MISSING,
+            volumetric=(strategy.VolumeEntryThreshold, strategy.VolumeExitThreshold) if strategy is not None else MISSING,
+            sheets=tables,
+            excursions=travels)
         workspace = self._workspace_(workspace)
         self._result_(workspace)
         if not self._plotting_: return
@@ -436,53 +610,101 @@ class SystemAPI(ServiceAPI, ABC):
         try: yield self
         finally: self._reporting_, self._exporting_, self._plotting_ = restored
 
-    def _report_(self, portfolio: PortfolioAPI, account: Union[AccountAPI, None], start, stop) -> None:
-        if portfolio is None: return
-        positions, trades = portfolio.Positions, portfolio.Trades
-        net = generate_net_report(positions, trades, account, start, stop, (portfolio.BuyEquityCurve, portfolio.SellEquityCurve, portfolio.EquityCurve))
+    @staticmethod
+    def _render_(frame: pl.DataFrame) -> str:
+        return DataframeAPI.render(frame, metric_breaks(frame[STATISTICS_METRICS_LABEL].to_list()) if STATISTICS_METRICS_LABEL in frame.columns else ())
+
+    @staticmethod
+    def _equity_(book: BookAPI) -> pl.DataFrame:
+        equity = pl.DataFrame(book.EquityCurve.Track, schema={"Timestamp": pl.Datetime("us"), "Equity": pl.Float64}, orient="row")
+        if not book.MarginTrack: return equity
+        used = pl.DataFrame(book.MarginTrack, schema={"Timestamp": pl.Datetime("us"), "Used Margin": pl.Float64}, orient="row")
+        return equity.join(used, on="Timestamp", how="left", maintain_order="left").with_columns((pl.col("Equity") - pl.col("Used Margin")).alias("Free Margin"), pl.when(pl.col("Used Margin") > EPSILON).then(pl.col("Equity") / pl.col("Used Margin") * 100.0).alias("Margin Level"))
+
+    def _tables_(self, book: BookAPI, trades: pl.DataFrame, net: pl.DataFrame, ticker: str, units: tuple) -> dict:
+        return {
+            "Orders": self._securitize_(denominate(order_view(book.Orders), *units), ticker),
+            "Positions": self._securitize_(denominate(position_view(book.Positions), *units), ticker),
+            "Trades": self._securitize_(denominate(trade_view(trades), *units), ticker),
+            "Deals": self._securitize_(denominate(deal_view(trades if trades.is_empty() else aggregate_trades(trades)), *units), ticker),
+            "Net": unitize(net, units[0]),
+        }
+
+    def _announce_(self, tables: dict) -> None:
+        for name, table in tables.items():
+            if table.is_empty(): continue
+            self._log_.info(lambda n=name, t=table: f"Report {n}: {self._render_(t)}")
+
+    def _report_lanes_(self, account: Union[AccountAPI, None], start, stop) -> None:
+        ledger = self.ledger
+        net = generate_net_report(ledger.Positions, ledger.Trades, account, start, stop, (ledger.BuyEquityCurve, ledger.SellEquityCurve, ledger.EquityCurve))
+        self.statistics, self.benchmarks = net, None
+        if not (self._reporting_ or self._exporting_ or self._plotting_): return
+        currency = getattr(account, "Asset", None) or None
+        tables, series, holds, marks, travels, benchmarks = {}, {}, [], {}, [], {}
+        for lane in self.lanes:
+            book, units, prices = lane.Book, self._units_(account, lane.Security), self._prices_(lane.Markets)
+            bars = next(iter(prices.values()), [])
+            trades = book.Trades
+            holds.append((lane.Security, bars))
+            marks[lane.Ticker] = self._markers_(trade_view(trades), bars)
+            travels.extend(self._travels_(lane.Ticker, bars, marks[lane.Ticker], currency or ""))
+            lane_net = generate_net_report(book.Positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
+            for name, table in self._tables_(book, trades, lane_net, lane.Ticker, units).items(): tables[f"{lane.Ticker}/{name}"] = table
+            for name, frame in self._series_(book, prices, lane.Strategy).items(): series[f"{lane.Ticker}/{name}"] = denominate(frame, *units)
+        if self._benchmarking_:
+            try: benchmarks = self._benchmarks_(start, stop, holds)
+            except Exception as error: self._log_.error(lambda error=error: f"Benchmark Operation: Failed · {error}")
+            self.benchmarks = generate_benchmark_report(ledger.EquityCurve.Track, benchmarks, start, stop, risk_free=self._risk_free_)
+        tables[f"{ACCOUNT_LABEL}/Net"] = unitize(net, currency)
+        tables[f"{ACCOUNT_LABEL}/Margin"] = unitize(generate_margin_report(ledger), currency)
+        if self.benchmarks is not None and not self.benchmarks.is_empty(): tables[f"{ACCOUNT_LABEL}/{BENCHMARK_LABEL}"] = self.benchmarks
+        series[f"{ACCOUNT_LABEL}/Equity"] = denominate(self._equity_(ledger), currency)
+        chart = self.lanes[0]
+        self._plot_(ledger, account, start, stop, benchmarks, tables, holds[0][1], ledger.Trades, chart.Strategy, marks[chart.Ticker], travels)
+        if self._reporting_: self._announce_(tables)
+        if self._exporting_: self._export_({**tables, **series})
+        self._delivered_()
+
+    def _report_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop) -> None:
+        if book is None: return
+        if self._several_: return self._report_lanes_(account, start, stop)
+        positions, trades = book.Positions, book.Trades
+        net = generate_net_report(positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
         self.statistics = net
         self.benchmarks = None
         if not (self._reporting_ or self._exporting_ or self._plotting_): return
-        bars, benchmarks = [], {}
+        prices, bars, benchmarks = {}, [], {}
         try:
-            bars = self._bars_()
-            benchmarks = self._benchmarks_(start, stop, bars)
+            prices = self._prices_(self.markets)
+            bars = next(iter(prices.values()), [])
+            benchmarks = self._benchmarks_(start, stop, [(self._security_, bars)])
         except Exception as error: self._log_.error(lambda error=error: f"Benchmark Operation: Failed · {error}")
-        if self._benchmarking_: self.benchmarks = generate_benchmark_report(portfolio.EquityCurve.Track, benchmarks, start, stop, risk_free=self._risk_free_)
+        if self._benchmarking_: self.benchmarks = generate_benchmark_report(book.EquityCurve.Track, benchmarks, start, stop, risk_free=self._risk_free_)
         view = trade_view(trades)
-        tables = {
-            "Orders": order_view(portfolio.Orders),
-            "Positions": position_view(positions),
-            "Trades": view,
-            "Deals": deal_view(trades if trades.is_empty() else aggregate_trades(trades)),
-            "Net": net,
-        }
+        units, ticker = self._units_(account), self._ticker_(self._security_)
+        tables = self._tables_(book, trades, net, ticker, units)
+        tables["Margin"] = unitize(generate_margin_report(book), units[0])
         if self.benchmarks is not None and not self.benchmarks.is_empty(): tables[BENCHMARK_LABEL] = self.benchmarks
-        try: self._plot_(portfolio, account, start, stop, benchmarks, tables, bars, view)
-        except Exception as error:
-            self._log_.error(lambda error=error: f"Plot Operation: Failed · {error}")
-            self._failures_.append(f"Plot: {error}")
-        if self._reporting_:
-            for name, table in tables.items():
-                if table.is_empty(): continue
-                self._log_.info(lambda n=name, t=table: f"Report {n}: {t}")
-            for name, frame in self._analysis_().items():
-                self._log_.info(lambda n=name, t=frame: f"Report {n}: {t}")
+        marked = self._markers_(view, bars)
+        self._plot_(book, account, start, stop, benchmarks, tables, bars, view, self.strategy, marked, self._travels_(ticker, bars, marked, units[0] or ""))
+        if self._reporting_: self._announce_({**tables, **self._analysis_()})
         if self._exporting_:
-            self._export_({**tables, **self._series_(portfolio, bars)})
+            self._export_({**tables, **{name: denominate(frame, *units) for name, frame in self._series_(book, prices).items()}})
         self._delivered_()
 
-    def _series_(self, portfolio: PortfolioAPI, bars: list) -> dict:
-        series = {"Equity": pl.DataFrame(portfolio.EquityCurve.Track, schema={"Timestamp": pl.Datetime("us"), "Equity": pl.Float64}, orient="row")}
-        if bars and series["Equity"].height:
-            prices = pl.DataFrame([row[:5] for row in bars], schema={"Timestamp": pl.Datetime("us"), "Open": pl.Float64, "High": pl.Float64, "Low": pl.Float64, "Close": pl.Float64}, orient="row")
-            series["Prices"] = prices.filter(pl.col("Timestamp") >= series["Equity"]["Timestamp"][0])
-        signals = getattr(self.strategy, "Signals", None)
+    def _series_(self, book: BookAPI, prices: dict, strategy: Union[StrategyAPI, Missing] = MISSING) -> dict:
+        series = {"Equity": self._equity_(book)}
+        for name, bars in prices.items():
+            if not bars or not series["Equity"].height: continue
+            frame = pl.DataFrame([row[:5] for row in bars], schema={"Timestamp": pl.Datetime("us"), "Open": pl.Float64, "High": pl.Float64, "Low": pl.Float64, "Close": pl.Float64}, orient="row")
+            series["Prices" if len(prices) == 1 else f"Prices/{name}"] = frame.filter(pl.col("Timestamp") >= series["Equity"]["Timestamp"][0])
+        signals = getattr(self.strategy if strategy is MISSING else strategy, "Signals", None)
         if signals: series["Signals"] = pl.DataFrame(signals, schema={"Timestamp": pl.Datetime("us"), "Signal": pl.Float64, "Delta": pl.Float64, "Exposure": pl.Float64, "Order": pl.Float64}, orient="row")
         return series
 
     def _identity_(self) -> str:
-        ticker = self._ticker_(self._security_)
+        ticker = " · ".join(lane.Ticker for lane in self.lanes) if self._several_ else self._ticker_(self._security_)
         frame = getattr(self._timeframe_, "UID", None)
         return f"{ticker} {frame}" if frame else ticker
 
@@ -532,6 +754,23 @@ class SystemAPI(ServiceAPI, ABC):
     def _receive_update_bar_(self) -> BarAPI:
         return self.receive_update_bar()
 
+    def _receive_update_market_bar_(self) -> tuple[str, BarAPI]:
+        return self._markets_[0].Name, self._receive_update_bar_()
+
+    def _bar_update_(self, closed: bool) -> BarUpdateAPI:
+        name, bar = self._receive_update_market_bar_()
+        market, indicator = self.markets[name], self.indicators[name]
+        if closed: market.Bar = bar
+        return BarUpdateAPI(Account=self.account, Security=self.security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.book, Bar=bar)
+
+    def _initialize_(self, warmups: dict) -> None:
+        for name, market in self.markets.items():
+            warmup, indicator = warmups.get(name), self.indicators[name]
+            if warmup is not None and warmup.height: market.init_data(warmup)
+            indicator.Technical.init_data(market)
+            indicator.Fundamental.init_data(market)
+            indicator.Sentimental.init_data(market)
+
     @abstractmethod
     def receive_update_order(self, offset: int = 1) -> OrderAPI:
         raise NotImplementedError
@@ -571,216 +810,573 @@ class SystemAPI(ServiceAPI, ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def receive_update_margin_call(self, offset: int = 1) -> tuple[float, float]:
+        raise NotImplementedError
+
+    @abstractmethod
     def system_management(self) -> MachineAPI:
         raise NotImplementedError
 
     def _process_updates_(self, engine: LifecycleAPI) -> list[ActionAPI]:
         actions: list[ActionAPI] = []
+        pending = None
         while True:
-            update_id = self.receive_update_id()
+            update_id = pending if pending is not None else self.receive_update_id()
+            pending = None
+            if self._event_ is None: self._event_ = update_id
+            if self._several_ and not self._wide_(update_id): self._enter_(self._receive_update_lane_())
             match update_id:
                 case UpdateID.Init:
-                    actions += engine.perform(update_id, self._receive_update_init_())
+                    actions += self._everyone_(engine, update_id, self._receive_update_init_())
                 case UpdateID.Complete:
-                    actions += engine.perform(update_id, CompleteUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio))
+                    actions += engine.perform(update_id, CompleteUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                     return actions
                 case UpdateID.Shutdown:
-                    actions += engine.perform(update_id, CompleteUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio))
+                    self._shutdown_ = True
+                    actions += self._everyone_(engine, update_id, CompleteUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                     return actions
                 case UpdateID.Account:
                     self.account = self._receive_update_account_()
-                    actions += engine.perform(update_id, AccountUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio))
+                    if self._several_: self.ledger.Account = self.account
+                    actions += self._everyone_(engine, update_id, AccountUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                 case UpdateID.Security:
-                    self.security = self._receive_update_security_()
-                    actions += engine.perform(update_id, SecurityUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio))
+                    self.security = self.lanes[self._lane_].Security = self._receive_update_security_()
+                    actions += engine.perform(update_id, SecurityUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                 case UpdateID.Execution:
-                    actions += engine.perform(update_id, ExecutionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio))
+                    actions += self._everyone_(engine, update_id, ExecutionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                 case UpdateID.Tick:
-                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Tick=self._receive_update_tick_()))
+                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._receive_update_tick_()))
                 case UpdateID.BarOpened:
-                    actions += engine.perform(update_id, BarUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_()))
+                    update = self._bar_update_(False)
+                    actions += engine.perform(update_id, update, update.Market.Name)
                 case UpdateID.BarClosed:
-                    actions += engine.perform(update_id, BarUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_()))
+                    closed = []
+                    while update_id is UpdateID.BarClosed:
+                        closed.append(self._bar_update_(True))
+                        if self._reviewing_ and closed[-1].Market.Name == self._markets_[0].Name: self._closures_.append((self._lane_, closed[-1].Bar.Timestamp.DateTime))
+                        update_id = self.receive_update_id()
+                        if self._several_ and update_id is UpdateID.BarClosed: self._enter_(self._receive_update_lane_())
+                    pending = update_id
+                    if len(closed) == 1: actions += engine.perform(UpdateID.BarClosed, closed[0], closed[0].Market.Name)
+                    else:
+                        for update in sorted(closed, key=lambda update: self._settling_[update.Market.Name]): actions += engine.settle(UpdateID.BarClosed, update, update.Market.Name)
+                        for update in sorted(closed, key=lambda update: self._deciding_[update.Market.Name]): actions += engine.decide(UpdateID.BarClosed, update, update.Market.Name)
                 case UpdateID.AskAboveTarget:
-                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Tick=self._receive_update_tick_()))
+                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.AskBelowTarget:
-                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Tick=self._receive_update_tick_()))
+                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.BidAboveTarget:
-                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Tick=self._receive_update_tick_()))
+                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.BidBelowTarget:
-                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Tick=self._receive_update_tick_()))
+                    actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.OpenedBuyPosition:
-                    actions += engine.perform(update_id, OpenedBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, OpenedBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.OpenedSellPosition:
-                    actions += engine.perform(update_id, OpenedSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, OpenedSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.DecreasedBuyPositionVolume:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Opened)
-                    actions += engine.perform(update_id, DecreasedBuyPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Opened))
+                    actions += engine.perform(update_id, DecreasedBuyPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.DecreasedSellPositionVolume:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Opened)
-                    actions += engine.perform(update_id, DecreasedSellPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Opened))
+                    actions += engine.perform(update_id, DecreasedSellPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.IncreasedBuyPositionVolume:
-                    actions += engine.perform(update_id, IncreasedBuyPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, IncreasedBuyPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.IncreasedSellPositionVolume:
-                    actions += engine.perform(update_id, IncreasedSellPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, IncreasedSellPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.ModifiedBuyPositionStopLoss:
-                    actions += engine.perform(update_id, ModifiedBuyPositionStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, ModifiedBuyPositionStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.ModifiedSellPositionStopLoss:
-                    actions += engine.perform(update_id, ModifiedSellPositionStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, ModifiedSellPositionStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.ModifiedBuyPositionTakeProfit:
-                    actions += engine.perform(update_id, ModifiedBuyPositionTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, ModifiedBuyPositionTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.ModifiedSellPositionTakeProfit:
-                    actions += engine.perform(update_id, ModifiedSellPositionTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=self._receive_update_position_()))
+                    actions += engine.perform(update_id, ModifiedSellPositionTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.ClosedBuyPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, ClosedBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, ClosedBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.ClosedSellPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, ClosedSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, ClosedSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.StopLossBuyPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, StopLossBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, StopLossBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.StopLossSellPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, StopLossSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, StopLossSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.TakeProfitBuyPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, TakeProfitBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, TakeProfitBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.TakeProfitSellPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, TakeProfitSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, TakeProfitSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.MarginCallBuyPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, MarginCallBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, MarginCallBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.MarginCallSellPosition:
-                    pos, trade = self._receive_update_position_trade_(PositionStatus.Closed)
-                    actions += engine.perform(update_id, MarginCallSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Closed))
+                    actions += engine.perform(update_id, MarginCallSellPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                case UpdateID.MarginCallDecreasedBuyPositionVolume:
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Opened))
+                    actions += engine.perform(update_id, MarginCallDecreasedBuyPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                case UpdateID.MarginCallDecreasedSellPositionVolume:
+                    pos, trade = self._traced_trade_(update_id, self._receive_update_position_trade_(PositionStatus.Opened))
+                    actions += engine.perform(update_id, MarginCallDecreasedSellPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
+                case UpdateID.MarginCallTrigger:
+                    level, threshold = self.receive_update_margin_call()
+                    self.ledger.margin_call()
+                    self._log_.warning(lambda level=level, threshold=threshold: f"Margin Call: Triggered (Level {level:.2f}% · Threshold {threshold:g}%)")
+                    actions += self._everyone_(engine, update_id, MarginCallTriggerUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Level=level, Threshold=threshold))
                 case UpdateID.OpenedBuyStopOrder:
-                    actions += engine.perform(update_id, OpenedBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, OpenedBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.OpenedSellStopOrder:
-                    actions += engine.perform(update_id, OpenedSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, OpenedSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopOrderVolume:
-                    actions += engine.perform(update_id, ModifiedBuyStopOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopOrderVolume:
-                    actions += engine.perform(update_id, ModifiedSellStopOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopOrderStopPrice:
-                    actions += engine.perform(update_id, ModifiedBuyStopOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopOrderStopPrice:
-                    actions += engine.perform(update_id, ModifiedSellStopOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopOrderStopLoss:
-                    actions += engine.perform(update_id, ModifiedBuyStopOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopOrderStopLoss:
-                    actions += engine.perform(update_id, ModifiedSellStopOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopOrderTakeProfit:
-                    actions += engine.perform(update_id, ModifiedBuyStopOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopOrderTakeProfit:
-                    actions += engine.perform(update_id, ModifiedSellStopOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ClosedBuyStopOrder:
-                    actions += engine.perform(update_id, ClosedBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ClosedBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ClosedSellStopOrder:
-                    actions += engine.perform(update_id, ClosedSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ClosedSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.FilledBuyStopOrder:
-                    actions += engine.perform(update_id, FilledBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, FilledBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.FilledSellStopOrder:
-                    actions += engine.perform(update_id, FilledSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, FilledSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ExpiredBuyStopOrder:
-                    actions += engine.perform(update_id, ExpiredBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ExpiredBuyStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ExpiredSellStopOrder:
-                    actions += engine.perform(update_id, ExpiredSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ExpiredSellStopOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.OpenedBuyLimitOrder:
-                    actions += engine.perform(update_id, OpenedBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, OpenedBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.OpenedSellLimitOrder:
-                    actions += engine.perform(update_id, OpenedSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, OpenedSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyLimitOrderVolume:
-                    actions += engine.perform(update_id, ModifiedBuyLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellLimitOrderVolume:
-                    actions += engine.perform(update_id, ModifiedSellLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyLimitOrderLimitPrice:
-                    actions += engine.perform(update_id, ModifiedBuyLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellLimitOrderLimitPrice:
-                    actions += engine.perform(update_id, ModifiedSellLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyLimitOrderStopLoss:
-                    actions += engine.perform(update_id, ModifiedBuyLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellLimitOrderStopLoss:
-                    actions += engine.perform(update_id, ModifiedSellLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyLimitOrderTakeProfit:
-                    actions += engine.perform(update_id, ModifiedBuyLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellLimitOrderTakeProfit:
-                    actions += engine.perform(update_id, ModifiedSellLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ClosedBuyLimitOrder:
-                    actions += engine.perform(update_id, ClosedBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ClosedBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ClosedSellLimitOrder:
-                    actions += engine.perform(update_id, ClosedSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ClosedSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.FilledBuyLimitOrder:
-                    actions += engine.perform(update_id, FilledBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, FilledBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.FilledSellLimitOrder:
-                    actions += engine.perform(update_id, FilledSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, FilledSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ExpiredBuyLimitOrder:
-                    actions += engine.perform(update_id, ExpiredBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ExpiredBuyLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ExpiredSellLimitOrder:
-                    actions += engine.perform(update_id, ExpiredSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ExpiredSellLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.OpenedBuyStopLimitOrder:
-                    actions += engine.perform(update_id, OpenedBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, OpenedBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.OpenedSellStopLimitOrder:
-                    actions += engine.perform(update_id, OpenedSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, OpenedSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopLimitOrderVolume:
-                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopLimitOrderVolume:
-                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopLimitOrderStopPrice:
-                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopLimitOrderStopPrice:
-                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderStopPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopLimitOrderLimitPrice:
-                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopLimitOrderLimitPrice:
-                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderLimitPriceUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopLimitOrderStopLoss:
-                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopLimitOrderStopLoss:
-                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderStopLossUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedBuyStopLimitOrderTakeProfit:
-                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ModifiedSellStopLimitOrderTakeProfit:
-                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderTakeProfitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ClosedBuyStopLimitOrder:
-                    actions += engine.perform(update_id, ClosedBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ClosedBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ClosedSellStopLimitOrder:
-                    actions += engine.perform(update_id, ClosedSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ClosedSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.FilledBuyStopLimitOrder:
-                    actions += engine.perform(update_id, FilledBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, FilledBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.FilledSellStopLimitOrder:
-                    actions += engine.perform(update_id, FilledSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, FilledSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ExpiredBuyStopLimitOrder:
-                    actions += engine.perform(update_id, ExpiredBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ExpiredBuyStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.ExpiredSellStopLimitOrder:
-                    actions += engine.perform(update_id, ExpiredSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Bar=self._receive_update_bar_(), Order=self._receive_update_order_()))
+                    actions += engine.perform(update_id, ExpiredSellStopLimitOrderUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
+                case UpdateID.ModifiedBuyStopOrderExpiry:
+                    actions += engine.perform(update_id, ModifiedBuyStopOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
+                case UpdateID.ModifiedSellStopOrderExpiry:
+                    actions += engine.perform(update_id, ModifiedSellStopOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
+                case UpdateID.ModifiedBuyLimitOrderExpiry:
+                    actions += engine.perform(update_id, ModifiedBuyLimitOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
+                case UpdateID.ModifiedSellLimitOrderExpiry:
+                    actions += engine.perform(update_id, ModifiedSellLimitOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
+                case UpdateID.ModifiedBuyStopLimitOrderExpiry:
+                    actions += engine.perform(update_id, ModifiedBuyStopLimitOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
+                case UpdateID.ModifiedSellStopLimitOrderExpiry:
+                    actions += engine.perform(update_id, ModifiedSellStopLimitOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.Denied:
                     action_id, reason = self.receive_update_denied()
-                    actions += engine.perform(update_id, DeniedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, ActionID=action_id, Reason=reason))
+                    self._log_.debug(lambda action_id=action_id, reason=reason: f"Action Operation: Denied ({action_id.name} · {self._where_()} · {reason})")
+                    actions += engine.perform(update_id, DeniedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ActionID=action_id, Reason=reason))
                 case UpdateID.Exception:
                     reason = self.receive_update_exception()
-                    actions += engine.perform(update_id, ExceptionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Portfolio=self.portfolio, Reason=reason))
+                    actions += self._everyone_(engine, update_id, ExceptionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Reason=reason))
+
+    @staticmethod
+    def _wide_(update_id: UpdateID) -> bool:
+        return update_id in (UpdateID.Complete, UpdateID.Account, UpdateID.Execution, UpdateID.Shutdown, UpdateID.Init, UpdateID.Exception)
+
+    def _receive_update_lane_(self) -> int:
+        return 0
+
+    def _everyone_(self, engine: LifecycleAPI, update_id: UpdateID, update) -> list[ActionAPI]:
+        if not self._several_: return engine.perform(update_id, update)
+        return engine.broadcast(update_id, [replace(update, Security=lane.Security, Market=lane.Market, Technical=lane.Technical, Fundamental=lane.Fundamental, Sentimental=lane.Sentimental, Book=lane.Book) for lane in self.lanes])
+
+    @staticmethod
+    def _plain_(value):
+        if isinstance(value, PriceAPI): return value.Price
+        if isinstance(value, PnLAPI): return value.PnL
+        if isinstance(value, TimestampAPI): return value.DateTime
+        return value
+
+    @staticmethod
+    def _decimals_(security: Union[SecurityAPI, None]) -> Union[int, None]:
+        return getattr(getattr(security, "Contract", None), "Digits", None)
+
+    def _shown_(self, value, digits: Union[int, None, Missing] = MISSING) -> str:
+        value = self._plain_(value)
+        if isinstance(value, datetime): return f"{value:%Y-%m-%d %H:%M:%S.%f}"
+        if isinstance(value, EnumerationAPI): return value.name
+        if not isinstance(value, float): return str(value)
+        digits = self._decimals_(self.security) if digits is MISSING else digits
+        return repr(value if digits is None else round(value, digits))
+
+    def _figures_(self, item, names: tuple) -> dict:
+        return {name: self._shown_(getattr(item, name)) for name in names}
+
+    def _position_figures_(self, position: PositionAPI) -> dict:
+        return self._figures_(position, ("Volume", "StopLossPrice", "TakeProfitPrice"))
+
+    @staticmethod
+    def _change_(before: Union[dict, None], after: dict, name: str, collapse: bool = False) -> str:
+        if before is None: return after[name]
+        return after[name] if collapse and before[name] == after[name] else f"{before[name]} → {after[name]}"
+
+    def _where_(self) -> str:
+        return self._ticker_(self.security)
+
+    def _lane_note_(self) -> str:
+        return f" · {self._where_()}" if self._several_ else ""
+
+    def _position_line_(self, update_id: UpdateID, position: PositionAPI) -> str:
+        key, after = ("Position", position.UID), self._position_figures_(position)
+        before, self._traces_[key] = self._traces_.get(key), after
+        return f"Position Operation: {update_id.name} ({self._where_()} · {position.UID} · Entry {self._shown_(position.EntryTimestamp)} at {self._shown_(position.EntryPrice)} · Volume {self._change_(before, after, 'Volume', True)} · Stop {self._change_(before, after, 'StopLossPrice')} · Target {self._change_(before, after, 'TakeProfitPrice')} · Margin {self._shown_(position.UsedMargin, getattr(self.account, 'AssetDigits', None))})"
+
+    def _trade_line_(self, update_id: UpdateID, position: PositionAPI, trade: TradeAPI) -> str:
+        decreased, key = update_id in (UpdateID.DecreasedBuyPositionVolume, UpdateID.DecreasedSellPositionVolume), ("Position", position.UID)
+        if decreased: self._traces_[key] = self._position_figures_(position)
+        else: self._traces_.pop(key, None)
+        left = f" · Left {self._shown_(position.Volume)}" if decreased else ""
+        money = f"{self._shown_(trade.NetPnL, getattr(self.account, 'AssetDigits', None))} {getattr(self.account, 'Asset', None) or ''}".rstrip()
+        return f"Position Operation: {update_id.name} ({self._where_()} · {position.UID} · Entry {self._shown_(trade.EntryTimestamp)} at {self._shown_(trade.EntryPrice)} · Exit {self._shown_(trade.ExitTimestamp)} at {self._shown_(trade.ExitPrice)} · Volume {self._shown_(trade.Volume)}{left} · Net {money})"
+
+    def _order_line_(self, update_id: UpdateID, order: OrderAPI) -> str:
+        key, after = ("Order", order.UID), self._figures_(order, ("Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice"))
+        before = self._traces_.pop(key, None)
+        if not update_id.name.startswith(("Closed", "Filled", "Expired")): self._traces_[key] = after
+        return f"Order Operation: {update_id.name} ({self._where_()} · {order.UID} · {self._shown_(order.OrderType)} · Volume {self._change_(before, after, 'Volume', True)} · Limit {self._change_(before, after, 'LimitPrice', True)} · Trigger {self._change_(before, after, 'StopPrice', True)} · Stop {self._change_(before, after, 'StopLossPrice')} · Target {self._change_(before, after, 'TakeProfitPrice')} · Expiry {self._shown_(order.ExpirationTimestamp)})"
+
+    def _action_line_(self, action: ActionAPI) -> str:
+        security = next((lane.Security for lane in self.lanes if lane.Ticker == action.Security), self.security)
+        digits = self._decimals_(security)
+        details = " · ".join(f"{each.name} {self._shown_(getattr(action, each.name), digits)}" for each in fields(action) if each.name != "Security" and getattr(action, each.name) is not MISSING)
+        name, outcome = action.ActionID.name, "Armed" if "Target" in action.ActionID.name else "Requested"
+        kind = "Trigger" if outcome == "Armed" else "Position" if "Position" in name else "Order" if "Order" in name else "Action"
+        return f"{kind} Operation: {outcome} ({name} · {action.Security or self._ticker_(security)}{' · ' + details if details else ''})"
+
+    def _traced_position_(self, update_id: UpdateID, position: PositionAPI) -> PositionAPI:
+        self._log_.debug(lambda: self._position_line_(update_id, position))
+        return position
+
+    def _traced_trade_(self, update_id: UpdateID, received: tuple) -> tuple:
+        self._log_.debug(lambda: self._trade_line_(update_id, *received))
+        return received
+
+    def _traced_order_(self, update_id: UpdateID, order: OrderAPI) -> OrderAPI:
+        self._log_.debug(lambda: self._order_line_(update_id, order))
+        return order
+
+    def _hit_(self, update_id: UpdateID, tick: TickAPI) -> TickAPI:
+        self._log_.debug(lambda: f"Trigger Operation: Hit ({update_id.name} · {self._where_()} · {self._shown_(tick.Timestamp)} · Ask {self._shown_(tick.Ask)} · Bid {self._shown_(tick.Bid)})")
+        return tick
+
+    def _position_mode_(self, parameters: Union[Parameter, Missing] = MISSING) -> PositionMode:
+        node = (self._parameters_ if parameters is MISSING else parameters).PortfolioManagement
+        value = node.first("PositionMode", MISSING) if node else MISSING
+        if value is MISSING: return PositionMode.Hedging
+        return value if isinstance(value, PositionMode) else PositionMode[str(value)]
+
+    def _admit_(self, account: AccountType) -> None:
+        for parameters in (self._lane_parameters_ if self._several_ else (self._parameters_,)):
+            mode = self._position_mode_(parameters)
+            if not mode.accepts(account): raise ValueError(f"Position Mode {mode.name}: Refused · Needs a {mode.account().name} account · Got {account.name}")
+
+    def _offset_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        offset, taken = [], {}
+        for action in actions:
+            if not getattr(action, "Net", False) or self.account is None or self.account.AccountType is AccountType.Netted:
+                offset.append(action); continue
+            if self._position_mode_(self._parameters_of_(action)) is not PositionMode.Hybrid:
+                self._log_.error(lambda action=action: f"Action Open: Failed · Due to Net outside the Hybrid position mode ({action.ActionID.name})"); continue
+            plan, left = self._book_of_(action).offsets(action.Direction, action.Volume, taken)
+            for position, volume in plan:
+                taken[position.UID] = taken.get(position.UID, 0.0) + volume
+                remaining = position.Volume - taken[position.UID]
+                if remaining > EPSILON: offset.append(DecreaseBuyPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Security=action.Security) if position.Direction == Direction.Buy else DecreaseSellPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Security=action.Security))
+                else: offset.append(CloseBuyPositionActionAPI(PositionID=position.UID, Security=action.Security) if position.Direction == Direction.Buy else CloseSellPositionActionAPI(PositionID=position.UID, Security=action.Security))
+            if left > EPSILON: offset.append(replace(action, Volume=left, Net=False))
+        return offset
+
+    def _lane_at_(self, ticker: Union[str, None]) -> LaneAPI:
+        lane = next((lane for lane in self.lanes if lane.Ticker == ticker), None)
+        if lane is None: raise ValueError(f"Action Routing: Refused · {ticker} is not one of the run's securities · {' · '.join(lane.Ticker for lane in self.lanes)}")
+        return lane
+
+    def _parameters_of_(self, action: ActionAPI) -> Parameter:
+        return self._lane_at_(action.Security).Parameters if self._several_ else self._parameters_
+
+    def _book_of_(self, action: ActionAPI) -> BookAPI:
+        return self._lane_at_(action.Security).Book if self._several_ else self.book
+
+    def _judge_(self, engine: LifecycleAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
+        lanes = [self._lane_at_(action.Security) if self._several_ else self.lanes[0] for action in actions]
+        proposals = [ProposalAPI(Lane=lane.Index, Ticker=lane.Ticker, Action=action, Signal=lane.Strategy.Signal) for lane, action in zip(lanes, actions)]
+        update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.ledger, Event=event, Proposals=proposals,
+                                    Books={lane.Ticker: lane.Book for lane in self.lanes}, Markets={lane.Ticker: lane.Market for lane in self.lanes}, Securities={lane.Ticker: lane.Security for lane in self.lanes})
+        return engine.review(UpdateID.Proposals, update)
+
+    @staticmethod
+    def _trading_(action: ActionAPI) -> bool:
+        return action.ActionID.name.startswith(("Open", "Modify", "Close", "Increase", "Decrease"))
+
+    def _review_(self, engine: LifecycleAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
+        reviewed = [action for action in actions if not self._trading_(action)]
+        trading = [action for action in actions if self._trading_(action)]
+        if not self._closures_: return reviewed + (self._judge_(engine, trading, self._event_) if trading else [])
+        for lane, stamp in self._closures_:
+            if self._boundary_ is not None and stamp > self._boundary_:
+                reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
+                self._proposed_, self._released_ = [], self._boundary_
+            self._boundary_, self._frontier_[lane] = stamp, stamp
+        self._proposed_ += trading
+        if all((closed is not None and closed >= self._boundary_) or (self._released_ is not None and (closed is None or closed < self._released_)) for closed in self._frontier_):
+            reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
+            self._proposed_, self._released_, self._boundary_ = [], self._boundary_, None
+        return reviewed
 
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
-        for action in actions: self.send_action(action)
+        for action in self._offset_(actions):
+            if action.ActionID is not ActionID.Complete: self._log_.debug(lambda action=action: self._action_line_(action))
+            self.send_action(action)
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())
+
+    def _wire_(self, engine: LifecycleAPI) -> None:
+        markets = list(self.markets)
+        for machine in engine.Deciders:
+            for event in (UpdateID.BarOpened, UpdateID.BarClosed):
+                for state, sources in machine.wiring(event):
+                    self._log_.debug(lambda machine=machine, state=state, event=event, sources=sources: f"Strategy Wiring: {'Routed' if sources else 'Every Market'} ({machine.Name} · {state} · {event.name}) · {' · '.join(sources or markets)}")
+                    if sources is None and len(markets) > 1: self._log_.warning(lambda machine=machine, state=state, event=event: f"Strategy Wiring: Every Market ({machine.Name} · {state} · {event.name}) · Receives {' · '.join(markets)} · Name a market on the transition if it expects one")
+
+    @classmethod
+    def _plain_record_(cls, item, names: tuple) -> dict:
+        record = {}
+        for name in names:
+            value = cls._plain_(getattr(item, name))
+            record[name] = value.name if isinstance(value, Enum) else value.isoformat() if isinstance(value, datetime) else value
+        return record
+
+    @staticmethod
+    def _moment_(value: Union[str, None]) -> Union[datetime, None]:
+        return datetime.fromisoformat(value) if value else None
+
+    def _position_of_(self, lane: LaneAPI, record: dict) -> PositionAPI:
+        return PositionAPI(
+            UID=record["UID"],
+            Account=self.account,
+            Security=lane.Security,
+            Status=PositionStatus.Opened,
+            Type=PositionType[record["Type"]],
+            Direction=Direction[record["Direction"]],
+            EntryTimestamp=self._moment_(record["EntryTimestamp"]),
+            EntryPrice=record["EntryPrice"],
+            Volume=record["Volume"],
+            Quantity=record["Quantity"],
+            GrossPnL=record["GrossPnL"],
+            SpreadPnL=record["SpreadPnL"],
+            CommissionPnL=record["CommissionPnL"],
+            SwapPnL=record["SwapPnL"],
+            NetPnL=record["NetPnL"],
+            UsedMargin=record["UsedMargin"],
+            StopLossPrice=record["StopLossPrice"],
+            TakeProfitPrice=record["TakeProfitPrice"],
+            Label=record["Label"],
+            Comment=record["Comment"]
+        )
+
+    def _order_of_(self, lane: LaneAPI, record: dict) -> OrderAPI:
+        return OrderAPI(
+            UID=record["UID"],
+            Account=self.account,
+            Security=lane.Security,
+            Direction=Direction[record["Direction"]],
+            OrderType=OrderType[record["OrderType"]],
+            Volume=record["Volume"],
+            LimitPrice=record["LimitPrice"],
+            StopPrice=record["StopPrice"],
+            StopLossPrice=record["StopLossPrice"],
+            TakeProfitPrice=record["TakeProfitPrice"],
+            ExpirationTimestamp=self._moment_(record["ExpirationTimestamp"]),
+            Label=record["Label"]
+        )
+
+    def _lane_state_(self, lane: LaneAPI) -> dict:
+        book = lane.Book
+        positions = sorted(book.BuyPositions + book.SellPositions, key=lambda position: position.UID)
+        orders = sorted(book.BuyOrders + book.SellOrders, key=lambda order: order.UID)
+        return {
+            "Ticker": lane.Ticker,
+            "Machines": [machine.At.Name for machine in self._engine_.lane(lane.Index)],
+            "Memory": lane.Strategy.memory(),
+            "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
+            "Orders": [self._plain_record_(order, ("UID", "Direction", "OrderType", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp", "Label")) for order in orders],
+            "Bars": {name: market.Bar.Timestamp.DateTime.isoformat() if market.Bar is not None else None for name, market in lane.Markets.items()}
+        }
+
+    def capture(self) -> dict:
+        portfolio = self._engine_.Portfolio
+        return {
+            "Lanes": [self._lane_state_(lane) for lane in self.lanes],
+            "Portfolio": portfolio.At.Name if portfolio is not None else None,
+            "Proposed": [action.record() for action in self._proposed_],
+            "Boundary": self._boundary_.isoformat() if self._boundary_ is not None else None,
+            "Released": self._released_.isoformat() if self._released_ is not None else None,
+            "Frontier": [each.isoformat() if each is not None else None for each in self._frontier_]
+        }
+
+    def restore(self, state: dict, book: bool = True) -> None:
+        for lane, record in zip(self.lanes, state["Lanes"]):
+            if self.account is not None: lane.Book.Account = self.account
+            for machine, name in zip(self._engine_.lane(lane.Index), record["Machines"]): machine.restore(name)
+            lane.Strategy.recall(record["Memory"])
+            if book: lane.Book.restore([self._position_of_(lane, each) for each in record["Positions"]], [self._order_of_(lane, each) for each in record["Orders"]])
+        portfolio = self._engine_.Portfolio
+        if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
+        self._proposed_ = [ActionAPI.parse(each) for each in state["Proposed"]]
+        self._boundary_ = self._moment_(state["Boundary"])
+        self._released_ = self._moment_(state["Released"])
+        self._frontier_ = [self._moment_(each) for each in state["Frontier"]]
+
+    @staticmethod
+    def _jsonable_(value):
+        if isinstance(value, datetime): return value.isoformat()
+        if isinstance(value, Enum): return value.name
+        if hasattr(value, "tolist"): return value.tolist()
+        if hasattr(value, "item"): return value.item()
+        raise TypeError(f"Snapshot Encode: Refused · {type(value).__name__}")
+
+    def _saved_state_(self) -> dict:
+        return json.loads(json.dumps(self.capture(), default=self._jsonable_))
+
+    def revive(self) -> None:
+        state = self._saved_state_()
+        for lane in self.lanes:
+            parameters, old = lane.Parameters, lane.Strategy
+            strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
+            strategy.Markets = old.Markets
+            if self._several_: strategy.tag(lane.Ticker)
+            strategy.Recording, strategy.Signals = old.Recording, old.Signals
+            lane.Strategy = strategy
+        self.strategy = self.lanes[self._lane_].Strategy
+        portfolio = self.portfolio.portfolio_management() if self._engine_.Portfolio is not None else None
+        first = self.lanes[0].Strategy
+        engine = LifecycleAPI(
+            system_machine=self._engine_.System,
+            strategy_machine=first.strategy_management(),
+            signal_machine=first.signal_management(),
+            risk_machine=first.risk_management(),
+            portfolio_machine=portfolio,
+            lanes=[(lane.Strategy.strategy_management(), lane.Strategy.signal_management(), lane.Strategy.risk_management()) for lane in self.lanes[1:]],
+            tags=[lane.Ticker for lane in self.lanes] if self._several_ else ()
+        )
+        engine.focus(self._lane_)
+        self._engine_ = engine
+        self.restore(state, book=False)
+        if self._saved_state_() != state: raise RuntimeError("Revive Operation: Failed · The restored strategy differs from the one saved")
+
+    def layout(self) -> str:
+        parts = [f"{type(lane.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.lane(lane.Index)) + ":" + ",".join(lane.Strategy.memory()) for lane in self.lanes]
+        portfolio = self._engine_.Portfolio
+        if portfolio is not None: parts.append(f"{portfolio.Name}={','.join(portfolio.states())}")
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
     def deploy(self) -> None:
         if self.strategy is None: return
-        self.strategy.Recording = self._plotting_ or self._exporting_
-        self.strategy.Signals = []
-        self.strategy._long_bars_ = 0
-        self.strategy._short_bars_ = 0
+        for lane in self.lanes:
+            lane.Strategy.Recording = self._plotting_ or self._exporting_
+            lane.Strategy.Signals = []
+            lane.Strategy._long_bars_ = 0
+            lane.Strategy._short_bars_ = 0
+        portfolio = self.portfolio.portfolio_management() if self.portfolio is not None else None
+        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = portfolio is not None, [], None, None, [None] * len(self.lanes)
         engine = LifecycleAPI(
             system_machine=self.system_management(),
             strategy_machine=self.strategy.strategy_management(),
             signal_machine=self.strategy.signal_management(),
-            risk_machine=self.strategy.risk_management()
+            risk_machine=self.strategy.risk_management(),
+            portfolio_machine=portfolio,
+            lanes=[(lane.Strategy.strategy_management(), lane.Strategy.signal_management(), lane.Strategy.risk_management()) for lane in self.lanes[1:]],
+            tags=[lane.Ticker for lane in self.lanes] if self._several_ else ()
         )
-        while not engine.IsTerminated:
+        self._engine_ = engine
+        self._wire_(engine)
+        self._shutdown_ = False
+        while not self._engine_.IsTerminated:
+            engine = self._engine_
+            self._closures_, self._event_ = [], None
             actions = self._process_updates_(engine)
+            if self._shutdown_ and not engine.IsTerminated: raise RuntimeError(f"Strategy Shutdown: Failed · {' · '.join(machine.Name for machine in engine._machines_ if not machine.At.End)} never reached an end state")
+            if self._reviewing_: actions = self._review_(engine, actions)
             self._process_actions_(actions, engine.IsTerminated)
+            if self._revival_ and not engine.IsTerminated and engine.System.At.Name == "Execution":
+                self._cycles_ += 1
+                if self._cycles_ % self._revival_ == 0: self.revive()
 
     @abstractmethod
     def run(self) -> None:

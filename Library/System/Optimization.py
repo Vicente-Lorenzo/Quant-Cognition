@@ -82,6 +82,7 @@ class OptimizationAPI(BacktestingAPI):
             history=history,
             spans=spans
         )
+        if self._several_: raise ValueError("Optimization: Refused · Several securities are not supported in Optimization yet")
         self._walk_forward_(deliverables=(report, export, plot), fitness=fitness, selection=selection, election=election, training=training, validation=validation, testing=testing, rolling=rolling, continuous=continuous, purge=purge, embargo=embargo)
         self._space_ = space
         self._workers_ = max(1, int(workers or 1))

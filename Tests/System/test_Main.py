@@ -99,10 +99,13 @@ def test_every_offline_system_accepts_pinned_parameters(system, monkeypatch):
     monkeypatch.setattr("sys.argv", ["Main.py", system, "--start", "2020-01-01", "--stop", "2021-01-01", "--parameters", "Pinned.yml"])
     assert Main.SystemCommandAPI().parse().parameters == "Pinned.yml"
 
-def test_realtime_systems_do_not_take_pinned_parameters(monkeypatch):
+def test_a_realtime_system_takes_the_parameters_file_the_connector_passes_and_the_ladder_without_one(monkeypatch):
     monkeypatch.setattr("sys.argv", ["Main.py", "Simulation", "--parameters", "Pinned.yml"])
-    with pytest.raises(SystemExit):
-        Main.SystemCommandAPI().parse()
+    args = Main.SystemCommandAPI().parse()
+    assert args.parameters == "Pinned.yml" and Main.SystemCommandAPI._kind_(args) == ("Realtime", "Pinned.yml")
+    monkeypatch.setattr("sys.argv", ["Main.py", "Live"])
+    args = Main.SystemCommandAPI().parse()
+    assert Main.SystemCommandAPI._kind_(args) == ("Realtime", Main.MISSING)
 
 def test_parameters_default_to_the_ladder_when_nothing_is_pinned(monkeypatch):
     monkeypatch.setattr("sys.argv", ["Main.py", "Backtesting", "--start", "2020-01-01", "--stop", "2021-01-01"])
@@ -177,3 +180,76 @@ def test_a_run_refuses_a_security_nobody_tracks():
     with pytest.raises(ValueError, match="Not tracked"): Main.SystemCommandAPI._tracked_(untracked)
     tracked = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Tracked=True)
     assert Main.SystemCommandAPI._tracked_(tracked) is tracked
+
+def test_a_strategy_declares_its_default_tickers_in_its_portfolio_management():
+    from Library.Utility.Parameter import Parameter
+    defaults = Main.SystemCommandAPI._defaults_
+    assert defaults(Parameter({"PortfolioManagement": {"Tickers": ["EURUSD", "GBPUSD", "USDJPY"]}}, ".")) == ["EURUSD", "GBPUSD", "USDJPY"]
+    assert defaults(Parameter({"PortfolioManagement": {"Tickers": "EURUSD"}}, ".")) == ["EURUSD"]
+    assert defaults(Parameter({"PortfolioManagement": {"PositionMode": ["Native"]}}, ".")) == []
+    assert defaults(Parameter({"PortfolioManagement": None}, ".")) == []
+
+def test_a_run_counts_the_timeframes_of_its_markets():
+    from Library.Universe.Timeframe import TimeframeAPI
+    from Library.Utility.Parameter import Parameter
+    frames = Main.SystemCommandAPI._frames_
+    assert frames(Parameter({"MarketManagement": None}, "."), TimeframeAPI(UID="H1")) == 1
+    assert frames(Parameter({"MarketManagement": {"Signal": "H1", "Daily": "D1", "Minute": "M1"}}, "."), TimeframeAPI(UID="M1")) == 3
+
+def _pinned_tickers_(tmp_path, tickers) -> Path:
+    from Library.Strategy.Syntax import SweepAPI
+    from Library.Utility.IO import read_yaml, write_yaml
+    from Library.Utility.Path import traceback_root
+    data = read_yaml(traceback_root() / "Tests" / "Golden" / "Offline" / "Golden 1" / "Parameters.yml", safe=False, sets=SweepAPI)
+    data["PortfolioManagement"] = {"Tickers": tickers} if tickers else None
+    write_yaml(tmp_path / "Pinned.yml", data, safe=False, sets=SweepAPI)
+    return tmp_path / "Pinned.yml"
+
+def _backtest_(tmp_path, *arguments) -> list:
+    return ["Backtesting", "--strategy", "Test", "--timeframe", "Hour", "--start", "2023-01-02", "--stop", "2023-01-04", "--account-asset", "EUR", "--console", "Warning", "--file", "Warning", "--run", str(tmp_path / "Run"), *arguments]
+
+def test_a_run_trades_the_chart_then_the_strategy_tickers_then_the_given_ones_once_each(tmp_path):
+    pinned = _pinned_tickers_(tmp_path, ["EURUSD", "GBPUSD"])
+    assert Main.SystemCommandAPI().main(_backtest_(tmp_path, "--chart", "USDJPY", "--ticker", "GBPUSD; AUDUSD,USDJPY", "--parameters", str(pinned))) == 0
+    manifest = json.loads((tmp_path / "Run" / "Run.json").read_text(encoding="utf-8"))
+    assert (manifest["Ticker"], manifest["Chart"]) == ("USDJPY,EURUSD,GBPUSD,AUDUSD", "USDJPY")
+    assert LoggingAPI._shared_tags_ == ("Spotware", "USDJPY (Multi)", "Hour (Single)")
+
+def test_the_tickers_keep_the_cbot_spelling_and_appear_once_whatever_the_spelling():
+    assert Main.SystemCommandAPI._tickers_("US 500", ["US500", "GBPUSD"], ["GERMANY 40", "GBPUSD", "US 500"]) == ["US 500", "GBPUSD", "GERMANY 40"]
+    assert Main.SystemCommandAPI._tickers_("EURUSD", [], []) == ["EURUSD"]
+
+def test_the_chart_is_always_traded(tmp_path):
+    assert Main.SystemCommandAPI().main(_backtest_(tmp_path, "--chart", "EURUSD", "--ticker", "")) == 0
+    manifest = json.loads((tmp_path / "Run" / "Run.json").read_text(encoding="utf-8"))
+    assert (manifest["Ticker"], manifest["Chart"]) == ("EURUSD", "EURUSD")
+    assert LoggingAPI._shared_tags_ == ("Spotware", "EURUSD (Single)", "Hour (Single)")
+
+def test_a_run_of_several_tickers_ends_its_report_with_the_account_totals_and_benchmarks(tmp_path):
+    from Library.Database.Dataframe import pl
+    from Library.Statistic.Label import BENCHMARK_LABEL
+    assert Main.SystemCommandAPI().main(_backtest_(tmp_path, "--ticker", "EURUSD,USDJPY", "--benchmark", "GBPUSD", "--export")) == 0
+    benchmark = pl.read_csv(tmp_path / "Run" / "Output" / "Export" / "Account" / "Benchmark.csv")
+    assert [label.split(" · ")[0] for label in benchmark[BENCHMARK_LABEL]] == ["Strategy", "EURUSD", "USDJPY", "GBPUSD"]
+    result = json.loads((tmp_path / "Run" / "Output" / "Result.json").read_text(encoding="utf-8"))
+    names = [sheet["name"] for sheet in result["sheets"]]
+    assert names.index("Account/Net") > names.index("USDJPY/Net") and names.index("Account/Margin") == names.index("Account/Net") + 1 and names.index(f"Account/{BENCHMARK_LABEL}") == names.index("Account/Net") + 2
+    excursion = next(sheet for sheet in result["sheets"] if sheet["name"] == "Excursion")
+    assert excursion["columns"][0]["name"] == "Security" and {row[0] for row in excursion["rows"]} == {"EURUSD", "USDJPY"}
+    export = tmp_path / "Run" / "Output" / "Export"
+    lanes = [f"{ticker}/{name}.csv" for ticker in ("EURUSD", "USDJPY") for name in ("Orders", "Positions", "Trades", "Deals", "Net", "Equity", "Prices", "Signals")]
+    assert sorted(path.relative_to(export).as_posix() for path in export.rglob("*.csv")) == sorted([*lanes, "Account/Net.csv", "Account/Margin.csv", "Account/Benchmark.csv", "Account/Equity.csv"])
+
+def test_a_run_of_several_timeframes_exports_the_bars_of_each_market(tmp_path):
+    arguments = ["Backtesting", "--strategy", "Context", "--ticker", "EURUSD", "--timeframe", "M1", "--start", "2024-01-02", "--stop", "2024-01-04", "--account-asset", "USD", "--console", "Warning", "--file", "Warning", "--export", "--run", str(tmp_path / "Run")]
+    assert Main.SystemCommandAPI().main(arguments) == 0
+    export = tmp_path / "Run" / "Output" / "Export"
+    assert sorted(path.name for path in (export / "Prices").iterdir()) == ["Daily.csv", "Minute.csv", "Signal.csv"] and not (export / "Prices.csv").exists()
+
+def test_a_run_with_no_chart_and_no_ticker_is_refused_by_name(tmp_path):
+    with pytest.raises(ValueError, match="Security Lookup: Refused · No chart and no ticker"):
+        Main.SystemCommandAPI().main(_backtest_(tmp_path, "--ticker", ""))
+
+def test_a_netted_account_refuses_a_strategy_that_hedges_before_reading_the_tape(tmp_path):
+    with pytest.raises(ValueError, match="Position Mode Hedging: Refused · Needs a Hedged account · Got Netted"):
+        Main.SystemCommandAPI().main(["Backtesting", "--strategy", "Trend", "--ticker", "EURUSD", "--timeframe", "Daily", "--start", "2023-01-01", "--stop", "2023-02-01", "--account-type", "Netted", "--console", "Warning", "--file", "Warning", "--run", str(tmp_path)])
