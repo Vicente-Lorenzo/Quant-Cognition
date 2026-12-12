@@ -8,7 +8,10 @@ from Library.Universe.Ticker import (
     TickerAPI,
     ContractType
 )
-from Library.Universe.Timeframe import TimeframeAPI
+from Library.Universe.Timeframe import (
+    Timeframe,
+    TimeframeAPI
+)
 from Library.Universe.Contract import (
     ContractAPI,
     SpreadType,
@@ -33,6 +36,7 @@ __all__ = [
     "Platform",
     "TickerAPI",
     "ContractType",
+    "Timeframe",
     "TimeframeAPI",
     "ContractAPI",
     "SpreadType",

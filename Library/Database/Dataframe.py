@@ -1,5 +1,5 @@
 import io
-from typing import Union, Any
+from typing import Union, Any, Sequence
 
 import numpy as np
 np.set_printoptions(threshold=1000, linewidth=1000)
@@ -19,6 +19,15 @@ from Library.Utility.Typing import MISSING, Missing
 from Library.Database.Dataclass import DataclassAPI
 
 class DataframeAPI:
+
+    @staticmethod
+    def render(frame: pl.DataFrame, breaks: Sequence[int] = ()) -> str:
+        lines, rows = str(frame).split("\n"), set(breaks)
+        if not rows: return "\n".join(lines)
+        head = next(index for index, line in enumerate(lines) if line.startswith("╞"))
+        separator = lines[head].translate(str.maketrans("╞═╪╡", "├╌┼┤"))
+        body = [part for row, line in enumerate(lines[head + 1:-1]) for part in ((line, separator) if row in rows and row < frame.height - 1 else (line,))]
+        return "\n".join([*lines[:head + 1], *body, lines[-1]])
 
     def __init__(self, *, legacy: bool = False, **kwargs) -> None:
         super().__init__(**kwargs)

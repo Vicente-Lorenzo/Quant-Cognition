@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from dataclasses import dataclass, field
-from typing import Union, ClassVar, TYPE_CHECKING
+from typing import Any, Union, ClassVar, TYPE_CHECKING
 
 from Library.Database.Dataframe import pl
 from Library.Database.Datapoint import DatapointAPI
@@ -42,7 +42,15 @@ class MarketAPI(DatapointAPI):
         self.LowPoints = SeriesAPI("LowPoint", point=True, mode=self.mode)
         self.ClosePoints = SeriesAPI("ClosePoint", point=True, mode=self.mode)
         self.Volume = SeriesAPI("Volume", multiple=False, mode=self.mode)
+        self.Name: Union[str, None] = None
+        self.Bar: Union[BarAPI, None] = None
+        self._named_: dict = {}
         super().__post_init__(db=db, migrate=migrate, autoload=autoload, autooverload=autooverload, autosave=autosave)
+
+    def __getattr__(self, name: str) -> Any:
+        named = self.__dict__.get("_named_")
+        if named is not None and name in named: return named[name]
+        raise AttributeError(f"{type(self).__name__} has no attribute or market {name!r}")
 
     def _bind_(self, bar: bool) -> None:
         if bar:

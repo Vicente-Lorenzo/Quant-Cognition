@@ -278,15 +278,26 @@ class TapeAPI:
         for chunk in chunks["Chunk"].to_list() if chunks.height else []: db.executeone(QueryAPI(f"SELECT compress_chunk('{chunk}', if_not_compressed => TRUE)"))
         return chunks.height
 
+    @classmethod
+    def _leg_(cls, db: PostgresDatabaseAPI, security: SecurityAPI, leg: tuple[int, bool, str], tape: TapeAPI, workers: int, shelf: Union[dict, Missing]) -> tuple[TapeAPI, bool]:
+        uid, inverse, ticker = leg
+        if uid == security.UID: return tape, inverse
+        source = cls.read(db, uid, epoch_to_datetime(int(tape.Stamps[0])) - timedelta(days=7), epoch_to_datetime(int(tape.Stamps[-1])), workers=workers, shelf=(shelf or {}).get(uid, MISSING))
+        if not source.Stamps.size or source.Stamps[0] > tape.Stamps[0]: raise ValueError(f"Conversion {ticker}: Failed · Due to no quote before {epoch_to_datetime(int(tape.Stamps[0]))}")
+        return source, inverse
+
     @staticmethod
-    def route(db: PostgresDatabaseAPI, security: SecurityAPI, asset: str, account: str) -> Union[tuple[int, bool, str], None]:
-        if asset == account: return None
-        for ticker, inverse in ((f"{asset}{account}", False), (f"{account}{asset}", True)):
-            if ticker == security.Ticker.UID: return security.UID, inverse, ticker
-            condition, parameters = db.where(Provider=security.Provider.UID, Ticker=ticker)
-            row = db.first(schema=SecurityAPI.Schema, table=SecurityAPI.Table, condition=condition, parameters=parameters)
-            if row is not None: return row[str(SecurityAPI.ID.UID)], inverse, ticker
-        raise ValueError(f"Conversion {asset} to {account}: Failed · Due to no direct pair ({asset}{account} or {account}{asset})")
+    def route(db: PostgresDatabaseAPI, security: SecurityAPI, asset: str, account: str, bridge: Union[str, Missing] = MISSING) -> list[tuple[int, bool, str]]:
+        if asset == account: return []
+        pairs, legs = SecurityAPI.pairs(db, security.Provider.UID, [asset, account]).rows(), {}
+        for uid, ticker, base, quote in pairs: legs.setdefault((quote, base), (uid, True, ticker))
+        for uid, ticker, base, quote in pairs: legs[base, quote] = (uid, False, ticker)
+        if (asset, account) in legs: return [legs[asset, account]]
+        bridges = sorted(middle for first, middle in legs if first == asset and (middle, account) in legs)
+        if bridge and bridge not in bridges: raise ValueError(f"Conversion {asset} to {account}: Failed · Due to no chain through {bridge}")
+        if not bridges: raise ValueError(f"Conversion {asset} to {account}: Failed · Due to no pair and no bridge")
+        middle = bridge or bridges[0]
+        return [legs[asset, middle], legs[middle, account]]
 
     @classmethod
     def compose(cls, first: tuple[TapeAPI, bool], second: tuple[TapeAPI, bool]) -> TapeAPI:
@@ -296,25 +307,10 @@ class TapeAPI:
         return TapeAPI(Security=0, Stamps=stamps[known], Asks=(first_asks * second_asks)[known], Bids=(first_bids * second_bids)[known], Volumes=np.zeros(int(known.sum())))
 
     @classmethod
-    def legs(cls, db: PostgresDatabaseAPI, security: SecurityAPI, asset: str, account: str, bridge: Union[str, Missing] = MISSING) -> list[tuple[int, bool, str]]:
-        try: route = cls.route(db, security, asset, account)
-        except ValueError:
-            if not bridge or bridge in (asset, account): raise
-            return [leg for pair in ((asset, bridge), (bridge, account)) for leg in cls.legs(db, security, *pair)]
-        return [] if route is None else [route]
-
-    @classmethod
     def source(cls, db: PostgresDatabaseAPI, security: SecurityAPI, asset: str, account: str, tape: TapeAPI, workers: int = 32, shelf: Union[dict, Missing] = MISSING, bridge: Union[str, Missing] = MISSING) -> Union[tuple[TapeAPI, bool], None]:
-        try: route = cls.route(db, security, asset, account)
-        except ValueError:
-            if not bridge or bridge in (asset, account): raise
-            return cls.compose(cls.source(db, security, asset, bridge, tape, workers, shelf), cls.source(db, security, bridge, account, tape, workers, shelf)), False
-        if route is None: return None
-        uid, inverse, ticker = route
-        if uid == security.UID: return tape, inverse
-        source = cls.read(db, uid, epoch_to_datetime(int(tape.Stamps[0])) - timedelta(days=7), epoch_to_datetime(int(tape.Stamps[-1])), workers=workers, shelf=(shelf or {}).get(uid, MISSING))
-        if not source.Stamps.size or source.Stamps[0] > tape.Stamps[0]: raise ValueError(f"Conversion {asset} to {account}: Failed · Due to no {ticker} quote before {epoch_to_datetime(int(tape.Stamps[0]))}")
-        return source, inverse
+        sources = [cls._leg_(db, security, leg, tape, workers, shelf) for leg in cls.route(db, security, asset, account, bridge)]
+        if not sources: return None
+        return sources[0] if len(sources) == 1 else (cls.compose(*sources), False)
 
     @staticmethod
     def securities(db: PostgresDatabaseAPI) -> list[int]:

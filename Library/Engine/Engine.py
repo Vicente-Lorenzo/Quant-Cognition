@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, InitVar
 
 from Library.Database.Dataclass import DataclassAPI
 from Library.Engine.Machine import MachineAPI
+from Library.Utility.Typing import MISSING
 
 @dataclass(slots=True)
 class EngineAPI(DataclassAPI):
@@ -17,10 +18,10 @@ class EngineAPI(DataclassAPI):
     def IsTerminated(self) -> bool:
         return all(m.At.End for m in self._machines_)
 
-    def perform(self, event: Any, args: Any) -> list:
+    def perform(self, event: Any, args: Any, source: Any = MISSING) -> list:
         actions = []
         for m in self._machines_:
-            r = m.perform(event, args)
+            r = m.perform(event, args, source)
             if r: actions.extend(r)
         return actions
 

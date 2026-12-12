@@ -40,3 +40,9 @@ def test_ticker_initialization(db):
     TickerAPI(UID="EURUSD", Category="Forex(Major)", BaseAsset="EUR", QuoteAsset="USD", db=db).save()
     ticker = TickerAPI(UID="oanda:eurusd.m", db=db)
     assert ticker.UID == "EURUSD"
+
+def test_a_ticker_counts_its_volume_in_its_base_asset_or_else_in_itself(db):
+    assert TickerAPI(UID="EURUSD", BaseAsset="EUR", QuoteAsset="USD", db=db).Unit == "EUR"
+    assert TickerAPI(UID="XAUUSD", BaseAsset="XAU", QuoteAsset="USD", db=db).Unit == "XAU"
+    assert TickerAPI(UID="APPLE", BaseAsset="Stock1185", QuoteAsset="USD", db=db).Unit == "APPLE"
+    assert TickerAPI(UID="US500", BaseAsset="US 50021499", QuoteAsset="USD", db=db).Unit == "US500"

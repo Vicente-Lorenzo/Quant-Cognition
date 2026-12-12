@@ -6,6 +6,7 @@ from Library.Database.Dataframe import pl
 from Library.Indicator.Indicator import IndicatorMode
 from Library.Indicator.Technical.Technical import SlotAPI, TechnicalAPI, TechnicalType
 from Library.Market.Series import SeriesAPI
+from Library.Utility.Typing import MISSING, Missing
 
 if TYPE_CHECKING:
     from Library.Market.Market import MarketAPI
@@ -99,6 +100,7 @@ class MovingAverageConvergenceDivergenceAPI(TechnicalAPI):
         })
 
     def init_data(self, market: MarketAPI) -> None:
+        self._market_ = market
         self._data_ = self.calculate(self._extract_(market), batch=True)
         self.MACD.init_data(self._data_)
         self.Signal.init_data(self._data_)
@@ -117,14 +119,14 @@ class MovingAverageConvergenceDivergenceAPI(TechnicalAPI):
         self.Signal.update_offset(offset)
         self.Histogram.update_offset(offset)
 
-    def filter_buy(self, market: MarketAPI) -> bool:
+    def filter_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return bool(self.MACD.over(self.Signal))
 
-    def filter_sell(self, market: MarketAPI) -> bool:
+    def filter_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return bool(self.MACD.under(self.Signal))
 
-    def signal_buy(self, market: MarketAPI) -> bool:
+    def signal_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return bool(self.MACD.crossover(self.Signal))
 
-    def signal_sell(self, market: MarketAPI) -> bool:
+    def signal_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return bool(self.MACD.crossunder(self.Signal))

@@ -37,6 +37,12 @@ def test_a_contract_takes_its_identity_from_its_security():
     assert contract.CommissionMode is CommissionMode.BaseAssetPerMillionVolume and contract.SwapMode is SwapMode.Pips
     assert contract.SwapExtraDay is Weekday.Wednesday and contract.TradingMode is TradingMode.Enabled
 
+def test_a_contract_without_a_triple_swap_day_rolls_one_day_each_weekday_night():
+    contract = _spot_()
+    contract.SwapExtraDay = "None"
+    rolls = contract.rolls(datetime(2023, 3, 6), datetime(2023, 3, 13))
+    assert [days for _, days in rolls] == [1, 1, 1, 1, 1]
+
 def test_a_snapshot_lists_identity_then_every_term_then_provenance():
     snapshot = _spot_().snapshot()
     assert list(snapshot)[:4] == ["Provider", "Ticker", "Type", "Digits"]

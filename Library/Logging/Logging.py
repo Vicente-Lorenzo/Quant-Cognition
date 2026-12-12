@@ -13,6 +13,7 @@ from Library.Logging.Console import ConsoleAPI
 from Library.Logging.File import FileAPI
 from Library.Logging.Storage import StorageAPI
 from Library.Utility.Runtime import find_caller_frame, find_frame_class, find_frame_module, find_frame_package
+from Library.Utility.Typing import MISSING
 
 VerboseLevel.register()
 
@@ -92,7 +93,7 @@ class LoggingAPI(logging.Logger):
 
     @staticmethod
     def _tags_(values) -> list:
-        return [value for value in values if value is not None and str(value) != ""]
+        return [value for value in values if value is not None and value is not MISSING and str(value) != ""]
 
     @staticmethod
     def _trace_(kind, value, trace) -> str:

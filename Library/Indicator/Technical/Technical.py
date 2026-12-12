@@ -9,6 +9,7 @@ from Library.Database.Dataframe import pl
 from Library.Indicator.Indicator import IndicatorMode
 from Library.Market.Series import SeriesAPI
 from Library.Utility.Enumeration import EnumerationAPI
+from Library.Utility.Typing import MISSING, Missing
 
 if TYPE_CHECKING:
     from Library.Market.Market import MarketAPI
@@ -65,9 +66,16 @@ class TechnicalAPI:
         self._data_: Union[pl.DataFrame, None] = None
         self._composite_: bool = type(self).batch is TechnicalAPI.batch and type(self).stream is TechnicalAPI.stream
         self._indicators_: list = list(indicators.values())
+        self._named_: dict = {}
+        self._market_: Union[MarketAPI, None] = None
         for k, v in indicators.items():
             setattr(self, k, v)
         self.Window: int = self._window_() or window
+
+    def __getattr__(self, name: str) -> Any:
+        named = self.__dict__.get("_named_")
+        if named is not None and name in named: return named[name]
+        raise AttributeError(f"{type(self).__name__} has no attribute or market {name!r}")
 
     def _window_(self) -> int:
         return max((ind.Window for ind in self._indicators_ if hasattr(ind, "Window")), default=0)
@@ -100,6 +108,7 @@ class TechnicalAPI:
         return self.batch(data) if batch else self.stream(data)
 
     def init_data(self, market: MarketAPI) -> None:
+        self._market_ = market
         if not self._composite_:
             self._data_ = self.calculate(self._extract_(market), batch=True)
             self.Result.init_data(self._data_)
@@ -121,44 +130,44 @@ class TechnicalAPI:
         for ind in self._indicators_:
             if hasattr(ind, "update_offset"): ind.update_offset(offset)
 
-    def filter_buy(self, market: MarketAPI) -> bool:
+    def filter_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return False
 
-    def filter_sell(self, market: MarketAPI) -> bool:
+    def filter_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return False
 
-    def signal_buy(self, market: MarketAPI) -> bool:
+    def signal_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return False
 
-    def signal_sell(self, market: MarketAPI) -> bool:
+    def signal_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return False
 
 class PriceSignalAPI(TechnicalAPI):
 
-    def filter_buy(self, market: MarketAPI) -> bool:
-        return bool(market.ClosePoints.Price.over(self.Result))
+    def filter_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
+        return bool((self._market_ if market is MISSING else market).ClosePoints.Price.over(self.Result))
 
-    def filter_sell(self, market: MarketAPI) -> bool:
-        return bool(market.ClosePoints.Price.under(self.Result))
+    def filter_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
+        return bool((self._market_ if market is MISSING else market).ClosePoints.Price.under(self.Result))
 
-    def signal_buy(self, market: MarketAPI) -> bool:
-        return bool(market.ClosePoints.Price.crossover(self.Result))
+    def signal_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
+        return bool((self._market_ if market is MISSING else market).ClosePoints.Price.crossover(self.Result))
 
-    def signal_sell(self, market: MarketAPI) -> bool:
-        return bool(market.ClosePoints.Price.crossunder(self.Result))
+    def signal_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
+        return bool((self._market_ if market is MISSING else market).ClosePoints.Price.crossunder(self.Result))
 
 class NeutralSignalAPI(TechnicalAPI):
 
-    def filter_buy(self, market: MarketAPI) -> bool:
+    def filter_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return True
 
-    def filter_sell(self, market: MarketAPI) -> bool:
+    def filter_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return True
 
-    def signal_buy(self, market: MarketAPI) -> bool:
+    def signal_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return False
 
-    def signal_sell(self, market: MarketAPI) -> bool:
+    def signal_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return False
 
 class ConstantAPI(TechnicalAPI):
@@ -180,16 +189,16 @@ class ConstantAPI(TechnicalAPI):
     def update_offset(self, offset: int = 1) -> None:
         pass
 
-    def filter_buy(self, market: MarketAPI) -> bool:
+    def filter_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return self._FILTER_
 
-    def filter_sell(self, market: MarketAPI) -> bool:
+    def filter_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return self._FILTER_
 
-    def signal_buy(self, market: MarketAPI) -> bool:
+    def signal_buy(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return self._SIGNAL_
 
-    def signal_sell(self, market: MarketAPI) -> bool:
+    def signal_sell(self, market: Union[MarketAPI, Missing] = MISSING) -> bool:
         return self._SIGNAL_
 
 class BaselineAPI(PriceSignalAPI):

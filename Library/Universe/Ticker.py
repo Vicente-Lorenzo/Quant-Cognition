@@ -127,6 +127,10 @@ class TickerAPI(UniverseAPI):
     def Underscored(self) -> Union[str, None]:
         return f"{self.BaseAsset}_{self.QuoteAsset}" if self.BaseAsset and self.QuoteAsset else None
 
+    @property
+    def Unit(self) -> Union[str, None]:
+        return self.BaseAsset if self.BaseAsset and self.BaseAsset.isalpha() else self.UID
+
     @classmethod
     def categorize(cls, db: DatabaseAPI, tickers: list[str], category: str, by: str) -> int:
         if not tickers: return 0

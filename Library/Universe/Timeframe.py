@@ -7,8 +7,68 @@ from typing import Union, ClassVar, TYPE_CHECKING
 from Library.Database.Dataframe import pl
 from Library.Database.Database import PrimaryKey
 from Library.Universe.Universe import UniverseAPI
+from Library.Utility.Enumeration import EnumerationAPI
 
 if TYPE_CHECKING: from Library.Database import DatabaseAPI
+
+class Timeframe(str, EnumerationAPI):
+
+    __str__ = str.__str__
+    __format__ = str.__format__
+
+    T1 = "T1"
+    T2 = "T2"
+    T3 = "T3"
+    T4 = "T4"
+    T5 = "T5"
+    T6 = "T6"
+    T7 = "T7"
+    T8 = "T8"
+    T9 = "T9"
+    T10 = "T10"
+    T15 = "T15"
+    T20 = "T20"
+    T25 = "T25"
+    T30 = "T30"
+    T40 = "T40"
+    T50 = "T50"
+    T60 = "T60"
+    T80 = "T80"
+    T90 = "T90"
+    T100 = "T100"
+    T150 = "T150"
+    T200 = "T200"
+    T250 = "T250"
+    T300 = "T300"
+    T500 = "T500"
+    T750 = "T750"
+    T1000 = "T1000"
+    M1 = "M1"
+    M2 = "M2"
+    M3 = "M3"
+    M4 = "M4"
+    M5 = "M5"
+    M6 = "M6"
+    M7 = "M7"
+    M8 = "M8"
+    M9 = "M9"
+    M10 = "M10"
+    M15 = "M15"
+    M20 = "M20"
+    M30 = "M30"
+    M45 = "M45"
+    H1 = "H1"
+    H2 = "H2"
+    H3 = "H3"
+    H4 = "H4"
+    H6 = "H6"
+    H8 = "H8"
+    H12 = "H12"
+    D1 = "D1"
+    D2 = "D2"
+    D3 = "D3"
+    W1 = "W1"
+    MN1 = "MN1"
 
 @dataclass
 class TimeframeAPI(UniverseAPI):
@@ -37,7 +97,7 @@ class TimeframeAPI(UniverseAPI):
         }
 
     @staticmethod
-    def normalize(uid: Union[str, None]) -> str:
+    def _spell_(uid: Union[str, None]) -> str:
         if not uid: return ""
         uid = str(uid).strip().upper()
         if uid in ["DAILY", "D", "DAY", "1D"]: return "D1"
@@ -63,13 +123,18 @@ class TimeframeAPI(UniverseAPI):
             return f"{unit}{v}"
         return uid
 
+    @classmethod
+    def normalize(cls, uid: Union[str, None]) -> str:
+        spelled = cls._spell_(uid)
+        return Timeframe.__members__.get(spelled, spelled)
+
     def __post_init__(self,
                       db: Union[DatabaseAPI, None],
                       migrate: bool,
                       autoload: bool,
                       autooverload: bool,
                       autosave: bool) -> None:
-        if self.UID: self.UID = self.normalize(self.UID)
+        if self.UID: self.UID = str(self.normalize(self.UID))
         super().__post_init__(db=db, migrate=migrate, autoload=autoload, autooverload=autooverload, autosave=autosave)
         if not self.Unit: self._infer_()
 

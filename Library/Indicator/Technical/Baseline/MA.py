@@ -59,6 +59,7 @@ class MovingAverageAPI(PriceSignalAPI):
         return pl.Series([None] * (length - len(nested)) + nested.to_list())
 
     def init_data(self, market: MarketAPI) -> None:
+        self._market_ = market
         self.MA.init_data(market)
 
     def update_data(self, market: MarketAPI) -> None:

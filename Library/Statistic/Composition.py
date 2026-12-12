@@ -51,9 +51,10 @@ from Library.Statistic.Workspace import (
 )
 from Library.Utility.Typing import MISSING
 
-def excursion(bars: list, trades: list) -> list:
+def excursion(bars: list, trades: list, currency: str = "") -> list:
     if not bars or not trades: return []
     spine = [PointAPI.epoch(bar[0]) for bar in bars]
+    outcome = f"Net ({currency})" if currency else "Net"
     rows = []
     for uid, direction, entry, exit, entry_price, exit_price, net in trades:
         if uid is None or entry is None or not entry_price: continue
@@ -70,7 +71,7 @@ def excursion(bars: list, trades: list) -> list:
                      "MFE (%)": round(favorable, 4), "MAE (%)": round(adverse, 4),
                      "Result (%)": round(result, 4) if result is not None else None,
                      "Efficiency (%)": round(result / favorable * 100.0, 2) if result is not None and favorable else None,
-                     "Net": net})
+                     outcome: net})
     return rows
 
 _COMPARED_ = (
@@ -302,7 +303,7 @@ def searchspace(*, workspace: WorkspaceAPI, journal: list, folds: list, elected:
 
 def backtest(*, title: str, description: str = None, currency: str = "", anchor=MISSING,
              bars: list, equity: list, balance: list, signals=(), trades=(),
-             benchmarks: dict = MISSING, directional: tuple = MISSING, volumetric: tuple = MISSING, sheets: dict = MISSING,
+             benchmarks: dict = MISSING, directional: tuple = MISSING, volumetric: tuple = MISSING, sheets: dict = MISSING, excursions: list = MISSING,
              markers: bool = False, dealmap: bool = True, deals: int = 400, rows: int = 500) -> WorkspaceAPI:
     spine = [bar[0] for bar in bars]
     spans = {str(uid): SpanAPI(direction=direction, entry=entry, exit=exit, entryPrice=entry_price, exitPrice=exit_price, net=net)
@@ -363,7 +364,7 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
         SeriesAPI(key="equity", name="Equity", color="equity", width=2, data=PointAPI.line(PointAPI.conform(equity, spine)))) if series.data]
     if accounts:
         opening = balance[0][1] if balance else (equity[0][1] if equity else None)
-        panes.append(PaneAPI(id="accounts", title=f"Balance & Equity ({currency})", flex=17, format=FormatType.Value, datum=opening, series=accounts))
+        panes.append(PaneAPI(id="accounts", title=f"Balance & Equity ({currency})" if currency else "Balance & Equity", flex=17, format=FormatType.Value, datum=opening, series=accounts))
 
     depths, rises = underwater(equity), overwater(equity)
     if depths or rises:
@@ -394,7 +395,7 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
         sheet.height = frame.height
         tables.append(sheet)
 
-    travel = excursion(bars, trades)
+    travel = excursion(bars, trades, currency) if excursions is MISSING else excursions
     if travel:
         sheet = SheetAPI.frame(name="Excursion", columns=list(travel[0].keys()), rows=travel[:rows])
         sheet.keys = [[key for key in keys if key in spans] for keys in sheet.keys]

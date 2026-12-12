@@ -26,9 +26,15 @@ class CompositeAPI:
         self.Name: str = name
         self.Mode: IndicatorMode = mode
         self._indicators_: list = list(indicators.values())
+        self._named_: dict = {}
         for k, v in indicators.items():
             setattr(self, k, v)
         self.Window: int = self._window_() or window
+
+    def __getattr__(self, name: str) -> Any:
+        named = self.__dict__.get("_named_")
+        if named is not None and name in named: return named[name]
+        raise AttributeError(f"{type(self).__name__} has no attribute or market {name!r}")
 
     def _window_(self) -> int:
         return max((ind.Window for ind in self._indicators_ if hasattr(ind, "Window")), default=0)

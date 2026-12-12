@@ -136,6 +136,11 @@ class SecurityAPI(UniverseAPI):
             ORDER BY s."Provider", s."Ticker", s."Type"''')).fetchall(legacy=False)
 
     @classmethod
+    def pairs(cls, db: DatabaseAPI, provider: str, assets: list[str]) -> pl.DataFrame:
+        return db.executeone(QueryAPI(f'''SELECT s."UID", s."Ticker", t."BaseAsset", t."QuoteAsset" FROM "{cls.Schema}"."{cls.Table}" s JOIN "{TickerAPI.Schema}"."{TickerAPI.Table}" t ON t."UID" = s."Ticker"
+            WHERE s."Provider" = :provider: AND (t."BaseAsset" = ANY(:assets:) OR t."QuoteAsset" = ANY(:assets:)) ORDER BY s."UID"'''), provider=provider, assets=list(assets)).fetchall(legacy=False)
+
+    @classmethod
     def track(cls, db: DatabaseAPI, uids: list[int], tracked: bool, by: str) -> int:
         if not uids: return 0
         db.update(schema=cls.Schema, table=cls.Table, data={"Tracked": bool(tracked), "UpdatedAt": utc_now(), "UpdatedBy": by}, condition='"UID" = ANY(:uids:)', parameters={"uids": [int(uid) for uid in uids]})

@@ -1,16 +1,23 @@
+from typing import Union
+
+from Library.Statistic.Label import ACCOUNT_LABEL
 from Library.Utility.Typing import MISSING
 
 STRIDE = 86400
 
+def find(payload: dict, name: str) -> Union[dict, None]:
+    sheets = payload.get("sheets") or []
+    return next((entry for entry in sheets if entry.get("name") == name), None) or next((entry for entry in sheets if entry.get("name") == f"{ACCOUNT_LABEL}/{name}"), None)
+
 def tabulate(payload: dict, name: str, column: str = MISSING) -> dict:
-    sheet = next((entry for entry in payload.get("sheets") or [] if entry.get("name") == name), None)
+    sheet = find(payload, name)
     if sheet is None: return {}
     names = [entry.get("name") for entry in sheet.get("columns") or []]
     index = names.index(column) if column in names else len(names) - 1
     return {row[0]: row[index] for row in sheet.get("rows") or [] if row and len(row) > index}
 
 def transpose(payload: dict, name: str, skip: str = "Strategy") -> dict:
-    sheet = next((entry for entry in payload.get("sheets") or [] if entry.get("name") == name), None)
+    sheet = find(payload, name)
     if sheet is None: return {}
     names = [entry.get("name") for entry in sheet.get("columns") or []]
     row = next((entry for entry in sheet.get("rows") or [] if entry and entry[0] != skip), None)
@@ -79,4 +86,4 @@ def winners(journal: list, *keys: str) -> list:
                       "Candidate": best.get("Candidate"), **{name: best.get(name) for name in names}})
     return sorted(marks, key=lambda mark: tuple((mark.get(key) is None, mark.get(key)) for key in keys))
 
-__all__ = ["STRIDE", "tabulate", "transpose", "trace", "diurnal", "stitch", "tick", "ordinal", "grouped", "searched", "scored", "winners"]
+__all__ = ["STRIDE", "find", "tabulate", "transpose", "trace", "diurnal", "stitch", "tick", "ordinal", "grouped", "searched", "scored", "winners"]

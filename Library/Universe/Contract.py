@@ -21,9 +21,9 @@ class SpreadType(EnumerationAPI):
     Points = 0
     Percentage = 1
     Random = 2
-    Approximate = 3
+    Markup = 3
     Accurate = 4
-    Auto = 5
+    Off = 5
 
 class CommissionType(EnumerationAPI):
 
@@ -33,7 +33,7 @@ class CommissionType(EnumerationAPI):
     Units = 3
     Lots = 4
     Accurate = 5
-    Auto = 6
+    Off = 6
 
 class CommissionMode(EnumerationAPI):
 
@@ -47,8 +47,9 @@ class SwapType(EnumerationAPI):
     Points = 0
     Percentage = 1
     Amount = 2
-    Accurate = 3
-    Auto = 4
+    Lots = 3
+    Accurate = 4
+    Off = 5
 
 class SwapMode(EnumerationAPI):
 
@@ -115,6 +116,7 @@ class ContractAPI(UniverseAPI):
     SwapExtraDay: Union[Weekday, str, None] = None
     SwapWeekends: Union[bool, None] = None
     TradingMode: Union[TradingMode, str, None] = None
+    Leverage: Union[str, None] = None
     Variant: Union[VariantType, str, None] = None
     Payoff: Union[PayoffType, str, None] = None
     Strike: Union[float, None] = None
@@ -151,6 +153,7 @@ class ContractAPI(UniverseAPI):
             self.ID.SwapExtraDay: pl.String(),
             self.ID.SwapWeekends: pl.Boolean(),
             self.ID.TradingMode: pl.String(),
+            self.ID.Leverage: pl.String(),
             self.ID.Variant: pl.String(),
             self.ID.Payoff: pl.String(),
             self.ID.Strike: pl.Float64(),
@@ -198,7 +201,7 @@ class ContractAPI(UniverseAPI):
                 str(cls.ID.VolumeMin), str(cls.ID.VolumeMax), str(cls.ID.VolumeStep),
                 str(cls.ID.CommissionMode), str(cls.ID.Commission), str(cls.ID.MinCommission), str(cls.ID.MinCommissionAsset), str(cls.ID.ConversionFee),
                 str(cls.ID.SwapMode), str(cls.ID.SwapLong), str(cls.ID.SwapShort), str(cls.ID.SwapPeriod), str(cls.ID.SwapTime), str(cls.ID.SwapSkip), str(cls.ID.SwapExtraDay), str(cls.ID.SwapWeekends),
-                str(cls.ID.TradingMode), str(cls.ID.Variant), str(cls.ID.Payoff), str(cls.ID.Strike), str(cls.ID.Maturity), str(cls.ID.Exercise))
+                str(cls.ID.TradingMode), str(cls.ID.Leverage), str(cls.ID.Variant), str(cls.ID.Payoff), str(cls.ID.Strike), str(cls.ID.Maturity), str(cls.ID.Exercise))
 
     @classmethod
     def _provenance_(cls) -> tuple:
@@ -253,13 +256,20 @@ class ContractAPI(UniverseAPI):
         moment = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=int(self.SwapTime))
         while moment - step > start: moment -= step
         while moment <= start: moment += step
-        extra, weekends, rolls = self.SwapExtraDay.value if self.SwapExtraDay is not None else None, bool(self.SwapWeekends), []
+        extra, weekends, rolls = self.SwapExtraDay.value if isinstance(self.SwapExtraDay, Weekday) else None, bool(self.SwapWeekends), []
         while moment < stop:
             weekday = moment.weekday()
             days = 3 if weekday == extra else 0 if weekday in (Weekday.Saturday.value, Weekday.Sunday.value) and not weekends else 1
             if days: rolls.append((moment, days))
             moment += step
         return rolls
+
+    def tiers(self) -> list[tuple[float, float]]:
+        return [tuple(float(each) for each in tier.split(":")) for tier in self.Leverage.split("|")] if self.Leverage else []
+
+    def margin(self, volume: float, rate: float, leverage: float) -> float:
+        tiers = self.tiers()
+        return volume * rate / (min(leverage, tiers[0][1]) if tiers else leverage)
 
     def swap(self, long: bool, volume: float, price: float, days: int) -> float:
         rate = (self.SwapLong if long else self.SwapShort) or 0.0
