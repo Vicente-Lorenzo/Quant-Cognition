@@ -65,7 +65,7 @@ class ExecutorAPI:
         shutil.move(str(source), str(target))
         return target
 
-    def __init__(self, *, database: str = "Quant", poll: float = 0.2, heartbeat: float = 15.0, pulse: float = 2.0) -> None:
+    def __init__(self, *, database: str, poll: float = 0.2, heartbeat: float = 15.0, pulse: float = 2.0) -> None:
         self._database_ = database
         self._poll_ = poll
         self._heartbeat_ = heartbeat
@@ -146,7 +146,7 @@ class ExecutorAPI:
         return environment
 
     @staticmethod
-    def spawn(tid: str, *, database: str = "Quant", cycle: Union[str, None] = None, retry: int = 0, manual: bool = False, arguments: Union[str, None] = None, auditor: Union[str, None] = None) -> subprocess.Popen:
+    def spawn(tid: str, *, database: str, cycle: Union[str, None] = None, retry: int = 0, manual: bool = False, arguments: Union[str, None] = None, auditor: Union[str, None] = None) -> subprocess.Popen:
         command = [sys.executable, "-m", "Library.Scheduler.Runner", tid, "--database", database]
         if arguments: command += ["--arguments", arguments]
         if auditor: command += ["--auditor", auditor]

@@ -119,7 +119,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "list": self._listed_(manager.runs(task=args.task, cycle=args.cycle, status=args.status, limit=args.limit), RunAPI)
 
     def arguments(self, parser: ArgumentParser) -> None:
-        parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
+        parser.add_argument("--database", required=True)
         parser.add_argument("--console", default=VerboseLevel.Info.name, choices=VerboseLevel.names())
         parser.add_argument("--file", default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
         parser.add_argument("--user", default=MISSING)

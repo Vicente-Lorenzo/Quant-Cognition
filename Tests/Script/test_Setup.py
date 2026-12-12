@@ -1,7 +1,6 @@
 import pytest
 
-from Library.Scheduler import WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI, CoordinatorAPI, ManagerAPI
-from Library.Auth import UserAPI
+from Library.Scheduler import CoordinatorAPI, ManagerAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Library.Utility.Path import traceback_root
@@ -42,8 +41,6 @@ def test_the_data_services_start_in_the_order_each_one_needs():
 
 @pytest.fixture(scope="module")
 def prepared():
-    for cls in (UserAPI, WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI):
-        cls.Database = DATABASE
     admin = PostgresDatabaseAPI(admin=True)
     try:
         admin.connect()

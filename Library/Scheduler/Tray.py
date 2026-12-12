@@ -15,7 +15,14 @@ class TrayAPI(BaseTrayAPI):
     _NAME_ = "Scheduler"
     _LOG_ = FileAPI.folder() / "Scheduler.log"
 
-    def __init__(self) -> None:
+    def __init__(self, *, database: str) -> None:
+        """
+        Builds the tray for the scheduler of one database.
+
+        Args:
+            database: The database the scheduler started from this tray reads and writes.
+        """
+        self._database_ = database
         self._scheduler_ = None
         super().__init__(LoggingAPI())
 
@@ -26,7 +33,7 @@ class TrayAPI(BaseTrayAPI):
         draw.line((32, 32, 40, 37), fill=(13, 110, 253, 255), width=4)
 
     def _start_(self) -> None:
-        self._scheduler_ = SchedulerAPI()
+        self._scheduler_ = SchedulerAPI(database=self._database_)
         self._thread_ = threading.Thread(target=self._scheduler_.start, name="Scheduler", daemon=True)
         self._thread_.start()
 

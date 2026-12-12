@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from Library.Utility.Datetime import utc_now, utc_to_local
 from Library.Auth import UserAPI
-from Library.Scheduler import WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI, TaskType, Kind, RunStatus, RunEvent, ExecutorAPI, CoordinatorAPI, ManagerAPI, SchedulerAPI
+from Library.Scheduler import WorkflowAPI, TaskAPI, CycleAPI, RunAPI, TaskType, Kind, RunStatus, RunEvent, ExecutorAPI, CoordinatorAPI, ManagerAPI, SchedulerAPI
 from Library.Scheduler.Main import SchedulerCommandAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
@@ -63,8 +63,6 @@ class RecordingSchedulerAPI(SchedulerAPI):
 
 @pytest.fixture(scope="module")
 def scheduler():
-    for cls in (UserAPI, WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI):
-        cls.Database = DATABASE
     admin = PostgresDatabaseAPI(admin=True)
     try:
         admin.connect()
@@ -260,17 +258,17 @@ def test_manager_rejects_an_unknown_zone():
     for zone in (None, "", "Europe/London"): ManagerAPI._zoned_(zone)
 
 def test_cli_carries_the_workflow_zone(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "workflow", "update", "--uid", "wf-zone", "--zone", "Asia/Tokyo"])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "wf-zone", "--zone", "Asia/Tokyo"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI) == {"UID": "wf-zone", "Zone": "Asia/Tokyo"}
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "workflow", "create", "--uid", "wf-zone", "--name", "Zone", "--owner", "owner"])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "create", "--uid", "wf-zone", "--name", "Zone", "--owner", "owner"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI)["Zone"] is None
 
 def test_cli_carries_the_workflow_upstream(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "workflow", "update", "--uid", "Web", "--after", "Environment"])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "Web", "--after", "Environment"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI) == {"UID": "Web", "After": "Environment"}
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "workflow", "update", "--uid", "Web", "--after", ""])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "Web", "--after", ""])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI) == {"UID": "Web", "After": ""}
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "workflow", "create", "--uid", "Web", "--name", "Web", "--owner", "owner"])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "create", "--uid", "Web", "--name", "Web", "--owner", "owner"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI)["After"] is None
 
 def _repeated_(zone):

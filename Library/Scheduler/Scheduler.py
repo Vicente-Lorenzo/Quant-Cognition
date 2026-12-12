@@ -21,7 +21,7 @@ from Library.Utility.Typing import MISSING, Missing
 
 class SchedulerAPI:
 
-    def __init__(self, *, database: str = "Quant", interval: int = 30, concurrency: int = 4, lease: int = 90, retire: int = 60) -> None:
+    def __init__(self, *, database: str, interval: int = 30, concurrency: int = 4, lease: int = 90, retire: int = 60) -> None:
         self._database_ = database
         self._interval_ = interval
         self._concurrency_ = concurrency

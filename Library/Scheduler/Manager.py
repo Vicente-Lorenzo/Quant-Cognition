@@ -24,7 +24,7 @@ from Library.Utility.Typing import MISSING, Missing
 class ManagerAPI:
 
 
-    def __init__(self, *, database: str = "Quant") -> None:
+    def __init__(self, *, database: str) -> None:
         self._database_ = database
         self._log_ = LoggingAPI(database)
 

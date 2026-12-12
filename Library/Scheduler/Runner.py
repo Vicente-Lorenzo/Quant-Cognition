@@ -24,7 +24,7 @@ class RunnerCommandAPI(CommandAPI):
         parser.add_argument("--manual", action="store_true")
         parser.add_argument("--arguments", default=None)
         parser.add_argument("--auditor", default=None)
-        parser.add_argument("--database", default="Quant")
+        parser.add_argument("--database", required=True)
 
     def run(self, args: Namespace) -> int:
         task = self.load(args.database, args.tid)

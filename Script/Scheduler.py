@@ -133,10 +133,11 @@ def upgrade(base: Path, environment: Path, patience: float = 60.0) -> str:
 def daemon() -> int:
     sys.path.insert(0, str(ROOT))
     from Library.Logging import LoggingAPI
-    from Library.Scheduler.Scheduler import SchedulerAPI
     from Library.Scheduler.Tray import TrayAPI
+    from Library.Platform.Database import DATABASE
+    from Library.Scheduler.Scheduler import SchedulerAPI
     if sys.stdout is None or sys.stderr is None: TrayAPI.redirect(TrayAPI._LOG_)
-    return TrayAPI.main(LoggingAPI(), lambda: SchedulerAPI().start())
+    return TrayAPI.main(LoggingAPI(), lambda: SchedulerAPI(database=DATABASE).start(), database=DATABASE)
 
 def launch() -> int:
     base = find_base()

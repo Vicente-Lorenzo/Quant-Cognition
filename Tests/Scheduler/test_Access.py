@@ -6,7 +6,7 @@ import psutil
 import pytest
 
 from Library.Auth import AccessLevel, RoleAPI, UserAPI
-from Library.Scheduler import WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI, TaskType, Kind, RunStatus, ExecutorAPI, ManagerAPI
+from Library.Scheduler import WorkflowAPI, TaskAPI, RunAPI, TaskType, Kind, RunStatus, ExecutorAPI, ManagerAPI
 from Library.Scheduler.Main import SchedulerCommandAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
@@ -32,7 +32,6 @@ class RecordingManagerAPI(ManagerAPI):
 
 @pytest.fixture(scope="module")
 def manager():
-    for cls in (UserAPI, WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI): cls.Database = DATABASE
     admin = PostgresDatabaseAPI(admin=True)
     try:
         admin.connect()
@@ -172,11 +171,11 @@ def test_the_executor_appends_the_owner_only_to_argument_runs():
     assert ExecutorAPI._scoped_('--x 1 --run "kept"', "folder", "owner") == '--x 1 --run "kept" --user "owner"'
 
 def test_the_cli_carries_the_user_and_thresholds(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "--user", EDITOR, "task", "update", "--uid", "t", "--run-role", "Owner", "--edit-role", "Editor"])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "--user", EDITOR, "task", "update", "--uid", "t", "--run-role", "Owner", "--edit-role", "Editor"])
     args = SchedulerCommandAPI().parse()
     assert args.user == EDITOR
     assert SchedulerCommandAPI._fields_(args, TaskAPI) == {"UID": "t", "RunRole": "Owner", "EditRole": "Editor"}
-    monkeypatch.setattr(sys, "argv", ["Scheduler", "workflow", "update", "--uid", "w"])
+    monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "w"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI) == {"UID": "w"}
 
 def test_the_cli_prints_the_status_a_skip_closed_with(manager, clean, capsys):
