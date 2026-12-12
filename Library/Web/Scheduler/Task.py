@@ -116,14 +116,6 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         chosen = Path(path) if Path(path).is_absolute() else traceback_root() / path
         return self._format_(chosen, relative)
 
-    @clientside_callback(
-        Output(SKIP_BTN, "disabled"),
-        Input(TableAPI.STATE_STORE_ID, "data"),
-        on_init=InjectionType.Hidden,
-    )
-    def _gate_skip_(self):
-        return self.app.asset("Callbacks/GateSkip.js", url=False)
-
     @serverside_callback(
         Output(RefreshAPI.RELOAD_STORE_ID, "data"),
         Input(SKIP_BTN, "n_clicks"),
@@ -137,6 +129,18 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
     _new_, _edit_, _save_ = SchedulerEntityAPI.entity_callbacks(_FIELDS_)
 
 class SchedulerTaskPageAPI(SchedulerTaskAPI, SchedulerEntityPageAPI, TableAPI):
+    """
+    The task grid page; Skip follows the grid's selection, which only this page has.
+    """
+
+    @clientside_callback(
+        Output(SchedulerTaskAPI.SKIP_BTN, "disabled"),
+        Input(TableAPI.STATE_STORE_ID, "data"),
+        on_init=InjectionType.Hidden,
+    )
+    def _gate_skip_(self):
+        """Enables Skip only when a selected task can be skipped (`Callbacks/GateSkip.js`)."""
+        return self.app.asset("Callbacks/GateSkip.js", url=False)
 
     def __init__(self, *, app) -> None:
         super().__init__(app=app, path="/scheduler/task", button="Task", icon="bi bi-list-check", description="Create, schedule and monitor tasks")

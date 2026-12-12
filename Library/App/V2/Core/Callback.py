@@ -39,6 +39,10 @@ class Trigger(ABC):
         elif isinstance(context, PageAPI) and hasattribute(context.app, component):
             cid = getattribute(context.app, component)
             load = "Global Attribute"
+        elif isinstance(self.component, ComponentID):
+            # A placeholder that resolves nowhere is a missing registration; with suppress_callback_exceptions Dash would
+            # otherwise bind the callback to the attribute name and it would silently never fire
+            raise KeyError(f"Trigger Resolution: Failed · {component} is not registered on {type(context).__name__}")
         else:
             cid = component
             load = "Hardcode String"
@@ -126,7 +130,18 @@ def _layout_(specs: list[dict], original_args: list | tuple) -> tuple[list, dict
     return all_args, plan
 
 def _block_(value: Any, count: int) -> list:
-    if value is None: return [dash.no_update] * count
+    """
+    Spreads one callback's return value over the number of outputs it owns.
+
+    Args:
+        value: What the callback returned: `None` or a single `dash.no_update` for "no change", one value, or a sequence.
+        count: The number of outputs the value fills.
+
+    Returns:
+        Exactly `count` values.
+    """
+    # Dash accepts one no_update for a multi-output callback; spreading it keeps the other blocks' outputs merging in
+    if value is None or isinstance(value, type(dash.no_update)): return [dash.no_update] * count
     return [value] if count == 1 else list(value)
 
 def inject_serverside(specs: list[dict], original_func: Callable, original_args: list | tuple) -> tuple[Callable, list]:
@@ -142,7 +157,7 @@ def inject_serverside(specs: list[dict], original_func: Callable, original_args:
         fwd_in = [value for i, spec in enumerate(prepared) if spec["mode"] is InjectionType.Prepend for value in ii[i]] + ni + [value for i, spec in enumerate(prepared) if spec["mode"] is InjectionType.Append for value in ii[i]]
         fwd_st = [value for i, spec in enumerate(prepared) if spec["mode"] is InjectionType.Prepend for value in iss[i]] + ns + [value for i, spec in enumerate(prepared) if spec["mode"] is InjectionType.Append for value in iss[i]]
         original_outputs = original_func(*fwd_in, *fwd_st, **kwargs)
-        no = [original_outputs] if n_o_out == 1 else list(original_outputs) if n_o_out > 1 else []
+        no = _block_(original_outputs, n_o_out) if n_o_out > 1 else [original_outputs] if n_o_out == 1 else []
         io = [spec["post"]({"injected_inputs": ii[i], "injected_states": iss[i], "original_inputs": ni, "original_states": ns, "injected_outputs": pre_out[i], "original_outputs": no}) if spec["post"] else pre_out[i] for i, spec in enumerate(prepared)]
         result = [value for i, spec in enumerate(prepared) if spec["mode"] is InjectionType.Prepend for value in _block_(io[i], len(spec["io"]))] + no + [value for i, spec in enumerate(prepared) if spec["mode"] is not InjectionType.Prepend for value in _block_(io[i], len(spec["io"]))]
         if n_out == 0: return None
@@ -218,6 +233,8 @@ def callback(*args,
         InjectionType.coerce(on_route) is InjectionType.Disabled and
         InjectionType.coerce(on_leave) is InjectionType.Disabled
     )
+    # prevent_initial_call is derived from the lifecycle flags; a caller's own value would be silently overwritten
+    if "prevent_initial_call" in kwargs: raise TypeError("Callback Declaration: Failed · prevent_initial_call is derived from on_init · on_enter · on_reenter · on_route · on_leave")
     kwargs["prevent_initial_call"] = True if prevent else "initial_duplicate"
     def decorator(func):
         func.callback = True

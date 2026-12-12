@@ -47,16 +47,6 @@ class SchedulerRunAPI(SchedulerBaseAPI):
         by, action = self.app.actor(), self._manager_.approve if verb == "approve" else self._manager_.reject
         return self._tally_(uids, lambda uid: action(uid, by=by), f"run(s) {verb}d", "No selected run is awaiting approval or review")
 
-    @clientside_callback(
-        Output(APPROVE_BTN, "disabled"),
-        Output(REJECT_BTN, "disabled"),
-        Output(CANCEL_BTN, "disabled"),
-        Input(TableAPI.STATE_STORE_ID, "data"),
-        on_init=InjectionType.Hidden,
-    )
-    def _gate_(self):
-        return self.app.asset("Callbacks/GateRuns.js", url=False)
-
     @serverside_callback(
         Output(RefreshAPI.RELOAD_STORE_ID, "data"),
         Input(APPROVE_BTN, "n_clicks"),
@@ -86,6 +76,20 @@ class SchedulerRunAPI(SchedulerBaseAPI):
         return self._intervene_("run", "cancel", target, failure, "No selected run is live")
 
 class SchedulerRunPageAPI(SchedulerRunAPI, SchedulerSelectionAPI, TableAPI):
+    """
+    The run grid page; Approve, Reject and Cancel follow the grid's selection, which only this page has.
+    """
+
+    @clientside_callback(
+        Output(SchedulerRunAPI.APPROVE_BTN, "disabled"),
+        Output(SchedulerRunAPI.REJECT_BTN, "disabled"),
+        Output(SchedulerRunAPI.CANCEL_BTN, "disabled"),
+        Input(TableAPI.STATE_STORE_ID, "data"),
+        on_init=InjectionType.Hidden,
+    )
+    def _gate_(self):
+        """Enables Approve, Reject and Cancel only for selected runs in a state that allows them (`Callbacks/GateRuns.js`)."""
+        return self.app.asset("Callbacks/GateRuns.js", url=False)
 
     def __init__(self, *, app) -> None:
         super().__init__(app=app, path="/scheduler/run", button="Run", icon="bi bi-clock-history", description="Audit run history and resolve approval and review gates")

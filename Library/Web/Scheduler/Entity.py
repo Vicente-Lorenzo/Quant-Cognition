@@ -150,16 +150,6 @@ class SchedulerEntityAPI(SegmentAPI, SchedulerBaseAPI):
     def _cron_link_(self):
         return self.app.asset("Callbacks/Cron.js", url=False)
 
-    @clientside_callback(
-        Output(EDIT_BTN, "disabled"),
-        Output(RUN_BTN, "disabled"),
-        Output(DELETE_BTN, "disabled"),
-        Input(TableAPI.STATE_STORE_ID, "data"),
-        on_init=InjectionType.Hidden,
-    )
-    def _gate_(self):
-        return self.app.asset("Callbacks/Gate.js", url=False)
-
     @serverside_callback(
         Output(RefreshAPI.RELOAD_STORE_ID, "data"),
         Input(RUN_BTN, "n_clicks"),
@@ -168,18 +158,6 @@ class SchedulerEntityAPI(SegmentAPI, SchedulerBaseAPI):
     )
     def _run_(self, clicks, target):
         return self._apply_(self._entity_, "run", target)
-
-    @serverside_callback(
-        Output(ENABLED_SEGMENT, "disabled"),
-        Output(DISABLED_SEGMENT, "disabled"),
-        Output(ENABLED_SEGMENT, "active"),
-        Output(DISABLED_SEGMENT, "active"),
-        Input(TableAPI.STATE_STORE_ID, "data"),
-    )
-    def _gate_segment_(self, state):
-        disabled, active = self._segment_state_(state, "Enabled")
-        if any(row.get("Access", AccessLevel.Edit.name) != AccessLevel.Edit.name for row in (state or {}).get("rows") or []): disabled = [True for _ in disabled]
-        return (*disabled, *active)
 
     @serverside_callback(
         Output(RefreshAPI.RELOAD_STORE_ID, "data"),
@@ -232,6 +210,44 @@ class SchedulerEntityAPI(SegmentAPI, SchedulerBaseAPI):
         return _new_, _edit_, _save_
 
 class SchedulerEntityPageAPI(SchedulerSelectionAPI):
+    """
+    The grid page of a scheduler entity: the toolbar buttons and the enable segment follow the grid's selection.
+
+    The gates live here rather than on SchedulerEntityAPI because they read the grid's selection store, which only the
+    grid page has; on a detail page they would bind to a component that never exists.
+    """
+
+    @clientside_callback(
+        Output(SchedulerEntityAPI.EDIT_BTN, "disabled"),
+        Output(SchedulerEntityAPI.RUN_BTN, "disabled"),
+        Output(SchedulerEntityAPI.DELETE_BTN, "disabled"),
+        Input(TableAPI.STATE_STORE_ID, "data"),
+        on_init=InjectionType.Hidden,
+    )
+    def _gate_(self):
+        """Enables Edit, Run and Delete only for a selection the user may act on (`Callbacks/Gate.js`)."""
+        return self.app.asset("Callbacks/Gate.js", url=False)
+
+    @serverside_callback(
+        Output(SchedulerEntityAPI.ENABLED_SEGMENT, "disabled"),
+        Output(SchedulerEntityAPI.DISABLED_SEGMENT, "disabled"),
+        Output(SchedulerEntityAPI.ENABLED_SEGMENT, "active"),
+        Output(SchedulerEntityAPI.DISABLED_SEGMENT, "active"),
+        Input(TableAPI.STATE_STORE_ID, "data"),
+    )
+    def _gate_segment_(self, state):
+        """
+        Mirrors the selection's Enabled state on the segment, disabled when any selected row is not editable.
+
+        Args:
+            state: The grid's selection store.
+
+        Returns:
+            The two segments' disabled flags, then their active flags.
+        """
+        disabled, active = self._segment_state_(state, "Enabled")
+        if any(row.get("Access", AccessLevel.Edit.name) != AccessLevel.Edit.name for row in (state or {}).get("rows") or []): disabled = [True for _ in disabled]
+        return (*disabled, *active)
 
     def _extras_(self) -> list:
         return [self._legend_(), self._modal_(), StorageAPI(id=self.MODE_STORE_ID, data={}), StorageAPI(id=self.TARGET_STORE_ID, data=None)]
