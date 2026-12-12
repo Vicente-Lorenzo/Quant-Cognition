@@ -3,7 +3,7 @@ import sys
 import time
 from pathlib import Path
 
-from Library.Logging import LoggingAPI, VerboseLevel
+from Library.Logging import LoggerAPI, LoggingAPI, VerboseLevel, VolumeAPI
 from Library.Logging.File import FileAPI
 from Library.Utility.Path import inspect_temporary
 
@@ -18,7 +18,7 @@ def test_default_directory_carries_no_product_name():
 
 def test_default_directory_is_portable():
     assert FileAPI.folder().is_absolute()
-    assert FileAPI.Folder == "Logs"
+    assert VolumeAPI.Folder == "Logs"
 
 def test_explicit_path_persists_outside_temp(tmp_path):
     LoggingAPI.file.set_path(tmp_path)
@@ -232,3 +232,85 @@ def test_a_record_reaches_the_disk_when_it_opens_a_second_or_is_a_warning(tmp_pa
     log.info(lambda: "Same Second Again")
     log.info(lambda: "Opens Second 1001")
     assert len(LoggingAPI.file.Path.read_bytes().splitlines()) == 5
+
+class FailingVolumeAPI(VolumeAPI):
+
+    def start(self, name):
+        raise PermissionError("Read-only file system")
+
+def test_the_default_volume_is_a_local_folder():
+    assert type(FileAPI().Volume) is VolumeAPI
+    assert FileAPI.folder() == VolumeAPI.folder()
+
+def test_the_volume_is_a_constructor_argument(tmp_path):
+    volume = VolumeAPI(tmp_path)
+    sink = FileAPI(volume=volume)
+    try: assert sink.Volume is volume and sink.Directory == tmp_path
+    finally: LoggerAPI.Registry.remove(sink)
+
+def test_set_path_installs_a_local_volume(tmp_path):
+    LoggingAPI.file.set_path(tmp_path / "Elsewhere")
+    assert type(LoggingAPI.file.Volume) is VolumeAPI
+    assert LoggingAPI.file.Directory == tmp_path / "Elsewhere"
+
+def test_set_volume_is_refused_while_locked_and_moves_the_output(tmp_path, lines):
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    log = LoggingAPI("Move")
+    log.info(lambda: "Before")
+    first = LoggingAPI.file.Path
+    locked = VolumeAPI(tmp_path / "Locked")
+    LoggingAPI.file.lock()
+    LoggingAPI.file.set_volume(locked)
+    assert LoggingAPI.file.Volume is not locked
+    LoggingAPI.file.unlock()
+    moved = VolumeAPI(tmp_path / "Moved")
+    LoggingAPI.file.set_volume(moved)
+    log.info(lambda: "After")
+    assert LoggingAPI.file.Path == tmp_path / "Moved" / "Test.log"
+    assert "Before" in first.read_text(encoding="utf-8")
+    assert any("After" in line for line in lines())
+
+def test_location_follows_the_volume(tmp_path):
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    assert LoggingAPI.file.Location == str(tmp_path)
+    LoggingAPI("Where").info(lambda: "Opened")
+    assert LoggingAPI.file.Location == str(tmp_path / "Test.log")
+
+def test_a_failing_volume_disables_the_sink_once(diagnostics):
+    LoggingAPI.file.set_volume(FailingVolumeAPI())
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    log = LoggingAPI("Failing")
+    for index in range(3): log.info(lambda index=index: f"Record {index}")
+    assert LoggingAPI.file.Failed is True
+    assert len(diagnostics.matching("File Open: Failed")) == 1
+
+def test_set_volume_clears_the_failure(tmp_path, diagnostics, lines):
+    LoggingAPI.file.set_volume(FailingVolumeAPI())
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    LoggingAPI("Failing").info(lambda: "Lost")
+    LoggingAPI.file.set_volume(VolumeAPI(tmp_path))
+    assert LoggingAPI.file.Failed is False
+    LoggingAPI("Failing").info(lambda: "Kept")
+    assert any("Kept" in line for line in lines())
+
+def _kernel_(monkeypatch, notebook):
+    monkeypatch.setitem(sys.modules, "IPython", sys.modules.get("IPython") or type(sys)("IPython"))
+    monkeypatch.setattr("Library.Logging.Logger.is_notebook", lambda: True)
+    monkeypatch.setattr("Library.Logging.File.find_notebook", lambda: notebook)
+
+def test_a_notebook_names_its_own_log(monkeypatch):
+    _kernel_(monkeypatch, str(Path("work") / "Pricing Model.ipynb"))
+    assert FileAPI._origin_() == "Pricing-Model"
+
+def test_an_unnamed_notebook_falls_back_to_argv(monkeypatch):
+    _kernel_(monkeypatch, None)
+    monkeypatch.setattr(sys, "argv", [str(Path("site") / "ipykernel_launcher.py")])
+    assert FileAPI._origin_() == "ipykernel_launcher"
+
+def test_every_notebook_keeps_its_own_file(monkeypatch):
+    LoggingAPI.file.set_name(None)
+    names = []
+    for notebook in ("Alpha.ipynb", "Beta.ipynb"):
+        _kernel_(monkeypatch, notebook)
+        names.append(LoggingAPI.file.Filename)
+    assert names == ["Alpha.log", "Beta.log"]

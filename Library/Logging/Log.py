@@ -1,3 +1,4 @@
+"""The durable log row: `LogAPI`, one `Logging.Log` row per captured log, written to the database of whichever handle it is given."""
 from __future__ import annotations
 
 import uuid
@@ -12,7 +13,7 @@ from Library.Utility.Runtime import find_host
 from Library.Utility.Typing import MISSING, Missing
 from Library.Database.Dataframe import pl
 from Library.Database.Datapoint import DatapointAPI
-from Library.Database.Database import PrimaryKey
+from Library.Database.Database import PrimaryKey, Text
 
 if TYPE_CHECKING: from Library.Database.Database import DatabaseAPI
 
@@ -24,7 +25,8 @@ class LogAPI(DatapointAPI):
     The row is created when the log starts so that consumers can reach it while the work is still
     running, and its content is refreshed as the log grows. Bulk content lives here only for the
     small logs a scheduled run produces; large framework logs stay on the filesystem and are
-    referenced through Path.
+    referenced through Path. The row binds no database: it lands in the database the handle
+    targets, so the same class serves any dialect, and Content is unbounded text on every one.
     """
 
     Schema: ClassVar[str] = "Logging"
@@ -46,7 +48,7 @@ class LogAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
-        """Returns the physical column definition of the Logging.Log table."""
+        """Returns the physical column definition of the Logging.Log table; stamps are naive UTC."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Source: pl.String(),
@@ -60,7 +62,7 @@ class LogAPI(DatapointAPI):
             self.ID.Dropped: pl.Int64(),
             self.ID.Truncated: pl.Boolean(),
             self.ID.Path: pl.String(),
-            self.ID.Content: pl.String(),
+            self.ID.Content: Text,
             **super().Structure
         }
 
@@ -124,18 +126,39 @@ class LogAPI(DatapointAPI):
         self.save(by=by)
 
     @classmethod
+    def ddl(cls, db: DatabaseAPI) -> str:
+        """
+        Renders the statement that creates this table on the handle's dialect, without running it.
+
+        Schemas provisioned by an administrator are created from this text rather than by the application.
+
+        Args:
+            db: A handle of the target dialect; no connection is needed.
+
+        Returns:
+            The dialect's CREATE TABLE statement.
+        """
+        return db.ddl(schema=cls.Schema, table=cls.Table, structure=cls(db=None).Structure)
+
+    @classmethod
     def prune(cls, db: DatabaseAPI, days: int) -> int:
         """
         Deletes log rows whose StoppedAt is older than the retention horizon.
 
         Rows still referenced by a Scheduler run are removed all the same because that foreign key
         is declared ON DELETE SET NULL, so run history survives while its bulk content is reclaimed.
-        :param db: An open database connection.
-        :param days: Retention horizon in days; a value of zero disables pruning.
-        :return: The number of rows deleted.
+
+        Args:
+            db: An open database handle, of any dialect.
+            days: Retention horizon in days; a value of zero disables pruning.
+
+        Returns:
+            The number of rows deleted.
         """
         if days <= 0: return 0
         target = db.clone(schema=cls.Schema, table=cls.Table)
-        target.remove(condition=f"{target._quoted_(cls.ID.StoppedAt)} < :horizon:", parameters={"horizon": utc_now() - timedelta(days=days)})
+        # Stamps are naive UTC, so the horizon is too
+        condition, parameters = target.compare(cls.ID.StoppedAt, "<", utc_now() - timedelta(days=days))
+        target.remove(condition=condition, parameters=parameters)
         target.commit()
         return target.rowcount

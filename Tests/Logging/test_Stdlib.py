@@ -1,5 +1,8 @@
+import sys
 import logging
 import threading
+
+import pytest
 
 from Library.Logging import LoggingAPI, BridgeAPI, VerboseLevel
 
@@ -115,3 +118,38 @@ def test_thread_excepthook_logs_and_delegates(recorder, monkeypatch):
 def test_standard_raise_exceptions_is_disabled():
     LoggingAPI.install(hooks=False, stdlib=True)
     assert logging.raiseExceptions is False
+
+class ShellAPI:
+
+    def __init__(self):
+        self.custom = None
+        self.shown = []
+
+    def set_custom_exc(self, kinds, handler):
+        self.custom = (kinds, handler)
+
+    def showtraceback(self, info, tb_offset=None):
+        self.shown.append(info[0])
+
+def test_a_notebook_cell_error_is_logged_and_still_shown(recorder, monkeypatch):
+    recorder.set_level(VerboseLevel.Debug)
+    shell = ShellAPI()
+    monkeypatch.setitem(sys.modules, "IPython", sys.modules.get("IPython") or type(sys)("IPython"))
+    monkeypatch.setattr("Library.Logging.Logging.find_ipython", lambda: shell)
+    monkeypatch.setattr("sys.excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    LoggingAPI.install(LoggingAPI("Capture"), stdlib=False, hooks=True)
+    kinds, handler = shell.custom
+    assert kinds == (Exception,)
+    try: raise ValueError("cell boom")
+    except ValueError as error: handler(shell, type(error), error, error.__traceback__)
+    joined = "\n".join(recorder.written)
+    assert "Cell Exception: Uncaught · ValueError" in joined and "cell boom" in joined
+    assert shell.shown == [ValueError]
+
+def test_no_cell_hook_outside_ipython(monkeypatch):
+    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    monkeypatch.setattr("Library.Logging.Logging.find_ipython", lambda: pytest.fail("Probed IPython"))
+    monkeypatch.setattr("sys.excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    LoggingAPI.install(LoggingAPI("Capture"), stdlib=False, hooks=True)

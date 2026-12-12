@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from Library.Logging import LoggingAPI
 from Library.Logging.Log import LogAPI
 from Library.Database import PostgresDatabaseAPI
-from Library.Logging.File import FileAPI
+from Library.Logging.Volume import VolumeAPI
 from Library.Scheduler.Executor import ExecutorAPI
 from Library.System.System import SystemAPI
 from Library.Utility.File import PruneAPI
@@ -19,7 +19,7 @@ _DAYS_: int = PruneAPI.DAYS
 
 def temporaries() -> tuple:
     root = inspect_temporary()
-    declared = tuple(inspect_temporary(name) for name in (FileAPI.Folder, ExecutorAPI.folder(), SystemAPI.Exports, SystemAPI.Plots, PROFILES))
+    declared = tuple(inspect_temporary(name) for name in (VolumeAPI.Folder, ExecutorAPI.folder(), SystemAPI.Exports, SystemAPI.Plots, PROFILES))
     if not root.is_dir(): return declared
     return tuple(dict.fromkeys((*declared, *(entry for entry in root.iterdir() if entry.is_dir()))))
 

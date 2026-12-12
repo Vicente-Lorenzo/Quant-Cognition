@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from Library.Logging import LoggingAPI, VerboseLevel
+from Library.Logging import LoggerAPI, LoggingAPI, VerboseLevel
 
 def test_format_is_plain_without_color():
     LoggingAPI.console.set_color(False)
@@ -126,3 +126,27 @@ def test_supports_is_platform_aware(monkeypatch):
     monkeypatch.setattr(sys, "stdout", Tty())
     monkeypatch.setattr(sys, "platform", "linux")
     assert LoggingAPI.console._supports_() is True
+
+def _kernel_(monkeypatch):
+    monkeypatch.setitem(sys.modules, "IPython", sys.modules.get("IPython") or type(sys)("IPython"))
+    monkeypatch.setattr("Library.Logging.Logger.is_notebook", lambda: True)
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+
+def test_a_notebook_gets_color_although_its_output_is_not_a_tty(monkeypatch):
+    _kernel_(monkeypatch)
+    LoggingAPI.console.set_color(None)
+    LoggingAPI.console.close()
+    LoggingAPI.console.open()
+    assert LoggingAPI.console.Color is True
+
+def test_a_forced_false_overrides_the_notebook(monkeypatch):
+    _kernel_(monkeypatch)
+    LoggingAPI.console.set_color(False)
+    LoggingAPI.console.close()
+    LoggingAPI.console.open()
+    assert LoggingAPI.console.Color is False
+
+def test_no_notebook_probe_without_ipython(monkeypatch):
+    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    monkeypatch.setattr("Library.Logging.Logger.is_notebook", lambda: pytest.fail("Probed IPython"))
+    assert LoggerAPI._notebook_() is False

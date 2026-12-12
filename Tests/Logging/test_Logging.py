@@ -133,7 +133,7 @@ def test_given_tags_follow_the_derived_owner(recorder):
 
 def test_class_is_derived_when_omitted(recorder):
     log = LoggingAPI()
-    assert log.InstanceTags == ("test_Logging", "Tests")
+    assert log.InstanceTags == ("test_Logging", "Logging")
 
 def test_identify_can_be_disabled(recorder):
     log = LoggingAPI(identify=False)
@@ -144,7 +144,7 @@ def test_identify_disabled_still_honors_explicit_tags(recorder):
     assert log.InstanceTags == ("Manual", "Purpose")
 
 def test_given_tags_replace_the_derived_subsystem(recorder):
-    assert LoggingAPI().InstanceTags == ("test_Logging", "Tests")
+    assert LoggingAPI().InstanceTags == ("test_Logging", "Logging")
     assert LoggingAPI("Override").InstanceTags == ("test_Logging", "Override")
 
 def test_many_tags_are_kept_in_order(recorder):
@@ -274,3 +274,21 @@ def test_open_opens_every_sink(recorder):
     log = LoggingAPI("Lifecycle")
     log.open()
     assert recorder._opened_ is True
+
+def test_raising_a_sink_level_re_enables_a_swapped_method(recorder):
+    recorder.set_level(VerboseLevel.Warning)
+    log = LoggingAPI("Swap")
+    assert LoggingAPI.debug is LoggingAPI._dummy_
+    log.debug(lambda: "dropped")
+    recorder.set_level(VerboseLevel.Debug)
+    assert LoggingAPI.debug is LoggingAPI._debug_
+    log.debug(lambda: "kept")
+    assert recorder.matching("kept") and not recorder.matching("dropped")
+
+def test_every_level_method_follows_the_gate(recorder):
+    names = ("exception", "error", "warning", "alert", "info", "debug")
+    for gate, level in enumerate((VerboseLevel.Silent, VerboseLevel.Exception, VerboseLevel.Error, VerboseLevel.Warning, VerboseLevel.Alert, VerboseLevel.Info, VerboseLevel.Debug)):
+        recorder.set_level(level)
+        for value, name in enumerate(names, start=1):
+            expected = getattr(LoggingAPI, f"_{name}_") if value <= gate else LoggingAPI._dummy_
+            assert getattr(LoggingAPI, name) is expected

@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from Library.Logging import LoggingAPI, VerboseLevel
+from Library.Logging import LoggerAPI, LoggingAPI, VerboseLevel, VolumeAPI
 
 def test_raising_lambda_never_propagates(recorder):
     recorder.set_level(VerboseLevel.Debug)
@@ -72,13 +72,56 @@ def test_sink_that_raises_on_flush_never_propagates(recorder):
     recorder._flush_ = explode
     recorder.flush()
 
-def test_sink_that_raises_on_close_leaves_it_closed(recorder):
+def test_sink_that_raises_on_close_leaves_it_closed(recorder, diagnostics):
     def explode(): raise OSError("cannot close")
     recorder.open()
     recorder._close_ = explode
-    with pytest.raises(OSError):
-        recorder.close()
+    recorder.close()
     assert recorder._opened_ is False
+    assert diagnostics.lines == ["Logging Recorder Close: Failed · OSError · cannot close"]
+
+class FailingVolumeAPI(VolumeAPI):
+
+    def start(self, name):
+        raise PermissionError("Read-only file system")
+
+def test_with_on_an_unwritable_volume_never_raises_and_reports_once(recorder, diagnostics):
+    recorder.set_level(VerboseLevel.Debug)
+    LoggingAPI.file.set_volume(FailingVolumeAPI())
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    log = LoggingAPI("Blocked")
+    with log:
+        for index in range(3): log.info(lambda index=index: f"Record {index}")
+    assert diagnostics.lines == ["Logging File Open: Failed · PermissionError · Read-only file system"]
+    assert LoggingAPI.file.Failed is True
+    assert len(recorder.matching("Record ")) == 3
+
+def test_a_guarded_function_runs_when_the_file_cannot_open(recorder, diagnostics):
+    LoggingAPI.file.set_volume(FailingVolumeAPI())
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    log = LoggingAPI("Guard")
+    @log.guard
+    def working(): return 42
+    assert working() == 42
+    assert LoggingAPI._depth_ == 0
+
+def test_reconfiguring_re_enables_a_failed_sink(tmp_path, diagnostics, lines):
+    LoggingAPI.file.set_volume(FailingVolumeAPI())
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    log = LoggingAPI("Retry")
+    log.info(lambda: "Lost")
+    assert LoggingAPI.file.Failed is True and LoggingAPI.file.accepts(VerboseLevel.Info) is False
+    LoggingAPI.file.set_path(tmp_path)
+    assert LoggingAPI.file.Failed is False
+    log.info(lambda: "Recovered")
+    assert any("Recovered" in line for line in lines())
+
+def test_a_failed_sink_leaves_the_gate_and_rebinds_the_level_methods(diagnostics):
+    LoggingAPI.file.set_volume(FailingVolumeAPI())
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    LoggingAPI("Gate").debug(lambda: "Opens And Fails")
+    assert LoggerAPI.Gate == 0
+    assert LoggingAPI.debug is LoggingAPI._dummy_
 
 def test_fallback_survives_a_missing_stderr(monkeypatch, recorder):
     monkeypatch.setattr(sys, "__stderr__", None)

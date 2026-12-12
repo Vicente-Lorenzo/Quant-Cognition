@@ -1,25 +1,31 @@
+"""The file sink: `FileAPI`, a rotating log file written through a pluggable volume.
+
+The sink owns naming, level, size budget, retention and size accounting; the volume (`Library.Logging.Volume`) owns where
+the bytes go: the local file by default, or the local file plus an uploaded copy.
+"""
 from __future__ import annotations
 
 import os
 import sys
 from pathlib import Path
 from threading import RLock
-from typing import TextIO
 
 from Library.Utility.File import PruneAPI
-from Library.Utility.Path import inspect_temporary
+from Library.Utility.Runtime import find_notebook
+from Library.Utility.Typing import MISSING, Missing
 from Library.Logging.Level import VerboseLevel
 from Library.Logging.Logger import LoggerAPI
+from Library.Logging.Volume import VolumeAPI
 
 class FileAPI(LoggerAPI):
     """
     Rotating file sink, temporary by default and persistent on request.
 
-    With no path configured the sink writes under the system temporary folder, which is fast local
-    storage on every platform and is never synchronized to cloud storage. Calling set_path moves it
-    to a durable location. The filename follows the conventional program.log form with rotated
-    backups as program.log.1 and so on; host, user and origin belong inside the lines as tags rather
-    than in the name.
+    The sink writes through a volume, a local file in the temporary tier unless told otherwise:
+    set_path moves it to a durable folder, and set_volume installs any volume, such as one that
+    also uploads a copy off the host. The filename follows the conventional program.log form with
+    rotated backups as program.log.1 and so on; host, user and origin belong inside the lines as
+    tags rather than in the name. Every byte reaches the volume under the sink's lock.
 
     Neither temporary nor persistent storage is self managing, so the sink bounds itself: it rotates
     once a file exceeds its size budget and prunes files older than its retention horizon each time
@@ -34,27 +40,34 @@ class FileAPI(LoggerAPI):
     _COUNT_: int = 5
     _DAYS_: int = PruneAPI.DAYS
 
-    Folder: str = "Logs"
     Name: str = "File"
 
-    def __init__(self, level: VerboseLevel = VerboseLevel.Debug) -> None:
+    def __init__(self, level: VerboseLevel = VerboseLevel.Debug, volume: VolumeAPI | Missing = MISSING) -> None:
+        """
+        Args:
+            level: The most verbose level accepted.
+            volume: Where the bytes go; a local volume in the temporary tier when omitted.
+        """
         super().__init__(level=level)
         self._lock_: RLock = RLock()
-        self._directory_: Path | None = None
+        self._volume_: VolumeAPI = volume or VolumeAPI()
         self._name_: str | None = None
         self._extension_: str = self._EXTENSION_
         self._distinct_: bool = False
         self._size_: int = self._SIZE_
         self._count_: int = self._COUNT_
         self._days_: int = self._DAYS_
-        self._path_: Path | None = None
-        self._handle_: TextIO | None = None
         self._written_: int = 0
 
     @property
+    def Volume(self) -> VolumeAPI:
+        """Returns the volume the bytes go through."""
+        return self._volume_
+
+    @property
     def Directory(self) -> Path:
-        """Returns the folder in use, temporary unless a path was set."""
-        return self._directory_ if self._directory_ is not None else self.folder()
+        """Returns the local folder in use, temporary unless a path was set or the given one was redirected."""
+        return self._volume_.Directory
 
     @property
     def Extension(self) -> str:
@@ -85,12 +98,18 @@ class FileAPI(LoggerAPI):
     @property
     def Path(self) -> Path:
         """Returns the full path of the file currently open, or the one that would be opened."""
-        return self._path_ if self._path_ is not None else self.Directory / self.Filename
+        path = self._volume_.Path
+        return path if path else self.Directory / self.Filename
+
+    @property
+    def Location(self) -> str:
+        """Returns where the log lives as the volume names it: the local file, or the object key of an uploaded copy."""
+        return self._volume_.Location
 
     @property
     def Temporary(self) -> bool:
         """Returns whether the sink is writing to the temporary folder rather than a durable one."""
-        return self._directory_ is None
+        return self._volume_.Temporary
 
     @property
     def Size(self) -> int:
@@ -99,10 +118,24 @@ class FileAPI(LoggerAPI):
 
     @staticmethod
     def _sanitize_(name: str) -> str:
+        """Replaces the characters no filesystem accepts with dashes, trimming dashes at the ends."""
         return "".join("-" if character in FileAPI._INVALID_ else character for character in name).strip("-")
 
     @staticmethod
     def _origin_() -> str:
+        """
+        Names the log after what is running: the notebook's file in a kernel, otherwise the entry point's stem.
+
+        In a kernel every notebook runs as the same launcher, so naming after argv would give every notebook one log
+        file and one storage source; an unnamed notebook still falls back to argv, the launcher.
+
+        Returns:
+            The sanitized name, or "Python" when nothing usable names it.
+        """
+        if LoggerAPI._notebook_():
+            try: notebook = find_notebook()
+            except Exception: notebook = None
+            if notebook: return FileAPI._sanitize_(Path(notebook).stem) or FileAPI._FALLBACK_
         argument = sys.argv[0] if sys.argv else ""
         if not argument or argument.startswith("-"): return FileAPI._FALLBACK_
         return FileAPI._sanitize_(Path(argument).stem) or FileAPI._FALLBACK_
@@ -110,40 +143,80 @@ class FileAPI(LoggerAPI):
     @classmethod
     def folder(cls) -> Path:
         """Returns the default temporary folder every sink writes into unless a path is set."""
-        return inspect_temporary(cls.Folder)
+        return VolumeAPI.folder()
 
     def _open_(self) -> None:
-        directory = self.Directory
-        directory.mkdir(parents=True, exist_ok=True)
-        self._prune_(directory)
-        self._path_ = directory / self.Filename
-        self._handle_ = self._path_.open("a", encoding="utf-8", newline="\n")
-        try: self._written_ = self._path_.stat().st_size
-        except OSError: self._written_ = 0
+        """Starts the volume on the filename, seeding the size budget with what the file already holds, then prunes."""
+        with self._lock_:
+            self._written_ = self._volume_.start(self.Filename)
+            self._volume_.prune(self._days_)
 
     def _close_(self) -> None:
-        handle, self._handle_ = self._handle_, None
-        if handle is None: return
-        try: handle.flush()
-        finally: handle.close()
+        """Stops the volume: the local file is flushed and closed, and a volume with an uploaded copy sends its last part."""
+        with self._lock_: self._volume_.stop()
 
     def _flush_(self) -> None:
-        if self._handle_ is not None: self._handle_.flush()
+        """Pushes buffered text to the local file only; the paced hot-path flush never requests an upload."""
+        with self._lock_: self._volume_.flush()
+
+    def flush(self) -> None:
+        """Pushes buffered text to the local file and requests an upload from a volume that makes one; never raises."""
+        super().flush()
+        if not self._opened_: return
+        try:
+            with self._lock_: self._volume_.upload()
+        except Exception as error: self._fallback_(error, "File Upload")
+
+    def _suspend_(self) -> None:
+        """Takes the sink lock and flushes before a fork, so the child inherits neither a held lock nor a half-written buffer."""
+        self._lock_.acquire()
+        try: self._volume_.flush()
+        except Exception: pass
+
+    def _resume_(self) -> None:
+        """Releases the lock _suspend_ took, in the parent after the fork."""
+        self._lock_.release()
+
+    def _forked_(self) -> None:
+        """Gives the child a fresh lock and lets the volume adapt to the new process."""
+        self._lock_ = RLock()
+        self._volume_.forked()
 
     def _reopen_(self) -> None:
+        """Closes the sink after a reconfiguration, clears a failed open, and reopens if it was open."""
         with self._lock_:
-            if not self._opened_: return
+            opened = self._opened_
             self.close()
-            self.open()
+            self._recover_()
+            if opened: self.open()
+
+    def set_volume(self, volume: VolumeAPI) -> None:
+        """
+        Installs the volume the bytes go through, ignored while locked.
+
+        The sink closes on the old volume and reopens on the new one if it was open; a failed open is
+        cleared, so installing a volume is also how a failed sink is retried.
+
+        Args:
+            volume: The new volume.
+        """
+        if self._locked_: return
+        with self._lock_:
+            opened = self._opened_
+            self.close()
+            self._volume_ = volume
+            self._recover_()
+            if opened: self.open()
 
     def set_path(self, directory: Path | str | None) -> None:
         """
-        Sets the destination folder and reopens if the sink is already open.
-        :param directory: A folder to persist into, or None to return to the temporary folder.
+        Installs a local volume on a folder; shorthand for set_volume(VolumeAPI(directory)).
+
+        Args:
+            directory: A folder to persist into, or None to return to the temporary folder.
         """
         if self._locked_: return
-        self._directory_ = Path(directory) if directory is not None else None
-        self._reopen_()
+        self.set_volume(VolumeAPI(directory or MISSING))
 
     def set_name(self, name: str | None) -> None:
         """
@@ -189,30 +262,11 @@ class FileAPI(LoggerAPI):
         if self._locked_: return
         self._days_ = max(0, days)
 
-    def _prune_(self, directory: Path) -> None:
-        if not self._days_: return
-        PruneAPI.prune((directory,), self._days_, patterns=(f"*.{self._extension_}*",))
-
-    def _rotate_(self) -> None:
-        base = self._path_
-        self._handle_.close()
-        if self._count_:
-            for index in range(self._count_ - 1, 0, -1):
-                source, target = Path(f"{base}.{index}"), Path(f"{base}.{index + 1}")
-                if not source.exists(): continue
-                try: os.replace(source, target)
-                except OSError: continue
-            try: os.replace(base, Path(f"{base}.1"))
-            except OSError: pass
-        else:
-            try: base.unlink()
-            except OSError: pass
-        self._handle_ = base.open("a", encoding="utf-8", newline="\n")
-        self._written_ = 0
-
     def _write_(self, line: str) -> None:
+        """Appends one line, rotating first once the size budget is spent."""
         with self._lock_:
-            if self._handle_ is None: return
-            if self._size_ and self._written_ >= self._size_: self._rotate_()
-            self._handle_.write(line)
+            if self._size_ and self._written_ >= self._size_:
+                self._volume_.rotate(self._count_)
+                self._written_ = 0
+            self._volume_.write(line)
             self._written_ += len(line)

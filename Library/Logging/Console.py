@@ -1,3 +1,4 @@
+"""The console sink: `ConsoleAPI`, standard output with the level name colored where the output renders color."""
 import sys
 
 from Library.Utility.Runtime import is_windows
@@ -9,9 +10,10 @@ class ConsoleAPI(LoggerAPI):
     Standard output sink with level coloring.
 
     Color is applied only to the level name, which keeps lines readable while still making severity
-    scannable, and only when the stream is an interactive terminal. Redirected output therefore
-    carries no escape sequences, so captured logs stay clean. On Windows, virtual terminal
-    processing is enabled on first open; if that fails the sink falls back to plain text.
+    scannable, and only when the output renders it: an interactive terminal, or a notebook, whose
+    output is not a terminal but renders escape sequences. Redirected output therefore carries no
+    escape sequences, so captured logs stay clean. On Windows, virtual terminal processing is
+    enabled on first open; if that fails the sink falls back to plain text.
 
     The stream is resolved on every write rather than cached so that a reassigned sys.stdout, as
     used by test capture and by the tray applications, is honored immediately.
@@ -76,8 +78,16 @@ class ConsoleAPI(LoggerAPI):
 
     @staticmethod
     def _supports_() -> bool:
+        """
+        Tells whether the current output renders color.
+
+        Returns:
+            True for a notebook, or for a terminal (with virtual terminal processing enabled on Windows).
+        """
         stream = ConsoleAPI._stream_()
         if stream is None: return False
+        # A kernel's output is not a terminal, yet the notebook renders escape sequences
+        if LoggerAPI._notebook_(): return True
         try:
             if not stream.isatty(): return False
         except Exception:

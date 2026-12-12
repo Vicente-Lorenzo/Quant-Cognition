@@ -29,7 +29,9 @@ def test_console_forced_tracks_set_color():
 
 def test_file_properties_mirror_attributes(tmp_path):
     file = LoggingAPI.file
-    assert file.Directory == (file._directory_ if file._directory_ is not None else FileAPI._temporary_())
+    assert file.Volume is file._volume_
+    assert file.Directory == file._volume_.Directory
+    assert file.Temporary is file._volume_.Temporary
     assert file.Extension == file._extension_
     assert file.Distinct is file._distinct_
     assert file.Rotation == (file._size_, file._count_)

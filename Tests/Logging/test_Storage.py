@@ -1,8 +1,13 @@
+import sys
 import time
+import subprocess
 import threading
+from pathlib import Path
+from datetime import timedelta
 
 import pytest
 
+from Library.Utility.Datetime import utc_now
 from Library.Utility.Typing import MISSING
 from Library.Logging import LoggingAPI, StorageAPI, VerboseLevel
 
@@ -40,8 +45,8 @@ def _attach_(sink, interval=0.05):
     sink._record_ = FakeRecordAPI()
     sink._db_ = object()
     sink.set_interval(interval)
-    sink._signal_.clear()
-    sink._thread_ = threading.Thread(target=sink._drain_, daemon=True)
+    sink._signal_ = threading.Event()
+    sink._thread_ = threading.Thread(target=sink._drain_, args=(sink._signal_,), daemon=True)
     sink._thread_.start()
     return sink._record_
 
@@ -232,3 +237,211 @@ def test_a_record_never_makes_the_caller_write_the_database(storage, monkeypatch
     storage.write(VerboseLevel.Warning, "2026-01-01 00:00:00.000", "", "", "Warning Record")
     storage.write(VerboseLevel.Info, "2026-01-01 00:00:01.000", "", "", "Info Record")
     assert flushed == [] and record.saves == 0
+
+class FakeLogAPI:
+    """A row class writing to another schema and table; records its start arguments and can fail at start."""
+
+    Schema = "Operations"
+    Table = "Journal"
+    started = []
+    failing = False
+
+    @classmethod
+    def start(cls, db, **kwargs):
+        if cls.failing: raise ConnectionError("Database unreachable")
+        cls.started.append(kwargs)
+        return FakeRecordAPI()
+
+@pytest.fixture
+def fake():
+    FakeLogAPI.started, FakeLogAPI.failing = [], False
+    yield FakeLogAPI
+    FakeLogAPI.started, FakeLogAPI.failing = [], False
+
+class OutageRecordAPI(FakeRecordAPI):
+    """A row whose save can be switched down."""
+
+    down = False
+
+    def save(self, *args, **kwargs):
+        if self.down: raise ConnectionError("Database unreachable")
+        super().save(*args, **kwargs)
+
+class RowsAPI:
+    """A database handle recording every upsert."""
+
+    def __init__(self):
+        self.upserts = []
+
+    def upsert(self, **kwargs):
+        self.upserts.append(kwargs)
+
+class PrunedAPI:
+    """A database handle recording clone, compare, remove and commit."""
+
+    def __init__(self):
+        self.calls = []
+        self.rowcount = 3
+
+    def clone(self, **kwargs):
+        self.calls.append(("clone", kwargs))
+        return self
+
+    def compare(self, column, operator, value):
+        self.calls.append(("compare", column, operator, value))
+        return "condition", {"parameter": value}
+
+    def remove(self, **kwargs):
+        self.calls.append(("remove", kwargs))
+
+    def commit(self):
+        self.calls.append(("commit",))
+
+def test_a_failed_attach_returns_missing_and_never_raises(storage, fake, diagnostics):
+    fake.failing = True
+    assert storage.attach(object(), record=fake) is MISSING
+    assert diagnostics.lines == ["Logging Storage Attach: Failed · ConnectionError · Database unreachable"]
+    assert storage.Attached is False and storage._thread_ is None
+
+def test_attach_without_the_database_package_never_raises(storage, monkeypatch, diagnostics):
+    monkeypatch.setitem(sys.modules, "Library.Logging.Log", None)
+    assert storage.attach(object()) is MISSING
+    assert len(diagnostics.matching("Storage Attach: Failed · ModuleNotFoundError")) == 1
+
+def test_attach_writes_to_the_record_class_given(storage, fake):
+    record = storage.attach(object(), source="Job", record=fake)
+    assert isinstance(record, FakeRecordAPI) and storage.Record is record
+    assert fake.started[0]["source"] == "Job"
+
+def test_attach_defaults_the_user_and_the_source(storage, fake, monkeypatch):
+    monkeypatch.setattr("Library.Logging.Storage.find_user", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["Nightly.py"])
+    storage.attach(object(), record=fake)
+    assert fake.started[0]["user"] == "Unknown" and fake.started[0]["source"] == "Nightly"
+    storage.attach(object(), user="Analyst", record=fake)
+    assert fake.started[1]["user"] == "Analyst"
+
+def test_attach_applies_the_warning_default_to_a_silent_sink(storage, fake):
+    storage.set_level(VerboseLevel.Silent)
+    storage.attach(object(), record=fake)
+    assert storage.Level is VerboseLevel.Warning and fake.started[0]["level"] == "Warning"
+
+def test_attach_keeps_a_deliberate_level(storage, fake):
+    storage.set_level(VerboseLevel.Info)
+    storage.attach(object(), record=fake)
+    assert storage.Level is VerboseLevel.Info
+
+def test_an_outage_is_reported_once_and_heals_on_recovery(storage, diagnostics, eventually):
+    storage.set_level(VerboseLevel.Warning)
+    _attach_(storage)
+    record = storage._record_ = OutageRecordAPI()
+    record.down = True
+    log = LoggingAPI("Outage")
+    for index in range(3):
+        log.error(lambda index=index: f"Record {index}")
+        time.sleep(0.12)
+    assert storage.Failing is True
+    assert len(diagnostics.matching("Storage Write: Failed")) == 1
+    record.down = False
+    assert eventually(lambda: not storage.Failing)
+    assert all(f"Record {index}" in record.Content for index in range(3))
+    assert record.saves == 1
+    assert len(diagnostics.matching("Storage Write: Recovered")) == 1
+
+def test_close_detaches_and_stamps_the_stop(storage):
+    storage.set_level(VerboseLevel.Warning)
+    record = _attach_(storage, interval=10.0)
+    storage.open()
+    LoggingAPI("Close").error(lambda: "Last Record")
+    storage.close()
+    assert storage.Attached is False
+    assert record.StoppedAt is not None and "Last Record" in record.Content
+
+def test_leaving_the_outermost_context_stamps_the_stop(storage):
+    storage.set_level(VerboseLevel.Warning)
+    log = LoggingAPI("Context")
+    with log:
+        record = _attach_(storage, interval=10.0)
+        log.error(lambda: "Inside")
+    assert record.StoppedAt is not None and "Inside" in record.Content
+
+def test_flush_writes_what_is_queued(storage):
+    storage.set_level(VerboseLevel.Warning)
+    record = _attach_(storage, interval=10.0)
+    storage.open()
+    LoggingAPI("Flush").error(lambda: "Queued")
+    storage.flush()
+    assert "Queued" in record.Content
+    assert record.StoppedAt is None
+
+def test_the_limit_counts_characters(storage):
+    storage.set_level(VerboseLevel.Warning)
+    storage.set_limit(10)
+    storage._record_ = FakeRecordAPI()
+    for _ in range(11): storage._write_("·")
+    storage._collect_()
+    assert storage._length_ == 10 and storage.Truncated is True and storage.Records == 11
+
+def test_a_forked_child_never_writes_the_parent_row(storage):
+    storage.set_level(VerboseLevel.Warning)
+    record = _attach_(storage, interval=10.0)
+    LoggingAPI("Parent").error(lambda: "Parent Record")
+    storage._forked_()
+    LoggingAPI("Child").error(lambda: "Child Record")
+    storage.flush()
+    storage.detach()
+    assert storage.Attached is False and storage._queue_.empty()
+    assert "Child Record" not in record.Content and record.saves == 0
+
+def test_importing_logging_never_loads_the_database_package():
+    code = "import sys; import Library.Logging; print(any(name.startswith('Library.Database') for name in sys.modules))"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, cwd=str(Path(__file__).resolve().parents[2]))
+    assert result.stdout.strip() == "False", result.stderr
+
+def test_the_log_row_binds_no_database():
+    from Library.Logging.Log import LogAPI
+    assert not hasattr(LogAPI, "Database")
+    assert (LogAPI.Schema, LogAPI.Table) == ("Logging", "Log")
+
+def test_log_content_is_unbounded_text():
+    from Library.Database import Text
+    from Library.Logging.Log import LogAPI
+    assert LogAPI(db=None).Structure["Content"] is Text
+
+@pytest.mark.parametrize("dialect,text", [("Postgres", "TEXT"), ("Microsoft", "NVARCHAR(MAX)"), ("Oracle", "CLOB")])
+def test_log_ddl_is_rendered_per_dialect_without_a_server(dialect, text):
+    import importlib
+    from Library.Logging.Log import LogAPI
+    driver = getattr(importlib.import_module(f"Library.Database.{dialect}"), f"{dialect}DatabaseAPI")
+    handle = driver(database="Tests")
+    statement = LogAPI.ddl(handle)
+    assert statement.startswith("CREATE TABLE") and text in statement
+    assert not handle.connected()
+
+def test_log_ddl_targets_sql_server_without_a_connection():
+    from Library.Database.Microsoft import MicrosoftDatabaseAPI
+    from Library.Logging.Log import LogAPI
+    statement = LogAPI.ddl(MicrosoftDatabaseAPI(database="Tests"))
+    for fragment in ("CREATE TABLE [Logging].[Log] (", "[UID] NVARCHAR(450)", "[Content] NVARCHAR(MAX)", "DATETIME2", "BIT", "BIGINT"):
+        assert fragment in statement
+
+def test_rows_land_in_the_logging_schema_of_the_database_the_handle_targets(storage, monkeypatch):
+    from Library.Logging.Log import LogAPI
+    handle = RowsAPI()
+    monkeypatch.setattr(LogAPI, "save", lambda self, by="Autosave": handle.upsert(schema=self.Schema, table=self.Table, row=dict(User=self.User, StoppedAt=self.StoppedAt)))
+    storage.set_level(VerboseLevel.Warning)
+    storage.attach(handle, user="Analyst")
+    LoggingAPI("Rows").error(lambda: "Stored")
+    storage.detach()
+    assert all((upsert["schema"], upsert["table"]) == ("Logging", "Log") and "database" not in upsert for upsert in handle.upserts)
+    assert handle.upserts[0]["row"]["User"] == "Analyst"
+    assert handle.upserts[-1]["row"]["StoppedAt"] is not None
+
+def test_prune_goes_through_the_public_comparison():
+    from Library.Logging.Log import LogAPI
+    handle = PrunedAPI()
+    assert LogAPI.prune(handle, 30) == 3
+    _, column, operator, value = handle.calls[1]
+    assert (column, operator) == ("StoppedAt", "<") and value.tzinfo is None
+    assert abs((utc_now() - timedelta(days=30) - value).total_seconds()) < 60
+    assert [call[0] for call in handle.calls] == ["clone", "compare", "remove", "commit"]

@@ -44,3 +44,12 @@ def test_timestamp_cache_is_reused():
     before = LoggerAPI.Prefix
     LoggerAPI.stamp(moment + 0.100)
     assert LoggerAPI.Prefix is before
+
+def test_a_suppressed_level_method_is_a_no_op():
+    LoggingAPI.console.set_level(VerboseLevel.Silent)
+    LoggingAPI.file.set_level(VerboseLevel.Warning)
+    assert LoggingAPI.debug is LoggingAPI._dummy_
+    assert LoggingAPI.warning is LoggingAPI._warning_
+    log = LoggingAPI("Bench")
+    message = lambda: "Phase Warmup: Completed"
+    assert _measure_(lambda: log.debug(message)) < 600
