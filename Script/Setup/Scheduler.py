@@ -9,9 +9,11 @@ from Library.Scheduler.Task import TaskAPI
 from Library.Scheduler.Dependency import DependencyAPI
 from Library.Scheduler.Cycle import CycleAPI
 from Library.Scheduler.Run import RunAPI
+from Library.Scheduler.Alert import AlertAPI
 from Library.Scheduler.Scheduler import SchedulerAPI
 from Library.Database import QueryAPI
 from Library.Logging import LoggingAPI
+from Library.Notification import MessageAPI, NotificationAPI
 from Library.Utility.IO import read_text
 from Script.Setup.Auth import setup_auth
 from Script.Setup.Logging import setup_logging
@@ -28,6 +30,22 @@ def setup_notify(db):
         db.executeone(QueryAPI(f'CREATE TRIGGER "Notify" AFTER INSERT OR DELETE ON "{schema}"."{table}" FOR EACH STATEMENT EXECUTE FUNCTION "{schema}"."Notify"()'))
         db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "NotifyStatus" ON "{schema}"."{table}"'))
         db.executeone(QueryAPI(f'CREATE TRIGGER "NotifyStatus" AFTER UPDATE ON "{schema}"."{table}" FOR EACH ROW WHEN (OLD."Status" IS DISTINCT FROM NEW."Status") EXECUTE FUNCTION "{schema}"."Notify"()'))
+
+def setup_alert(db):
+    schema, message = WorkflowAPI.Schema, f'"{MessageAPI.Schema}"."{MessageAPI.Table}"'
+    alert, task, now = f'"{schema}"."{AlertAPI.Table}"', f'"{schema}"."{TaskAPI.Table}"', "timezone('UTC', clock_timestamp())"
+    text = 'concat_ws(\' · \', coalesce(t."Name", NEW."TID"), NEW."Status", CASE WHEN NEW."ExitCode" IS NOT NULL THEN \'Exit \' || NEW."ExitCode" END)'
+    rank = 'CASE a."Severity" WHEN \'Critical\' THEN 2 WHEN \'Warning\' THEN 1 ELSE 0 END'
+    matched = 'a."Enabled" AND NEW."Status" = ANY(string_to_array(a."Statuses", \',\')) AND (a."TID" = NEW."TID" OR (a."TID" IS NULL AND (a."WID" IS NULL OR a."WID" = t."WID")))'
+    body = (f'INSERT INTO {message} ("UID", "Audience", "Severity", "Text", "Source", "CreatedAt", "Status", "UpdatedAt", "UpdatedBy") '
+            f'SELECT DISTINCT ON (a."Audience") replace(CAST(gen_random_uuid() AS text), \'-\', \'\'), a."Audience", a."Severity", {text}, NEW."UID", {now}, \'Pending\', {now}, \'Scheduler\' '
+            f'FROM {alert} a LEFT JOIN {task} t ON t."UID" = NEW."TID" WHERE {matched} ORDER BY a."Audience", {rank} DESC; '
+            f'IF FOUND THEN PERFORM pg_notify(\'{NotificationAPI.channel()}\', \'\'); END IF;')
+    db.executeone(QueryAPI(f'CREATE OR REPLACE FUNCTION "{schema}"."Alert"() RETURNS TRIGGER AS $$ BEGIN BEGIN {body} EXCEPTION WHEN OTHERS THEN RAISE WARNING \'Alert Failed · %\', SQLERRM; END; RETURN NULL; END $$ LANGUAGE plpgsql'))
+    db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "Alert" ON "{schema}"."{RunAPI.Table}"'))
+    db.executeone(QueryAPI(f'CREATE TRIGGER "Alert" AFTER INSERT ON "{schema}"."{RunAPI.Table}" FOR EACH ROW EXECUTE FUNCTION "{schema}"."Alert"()'))
+    db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "AlertStatus" ON "{schema}"."{RunAPI.Table}"'))
+    db.executeone(QueryAPI(f'CREATE TRIGGER "AlertStatus" AFTER UPDATE OF "Status" ON "{schema}"."{RunAPI.Table}" FOR EACH ROW WHEN (OLD."Status" IS DISTINCT FROM NEW."Status") EXECUTE FUNCTION "{schema}"."Alert"()'))
 
 def setup_index(db):
     schema = WorkflowAPI.Schema
@@ -57,10 +75,12 @@ def migrate_runs(db):
 
 def setup_scheduler(db):
     setup_logging(db)
+    NotificationAPI.migrate(db)
     db.create(schema=WorkflowAPI.Schema)
-    migrate(db, WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI)
+    migrate(db, WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI, AlertAPI)
     setup_index(db)
     setup_notify(db)
+    setup_alert(db)
     migrate_runs(db)
 
 def setup_all(db):
@@ -69,7 +89,7 @@ def setup_all(db):
 
 def main(database="Quant"):
     with LoggingAPI() as log:
-        return provision(log, "Scheduler", setup_all, database=database, detail="Schema + 4 Tables")
+        return provision(log, "Scheduler", setup_all, database=database, detail="Schema + 6 Tables")
 
 if __name__ == "__main__":
     raise SystemExit(main())

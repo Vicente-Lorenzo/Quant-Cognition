@@ -15,17 +15,20 @@ from Library.Scheduler.Cycle import CycleAPI
 from Library.Scheduler.Run import RunAPI, RunStatus
 from Library.Scheduler.Executor import ExecutorAPI
 from Library.Scheduler.Coordinator import CoordinatorAPI
+from Library.Scheduler.Manager import ManagerAPI
 from Library.Database import PostgresDatabaseAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class SchedulerAPI:
 
-    def __init__(self, *, database: str = "Quant", interval: int = 30, concurrency: int = 4, lease: int = 90) -> None:
+    def __init__(self, *, database: str = "Quant", interval: int = 30, concurrency: int = 4, lease: int = 90, retire: int = 60) -> None:
         self._database_ = database
         self._interval_ = interval
         self._concurrency_ = concurrency
         self._lease_ = lease
+        self._retire_ = retire
         self._services_ = {}
+        self._retiring_ = {}
         self._spawns_ = {}
         self._crashes_ = {}
         self._issued_ = {}
@@ -212,9 +215,8 @@ class SchedulerAPI:
                 self._services_.pop(uid, None)
             cap = task["MaxRetry"] or 0
             if cap and self._crashes_.get(uid, 0) > cap:
-                if self._crashes_[uid] == cap + 1:
-                    self._crashes_[uid] = cap + 2
-                    self._log_.error(lambda task=task, cap=cap: f"Service Halt: Stopped ({task['Name']}) · Crashed {cap + 1} Times")
+                self._log_.error(lambda task=task, cap=cap: f"Service Halt: Halted ({task['Name']}) · Crashed {cap + 1} Times In A Row")
+                ManagerAPI(database=self._database_).halt(uid, f"Crashed {cap + 1} times in a row")
                 continue
             if uid in self._spawns_ and clock - self._spawns_[uid] < (task["RetryDelay"] or 0): continue
             if self._held_(db, task, workflows) or not self._ready_(db, task, kinds, edges): continue
@@ -226,6 +228,19 @@ class SchedulerAPI:
             if uid not in enabled:
                 self._crashes_.pop(uid, None)
                 self._spawns_.pop(uid, None)
+        self._retire_services_(db, enabled, now, clock)
+
+    def _retire_services_(self, db: PostgresDatabaseAPI, enabled: set, now: datetime, clock: float) -> None:
+        for uid in [uid for uid in self._services_ if uid not in enabled]:
+            if not self._alive_(uid):
+                self._services_.pop(uid, None)
+                self._retiring_.pop(uid, None)
+                continue
+            if clock - self._retiring_.setdefault(uid, clock) < self._retire_: continue
+            terminate(self._services_.pop(uid).pid)
+            self._retiring_.pop(uid, None)
+            self._suspend_(db, uid, now)
+            self._log_.info(lambda uid=uid: f"Service Retire: Stopped ({uid}) · Turned Off")
 
     def _schedule_(self, db: PostgresDatabaseAPI, tasks: list[dict], now: datetime, budget: int) -> int:
         for task in tasks:

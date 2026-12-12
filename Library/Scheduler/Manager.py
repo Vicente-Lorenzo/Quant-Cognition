@@ -9,9 +9,11 @@ from Library.Utility.IO import tail_text
 from Library.Logging import LoggingAPI
 from Library.Logging.Log import LogAPI
 from Library.Utility.Runtime import terminate
+from Library.Notification.Message import Severity
 from Library.Scheduler.Workflow import WorkflowAPI, Kind
 from Library.Scheduler.Task import TaskAPI
 from Library.Scheduler.Dependency import DependencyAPI
+from Library.Scheduler.Alert import AlertAPI
 from Library.Scheduler.Cycle import CycleAPI
 from Library.Scheduler.Run import RunAPI, RetentionLevel, RunStatus
 from Library.Scheduler.Executor import ExecutorAPI
@@ -219,6 +221,20 @@ class ManagerAPI:
 
     def disable_task(self, uid: str, *, by=MISSING) -> bool:
         return self.update_task(uid, by=by, Enabled=False) is not None
+
+    def halt(self, uid: str, reason: str, *, by=MISSING) -> bool:
+        row = self.task(uid)
+        if row is None: return False
+        principal = self.principal(by)
+        self._permit_(TaskAPI, row, principal, edit=True, action="Halt")
+        now = utc_now()
+        with PostgresDatabaseAPI.attach(database=self._database_) as db:
+            db.update(schema=TaskAPI.Schema, table=TaskAPI.Table, data={"Enabled": False}, condition='"UID" = :uid:', parameters={"uid": uid})
+            run = db.first(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :uid:', order='"StartedAt" DESC NULLS LAST', parameters={"uid": uid})
+            if run is not None and run["Status"] in RunAPI.Live: RunAPI.closed(run, now, Status=RunStatus.Halted.name, Auditor=self._auditor_(principal), db=db).save(by="Manager")
+            elif run is not None and run["Status"] == RunStatus.Failure.name: db.update(schema=RunAPI.Schema, table=RunAPI.Table, data={"Status": RunStatus.Halted.name}, condition='"UID" = :uid:', parameters={"uid": run["UID"]})
+        self._log_.warning(lambda: f"Task Halt: Halted ({uid}) · {reason}")
+        return True
 
     def run_task(self, uid: str, *, wait: bool = False, arguments: Union[str, None] = None, by=MISSING) -> Union[RunAPI, None]:
         row = self.task(uid)
@@ -430,6 +446,75 @@ class ManagerAPI:
             resolved = run.accept(auditor) if run.Status is not None else False
         if resolved: self._log_.info(lambda: f"Run Approve: Accepted ({uid}) · {auditor}")
         return resolved
+
+    def alert(self, uid: str) -> Union[dict, None]:
+        return self._one_(AlertAPI, uid)
+
+    def alerts(self, *, workflow: Union[str, None, Missing] = MISSING, task: Union[str, None, Missing] = MISSING) -> list[dict]:
+        return self._select_(AlertAPI, order='"Name" ASC', WID=workflow, TID=task)
+
+    @staticmethod
+    def _statuses_(value) -> str:
+        names = [name.strip() for name in (value.split(",") if isinstance(value, str) else value or []) if name.strip()]
+        unknown = [name for name in names if not isinstance(RunStatus.parse(name), RunStatus)]
+        if not names or unknown: raise ValueError(f"Alert Statuses: Refused · {', '.join(unknown) or 'None given'} · choose from {', '.join(RunStatus.names())}")
+        return ",".join(RunStatus.parse(name).name for name in names)
+
+    def _aimed_(self, fields: dict, principal: Union[tuple, None]) -> None:
+        if fields.get("TID"):
+            row = self.task(fields["TID"])
+            if row is None: raise ValueError(f"Unknown task '{fields['TID']}'")
+            self._permit_(TaskAPI, row, principal, edit=True, action="Alert")
+            fields["WID"] = None
+        elif fields.get("WID"):
+            row = self.workflow(fields["WID"])
+            if row is None: raise ValueError(f"Unknown workflow '{fields['WID']}'")
+            self._permit_(WorkflowAPI, row, principal, edit=True, action="Alert")
+        elif principal is not None and principal[1] is not RoleAPI.Administrator: raise PermissionError("Alert Create: Failed · Only an Administrator may watch every task")
+
+    def _checked_(self, fields: dict, principal: Union[tuple, None]) -> dict:
+        if "Statuses" in fields: fields["Statuses"] = self._statuses_(fields["Statuses"])
+        if "Severity" in fields and not isinstance(Severity.parse(fields["Severity"]), Severity): raise ValueError(f"Alert Severity: Refused · {fields['Severity']} · choose from {', '.join(Severity.names())}")
+        if "Audience" in fields and not str(fields["Audience"] or "").strip(): raise ValueError("Alert Audience: Refused · Name the audience its messages go to")
+        self._aimed_(fields, principal)
+        return fields
+
+    def create_alert(self, *, by=MISSING, **fields) -> AlertAPI:
+        principal = self.principal(by)
+        fields = self._checked_({**AlertAPI.Defaults, "Statuses": None, "Audience": None, **self._clean_(fields)}, principal)
+        fields["UID"] = fields.get("UID") or uuid.uuid4().hex
+        fields["Name"] = fields.get("Name") or f"{fields.get('TID') or fields.get('WID') or 'Every Task'} · {fields['Statuses']}"
+        fields["Owner"] = fields.get("Owner") or self._auditor_(principal)
+        alert = AlertAPI(**fields)
+        self._save_(alert)
+        self._log_.info(lambda: f"Alert Create: Saved ({alert.UID}) · {alert.Name}")
+        return alert
+
+    def update_alert(self, uid: str, *, by=MISSING, **fields) -> Union[AlertAPI, None]:
+        row = self.alert(uid)
+        if row is None: return None
+        principal = self.principal(by)
+        self._aimed_(dict(row), principal)
+        merged = self._checked_({**row, **fields}, principal)
+        alert = AlertAPI(**{key: value for key, value in merged.items() if key not in ("UpdatedAt", "UpdatedBy")})
+        self._save_(alert)
+        self._erase_(AlertAPI, uid, row, merged)
+        self._log_.info(lambda: f"Alert Update: Saved ({uid})")
+        return alert
+
+    def delete_alert(self, uid: str, *, by=MISSING) -> bool:
+        row = self.alert(uid)
+        if row is None: return False
+        self._aimed_(dict(row), self.principal(by))
+        self._delete_(AlertAPI.Schema, AlertAPI.Table, '"UID" = :uid:', {"uid": uid})
+        self._log_.info(lambda: f"Alert Delete: Removed ({uid})")
+        return True
+
+    def enable_alert(self, uid: str, *, by=MISSING) -> bool:
+        return self.update_alert(uid, by=by, Enabled=True) is not None
+
+    def disable_alert(self, uid: str, *, by=MISSING) -> bool:
+        return self.update_alert(uid, by=by, Enabled=False) is not None
 
     def reject(self, uid: str, *, by=MISSING) -> bool:
         principal = self.principal(by)

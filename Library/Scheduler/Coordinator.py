@@ -49,9 +49,9 @@ class CoordinatorAPI:
 
     @staticmethod
     def _clear_(status: Union[str, None], waits: bool, tolerates: bool) -> bool:
-        if not tolerates and status == RunStatus.Failure.name: return False
+        if not tolerates and status in (RunStatus.Failure.name, RunStatus.Halted.name): return False
         if waits and not tolerates: return status == RunStatus.Success.name
-        if waits: return status in (RunStatus.Success.name, RunStatus.Failure.name)
+        if waits: return status in RunAPI.Ended
         return True
 
     @staticmethod

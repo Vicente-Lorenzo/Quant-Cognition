@@ -3,6 +3,7 @@ from Library.Scheduler.Task import TaskAPI, TaskType
 from Library.Scheduler.Dependency import DependencyAPI
 from Library.Scheduler.Cycle import CycleAPI
 from Library.Scheduler.Run import RunAPI, RunStatus, RunEvent, RetentionLevel
+from Library.Scheduler.Alert import AlertAPI
 from Library.Scheduler.Executor import ExecutorAPI
 from Library.Scheduler.Coordinator import CoordinatorAPI
 from Library.Scheduler.Manager import ManagerAPI
@@ -19,6 +20,7 @@ __all__ = [
     "RunStatus",
     "RetentionLevel",
     "RunEvent",
+    "AlertAPI",
     "ExecutorAPI",
     "CoordinatorAPI",
     "ManagerAPI",

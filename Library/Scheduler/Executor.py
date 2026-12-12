@@ -172,6 +172,24 @@ class ExecutorAPI:
             run.save(by="Scheduler")
         run._db_ = None
 
+    def _closed_(self, run: RunAPI) -> bool:
+        try:
+            with PostgresDatabaseAPI(database=self._database_) as db:
+                row = db.first(schema=run.Schema, table=run.Table, columns=["StoppedAt"], condition='"UID" = :uid:', parameters={"uid": run.UID})
+            return row is not None and row["StoppedAt"] is not None
+        except Exception as error:
+            self._log_.warning(lambda error=error: f"Run Closure: Unknown ({run.UID}) · {error}")
+            return False
+
+    def _claim_(self, run: RunAPI) -> bool:
+        try:
+            with PostgresDatabaseAPI(database=self._database_) as db:
+                sql = f'UPDATE {db._target_(run.Schema, run.Table)} SET "PID" = :pid:, "LID" = :lid: WHERE "UID" = :uid: AND "StoppedAt" IS NULL RETURNING "UID"'
+                return db.executeone(QueryAPI(sql), pid=run.PID, lid=run.LID, uid=run.UID).fetchall(legacy=False).height > 0
+        except Exception as error:
+            self._log_.warning(lambda error=error: f"Run Claim: Missed ({run.UID}) · {error}")
+            return True
+
     def _beat_(self, run: RunAPI) -> bool:
         run.Heartbeat = utc_now()
         try:
@@ -233,9 +251,10 @@ class ExecutorAPI:
                 run.PID = os.getpid()
                 try: monitor = psutil.Process(process.pid)
                 except psutil.Error: monitor = None
-                self._persist_(run)
+                stood = not self._claim_(run)
+                if stood: self._log_.warning(lambda task=task: f"Run Launch: Stood Down ({task.Name}) · Closed before it started")
                 cursor, pulse, seen, phase = 0, clock, None, run.Status
-                while process.poll() is None:
+                while not stood and process.poll() is None:
                     if monitor is not None: peak = self._sample_(monitor, peak)
                     now = time.monotonic()
                     cursor = self._follow_(log, cursor, run)
@@ -254,10 +273,13 @@ class ExecutorAPI:
                 release(job)
         exit_code = process.returncode
         stopped, duration = utc_now(), time.monotonic() - clock
-        status = RunAPI.outcome(failure=exit_code != 0, approval=task.RequiresApproval, review=task.RequiresReview, retriable=retry < (task.MaxRetry or 0))
+        status = RunAPI.outcome(failure=exit_code != 0, approval=task.RequiresApproval, review=task.RequiresReview, retriable=Kind.parse(task.Kind) is not Kind.Service and retry < (task.MaxRetry or 0))
         run.Status, run.StoppedAt, run.Duration, run.Memory, run.ExitCode, run.Log = status, stopped, duration, peak, exit_code, log
         self._close_log_(run, log)
         if stood: return run
+        if self._closed_(run):
+            self._log_.info(lambda: f"Run Finish: Closed Elsewhere ({task.Name}) · Exit {exit_code}")
+            return run
         self._persist_(run)
         self._log_.info(lambda: f"Run Finish: {RunStatus.parse(run.Status).name} ({task.Name}) · {run.Duration:.2f}s · {memory_to_string(peak)} · Exit {exit_code}")
         return run

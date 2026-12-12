@@ -25,6 +25,7 @@ class RunStatus(EnumerationAPI):
     Retrying = 6
     Success = 7
     Failure = 8
+    Halted = 9
 
 class RetentionLevel(EnumerationAPI):
 
@@ -42,6 +43,7 @@ class RunEvent(EnumerationAPI):
     Fail = 5
     Accept = 6
     Reject = 7
+    Halt = 8
 
 @dataclass
 class RunAPI(DatapointAPI):
@@ -50,7 +52,7 @@ class RunAPI(DatapointAPI):
     Table: ClassVar[str] = "Run"
     Enums: ClassVar[dict] = {"Status": RunStatus, "Retention": RetentionLevel}
 
-    Ended: ClassVar[tuple] = (RunStatus.Success.name, RunStatus.Failure.name)
+    Ended: ClassVar[tuple] = (RunStatus.Success.name, RunStatus.Failure.name, RunStatus.Halted.name)
     Busy: ClassVar[tuple] = (RunStatus.Waiting.name, RunStatus.Initializing.name, RunStatus.Running.name, RunStatus.Terminating.name)
     Live: ClassVar[tuple] = (*Busy, RunStatus.Retrying.name)
     Active: ClassVar[tuple] = (*Busy, RunStatus.Approving.name, RunStatus.Reviewing.name, RunStatus.Retrying.name)
@@ -132,16 +134,18 @@ class RunAPI(DatapointAPI):
         retrying = machine.state(name="Retrying", end=True)
         success = machine.state(name="Success", end=True)
         failure = machine.state(name="Failure", end=True)
-        waiting.on(event=RunEvent.Start, to=running, action=None, reason="Started")
-        running.on(event=RunEvent.Complete, to=success, action=None, reason="Completed")
-        running.on(event=RunEvent.RequireApproval, to=approving, action=None, reason="Awaiting Approval")
-        running.on(event=RunEvent.RequireReview, to=reviewing, action=None, reason="Awaiting Review")
-        running.on(event=RunEvent.Retry, to=retrying, action=None, reason="Retrying")
-        running.on(event=RunEvent.Fail, to=failure, action=None, reason="Failed")
-        approving.on(event=RunEvent.Accept, to=success, action=None, reason="Approved")
-        approving.on(event=RunEvent.Reject, to=failure, action=None, reason="Rejected")
-        reviewing.on(event=RunEvent.Accept, to=success, action=None, reason="Salvaged")
-        reviewing.on(event=RunEvent.Reject, to=failure, action=None, reason="Confirmed Failure")
+        halted = machine.state(name="Halted", end=True)
+        waiting.on(event=RunEvent.Start, to=running, reason="Started")
+        running.on(event=RunEvent.Complete, to=success, reason="Completed")
+        running.on(event=RunEvent.RequireApproval, to=approving, reason="Awaiting Approval")
+        running.on(event=RunEvent.RequireReview, to=reviewing, reason="Awaiting Review")
+        running.on(event=RunEvent.Retry, to=retrying, reason="Retrying")
+        running.on(event=RunEvent.Fail, to=failure, reason="Failed")
+        running.on(event=RunEvent.Halt, to=halted, reason="Halted")
+        approving.on(event=RunEvent.Accept, to=success, reason="Approved")
+        approving.on(event=RunEvent.Reject, to=failure, reason="Rejected")
+        reviewing.on(event=RunEvent.Accept, to=success, reason="Salvaged")
+        reviewing.on(event=RunEvent.Reject, to=failure, reason="Confirmed Failure")
         return machine
 
     @staticmethod

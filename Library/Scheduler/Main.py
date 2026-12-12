@@ -7,11 +7,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from Library.Auth.Access import AccessAPI
 from Library.Logging import LoggingAPI, VerboseLevel
+from Library.Notification.Message import Severity
 from Library.Utility.Command import CommandAPI
 from Library.Utility.Typing import MISSING
 from Library.Scheduler.Workflow import Kind, WorkflowAPI
 from Library.Scheduler.Task import TaskAPI, TaskType
 from Library.Scheduler.Dependency import DependencyAPI
+from Library.Scheduler.Alert import AlertAPI
 from Library.Scheduler.Cycle import CycleAPI
 from Library.Scheduler.Run import RunAPI, RetentionLevel, RunStatus
 from Library.Scheduler.Manager import ManagerAPI
@@ -76,6 +78,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "delete": print(f"Task '{args.uid}' deleted" if manager.delete_task(args.uid, by=by) else f"Task '{args.uid}' not found")
             case "enable": print(f"Task '{args.uid}' enabled" if manager.enable_task(args.uid, by=by) else f"Task '{args.uid}' not found")
             case "disable": print(f"Task '{args.uid}' disabled" if manager.disable_task(args.uid, by=by) else f"Task '{args.uid}' not found")
+            case "halt": print(f"Task '{args.uid}' halted" if manager.halt(args.uid, args.reason, by=by) else f"Task '{args.uid}' not found")
             case "run":
                 if manager.task(args.uid) is None: print(f"Task '{args.uid}' not found")
                 else:
@@ -86,6 +89,16 @@ class SchedulerCommandAPI(CommandAPI):
                 print(f"Task '{args.uid}' skipped · {RunStatus.parse(run.Status).name}" if run else f"Task '{args.uid}' not skippable · No open cycle")
             case "show": self.detail(manager.task(args.uid))
             case "list": self._listed_(self._annotated_(manager, manager.tasks(workflow=args.workflow, enabled=True if args.enabled else MISSING), by), TaskAPI)
+
+    def _alert_(self, manager: ManagerAPI, args: Namespace) -> None:
+        by = args.user
+        match args.action:
+            case "create": print(f"Alert '{manager.create_alert(by=by, Enabled=not args.disabled, **self._fields_(args, AlertAPI)).UID}' created")
+            case "update": print(f"Alert '{args.uid}' updated" if manager.update_alert(args.uid, by=by, **self._fields_(args, AlertAPI)) else f"Alert '{args.uid}' not found")
+            case "delete": print(f"Alert '{args.uid}' deleted" if manager.delete_alert(args.uid, by=by) else f"Alert '{args.uid}' not found")
+            case "enable": print(f"Alert '{args.uid}' enabled" if manager.enable_alert(args.uid, by=by) else f"Alert '{args.uid}' not found")
+            case "disable": print(f"Alert '{args.uid}' disabled" if manager.disable_alert(args.uid, by=by) else f"Alert '{args.uid}' not found")
+            case "list": self._listed_(manager.alerts(workflow=args.workflow, task=args.task), AlertAPI)
 
     def _cycle_(self, manager: ManagerAPI, args: Namespace) -> None:
         match args.action:
@@ -175,6 +188,9 @@ class SchedulerCommandAPI(CommandAPI):
         update.add_argument("--retry-delay", type=int, default=SUPPRESS)
         for action in ("delete", "show", "enable", "disable"):
             task.add_parser(action).add_argument("--uid", required=True)
+        stop = task.add_parser("halt")
+        stop.add_argument("--uid", required=True)
+        stop.add_argument("--reason", default="Halted by hand")
         execute = task.add_parser("run")
         execute.add_argument("--uid", required=True)
         execute.add_argument("--wait", action="store_true")
@@ -185,6 +201,27 @@ class SchedulerCommandAPI(CommandAPI):
         listing = task.add_parser("list")
         listing.add_argument("--workflow", default=MISSING)
         listing.add_argument("--enabled", action="store_true")
+        alert = resource.add_parser("alert").add_subparsers(dest="action", required=True)
+        create = alert.add_parser("create")
+        create.add_argument("--uid", default=None)
+        create.add_argument("--name", default=None)
+        create.add_argument("--workflow", dest="wid", default=None, help="Every task of this workflow · leave out --workflow and --task for every task")
+        create.add_argument("--task", dest="tid", default=None)
+        create.add_argument("--statuses", required=True, help=f"Run statuses separated by , · {', '.join(RunStatus.names())}")
+        create.add_argument("--audience", required=True)
+        create.add_argument("--severity", default=Severity.Warning.name, choices=Severity.names())
+        create.add_argument("--disabled", action="store_true")
+        update = alert.add_parser("update")
+        update.add_argument("--uid", required=True)
+        update.add_argument("--name", default=SUPPRESS)
+        update.add_argument("--statuses", default=SUPPRESS)
+        update.add_argument("--audience", default=SUPPRESS)
+        update.add_argument("--severity", default=SUPPRESS, choices=Severity.names())
+        for action in ("delete", "enable", "disable"):
+            alert.add_parser(action).add_argument("--uid", required=True)
+        listing = alert.add_parser("list")
+        listing.add_argument("--workflow", default=MISSING)
+        listing.add_argument("--task", default=MISSING)
         cycle = resource.add_parser("cycle").add_subparsers(dest="action", required=True)
         cycle.add_parser("show").add_argument("--uid", required=True)
         listing = cycle.add_parser("list")
@@ -218,6 +255,7 @@ class SchedulerCommandAPI(CommandAPI):
         match args.resource:
             case "workflow": self._workflow_(manager, args)
             case "task": self._task_(manager, args)
+            case "alert": self._alert_(manager, args)
             case "cycle": self._cycle_(manager, args)
             case "run": self._run_(manager, args)
         return 0
