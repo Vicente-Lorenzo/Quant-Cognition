@@ -1,3 +1,4 @@
+"""Callback declarations for the V1 app: component placeholders, triggers, lifecycle injection wrappers and the callback decorators."""
 from __future__ import annotations
 
 import dash
@@ -9,7 +10,7 @@ from typing import Union, TYPE_CHECKING, Callable, Any
 
 if TYPE_CHECKING: from Library.App.V1 import AppAPI, PageAPI
 from Library.App.V1.Component import Component
-from Library.Utility.Typing import hasattribute, getattribute
+from Library.Utility.Typing import MISSING, hasattribute, getattribute
 
 class ComponentID:
     def __set_name__(self, owner, name):
@@ -24,6 +25,21 @@ class Trigger(ABC):
 
     @abstractmethod
     def build(self, context: Union[AppAPI, PageAPI]) -> tuple[dict, str]:
+        """
+        Resolves the trigger's component to a Dash id within a page or app context.
+
+        The order is a hard-coded dict, an attribute of the context, then an attribute of the context's app; a plain string
+        that matches none of them is used verbatim as the id.
+
+        Args:
+            context: The page or app the callback is registered for.
+
+        Returns:
+            The resolved component id and the property.
+
+        Raises:
+            KeyError: A `ComponentID` placeholder resolves on neither the context nor its app.
+        """
         from Library.App.V1.Page import PageAPI
         trigger: str = self.__class__.__name__
         component = self.component.name if isinstance(self.component, ComponentID) else self.component
@@ -36,6 +52,10 @@ class Trigger(ABC):
         elif isinstance(context, PageAPI) and hasattribute(context.app, component):
             cid = getattribute(context.app, component)
             load: str = "Global Attribute"
+        elif isinstance(self.component, ComponentID):
+            # A placeholder that resolves nowhere is a missing registration; with suppress_callback_exceptions Dash would
+            # otherwise bind the callback to the attribute name and it would silently never fire
+            raise KeyError(f"Trigger Resolution: Failed · {component} is not registered on {type(context).__name__}")
         else:
             cid = component
             load: str = "Hardcode String"
@@ -90,11 +110,20 @@ class InjectionType(Enum):
     Prepend = 2
     Append = 3
     @classmethod
-    def coerce(cls, value, default: InjectionType = Hidden) -> Self:
-        if isinstance(value, cls):
-            return value
-        if value is True:
-            return default
+    def coerce(cls, value, default: InjectionType = MISSING) -> Self:
+        """
+        Normalizes a decorator flag into an injection type.
+
+        Args:
+            value: An `InjectionType`, `True` for the default mode, or anything else for disabled.
+            default: The mode `True` maps to; `Hidden` when not supplied.
+
+        Returns:
+            The injection type.
+        """
+        # The default cannot be `Hidden` in the signature: inside the enum body it is still the raw value 1
+        if isinstance(value, cls): return value
+        if value is True: return cls.Hidden if default is MISSING else default
         return cls.Disabled
 
 def inject_callback_args(mode: InjectionType, injected_args: Union[list, tuple], original_args: Union[list, tuple]):
@@ -155,9 +184,11 @@ def inject_serverside_callback(
             injected_outputs = injected_func(payload)
         original_outputs = original_func(*original_inputs, *original_states, **kwargs)
         n_o_out = schema["n_o_out"]
-        o_res_list = [original_outputs] if n_o_out == 1 else list(original_outputs) if n_o_out > 1 else []
+        # Dash accepts one no_update for a multi-output callback; it is spread here so the injected outputs still merge in
+        if n_o_out > 1 and isinstance(original_outputs, type(dash.no_update)): original_outputs = [dash.no_update] * n_o_out
         if n_o_out > 1 and not isinstance(original_outputs, (list, tuple)):
             raise ValueError(f"Expected {n_o_out} outputs from original function.")
+        o_res_list = [original_outputs] if n_o_out == 1 else list(original_outputs) if n_o_out > 1 else []
         i_res_list = []
         n_i_out = schema["n_i_out"]
         if n_i_out > 0:
@@ -238,6 +269,17 @@ def callback(
         interval: int,
         progress_default: Any,
         **kwargs):
+    """
+    Marks a page or app method as a callback, storing its triggers and lifecycle flags for registration.
+
+    Returns:
+        The decorator.
+
+    Raises:
+        TypeError: The caller passes `prevent_initial_call`, which is always derived from the lifecycle flags.
+    """
+    # An explicit value would be overwritten silently; initial calls are expressed through on_init/on_enter/on_route
+    if "prevent_initial_call" in kwargs: raise TypeError("Callback Declaration: Failed · prevent_initial_call is derived from on_init · on_enter · on_reenter · on_route · on_leave")
     kwargs["prevent_initial_call"] = (
         InjectionType.coerce(on_init) is InjectionType.Disabled and
         InjectionType.coerce(on_enter) is InjectionType.Disabled and

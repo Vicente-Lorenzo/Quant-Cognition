@@ -5,6 +5,13 @@ from Library.App.V1.Callback import ComponentID
 from Library.App.V1.Component import Component, IconAPI, TextAPI, MarkdownAPI, ButtonAPI, PaginatorAPI, ContainerAPI
 
 class FormAPI(PageAPI[AppType]):
+    """
+    A page laid out as a form: a step header, a scrollable content wrapper and back · action · next controls.
+
+    Besides the `PageAPI` arguments it takes `add_step_label` and `add_step_description` (the header title and the line
+    under it), `add_back_button`/`add_next_button` (`True` or a target path), `add_action_button` (its label) and the
+    back and next labels.
+    """
 
     FORM_BACK_PAGINATOR_ID: Union[ComponentID, dict] = ComponentID()
     FORM_BACK_INTERNAL_ID: Union[ComponentID, dict] = ComponentID()
@@ -32,6 +39,7 @@ class FormAPI(PageAPI[AppType]):
                  add_forward_parent: bool = False,
                  add_forward_children: bool = True,
                  add_step_label: str = None,
+                 add_step_description: str = None,
                  add_back_button: Union[bool, str] = False,
                  add_action_button: str = None,
                  add_next_button: Union[bool, str] = False,
@@ -58,6 +66,7 @@ class FormAPI(PageAPI[AppType]):
         )
 
         self._add_step_label_: str = add_step_label
+        self._add_step_description_: str = add_step_description
         self._add_back_button_: Union[str, bool] = add_back_button
         self._add_action_button_: str = add_action_button
         self._add_next_button_: Union[str, bool] = add_next_button
@@ -75,9 +84,17 @@ class FormAPI(PageAPI[AppType]):
         super().__init_ids__()
 
     def __init_step_layout__(self) -> list[Component]:
+        """
+        Builds the step header: the bold primary-colored label, then the optional description under it.
+
+        Returns:
+            The header markdown components, empty when neither is set.
+        """
         steps = []
         if self._add_step_label_:
             steps.append(MarkdownAPI(text=self._add_step_label_, font_size="30px", font_weight="bold", font_color="var(--bs-primary)"))
+        if self._add_step_description_:
+            steps.append(MarkdownAPI(text=self._add_step_description_, font_size="16px"))
         return self.normalize(steps)
 
     def __init_controls_layout__(self) -> list[Component]:
@@ -129,7 +146,7 @@ class FormAPI(PageAPI[AppType]):
         self._log_.debug(lambda: f"Loaded Hidden Layout")
 
         steps = self.__init_step_layout__()
-        step = ContainerAPI(elements=steps, classname="step").build() if steps else []
+        step = ContainerAPI(elements=steps, classname="step d-flex flex-column").build() if steps else []
         self._log_.debug(lambda: f"Loaded Step Layout")
 
         controls = self.__init_controls_layout__()

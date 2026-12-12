@@ -111,10 +111,17 @@ class HoloviewsAPI(ComponentAPI):
     config: dict = field(default=None)
 
     def build(self) -> list[Component]:
+        """
+        Renders the holoviews figure and builds it through `ChartAPI`.
+
+        Returns:
+            The built chart, or an empty container when no figure is set.
+        """
         if self.figure is None: return super().build()
         import holoviews as hv
         rendered = hv.render(self.figure)
-        kwargs = {k: v for k, v in self.__dict__.items() if k not in ["element", "builder", "figure"]}
+        # config is passed explicitly and classname is already composed, so neither may travel in kwargs as well
+        kwargs = {k: v for k, v in self.__dict__.items() if k not in ["element", "builder", "figure", "config", "classname"]}
         return ChartAPI(figure=rendered, config=self.config, **kwargs).build()
 
 @dataclass(kw_only=True)

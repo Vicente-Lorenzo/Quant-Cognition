@@ -1,3 +1,4 @@
+"""Declarative V1 components: dataclass wrappers that build Dash and Bootstrap components (text, stores, buttons, containers, navigation, tooltips, notifications and modals)."""
 from abc import ABC
 from typing import Union, Any
 from dataclasses import dataclass, field
@@ -7,6 +8,8 @@ import dash_bootstrap_components as dbc
 from dash.development.base_component import Component
 
 from Library.App.V1.Session import TriggerAPI
+from Library.Utility.Enumeration import EnumerationAPI
+from Library.Utility.Typing import MISSING, Missing
 
 def parse_id(id: dict = None) -> dict:
     return id or {}
@@ -237,6 +240,24 @@ class StorageAPI(ComponentAPI):
         if self.persistence is not None: kwargs.update(storage_type=self.persistence)
         return kwargs
 
+    @staticmethod
+    def describe(data: Any) -> str:
+        """
+        Describes a store's data for a log line without revealing any value.
+
+        Stores hold arbitrary state, a password included, so a dict is described by its sorted keys and anything else by
+        its type and length.
+
+        Args:
+            data: The store's data.
+
+        Returns:
+            `Empty`, `Updated (<key> · <key>)` for a dict, or `Updated (<type> · <length>)` otherwise.
+        """
+        if not data: return "Empty"
+        if isinstance(data, dict): return f"Updated ({' · '.join(sorted(map(str, data)))})"
+        return f"Updated ({type(data).__name__} · {len(data) if hasattr(data, '__len__') else 1})"
+
 @dataclass(kw_only=True)
 class DownloadAPI(ComponentAPI):
 
@@ -268,6 +289,12 @@ class UploadAPI(ComponentAPI):
         if self.maxsize is not None: kwargs.update(max_size=self.maxsize)
         return kwargs
 
+class Tone(EnumerationAPI):
+    """Button presets: a Bootstrap color applied to the background and a 1px solid outline of the same color."""
+
+    Add = "success"
+    Remove = "danger"
+
 @dataclass(kw_only=True)
 class ButtonAPI(ComponentAPI):
 
@@ -285,6 +312,16 @@ class ButtonAPI(ComponentAPI):
     upload: Union[UploadAPI, dict] = field(default=None)
     asyncer: Union[StorageAPI, dict] = field(default=None)
     syncer: Union[StorageAPI, dict] = field(default=None)
+    tone: Tone | Missing = field(default=MISSING)
+
+    def __post_init__(self):
+        """Fills the style arguments from the tone preset where the caller left them unset, so explicit arguments win."""
+        if self.tone:
+            if self.background is None: self.background = self.tone.value
+            if self.outline_color is None: self.outline_color = self.tone.value
+            if self.outline_style is None: self.outline_style = "solid"
+            if self.outline_width is None: self.outline_width = "1px"
+        super().__post_init__()
 
     def arguments(self) -> dict:
         kwargs = super().arguments()
@@ -411,9 +448,17 @@ class RowContainerAPI(ContainerAPI):
     justify: str = field(default=None)
 
     def arguments(self) -> dict:
+        """
+        Builds the row arguments, with an inline flex row style under the computed one.
+
+        Returns:
+            The keyword arguments for `dbc.Row`; the computed style (caller style, style arguments, `hidden`) wins key by key.
+        """
         kwargs = super().arguments()
         if self.align is not None: kwargs.update(align=self.align)
         if self.justify is not None: kwargs.update(justify=self.justify)
+        # Merged under the computed style, so unrelated style arguments and a parent container's defaults never drop it
+        kwargs.update(style={"display": "flex", "flexDirection": "row", **kwargs.get("style", {})})
         return kwargs
 
 @dataclass(kw_only=True)
@@ -427,9 +472,17 @@ class ColContainerAPI(ContainerAPI):
     width: Union[int, dict] = field(default=None)
 
     def arguments(self) -> dict:
+        """
+        Builds the column arguments, with an inline flex column style under the computed one.
+
+        Returns:
+            The keyword arguments for `dbc.Col`; the computed style (caller style, style arguments, `hidden`) wins key by key.
+        """
         kwargs = super().arguments()
         if self.align is not None: kwargs.update(align=self.align)
         if self.width is not None: kwargs.update(width=self.width)
+        # Merged under the computed style, so unrelated style arguments and a parent container's defaults never drop it
+        kwargs.update(style={"display": "flex", "flexDirection": "column", **kwargs.get("style", {})})
         return kwargs
 
 @dataclass(kw_only=True)
@@ -559,6 +612,33 @@ class NavigatorContainerAPI(ContainerAPI):
         if self.in_card is not None: kwargs.update(card=self.in_card)
         if self.in_navbar is not None: kwargs.update(navbar=self.in_navbar)
         return kwargs
+
+@dataclass(kw_only=True)
+class TooltipAPI(ComponentAPI):
+    """
+    A "?" help icon whose markdown card shows on hover or focus, through CSS only (`tooltip.css`).
+
+    It needs no component id and no callback, so a form label can carry inline help for free.
+    """
+
+    basename: str | None = field(default=None)
+    classname: str | None = field(default="tooltip-wrap")
+    builder: type[Component] = field(default=html.Span)
+
+    content: str
+    heading: str | Missing = field(default=MISSING)
+
+    def build(self) -> list[Component]:
+        """
+        Builds the icon and its card.
+
+        Returns:
+            One span holding the icon and the card; the heading is left out when unset or empty.
+        """
+        card = [html.Div(self.heading, className="tooltip-heading")] if self.heading else []
+        card.append(dcc.Markdown(self.content, className="markdown"))
+        icon = html.Span("?", className="tooltip")
+        return [self.builder([icon, html.Div(html.Div(card, className="tooltip-inner"), className="tooltip-card")], **self.arguments())]
 
 @dataclass(kw_only=True)
 class LoadingAPI(ComponentAPI):

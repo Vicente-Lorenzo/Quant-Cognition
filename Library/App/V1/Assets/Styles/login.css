@@ -1,0 +1,102 @@
+.login {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    flex: 1 1 auto;
+    width: 100%;
+    padding: 24px 0;
+}
+
+.login .card {
+    width: min(380px, 92vw);
+    padding: 28px 28px 24px 28px;
+    border: 1px solid #d7dee8;
+    border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+    text-align: left;
+}
+
+.login .logo {
+    display: block;
+    max-width: 96px;
+    max-height: 96px;
+    margin: 0 auto 16px auto;
+}
+
+.login .title {
+    font-size: 1.5rem;
+    font-weight: 700;
+    text-align: center;
+    margin: 0 0 4px 0;
+}
+
+.login .subtitle {
+    color: #64748b;
+    text-align: center;
+    margin: 0 0 20px 0;
+}
+
+.login .field {
+    margin: 0 0 14px 0;
+}
+
+.login .field .form-label {
+    font-weight: 600;
+    margin: 0 0 4px 0;
+}
+
+.login .reveal {
+    margin: 0 0 18px 0;
+}
+
+.login .submit {
+    width: 100%;
+}
+
+.identity {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: left;
+}
+
+.identity .head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 6px 0;
+}
+
+.identity .avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--bs-primary);
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.identity .who {
+    display: flex;
+    flex-direction: column;
+}
+
+.identity .caption,
+.identity .title,
+.identity .muted {
+    color: #64748b;
+}
+
+.identity .row {
+    display: flex;
+    gap: 8px;
+    margin: 0;
+}
+
+.identity .row .label {
+    font-weight: 600;
+}

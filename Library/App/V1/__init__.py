@@ -16,6 +16,7 @@ from Library.App.V1.Component import (
     StorageAPI,
     DownloadAPI,
     UploadAPI,
+    Tone,
     ButtonAPI,
     ImageAPI,
     IframeAPI,
@@ -28,6 +29,7 @@ from Library.App.V1.Component import (
     DropdownContainerAPI,
     NavigatorAPI,
     NavigatorContainerAPI,
+    TooltipAPI,
     LoadingAPI,
     NotificationAPI,
     ModalAPI
@@ -77,9 +79,11 @@ from Library.App.V1.Injection import (
     LoadingSidebarInjectionAPI,
     InjectorAPI
 )
+from Library.App.V1.Hosting import HostingAPI, HubAPI
 from Library.App.V1.Notification import NotifierAPI
 from Library.App.V1.Page import PageAPI
 from Library.App.V1.Form import FormAPI
+from Library.App.V1.Login import LoginAPI
 from Library.App.V1.App import AppAPI
 
 __all__ = [
@@ -99,6 +103,7 @@ __all__ = [
     "StorageAPI",
     "DownloadAPI",
     "UploadAPI",
+    "Tone",
     "ButtonAPI",
     "ImageAPI",
     "IframeAPI",
@@ -110,6 +115,7 @@ __all__ = [
     "DropdownContainerAPI",
     "NavigatorAPI",
     "NavigatorContainerAPI",
+    "TooltipAPI",
     "LoadingAPI",
     "NotificationAPI",
     "PlotlyAPI",
@@ -123,9 +129,12 @@ __all__ = [
     "LayoutAPI",
     "DefaultLayoutAPI",
     "ComponentID",
+    "HostingAPI",
+    "HubAPI",
     "NotifierAPI",
     "PageAPI",
     "FormAPI",
+    "LoginAPI",
     "Trigger",
     "Output",
     "Input",

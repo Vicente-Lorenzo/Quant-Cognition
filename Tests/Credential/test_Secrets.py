@@ -26,7 +26,8 @@ def test_no_tracked_file_holds_a_secret_literal():
         if not path.is_file(): continue
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             match = SECRET.search(line)
-            if match and "<" not in match.group(2) and "..." not in match.group(2): offenders.append(f"{name}:{number} {match.group(1)}")
+            # A placeholder (`<token>`, `...`) or a literal spelling its own name (an enum label such as `Password = "Password"`) holds no secret
+            if match and "<" not in match.group(2) and "..." not in match.group(2) and match.group(2).lower() != match.group(1).lower(): offenders.append(f"{name}:{number} {match.group(1)}")
     assert not offenders, "secret-shaped literals found: " + " · ".join(offenders)
 
 def test_the_guard_recognises_a_secret_literal():

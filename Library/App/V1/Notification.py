@@ -1,12 +1,28 @@
+"""Toast notifications for V1 apps, queued per browser and drained by the app's notification stream."""
 from typing import Union
 from threading import RLock
 from collections import deque
+
+import flask
 
 from Library.Logging import VerboseLevel
 from Library.App.V1.Component import Component, NotificationAPI
 from Library.Utility.Typing import MISSING
 
 class NotifierAPI:
+    """
+    Queues toasts per browser so that one user's notifications never reach another's screen.
+
+    A toast raised inside a request goes to the queue of the browser that sent it, identified by the client cookie the app
+    sets on every response; a toast raised outside any request (a background thread) goes to a shared queue that the next
+    real browser to poll drains.
+
+    Args:
+        duration: Milliseconds a toast stays on screen, one value for every level or a dict per level; `None` keeps it
+            until dismissed.
+        dismissable: Whether toasts show a close button.
+        persistence: Dash persistence for the toasts.
+    """
 
     _COLORS_ = {
         VerboseLevel.Debug: "level-debug",
@@ -26,30 +42,57 @@ class NotifierAPI:
         VerboseLevel.Exception: "bi bi-exclamation-octagon-fill"
     }
 
-    def __init__(self, duration: Union[int, None], dismissable: bool, persistence: Union[bool, str]) -> None:
-        self._buffer_: deque[Component] = deque()
+    def __init__(self, duration: int | dict[VerboseLevel, int | None] | None, dismissable: bool, persistence: bool | str) -> None:
+        self._buffers_: dict[str | None, deque[Component]] = {}
         self._lock_: RLock = RLock()
-        self._duration_: Union[int, None] = duration
+        self._durations_: dict[VerboseLevel, int | None] = duration if isinstance(duration, dict) else dict.fromkeys(VerboseLevel, duration)
         self._dismissable_: bool = dismissable
         self._persistence_: Union[bool, str] = persistence
 
+    @staticmethod
+    def cookie() -> str:
+        """Names the cookie that identifies a browser to the notifier."""
+        return "app_client"
+
+    @staticmethod
+    def client() -> str | None:
+        """
+        Identifies the browser behind the current request.
+
+        Returns:
+            The client cookie's value, or `None` outside a request or before the cookie is set.
+        """
+        return flask.request.cookies.get(NotifierAPI.cookie()) if flask.has_request_context() else None
+
     def _push_(self, verbose: VerboseLevel, message: str, duration: int, dismissable: bool, persistence: Union[bool, str]) -> None:
+        """Builds a toast and queues it for the requesting browser; arguments left at `MISSING` take the notifier's defaults (the duration per level)."""
         toast = NotificationAPI(
             element=message,
             header=verbose.name,
             icon=self._ICONS_.get(verbose, "bi bi-info-circle-fill"),
             background=self._COLORS_.get(verbose, "primary"),
-            duration=duration if duration is not MISSING else self._duration_,
+            duration=duration if duration is not MISSING else self._durations_.get(verbose),
             dismissable=dismissable if dismissable is not MISSING else self._dismissable_,
             persistence=persistence if persistence is not MISSING else self._persistence_
         ).build()
         with self._lock_:
-            self._buffer_.extend(toast)
+            self._buffers_.setdefault(self.client(), deque()).extend(toast)
+            # Bounded: browsers that never poll again would otherwise keep their queues forever; the oldest go first
+            while len(self._buffers_) > 1000:
+                del self._buffers_[next(iter(self._buffers_))]
 
     def stream(self) -> list[Component]:
+        """
+        Drains the toasts due to the polling browser.
+
+        Returns:
+            The caller's own queue, plus the shared queue of toasts raised outside a request when the caller is a real browser.
+        """
+        client = self.client()
         with self._lock_:
-            items = list(self._buffer_)
-            self._buffer_.clear()
+            items = list(self._buffers_.pop(client, ()))
+            if client is not None:
+                items.extend(self._buffers_.pop(None, ()))
             return items
 
     def debug(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:

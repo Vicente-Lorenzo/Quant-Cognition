@@ -1,0 +1,35 @@
+.content .tooltip-wrap { position: relative; display: inline-flex; align-items: center; }
+.content .tooltip {
+    position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    width: 16px; height: 16px; border: 1px solid #94a3b8; border-radius: 50%;
+    font-size: 11px; line-height: 1; color: #64748b; background: #f8fafc; cursor: help; user-select: none;
+}
+.content .tooltip-card {
+    display: none; position: absolute; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
+    width: max-content; max-width: min(360px, 88vw); background: #ffffff; color: #1f2937;
+    border: 1px solid #d7dee8; border-radius: 10px;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+    font-size: 0.85rem; line-height: 1.45; text-align: left; z-index: 1100; pointer-events: none;
+}
+.content .markdown:has(+ .tooltip-wrap) p { margin-top: 0; margin-bottom: 0; }
+.content .tooltip-card::before {
+    content: ""; position: absolute; top: -6px; right: calc(50% - 6px); width: 12px; height: 12px;
+    background: #ffffff; border-left: 1px solid #d7dee8; border-top: 1px solid #d7dee8; transform: rotate(45deg);
+}
+.content .tooltip-wrap:hover .tooltip-card,
+.content .tooltip-wrap:focus-within .tooltip-card { display: block; animation: tooltipIn 120ms ease-out; }
+@keyframes tooltipIn {
+    from { opacity: 0; transform: translateX(-50%) translateY(4px); }
+    to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.content .tooltip-inner { max-width: none; padding: 10px 14px 12px; color: inherit; text-align: left; background: transparent; border-radius: 0; }
+.content .tooltip-heading {
+    font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b;
+    border-bottom: 1px solid #eef2f6; margin-bottom: 7px; padding-bottom: 5px;
+}
+.content .tooltip-card p { margin: 0 0 6px; }
+.content .tooltip-card p:last-child { margin-bottom: 0; }
+.content .tooltip-card code {
+    background: #eef2f7; border: 1px solid #e2e8f0; border-radius: 4px; padding: 1px 5px; font-size: 0.8rem;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace; color: #0f172a; word-break: break-word;
+}

@@ -165,21 +165,27 @@ class PageAPI(Generic[AppType]):
         Input(PAGE_MEMORY_STORAGE_ID, "data")
     )
     def _page_async_update_memory_callback_(self, data):
-        self._log_.info(lambda: f"Page Memory Storage: {data if data else 'Empty'}")
+        """Counts an emptied page memory store for the clean-and-reset sync, logging only the store's keys, at Debug."""
+        # The store may hold credentials or form state: its values never reach a log
+        self._log_.debug(lambda: f"Page Memory Storage: {StorageAPI.describe(data)}")
         if not data: self.app._injector_.on_clean_memory.increment()
 
     @serverside_callback(
         Input(PAGE_SESSION_STORAGE_ID, "data")
     )
     def _page_async_update_session_callback_(self, data):
-        self._log_.info(lambda: f"Page Session Storage: {data if data else 'Empty'}")
+        """Counts an emptied page session store for the clean-and-reset sync, logging only the store's keys, at Debug."""
+        # The store may hold credentials or form state: its values never reach a log
+        self._log_.debug(lambda: f"Page Session Storage: {StorageAPI.describe(data)}")
         if not data: self.app._injector_.on_clean_session.increment()
 
     @serverside_callback(
         Input(PAGE_LOCAL_STORAGE_ID, "data")
     )
     def _page_async_update_local_callback_(self, data):
-        self._log_.info(lambda: f"Page Local Storage: {data if data else 'Empty'}")
+        """Counts an emptied page local store for the clean-and-reset sync, logging only the store's keys, at Debug."""
+        # The store may hold credentials or form state: its values never reach a log
+        self._log_.debug(lambda: f"Page Local Storage: {StorageAPI.describe(data)}")
         if not data: self.app._injector_.on_clean_local.increment()
 
     def __init_ids__(self) -> None:

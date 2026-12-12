@@ -1,5 +1,11 @@
+"""The V1 app shell: `AppAPI` builds the Dash app, its layout, pages, navigation, callbacks and notifications, and serves it."""
 import time
-from pathlib import PurePosixPath
+import uuid
+import base64
+import hashlib
+from typing import Union, Callable
+from functools import wraps
+from pathlib import Path, PurePath, PurePosixPath
 
 import dash
 from dash import dcc, html
@@ -11,13 +17,46 @@ from fastapi import FastAPI
 from fastapi.middleware.wsgi import WSGIMiddleware
 
 from Library.App.V1 import *
-from Library.Logging import *
-from Library.Utility.Path import *
-from Library.Utility.Typing import *
-from Library.Utility.Runtime import *
-from Library.Utility.File import *
+from Library.Logging import LoggingAPI, VerboseLevel
+from Library.Utility.File import FileAPI
+from Library.Utility.Runtime import find_host_port
+from Library.Utility.Typing import MISSING, Missing, getmro, iscallable
+from Library.Utility.Path import inspect_file, inspect_path, inspect_file_path, traceback_current_module, traceback_calling_module
 
 class AppAPI:
+    """
+    A Dash app with a header, a sidebar and content body, a footer, toasts, a modal, page routing and lifecycle callbacks.
+
+    Subclasses override `ids()`, `components()` and `pages()`; callbacks are methods decorated with `clientside_callback` or
+    `serverside_callback`, on the app or on its pages, registered once per context.
+
+    Args:
+        name: The app name, shown in the header.
+        title: The browser tab title.
+        team: The owning team, shown in the header and the contacts panel.
+        description: A fixed header description; without one, each page's description is shown.
+        contact: The contact email of the contacts panel.
+        update: The tab title Dash shows while a callback runs.
+        protocol: The protocol the app is reached with.
+        host: The host the server binds to.
+        port: The port the server binds to; the first free one from 8050 when not given.
+        domain: The address the app is reached at, when it differs from the host address.
+        proxy: The Dash proxy specification; derived from the host and domain when not given.
+        anchor: The path the app is served under.
+        assets: An extra asset folder layered between the application's assets and the library's, so a deployment brands
+            its apps (logo, favicon, stylesheets) without touching the shared defaults.
+        hosting: Where the app is served and who sent a request; the local `HostingAPI` when not given.
+        debug: Dash debug mode.
+        notification_limit: The most toasts on screen at once.
+        notification_duration: Milliseconds a toast stays, one value or a dict per `VerboseLevel`; `None` keeps it until
+            dismissed.
+        notification_dismissable: Whether toasts show a close button.
+        notification_persistence: Dash persistence for the toasts.
+        high_frequency_interval: The notification poll, in milliseconds.
+        medium_frequency_interval: The medium interval (the deploy version check), in milliseconds.
+        low_frequency_interval: The low interval, in milliseconds.
+        slow_callback: Seconds at or above which a server callback is logged at Info as slow.
+    """
 
     GLOBAL_LOCATION_ID: Union[ComponentID, dict] = ComponentID()
     GLOBAL_LOCATION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
@@ -75,6 +114,7 @@ class AppAPI:
     GLOBAL_MODAL_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
 
     GLOBAL_EMAIL_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_VERSION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
 
     GLOBAL_HIGH_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
     GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
@@ -99,14 +139,17 @@ class AppAPI:
                  domain: str = None,
                  proxy: str = None,
                  anchor: str = None,
+                 assets: str | Path | Missing = MISSING,
+                 hosting: HostingAPI | Missing = MISSING,
                  debug: bool = False,
                  notification_limit: int = 10,
-                 notification_duration: Union[int, None] = 5000,
+                 notification_duration: int | dict[VerboseLevel, int | None] | None = 5000,
                  notification_dismissable: bool = True,
                  notification_persistence: Union[bool, str] = None,
-                 high_frequency_interval: int = 1000,
+                 high_frequency_interval: int = 2000,
                  medium_frequency_interval: int = 60 * 1000,
-                 low_frequency_interval: int = 60 * 60 * 1000) -> None:
+                 low_frequency_interval: int = 60 * 60 * 1000,
+                 slow_callback: float = 1.0) -> None:
 
         self._log_ = LoggingAPI()
 
@@ -128,6 +171,11 @@ class AppAPI:
         self._log_.debug(lambda: f"Defined Host = {self._host_}")
         self._port_: int = port or find_host_port(host=self._host_, port_min=8050)
         self._log_.debug(lambda: f"Defined Port = {self._port_}")
+
+        # The hosting decides where the app is served, so it runs once the port is known and before any address is derived
+        self._hosting_: HostingAPI = hosting or HostingAPI()
+        protocol, domain, anchor = self._hosting_.resolve(log=self._log_, port=self._port_, protocol=protocol, domain=domain, anchor=anchor)
+        self._log_.debug(lambda: f"Defined Hosting = {type(self._hosting_).__name__} · Stripped {self._hosting_.Stripped}")
 
         protocol: str = protocol or "http"
         self._protocol_: str = inspect_file_path(protocol, builder=PurePosixPath)
@@ -166,12 +214,16 @@ class AppAPI:
         self._log_.debug(lambda: f"Defined Application Assets = {self._application_assets_}")
         self._application_assets_url_: str = "_application_"
         self._log_.debug(lambda: f"Defined Application Assets URL = {self._application_assets_url_}")
+        self._extra_assets_: Path | Missing = inspect_file(assets, resolve=True) if assets else MISSING
+        self._log_.debug(lambda: f"Defined Extra Assets = {self._extra_assets_ or 'None'}")
+        self._extra_assets_url_: str = "_extra_"
+        self._log_.debug(lambda: f"Defined Extra Assets URL = {self._extra_assets_url_}")
 
         self._debug_: bool = debug
         self._log_.debug(lambda: f"Defined Debug = {self._debug_}")
         self._notification_limit_: int = notification_limit
         self._log_.debug(lambda: f"Defined Notification Limit = {self._notification_limit_}")
-        self._notification_duration_: Union[int, None] = notification_duration
+        self._notification_duration_: int | dict[VerboseLevel, int | None] | None = notification_duration
         self._log_.debug(lambda: f"Defined Notification Duration = {self._notification_duration_}")
         self._notification_dismissable_: bool = notification_dismissable
         self._log_.debug(lambda: f"Defined Notification Dismissable = {self._notification_dismissable_}")
@@ -184,6 +236,11 @@ class AppAPI:
         self._log_.debug(lambda: f"Defined Medium Frequency Interval = {self._medium_frequency_interval_}")
         self._low_frequency_interval_: int = low_frequency_interval
         self._log_.debug(lambda: f"Defined Low Frequency Interval = {self._low_frequency_interval_}")
+        self._slow_callback_: float = slow_callback
+        self._log_.debug(lambda: f"Defined Slow Callback = {self._slow_callback_}s")
+
+        # Filled once every callback is registered; the hidden version store holds this very dict
+        self._version_: dict = {}
 
         self._init_app_()
         self._log_.info(lambda: "Initialized App")
@@ -261,6 +318,7 @@ class AppAPI:
         self.GLOBAL_MODAL_BUTTON_ID: dict = self.register(type="button", name="modal_close")
 
         self.GLOBAL_EMAIL_STORAGE_ID: dict = self.register(type="storage", name="email")
+        self.GLOBAL_VERSION_STORAGE_ID: dict = self.register(type="storage", name="version")
 
         self.GLOBAL_HIGH_FREQUENCY_INTERVAL_ID: dict = self.register(type="interval", name="high")
         self.GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID: dict = self.register(type="interval", name="medium")
@@ -286,21 +344,83 @@ class AppAPI:
                 self._log_.debug(lambda p=rel_path: f"Init Scripts: Caching Script = {p}")
         return scripts
 
+    def __init_extra_stylesheets__(self) -> list[str]:
+        """
+        Lists the extra asset folder's stylesheets.
+
+        Returns:
+            Their URLs, sorted by path; empty without an extra folder.
+        """
+        stylesheets = []
+        if self._extra_assets_ and self._extra_assets_.exists():
+            for css_file in sorted(self._extra_assets_.rglob("*.css")):
+                rel_path = css_file.relative_to(self._extra_assets_).as_posix()
+                stylesheets.append(f"{self._endpoint_}{self._extra_assets_url_}/{rel_path}")
+                self._log_.debug(lambda p=rel_path: f"Init Stylesheets: Caching Extra Stylesheet = {p}")
+        return stylesheets
+
+    def __init_index__(self) -> None:
+        """Injects the extra stylesheets after the library CSS, so they win, and points the favicon at the resolved asset."""
+        links = "".join(f'\n        <link rel="stylesheet" href="{url}">' for url in self.__init_extra_stylesheets__())
+        favicon = f'<link rel="icon" type="image/x-icon" href="{self.asset(path="favicon.ico", url=True)}">'
+        self.app.index_string = self.app.index_string.replace("{%css%}", "{%css%}" + links).replace("{%favicon%}", favicon)
+
     def __init_assets__(self):
+        """
+        Registers the asset, version, stale-callback and client-cookie hooks on the Flask server.
+
+        Every route sits under the routes prefix the hosting decides: `/` behind a stripping proxy, the endpoint otherwise.
+        """
+        prefix = self.app.config.routes_pathname_prefix
         def serve_application(filename: str):
             return flask.send_from_directory(self._application_assets_, filename)
         self.app.server.add_url_rule(
-            rule=f"{(self._anchor_ / self._application_assets_url_).as_posix()}/<path:filename>",
+            rule=f"{prefix}{self._application_assets_url_}/<path:filename>",
             endpoint=f"_{self._application_assets_url_}_{id(self)}",
             view_func=serve_application
         )
+        if self._extra_assets_:
+            def serve_extra(filename: str):
+                return flask.send_from_directory(self._extra_assets_, filename)
+            self.app.server.add_url_rule(
+                rule=f"{prefix}{self._extra_assets_url_}/<path:filename>",
+                endpoint=f"_{self._extra_assets_url_}_{id(self)}",
+                view_func=serve_extra
+            )
+        # The deploy token as plain text, never cached, so an open tab can tell that the server changed under it
+        def serve_version():
+            return flask.Response(self._version_.get("token", ""), mimetype="text/plain", headers={"Cache-Control": "no-store"})
+        self.app.server.add_url_rule(rule=f"{prefix}_version_", endpoint=f"_version_{id(self)}", view_func=serve_version)
+        # A tab opened before a redeploy calls outputs this server no longer has; Dash would answer each poll with a 500
+        def skip_stale():
+            if flask.request.method != "POST" or not flask.request.path.endswith("_dash-update-component"):
+                return None
+            body = flask.request.get_json(silent=True)
+            output = body.get("output") if isinstance(body, dict) else None
+            if not output or output in self.app.callback_map:
+                return None
+            self._log_.debug(lambda: "Callback Dispatch: Skipped · Unknown output from a tab opened before the deploy")
+            return flask.Response(status=204)
+        self.app.server.before_request(skip_stale)
+        # One random id per browser, so the notifier queues each browser's toasts apart
+        def mark_client(response: flask.Response) -> flask.Response:
+            if NotifierAPI.cookie() not in flask.request.cookies:
+                response.set_cookie(NotifierAPI.cookie(), uuid.uuid4().hex, httponly=True, samesite="Lax", path="/")
+            return response
+        self.app.server.after_request(mark_client)
 
     def _init_app_(self) -> None:
+        """
+        Creates the Dash app with the hosting's prefixes, then its stylesheets, scripts, ids, assets and index.
+
+        Behind a stripping proxy Dash routes at `/` while the browser requests under the endpoint; otherwise both prefixes
+        are the endpoint.
+        """
         self.app = dash.Dash(
             name=self._name_,
             title=self._title_,
             update_title=self._update_,
-            routes_pathname_prefix=self._endpoint_,
+            routes_pathname_prefix=None if self._hosting_.Stripped else self._endpoint_,
             requests_pathname_prefix=self._endpoint_,
             assets_url_path=self._library_assets_url_,
             assets_folder=inspect_path(self._library_assets_),
@@ -318,6 +438,8 @@ class AppAPI:
         self._log_.debug(lambda: "Init App: Loaded IDs")
         self.__init_assets__()
         self._log_.debug(lambda: "Init App: Loaded Assets")
+        self.__init_index__()
+        self._log_.debug(lambda: "Init App: Loaded Index")
 
     def __init_default_layout__(self):
         self.GLOBAL_NOT_FOUND_LAYOUT = DefaultLayoutAPI(
@@ -456,6 +578,7 @@ class AppAPI:
         hidden.extend(StorageAPI(id=self.GLOBAL_SESSION_STORAGE_ID, persistence="session").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_LOCAL_STORAGE_ID, persistence="local").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_EMAIL_STORAGE_ID, persistence="memory").build())
+        hidden.extend(StorageAPI(id=self.GLOBAL_VERSION_STORAGE_ID, data=self._version_, persistence="memory").build())
         hidden.extend(IntervalAPI(id=self.GLOBAL_HIGH_FREQUENCY_INTERVAL_ID, interval=self._high_frequency_interval_).build())
         hidden.extend(IntervalAPI(id=self.GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID, interval=self._medium_frequency_interval_).build())
         hidden.extend(IntervalAPI(id=self.GLOBAL_LOW_FREQUENCY_INTERVAL_ID, interval=self._low_frequency_interval_).build())
@@ -558,10 +681,64 @@ class AppAPI:
                 currents.append(NavigatorAPI(element=current, typename="header-navigation"))
             page._navigation_ = NavigatorContainerAPI(elements=currents).build()
 
+    def _requested_(self) -> str:
+        """Renders the requester as a log suffix: ` · <requester>`, or `""` when the hosting knows none."""
+        requester = self.requester()
+        return f" · {requester}" if requester else ""
+
+    def _time_callback_(self, owner: str, name: str, func: Callable) -> Callable:
+        """
+        Wraps a server callback so its outcome and duration are logged.
+
+        A failure logs at Error and a run at or above `slow_callback` at Info, both naming the requester; anything else logs
+        at Debug. Exceptions, `PreventUpdate` included, are re-raised unchanged.
+
+        Args:
+            owner: The class owning the callback.
+            name: The callback's name.
+            func: The callback, already wrapped by its injections.
+
+        Returns:
+            The timed callback.
+        """
+        @wraps(func)
+        def timed(*args, **kwargs):
+            start = time.perf_counter()
+            outcome = "Completed"
+            try:
+                return func(*args, **kwargs)
+            except PreventUpdate:
+                outcome = "Prevented"
+                raise
+            except Exception as error:
+                outcome = f"Failed · {type(error).__name__}: {error}"
+                raise
+            finally:
+                elapsed = time.perf_counter() - start
+                if outcome.startswith("Failed"):
+                    self._log_.error(lambda: f"Callback {owner}.{name}: {outcome} · {elapsed:.2f}s{self._requested_()}")
+                elif elapsed >= self._slow_callback_:
+                    self._log_.info(lambda: f"Callback {owner}.{name}: Slow · {outcome} · {elapsed:.2f}s{self._requested_()}")
+                else:
+                    self._log_.debug(lambda: f"Callback {owner}.{name}: {outcome} · {elapsed:.2f}s")
+        return timed
+
     def __register_callback__(self, context, func, name, is_page):
+        """
+        Registers one decorated callback for a context: injections, background wiring, timing, then Dash.
+
+        Args:
+            context: The app or page owning the callback.
+            func: The decorated function, as found on the class.
+            name: The attribute name.
+            is_page: Whether the context is a page.
+        """
         is_client = getattr(func, "js", False)
         args = list(getattr(func, "args", []))
-        kwargs = getattr(func, "kwargs", {})
+        # A copy: the decorator's dict is shared by every instance of the class, and the ids built below are per context
+        kwargs = dict(getattr(func, "kwargs", {}))
+        # A page's outputs are mounted only while it is shown, and its callbacks watch global stores
+        if is_page: kwargs["optional"] = True
         target = getattr(context, name)() if is_client else getattr(context, name)
         running_extras = []
         cancel_extras = []
@@ -610,6 +787,9 @@ class AppAPI:
                 else:
                     kwargs[attr] = val
         args = [a.build(context=context) if isinstance(a, Trigger) else a for a in args]
+        # A background callback's runtime is the job's queueing and polling, which says nothing about the callback
+        if not is_client and not kwargs.get("background"):
+            target = self._time_callback_(type(context).__name__, name, target)
         if is_client:
             self.app.clientside_callback(target, *args, **kwargs)
             self._log_.info(lambda: f"Init Callbacks: Loaded Client-Side Callback: {name}")
@@ -630,10 +810,15 @@ class AppAPI:
                     self.__register_callback__(context, func, name, is_page)
 
     def _init_callbacks_(self) -> None:
+        """Registers every callback, then derives the deploy version from the callback graph."""
         self._injector_ = InjectorAPI(self)
         self._log_.debug(lambda: "Init Callbacks: Loaded Injector")
         self.__register_callbacks__()
         self._log_.debug(lambda: "Init Callbacks: Loaded Callbacks")
+        # The token changes exactly when the callback graph changes, which is when an open tab's callbacks go stale; the
+        # digest is no security use, so it keeps working on FIPS-restricted builds
+        self._version_.update(token=hashlib.sha1("\n".join(sorted(self.app.callback_map)).encode("utf-8"), usedforsecurity=False).hexdigest()[:16], url=f"{self._endpoint_}_version_")
+        self._log_.info(lambda: f"Init Callbacks: Version {self._version_['token']}")
 
     def _init_notifications_(self) -> None:
         self.notify = NotifierAPI(
@@ -644,9 +829,21 @@ class AppAPI:
         self._log_.debug(lambda: "Init Notifications: Loaded Notifier")
 
     def asset(self, *, path: str, url: bool = True) -> str:
+        """
+        Resolves an asset from the application's `Assets`, then the extra folder, then the library.
+
+        Args:
+            path: The asset path relative to an `Assets` folder.
+            url: Whether to return the served URL rather than the content.
+
+        Returns:
+            The URL, or the file content (a base64 data URI for images).
+
+        Raises:
+            RuntimeError: No folder holds the asset.
+        """
         def read_content(file_path: Path) -> str:
             if file_path.suffix.lower() in [".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp"]:
-                import base64
                 suffix = file_path.suffix.lower().strip(".")
                 if suffix == "jpg": suffix = "jpeg"
                 elif suffix == "svg": suffix = "svg+xml"
@@ -654,29 +851,60 @@ class AppAPI:
                 encoded = base64.b64encode(file_path.read_bytes()).decode("utf-8")
                 return f"data:{mime_type};base64,{encoded}"
             return str(FileAPI(file_path, encoding="utf-8"))
+        # Most specific first: the application overrides the deployment's extra folder, which overrides the library defaults
+        if (self._application_assets_ / path).exists():
+            self._log_.debug(lambda: f"Resolve Asset: Asset Found = {path} (Application)")
+            if url:
+                return f"{self._endpoint_}{self._application_assets_url_}/{path}"
+            else:
+                return read_content(self._application_assets_ / path)
+        if self._extra_assets_ and (self._extra_assets_ / path).exists():
+            self._log_.debug(lambda: f"Resolve Asset: Asset Found = {path} (Extra)")
+            if url:
+                return f"{self._endpoint_}{self._extra_assets_url_}/{path}"
+            else:
+                return read_content(self._extra_assets_ / path)
         if (self._library_assets_ / path).exists():
             self._log_.debug(lambda: f"Resolve Asset: Asset Found = {path} (Library)")
             if url:
                 return self.app.get_asset_url(path)
             else:
                 return read_content(self._library_assets_ / path)
-        if (self._application_assets_ / path).exists():
-            self._log_.debug(lambda: f"Resolve Asset: Asset Found = {path} (Application)")
-            if url:
-                return (self._anchor_ / self._application_assets_url_ / path).as_posix()
-            else:
-                return read_content(self._application_assets_ / path)
         raise RuntimeError(f"Resolve Asset: Asset Not Found: {path}")
 
     def identify(self, *, page: str = None, type: str, name: str, portable: str = "", **kwargs) -> dict:
+        """
+        Builds a component's dict id.
+
+        Args:
+            page: The owning page endpoint; `global` for app components.
+            type: The component type.
+            name: The component name.
+            portable: The property exported in snapshots, or `""`.
+            **kwargs: Extra id fields, such as an index for pattern-matching callbacks.
+
+        Returns:
+            The id; the extra fields are sorted, so it is the same whatever the call order.
+        """
         page = page or "global"
+        kwargs = dict(sorted(kwargs.items()))
         cid = {"app": self.__class__.__name__, "page": page, "type": type, "name": name, "portable": portable, **kwargs}
         self._log_.debug(lambda: f"Identify Component: Identified Component = {cid}")
         return cid
 
     def register(self, *, page: str = "global", type: str, name: str, portable: str = "", **kwargs) -> dict:
+        """
+        Builds a component's dict id and reserves it.
+
+        Returns:
+            The id.
+
+        Raises:
+            RuntimeError: The same id is already registered; ids differing only in an extra field are distinct.
+        """
         cid = self.identify(page=page, type=type, name=name, portable=portable, **kwargs)
-        key = (cid["app"], cid["page"], cid["type"], cid["name"], cid["portable"])
+        # Every field and its name: ids differing only in an extra field (an index) are distinct components
+        key = tuple(cid.items())
         if key not in self._ids_:
             self._ids_.add(key)
             self._log_.debug(lambda: f"Register Component: Registered Component = {cid}")
@@ -700,6 +928,25 @@ class AppAPI:
         endpoint = self.resolve(path=path, relative=relative, footer=True)
         self._log_.debug(lambda: f"Endpointize Path: Resolved = {endpoint}")
         return endpoint
+
+    def relativize(self, *, path: str | PurePath) -> str:
+        """
+        Strips the app anchor from a browser pathname, for pages comparing it with their own routes.
+
+        Args:
+            path: The pathname, such as `/svc/app/echo/`.
+
+        Returns:
+            The path relative to the anchor without a trailing slash (`/echo`), `/` for the anchor itself; a path outside
+            the anchor is only normalized.
+        """
+        anchor = self.anchorize(path="/", relative=True).rstrip("/")
+        path = "/" + str(path or "/").strip("/")
+        if anchor and (path == anchor or path.startswith(anchor + "/")):
+            path = path[len(anchor):]
+        relative = path.rstrip("/") or "/"
+        self._log_.debug(lambda: f"Relativize Path: Resolved = {relative}")
+        return relative
 
     def locate(self, *, endpoint: str) -> tuple[str, PageAPI | None]:
         page = self._pages_.get(endpoint, None)
@@ -831,7 +1078,8 @@ class AppAPI:
             route = route.trigger().dict()
             leave = leave.trigger().dict()
         redirect, page = self.redirect(endpoint=endpoint)
-        anchor = self.anchorize(path=redirect, relative=False)
+        # At a root mount the root page anchors at "", which the browser would take as an empty path
+        anchor = self.anchorize(path=redirect, relative=False) or "/"
         self._log_.debug(lambda: f"Update Location Callback: Normalized Anchor")
         if page:
             description = dash.no_update if (self._description_ or not page.description) else page.description
@@ -1009,21 +1257,27 @@ class AppAPI:
         Input(GLOBAL_MEMORY_STORAGE_ID, "data")
     )
     def _global_async_update_memory_callback_(self, data):
-        self._log_.info(lambda: f"Global Memory Storage: {data if data else 'Empty'}")
+        """Counts an emptied global memory store for the clean-and-reset sync, logging only the store's keys, at Debug."""
+        # The store may hold credentials: its values never reach a log
+        self._log_.debug(lambda: f"Global Memory Storage: {StorageAPI.describe(data)}")
         if not data: self._injector_.on_clean_memory.increment()
 
     @serverside_callback(
         Input(GLOBAL_SESSION_STORAGE_ID, "data")
     )
     def _global_async_update_session_callback_(self, data):
-        self._log_.info(lambda: f"Global Session Storage: {data if data else 'Empty'}")
+        """Counts an emptied global session store for the clean-and-reset sync, logging only the store's keys, at Debug."""
+        # The store may hold credentials: its values never reach a log
+        self._log_.debug(lambda: f"Global Session Storage: {StorageAPI.describe(data)}")
         if not data: self._injector_.on_clean_session.increment()
 
     @serverside_callback(
         Input(GLOBAL_LOCAL_STORAGE_ID, "data")
     )
     def _global_async_update_local_callback_(self, data):
-        self._log_.info(lambda: f"Global Local Storage: {data if data else 'Empty'}")
+        """Counts an emptied global local store for the clean-and-reset sync, logging only the store's keys, at Debug."""
+        # The store may hold credentials: its values never reach a log
+        self._log_.debug(lambda: f"Global Local Storage: {StorageAPI.describe(data)}")
         if not data: self._injector_.on_clean_local.increment()
 
     @staticmethod
@@ -1035,6 +1289,16 @@ class AppAPI:
         overflow = len(elements) + len(logs) - limit
         for _ in range(overflow): del patch[0]
         return patch
+
+    @clientside_callback(
+        Output(GLOBAL_VERSION_STORAGE_ID, "data"),
+        Input(GLOBAL_LOCATION_ID, "pathname"),
+        Input(GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID, "n_intervals"),
+        State(GLOBAL_VERSION_STORAGE_ID, "data")
+    )
+    def _global_async_version_callback_(self):
+        """Compares the deploy token with the server's on every route and medium tick, offering a reload on a mismatch."""
+        return self.asset(path="Callbacks/Version.js", url=False)
 
     @clientside_callback(
         Output(GLOBAL_MODAL_ID, "is_open"),
@@ -1069,6 +1333,19 @@ class AppAPI:
         """
         pass
 
+    def requester(self) -> str:
+        """Names the end user behind the current request, as the hosting knows it; `""` when it knows none."""
+        return self._hosting_.requester()
+
+    def sync(self, profile: dict) -> None:
+        """
+        Override this hook to act on a signed-in user's directory profile; `LoginAPI` calls it after a sign-in.
+
+        Args:
+            profile: The profile `authenticate` returned.
+        """
+        pass
+
     def run(self):
         self._log_.info(lambda: f"Starting Server at {self._host_url_}")
         return self.app.run(
@@ -1081,8 +1358,18 @@ class AppAPI:
         )
 
     def mount(self):
+        """
+        Wraps the Flask server in a FastAPI app.
+
+        It mounts at `/` in both hosting modes: a Starlette mount moves its path into `SCRIPT_NAME`, so Flask would see the
+        stripped path while its routes keep the endpoint. With a full hosting the routes carry the endpoint and receive the
+        full path; behind a stripping proxy the prefix is already gone.
+
+        Returns:
+            The FastAPI app.
+        """
         app = FastAPI()
-        path: str = self._endpoint_
+        path: str = "/"
         self._log_.info(lambda: f"Mounting Server at {path}")
         app.mount(path, WSGIMiddleware(self.app.server))
         return app

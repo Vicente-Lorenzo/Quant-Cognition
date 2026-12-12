@@ -1,0 +1,32 @@
+"""Tests for V1 charts: holoviews figures keep their Plotly config."""
+import sys
+import types
+
+import pytest
+from dash import dcc
+
+from Library.App.V1 import ChartAPI, HoloviewsAPI
+
+class FigureAPI:
+    """A stand-in holoviews element: only its module name matters to `ChartAPI`."""
+
+FigureAPI.__module__ = "holoviews.element.chart"
+
+@pytest.fixture
+def holoviews(monkeypatch):
+    """Installs a fake holoviews whose `render` returns a Plotly figure dict."""
+    module = types.ModuleType("holoviews")
+    module.render = lambda figure: {"data": [], "layout": {}}
+    monkeypatch.setitem(sys.modules, "holoviews", module)
+    return module
+
+class TestHoloviews:
+    """AC3 · AC4: `config` travels exactly once and reaches the graph."""
+
+    def test_holoviews_build_carries_the_config(self, holoviews):
+        [graph] = HoloviewsAPI(figure=object(), config={"displaylogo": False}).build()
+        assert isinstance(graph, dcc.Graph) and graph.config == {"displaylogo": False}
+
+    def test_chart_forwards_the_config_to_holoviews(self, holoviews):
+        [graph] = ChartAPI(figure=FigureAPI(), config={"displaylogo": False}).build()
+        assert isinstance(graph, dcc.Graph) and graph.config == {"displaylogo": False}
