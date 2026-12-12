@@ -49,13 +49,13 @@ class SignInCommandAPI(CommandAPI):
 
     @staticmethod
     def _accounts_(values: dict) -> list[dict]:
-        with SpotwareAPI.of(values) as api: listed = api.portfolio.accounts(legacy=False).to_dicts()
+        with SpotwareAPI.of(values) as api: listed = api.book.accounts(legacy=False).to_dicts()
         accounts = []
         for entry in listed:
             account = {"AccountId": entry["AccountID"], "Live": bool(entry["IsLive"]), "Login": entry["TraderLogin"]}
             if account["Live"] == (values["Environment"] == "live"):
                 with SpotwareAPI.of(values, account=entry["AccountID"]) as api:
-                    trader = api.portfolio.account(legacy=False).to_dicts()[0]
+                    trader = api.book.account(legacy=False).to_dicts()[0]
                     assets = {row["AssetId"]: row["Name"] for row in api.universe.assets(legacy=False).to_dicts()}
                 account.update({"Broker": trader["BrokerName"], "Currency": assets.get(trader["DepositAssetID"])})
             accounts.append(account)

@@ -123,8 +123,7 @@ class MarketWorkerAPI(DataServiceAPI):
             row = db.first(schema=SecurityAPI.Schema, table=SecurityAPI.Table, condition='"UID" = :uid:', parameters={"uid": self._security_})
             if row is None or row["Symbol"] is None: raise LookupError(f"Market Worker: Failed · Security {self._security_} has no provider symbol")
             self._symbol_, self._label_ = int(row["Symbol"]), row["Ticker"]
-            account = next((account for account in self.accounts() if account.get("Broker")), None)
-            if account is None: raise LookupError("Market Worker: Failed · No demo account names its broker")
+            account = self.account_at(row["Provider"])
             with self.client(int(account["AccountId"])) as api:
                 failed = self._backfill_(api, db)
                 frontier = self._poll_window_(api, db, self._midnight_(utc_now()), self._midnight_(utc_now()))
@@ -143,6 +142,12 @@ class MarketServiceAPI(SupervisorAPI):
         with PostgresDatabaseAPI(database=self._database_) as db:
             rows = db.records(schema=SecurityAPI.Schema, table=SecurityAPI.Table, columns=["UID", "Ticker"], condition='"Tracked" = :tracked: AND "Status" <> :archived:', parameters={"tracked": True, "archived": SecurityStatus.Archived.name})
         return {row["UID"]: row["Ticker"] for row in rows}
+
+    def required(self, tracked: dict) -> dict:
+        with PostgresDatabaseAPI(database=self._database_) as db:
+            frame = db.executeone(QueryAPI('SELECT DISTINCT "Security" FROM "Market"."Download" WHERE "Status" = :live:'), live=DownloadStatus.Live.name).fetchall(legacy=False)
+        established = set(frame["Security"].to_list()) if frame.height else set()
+        return {uid: ticker for uid, ticker in tracked.items() if uid in established}
 
     def report(self, tracked: dict) -> None:
         if time.monotonic() - self._reported_ < self._report_every_: return

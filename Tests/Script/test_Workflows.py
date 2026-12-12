@@ -56,6 +56,6 @@ def test_registration_after_the_split_leaves_exactly_the_declared_layout(layout)
     manager = ManagerAPI(database=DATABASE)
     register(manager)
     edges = {uid: sorted((row["Predecessor"], row["Successor"]) for row in manager.dependencies(uid)) for uid in ("Environment", "Web", "Data")}
-    assert edges == {"Environment": [("Environment.Cache", "Environment.Retention"), ("Environment.Update", "Environment.Cache")], "Web": [("Web.Tunnel", "Web.Server"), ("Web.Version", "Web.Tunnel")], "Data": [("Data.Credential", "Data.Calendar"), ("Data.Credential", "Data.Universe"), ("Data.Market", "Data.Portfolio"), ("Data.Universe", "Data.Market")]}
+    assert edges == {"Environment": [("Environment.Cache", "Environment.Retention"), ("Environment.Update", "Environment.Cache")], "Web": [("Web.Tunnel", "Web.Server"), ("Web.Version", "Web.Tunnel")], "Data": [("Data.Credential", "Data.Calendar"), ("Data.Credential", "Data.Universe"), ("Data.Market", "Data.Book"), ("Data.Universe", "Data.Market")]}
     assert sorted(task["UID"] for task in manager.tasks(workflow="Environment")) == ["Environment.Cache", "Environment.Retention", "Environment.Update"]
     assert manager.workflow("Web")["Name"] == "Web Application" and manager.workflow("Web")["After"] is None

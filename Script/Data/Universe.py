@@ -3,11 +3,12 @@ import time
 import threading
 from pathlib import Path
 from datetime import datetime
+from contextlib import ExitStack
 from typing import Union
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from Library.Database import PostgresDatabaseAPI
+from Library.Database import PostgresDatabaseAPI, QueryAPI
 from Library.Database.Dataframe import pl
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Universe.Category import CategoryAPI
@@ -54,15 +55,23 @@ class UniverseServiceAPI(DataServiceAPI):
         return assigned
 
     @staticmethod
-    def _tickers_(db: PostgresDatabaseAPI, frame: pl.DataFrame, tickers: dict, assigned: dict, at: datetime, by: str) -> None:
-        described, created = {}, {}
+    def _owners_(db: PostgresDatabaseAPI) -> dict:
+        query = QueryAPI(f'SELECT DISTINCT ON ("Ticker") "Ticker", "Provider" FROM {db._target_(SecurityAPI.Schema, SecurityAPI.Table)} ORDER BY "Ticker", "UID"')
+        return {row["Ticker"]: row["Provider"] for row in db.executeone(query).fetchall(legacy=False).to_dicts()}
+
+    @staticmethod
+    def _tickers_(db: PostgresDatabaseAPI, frame: pl.DataFrame, tickers: dict, assigned: dict, owners: dict, provider: str, at: datetime, by: str) -> None:
+        described, created, categorized = {}, {}, {}
         for row in frame.iter_rows(named=True):
             uid = TickerAPI.normalize(row["Ticker"])
             values = {"UID": uid, "BaseAsset": row["BaseAsset"], "BaseName": row["BaseName"], "QuoteAsset": row["QuoteAsset"], "QuoteName": row["QuoteName"], "Description": row["Description"], "UpdatedAt": at, "UpdatedBy": by}
-            if tickers.get(uid): described[uid] = values
+            if owners.get(uid, provider) != provider:
+                if assigned.get(uid): categorized[uid] = {"UID": uid, "Category": assigned[uid], "UpdatedAt": at, "UpdatedBy": by}
+            elif tickers.get(uid): described[uid] = values
             else: created[uid] = {**values, "Category": assigned.get(uid)}
         if described: db.upsert(schema=TickerAPI.Schema, table=TickerAPI.Table, data=list(described.values()), key=["UID"])
         if created: db.upsert(schema=TickerAPI.Schema, table=TickerAPI.Table, data=list(created.values()), key=["UID"])
+        if categorized: db.upsert(schema=TickerAPI.Schema, table=TickerAPI.Table, data=list(categorized.values()), key=["UID"])
 
     @staticmethod
     def _securities_(db: PostgresDatabaseAPI, provider: str, frame: pl.DataFrame, at: datetime, by: str) -> dict:
@@ -102,7 +111,7 @@ class UniverseServiceAPI(DataServiceAPI):
         current = catalog.filter(pl.col("Status") != SecurityStatus.Archived.name)
         tickers = {row["UID"]: row["Category"] for row in db.records(schema=TickerAPI.Schema, table=TickerAPI.Table, columns=["UID", "Category"])}
         assigned = cls._categories_(db, current, tickers, at, by)
-        cls._tickers_(db, current, tickers, assigned, at, by)
+        cls._tickers_(db, current, tickers, assigned, cls._owners_(db), provider, at, by)
         securities = cls._securities_(db, provider, current, at, by)
         archived = cls._archive_(db, provider, catalog, at, by)
         revised = cls._contracts_(db, current, securities, at, by)
@@ -115,23 +124,22 @@ class UniverseServiceAPI(DataServiceAPI):
         return outcome
 
     def work(self) -> None:
-        account = next((account for account in self.accounts() if account.get("Broker")), None)
-        if account is None: raise LookupError("Universe Service: Failed · No demo account names its broker")
-        broker = account["Broker"]
-        with self.client(int(account["AccountId"])) as api:
-            self._refresh_(api, broker)
-            self.ready(broker)
-            release = api.universe.changes(lambda symbols: self._changed_.set())
-            try:
-                last = time.monotonic()
-                while not self.stopped(self._pause_):
-                    due = time.monotonic() - last >= self._interval_
-                    if not (due or self._changed_.is_set()): continue
-                    self._changed_.clear()
+        brokers = self.brokers()
+        if not brokers: raise LookupError("Universe Service: Failed · No demo account names its broker")
+        with ExitStack() as stack:
+            clients = {broker: stack.enter_context(self.client(int(account["AccountId"]))) for broker, account in brokers.items()}
+            for broker, api in clients.items(): self._refresh_(api, broker)
+            self.ready(" · ".join(brokers))
+            for api in clients.values(): stack.callback(api.universe.changes(lambda symbols: self._changed_.set()))
+            last = time.monotonic()
+            while not self.stopped(self._pause_):
+                due = time.monotonic() - last >= self._interval_
+                if not (due or self._changed_.is_set()): continue
+                self._changed_.clear()
+                for broker, api in clients.items():
                     try: self._refresh_(api, broker)
-                    except Exception as error: self._log_.failure(lambda error=error: f"Universe Sync: Failed · {error}")
-                    last = time.monotonic()
-            finally: release()
+                    except Exception as error: self._log_.failure(lambda error=error, broker=broker: f"Universe Sync: Failed ({broker}) · {error}")
+                last = time.monotonic()
 
 def main(database="Quant") -> int:
     log = LoggingAPI()

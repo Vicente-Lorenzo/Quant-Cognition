@@ -11,6 +11,7 @@ from Library.Database import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Library.Logging import LoggingAPI
 from Library.Spotware import SpotwareAPI
+from Library.Universe.Provider import ProviderAPI, Platform
 from Library.Spotware.Token import TokenAPI
 from Library.Utility.Progress import Phase, ProgressAPI
 from Library.Utility.Runtime import terminate, windowless
@@ -51,6 +52,21 @@ class DataServiceAPI:
 
     def accounts(self, *, live: bool = False) -> list[dict]:
         return [account for account in self._values_().get("Accounts") or [] if bool(account.get("Live")) == live]
+
+    @staticmethod
+    def provider(broker: str) -> str:
+        return f"{ProviderAPI.normalize(broker)}({Platform.cTrader.name})"
+
+    def brokers(self) -> dict:
+        found = {}
+        for account in self.accounts():
+            if account.get("Broker") and account["Broker"] not in found: found[account["Broker"]] = account
+        return found
+
+    def account_at(self, provider: str) -> dict:
+        for broker, account in self.brokers().items():
+            if self.provider(broker) == provider: return account
+        raise LookupError(f"Account Lookup: Failed · No demo account at {provider}")
 
     def client(self, account: int) -> SpotwareAPI:
         values = self._values_()
@@ -107,6 +123,9 @@ class SupervisorAPI(DataServiceAPI):
     def live(self, tracked: dict) -> int:
         with self._lock_: return len(set(tracked) & self._ready_workers_)
 
+    def required(self, tracked: dict) -> dict:
+        return tracked
+
     def _forward_(self, key: int, process: subprocess.Popen) -> None:
         for line in process.stdout:
             marker = line.find(ProgressAPI.SENTINEL)
@@ -148,7 +167,8 @@ class SupervisorAPI(DataServiceAPI):
             crashes, last = self._crashes_.get(key, (0, 0.0))
             if crashes and clock - last < min(self._backoff_ * crashes, 900.0): continue
             self._spawn_(key, label)
-        if self.live(tracked) == len(tracked): self.ready(f"{len(tracked)} Workers Caught Up")
+        required = self.required(tracked)
+        if self.live(required) == len(required): self.ready(f"{len(required)} Workers Caught Up")
         self.report(tracked)
 
     def work(self) -> None:

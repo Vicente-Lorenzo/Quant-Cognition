@@ -13,15 +13,19 @@ from Library.Database.Query import QueryAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Universe.Universe import UniverseAPI
 from Library.Market.Market import MarketAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
+from Library.Book.Book import BookAPI
 from Script.Setup.Enum import OUTPUT_PATH
 
 def pytest_addoption(parser):
     parser.addoption("--golden", action="store_true", default=False, help="Replay every golden under Tests/Golden against the Quant database")
     parser.addoption("--spotware", action="store_true", default=False, help="Run the demo-only live Spotware suite with the cTrader ID stored in the Quant vault")
+    parser.addoption("--ctrader", action="store_true", default=False, help="Run every online golden again through cTrader's command line on its demo account and compare it with its recording")
+    parser.addoption("--modes", action="store_true", default=False, help="Run every spread, commission, swap, resolution, account, output, Optimization and Learning choice end to end against the Quant database")
 
 def pytest_ignore_collect(collection_path, config):
     if collection_path.name == "test_Golden.py" and not config.getoption("--golden"): return True
+    if collection_path.name == "test_cTrader.py" and not config.getoption("--ctrader"): return True
+    if collection_path.name == "test_Modes.py" and not config.getoption("--modes"): return True
     if collection_path.name == "test_Live.py" and collection_path.parent.name == "Spotware" and not config.getoption("--spotware"): return True
 
 @pytest.fixture(scope="session")
@@ -38,11 +42,11 @@ def db():
         conn.connect()
         conn.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{UniverseAPI.Schema}" CASCADE'))
         conn.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{MarketAPI.Schema}" CASCADE'))
-        conn.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{PortfolioAPI.Schema}" CASCADE'))
+        conn.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{BookAPI.Schema}" CASCADE'))
         conn.commit()
         conn.executeone(QueryAPI(f'CREATE SCHEMA "{UniverseAPI.Schema}"'))
         conn.executeone(QueryAPI(f'CREATE SCHEMA "{MarketAPI.Schema}"'))
-        conn.executeone(QueryAPI(f'CREATE SCHEMA "{PortfolioAPI.Schema}"'))
+        conn.executeone(QueryAPI(f'CREATE SCHEMA "{BookAPI.Schema}"'))
         conn.commit()
         yield conn
     finally:

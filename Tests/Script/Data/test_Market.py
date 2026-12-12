@@ -6,6 +6,9 @@ from Script.Data.Market import MarketWorkerAPI
 from Library.Market.Download import DownloadAPI, DownloadStatus
 from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
+from Library.Universe.Provider import ProviderAPI, Platform
+from Library.Universe.Security import SecurityAPI
+from Library.Universe.Ticker import TickerAPI, ContractType
 from Library.Utility.Datetime import epoch_to_datetime, utc_now
 
 DAY = datetime(2026, 3, 10)
@@ -20,6 +23,22 @@ class FeedAPI:
         if self._failing_: raise ConnectionError("Feed unreachable")
         rows = [{"Timestamp": stamp, quote: price} for stamp, price in self._sides_[quote] if start <= stamp <= stop]
         return pl.DataFrame(rows, schema={"Timestamp": pl.Datetime("ms"), quote: pl.Float64})
+
+@pytest.fixture
+def chain(db, universe):
+    provider = ProviderAPI(UID="Chain(cTrader)", Platform=Platform.cTrader, Name="Chain", Abbreviation="Chain", db=db)
+    provider.save()
+    created, securities = [], {}
+    for symbol, (ticker, base, quote) in enumerate((("BTCUSD", "BTC", "USD"), ("BTCEUR", "BTC", "EUR"), ("EURGBP", "EUR", "GBP"), ("GBPUSD", "GBP", "USD")), start=1):
+        if db.first(schema=TickerAPI.Schema, table=TickerAPI.Table, condition='"UID" = :uid:', parameters={"uid": ticker}) is None:
+            TickerAPI(UID=ticker, Category="Forex(Major)", BaseAsset=base, BaseName=base, QuoteAsset=quote, QuoteName=quote, Description=ticker, db=db).save()
+            created.append(ticker)
+        securities[ticker] = SecurityAPI(Ticker=ticker, Provider=provider.UID, Type=ContractType.Spot, Symbol=symbol, Status="Enabled", Tracked=False, db=db)
+        securities[ticker].save()
+    yield securities
+    db.remove(schema=SecurityAPI.Schema, table=SecurityAPI.Table, condition='"Provider" = :provider:', parameters={"provider": provider.UID})
+    for ticker in created: db.remove(schema=TickerAPI.Schema, table=TickerAPI.Table, condition='"UID" = :uid:', parameters={"uid": ticker})
+    db.remove(schema=ProviderAPI.Schema, table=ProviderAPI.Table, condition='"UID" = :uid:', parameters={"uid": provider.UID})
 
 class ClientAPI:
 
@@ -168,13 +187,22 @@ def test_a_compressed_month_reads_the_same_and_still_takes_a_rewrite(tape):
     assert worker(security)._day_(ClientAPI(feed()), db, DAY) is DownloadStatus.Complete
     assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).Stamps.size == 4
 
-def test_a_conversion_takes_the_direct_pair_either_way_round_and_never_a_third_currency(tape, universe):
+def test_a_conversion_takes_the_direct_pair_either_way_round(tape, universe):
     db, _ = tape
     security = universe["security"]
-    assert TapeAPI.route(db, security, "USD", "USD") is None
-    assert TapeAPI.route(db, security, "EUR", "USD") == (security.UID, False, "EURUSD")
-    assert TapeAPI.route(db, security, "USD", "EUR") == (security.UID, True, "EURUSD")
-    with pytest.raises(ValueError, match="no direct pair"): TapeAPI.route(db, security, "JPY", "CHF")
+    assert TapeAPI.route(db, security, "USD", "USD") == []
+    assert TapeAPI.route(db, security, "EUR", "USD") == [(security.UID, False, "EURUSD")]
+    assert TapeAPI.route(db, security, "USD", "EUR") == [(security.UID, True, "EURUSD")]
+    with pytest.raises(ValueError, match="no pair and no bridge"): TapeAPI.route(db, security, "JPY", "CHF")
+
+def test_a_conversion_without_a_pair_chains_through_the_first_bridge_in_alphabetical_order_as_the_server_does(db, chain):
+    leg = lambda ticker, inverse: (chain[ticker].UID, inverse, ticker)
+    security = chain["BTCUSD"]
+    assert TapeAPI.route(db, security, "BTC", "GBP") == [leg("BTCEUR", False), leg("EURGBP", False)]
+    assert TapeAPI.route(db, security, "GBP", "BTC") == [leg("EURGBP", True), leg("BTCEUR", True)]
+    assert TapeAPI.route(db, security, "BTC", "GBP", bridge="USD") == [leg("BTCUSD", False), leg("GBPUSD", True)]
+    with pytest.raises(ValueError, match="no chain through JPY"): TapeAPI.route(db, security, "BTC", "GBP", bridge="JPY")
+    with pytest.raises(ValueError, match="no pair and no bridge"): TapeAPI.route(db, security, "BTC", "CHF")
 
 def test_a_day_written_after_its_successor_rewrites_the_successor_with_the_true_carry(tape, monkeypatch):
     db, security = tape

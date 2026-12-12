@@ -16,11 +16,23 @@ def enum_block(name: str, enumeration, flags: bool = False) -> str:
     attribute = "[System.Flags]\n" if flags else ""
     return f"{attribute}public enum {name}\n{{\n{body}\n}}"
 
-def write_enum_file(blocks: list[str]) -> Path:
+def enum_content(blocks: list[str]) -> str:
     body = "\n\n".join(blocks)
-    content = f"{GENERATED_HEADER}\n\nnamespace Connector;\n\n{body}"
-    OUTPUT_PATH.write_text(content, encoding="utf-8", newline="\n")
+    return f"{GENERATED_HEADER}\n\nnamespace Connector;\n\n{body}"
+
+def write_enum_file(blocks: list[str]) -> Path:
+    OUTPUT_PATH.write_text(enum_content(blocks), encoding="utf-8", newline="\n")
     return OUTPUT_PATH
+
+def render_all() -> str:
+    from Script.Setup.Position import position_block
+    from Script.Setup.Strategy import strategy_block
+    from Script.Setup.Logging import logging_block
+    from Script.Setup.System import system_block
+    from Script.Setup.Update import update_block
+    from Script.Setup.Action import action_block
+    from Script.Setup.Stream import stream_block
+    return enum_content([position_block(), strategy_block(), logging_block(), system_block(), update_block(), action_block(), stream_block()])
 
 def write_all() -> Path:
     from Script.Setup.Position import position_block

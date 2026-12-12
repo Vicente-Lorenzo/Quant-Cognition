@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from Library.Auth.Auth import AuthAPI
 from Library.Auth.Role import RoleAPI
+from Library.Notification import Severity
 from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Workflow import Kind
 from Library.Scheduler.Task import TaskType
@@ -21,8 +22,10 @@ from Script.Setup.Credential import setup_credential
 from Script.Setup.Scheduler import setup_scheduler
 from Script.Setup.Universe import populate_universe
 from Script.Setup.Market import populate_market
-from Script.Setup.Portfolio import populate_portfolio
+from Script.Setup.Book import populate_book
 from Script.Setup.Indicator import setup_indicator
+from Script.Setup.Notification import setup_notification
+from Script.Setup.Recovery import setup_recovery
 
 OWNER = ADMIN
 GUARD = RoleAPI.Administrator.name
@@ -37,22 +40,26 @@ WORKFLOWS = [
             {"uid": "Setup.Auth", "name": "Setup Auth", "path": "Script/Setup/Auth.py", "kind": Kind.Scheduled, "description": "Creates the Auth schema (Team · Office · User) and seeds the administrator account"},
             {"uid": "Setup.Credential", "name": "Setup Credential", "path": "Script/Setup/Credential.py", "kind": Kind.Scheduled, "description": "Creates the Credential schema holding every external API secret with its View and Edit thresholds"},
             {"uid": "Setup.Logging", "name": "Setup Logging", "path": "Script/Setup/Logging.py", "kind": Kind.Scheduled, "description": "Creates the Logging schema (Log) holding one durable row per captured log"},
-            {"uid": "Setup.Scheduler", "name": "Setup Scheduler", "path": "Script/Setup/Scheduler.py", "kind": Kind.Scheduled, "description": "Creates the Scheduler schema (Workflow · Task · Dependency · Run)"},
+            {"uid": "Setup.Scheduler", "name": "Setup Scheduler", "path": "Script/Setup/Scheduler.py", "kind": Kind.Scheduled, "description": "Creates the Scheduler schema (Workflow · Task · Dependency · Cycle · Run · Alert) and the trigger that turns a run's status into the notifications its alerts ask for"},
             {"uid": "Setup.Universe", "name": "Setup Universe", "path": "Script/Setup/Universe.py", "kind": Kind.Scheduled, "description": "Creates the Universe schema (categories · providers · tickers · securities · dated contracts) and seeds the timeframes · the catalog comes from the Universe service"},
             {"uid": "Setup.Market", "name": "Setup Market", "path": "Script/Setup/Market.py", "kind": Kind.Scheduled, "description": "Creates the Market schema (the Tick hypertable and the Download record)"},
-            {"uid": "Setup.Portfolio", "name": "Setup Portfolio", "path": "Script/Setup/Portfolio.py", "kind": Kind.Scheduled, "description": "Creates the Portfolio schema (Account · Order · Position · Trade · Cashflow), the mirror of the tracked broker accounts"},
-            {"uid": "Setup.Indicator", "name": "Setup Indicator", "path": "Script/Setup/Indicator.py", "kind": Kind.Scheduled, "description": "Creates the Indicator schema (Calendar)"}
+            {"uid": "Setup.Book", "name": "Setup Book", "path": "Script/Setup/Book.py", "kind": Kind.Scheduled, "description": "Creates the Book schema (Account · Order · Position · Trade · Cashflow), the mirror of the tracked broker accounts"},
+            {"uid": "Setup.Indicator", "name": "Setup Indicator", "path": "Script/Setup/Indicator.py", "kind": Kind.Scheduled, "description": "Creates the Indicator schema (Calendar)"},
+            {"uid": "Setup.Notification", "name": "Setup Notification", "path": "Script/Setup/Notification.py", "kind": Kind.Scheduled, "description": "Creates the Notification schema (Recipient · Message · Delivery)"},
+            {"uid": "Setup.Recovery", "name": "Setup Recovery", "path": "Script/Setup/Recovery.py", "kind": Kind.Scheduled, "description": "Creates the Recovery schema (Snapshot) holding the state each live deployment saves after every change"}
         ],
         "edges": [
             ("Setup.Auth", "Setup.Credential"),
             ("Setup.Credential", "Setup.Logging"),
-            ("Setup.Logging", "Setup.Scheduler"),
+            ("Setup.Logging", "Setup.Notification"),
+            ("Setup.Notification", "Setup.Scheduler"),
             ("Setup.Scheduler", "Setup.Universe"),
-            ("Setup.Universe", "Setup.Portfolio"),
+            ("Setup.Universe", "Setup.Book"),
             ("Setup.Universe", "Setup.Market"),
-            ("Setup.Portfolio", "Setup.Indicator"),
+            ("Setup.Book", "Setup.Indicator"),
             ("Setup.Market", "Setup.Indicator"),
-            ("Setup.Indicator", "Setup.Enums")
+            ("Setup.Indicator", "Setup.Recovery"),
+            ("Setup.Recovery", "Setup.Enums")
         ]
     },
     {
@@ -88,22 +95,47 @@ WORKFLOWS = [
             {"uid": "Data.Credential", "name": "Credential Refresh", "path": "Script/Data/Credential.py", "kind": Kind.Scheduled, "description": "Refreshes every stored credential whose expiry falls inside the margin so no service meets an expired token"},
             {"uid": "Data.Universe", "name": "Universe Service", "path": "Script/Data/Universe.py", "kind": Kind.Service, "description": "Mirrors every current symbol of the broker with its dated term sheet into the Universe schema, daily and on every symbol change"},
             {"uid": "Data.Market", "name": "Market Service", "path": "Script/Data/Market.py", "kind": Kind.Service, "description": "Backfills and follows the tick tape of every tracked security, one worker process per security, about a second behind the market"},
-            {"uid": "Data.Portfolio", "name": "Portfolio Service", "path": "Script/Data/Portfolio.py", "kind": Kind.Service, "description": "Mirrors every tracked broker account (orders · positions · trades · cash flows) and derives each position's balances and excursions from the tick tape"},
+            {"uid": "Data.Book", "name": "Book Service", "path": "Script/Data/Book.py", "kind": Kind.Service, "description": "Mirrors every tracked broker account (orders · positions · trades · cash flows) and derives each position's balances and excursions from the tick tape"},
             {"uid": "Data.Calendar", "name": "Economic Calendar", "path": "Script/Data/Calendar.py", "kind": Kind.Service, "description": "Backfills the missing weeks of the Forex Factory economic calendar, then keeps the current and next week fresh and follows each release until its actual lands, keeping every revision"}
         ],
         "edges": [
             ("Data.Credential", "Data.Universe"),
             ("Data.Universe", "Data.Market"),
-            ("Data.Market", "Data.Portfolio"),
+            ("Data.Market", "Data.Book"),
             ("Data.Credential", "Data.Calendar")
         ]
+    },
+    {
+        "uid": "Notification", "name": "Notification", "schedule": None, "kind": Kind.Service, "tolerates": True,
+        "description": "Sends the notifications every module and every Scheduler alert writes",
+        "tasks": [
+            {"uid": "Notification.Service", "name": "Notification Service", "path": "Script/Notification/Service.py", "kind": Kind.Service, "description": "Sends every queued notification by e-mail and Telegram the moment it is written, retries once the internet is back, and pings the outside watchdog"}
+        ],
+        "edges": []
+    },
+    {
+        "uid": "Trading", "name": "Trading", "schedule": None, "kind": Kind.Service, "tolerates": True,
+        "description": "Live trading — one service task per deployment, each running Script/Trading/Deployment.py with the deployment's settings as its arguments",
+        "tasks": [],
+        "edges": []
     }
 ]
+
+ALERTS = [
+    {"uid": "Data.Failure", "wid": "Data", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "Environment.Failure", "wid": "Environment", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "Web.Failure", "wid": "Web", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "Trading.Failure", "wid": "Trading", "statuses": "Failure", "severity": Severity.Warning},
+    {"uid": "Trading.Halted", "wid": "Trading", "statuses": "Halted", "severity": Severity.Critical}
+]
+
+RETIRED = ["Setup.Trading", "Trading.Notification"]
 
 STANDALONE = [
     {"uid": "Research.Backtesting", "name": "Backtesting", "path": "Library/System/Main.py", "description": "Runs the Python trading engine over a historical period and writes its report export and plot", "run": RoleAPI.Editor.name},
     {"uid": "Research.Optimization", "name": "Optimization", "path": "Library/System/Main.py", "description": "Sweeps a parameter space over walk-forward folds and re-runs the elected candidate", "run": RoleAPI.Editor.name},
     {"uid": "Research.Learning", "name": "Learning", "path": "Library/System/Main.py", "description": "Trains a deep reinforcement learning agent and promotes its weights", "run": RoleAPI.Editor.name},
+    {"uid": "Trading.Kill", "name": "Kill Switch", "path": "Script/Trading/Kill.py", "description": "Halts every deployment and closes every position and order they opened · --deployment names one", "run": RoleAPI.Administrator.name},
 ]
 
 def bootstrap(database="Quant"):
@@ -118,14 +150,18 @@ def provision(database="Quant"):
     with PostgresDatabaseAPI(database=database) as db:
         setup_auth(db)
         setup_credential(db)
+        setup_notification(db)
         setup_scheduler(db)
         populate_universe(db)
         populate_market(db)
-        populate_portfolio(db)
+        populate_book(db)
         setup_indicator(db)
+        setup_recovery(db)
     seed_admin(AuthAPI(database=database))
 
 def register(manager):
+    for uid in RETIRED:
+        if manager.task(uid) is not None: manager.delete_task(uid)
     for workflow in WORKFLOWS:
         manager.create_workflow(UID=workflow["uid"], Name=workflow["name"], Owner=OWNER, RunRole=GUARD, EditRole=GUARD, Kind=workflow["kind"], Description=workflow["description"], Schedule=workflow["schedule"], Enabled=True, Waits=True)
         for task in workflow["tasks"]:
@@ -137,6 +173,8 @@ def register(manager):
         for row in manager.dependencies(workflow["uid"]):
             edge = (row["Predecessor"], row["Successor"])
             if edge not in wanted: manager.unlink(workflow["uid"], *edge)
+    for alert in ALERTS:
+        if manager.alert(alert["uid"]) is None: manager.create_alert(UID=alert["uid"], WID=alert["wid"], Statuses=alert["statuses"], Audience="Operations", Severity=alert["severity"], Owner=OWNER)
 
 def enlist(manager):
     for task in STANDALONE:

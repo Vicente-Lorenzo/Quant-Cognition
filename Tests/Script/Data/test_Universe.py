@@ -95,6 +95,14 @@ def test_the_overview_joins_each_security_to_its_latest_terms(synced):
 def test_a_new_category_needs_a_primary_class(db, universe):
     with pytest.raises(ValueError, match="primary class"): CategoryAPI.store(db, "  ", "Minor", None, "Tester")
     assert CategoryAPI.store(db, "Commodity", None, None, "Tester") == "Commodity"
+def test_a_ticker_is_described_only_by_the_broker_that_listed_it_first(synced):
+    db, _ = synced
+    UniverseServiceAPI.sync(db, BROKER, catalog(symbol(9005, "XTIUSD", "Energy", "WTI", "USD")), at=datetime(2026, 9, 8))
+    UniverseServiceAPI.sync(db, "Later Probe Markets", catalog(symbol(77, "XTIUSD", "Energy", "XTI", "USD"), symbol(78, "XNGUSD", "Energy", "XNG", "USD")), at=datetime(2026, 9, 9))
+    UniverseServiceAPI.sync(db, BROKER, catalog(symbol(9005, "XTIUSD", "Energy", "WTI", "USD"), symbol(9006, "XNGUSD", "Energy", "NGAS", "USD")), at=datetime(2026, 9, 10))
+    rows = {row["UID"]: row for row in db.records(schema=TickerAPI.Schema, table=TickerAPI.Table, condition='"UID" IN (:a:, :b:)', parameters={"a": "XTIUSD", "b": "XNGUSD"})}
+    assert (rows["XTIUSD"]["BaseAsset"], rows["XNGUSD"]["BaseAsset"]) == ("WTI", "XNG")
+
 def test_an_existing_ticker_without_a_category_gets_the_default_one(synced):
     db, _ = synced
     db.upsert(schema=TickerAPI.Schema, table=TickerAPI.Table, data=[{"UID": "USDZZZ", "Category": None, "UpdatedBy": "Tester"}], key=["UID"])
