@@ -3,8 +3,8 @@ import pytest
 from datetime import datetime, timezone
 
 import Library.Market
-import Library.Portfolio
-from Library.Portfolio.Order import TimeInForce
+import Library.Book
+from Library.Book.Order import TimeInForce
 from Library.Spotware.Messages import (
     ProtoOAExecutionEvent,
     ProtoOAOrderDetailsRes,

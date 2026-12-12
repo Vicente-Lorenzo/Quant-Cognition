@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from Library.Portfolio.Position import PositionType
+from Library.Book.Position import PositionType
 from Library.Protocol.Action import (
     ActionID,
     BidAboveTargetActionAPI,
@@ -143,14 +143,14 @@ def test_codec_bar_subtick_round_trip():
     tick_codec = BinaryAPI('q', 'd', 'd', 'd', 'd', 'd', 'd', 'd')
     ts = 1706745600000
     tick_values = (ts, 1.08, 1.07, 1.0, 1.0, 1.08, 1.07, 50.0)
-    bar_data = struct.pack('<Bq', UpdateID.BarClosed.value, ts)
+    bar_data = struct.pack('<BBq', UpdateID.BarClosed.value, 0, ts)
     for _ in range(9):
         bar_data += tick_codec.pack(*tick_values)
     bar_data += struct.pack('<d', 1000.0)
-    assert len(bar_data) == RealtimeAPI._bar_payload_ == 593
-    bar_ts = struct.unpack_from('<q', bar_data, 1)[0]
+    assert len(bar_data) == RealtimeAPI._bar_payload_ == 594
+    bar_ts = struct.unpack_from('<q', bar_data, 2)[0]
     assert bar_ts == ts
-    off = 9
+    off = 10
     for _ in range(9):
         sub_ts, ask, bid, ab, bb, aq, bq, vol = tick_codec.unpack(bar_data, off)
         assert sub_ts == ts
@@ -170,13 +170,13 @@ def test_codec_account_round_trip():
 
 def test_codec_security_round_trip():
     codec = RealtimeAPI._binary_security_
-    data = bytes([UpdateID.Security.value]) + codec.pack(1, "EUR", "USD", "Euro vs US Dollar", 5, 0.00001, 0.0001, 100000, 1000.0, 10000000.0, 1000.0, 0, 45.0, 0, -9.71, 4.4, -1, 3)
-    symbol, base, quote, description, digits, ps, pips, lots, vmin, vmax, vstep, cm, comm, sm, sl, ss, sed, tm = codec.unpack(data, 1)
+    data = bytes([UpdateID.Security.value]) + codec.pack(1, "EUR", "USD", "Euro vs US Dollar", 5, 0.00001, 0.0001, 100000, 1000.0, 10000000.0, 1000.0, 0, 45.0, 0, -9.71, 4.4, -1, 3, "1000000:500|5000000:200")
+    symbol, base, quote, description, digits, ps, pips, lots, vmin, vmax, vstep, cm, comm, sm, sl, ss, sed, tm, leverage = codec.unpack(data, 1)
     assert (symbol, base, quote, description) == (1, "EUR", "USD", "Euro vs US Dollar")
     assert digits == 5 and lots == 100000
     assert abs(pips - 0.0001) < 1e-15
     assert (cm, comm, sm, sl, ss) == (0, 45.0, 0, -9.71, 4.4)
-    assert (sed, tm) == (-1, 3)
+    assert (sed, tm, leverage) == (-1, 3, "1000000:500|5000000:200")
 
 def test_codec_position_round_trip():
     codec = BinaryAPI('B', 'i', 'B', 'B', 'q', 'd', 'd', 'd', 'd', 'd', 'd', 'd', 'd', 'D', 'D', 's')
@@ -206,21 +206,23 @@ def test_codec_trade_round_trip():
     assert xp == 1.09
 
 def test_codec_order_round_trip():
-    codec = BinaryAPI('B', 'i', 'B', 'B', 'd', 'd', 'D', 'D', 'q', 's')
-    data = codec.pack(UpdateID.OpenedBuyStopOrder.value, 7, 0, 0, 500.0, 1.10, 1.09, 1.15, 1706745600000, "lb")
-    _, uid, otype, direction, vol, target, sl, tp, exp, label = codec.unpack(data)
+    codec = BinaryAPI('B', 'i', 'B', 'B', 'd', 'd', 'D', 'D', 'D', 'q', 's')
+    data = codec.pack(UpdateID.OpenedBuyStopLimitOrder.value, 7, 2, 0, 500.0, 1.10, 1.09, 1.15, 5.0, 1706745600000, "lb")
+    _, uid, otype, direction, vol, target, sl, tp, limit_range, exp, label = codec.unpack(data)
     assert uid == 7
-    assert otype == 0
+    assert otype == 2
     assert direction == 0
     assert sl == 1.09
+    assert limit_range == 5.0
     assert exp == 1706745600000
 
 def test_codec_order_nullable_expiration():
-    codec = BinaryAPI('B', 'i', 'B', 'B', 'd', 'd', 'D', 'D', 'q', 's')
-    data = codec.pack(UpdateID.OpenedBuyLimitOrder.value, 8, 1, 0, 500.0, 1.10, None, None, 0, None)
-    _, uid, otype, direction, vol, target, sl, tp, exp, label = codec.unpack(data)
+    codec = BinaryAPI('B', 'i', 'B', 'B', 'd', 'd', 'D', 'D', 'D', 'q', 's')
+    data = codec.pack(UpdateID.OpenedBuyLimitOrder.value, 8, 1, 0, 500.0, 1.10, None, None, None, 0, None)
+    _, uid, otype, direction, vol, target, sl, tp, limit_range, exp, label = codec.unpack(data)
     assert sl is None
     assert tp is None
+    assert limit_range is None
     assert label is None
 
 def test_codec_denied_round_trip():
@@ -243,13 +245,17 @@ def test_codec_init_round_trip():
     _, pid = codec.unpack(data)
     assert pid == 1234
 
-def test_the_handshake_carries_the_run_label():
-    data = InitActionAPI(ProcessID=1234, Label="9f2c4e").serialize()
-    assert BinaryAPI('B', 'i', 's').unpack(data) == (ActionID.Init.value, 1234, "9f2c4e")
+def test_the_handshake_carries_the_run_label_the_markets_and_the_tickers():
+    data = InitActionAPI(ProcessID=1234, Label="9f2c4e", Markets="M1|H1|D1", Tickers="EURUSD|US 500").serialize()
+    assert BinaryAPI('B', 'i', 's', 's', 's').unpack(data) == (ActionID.Init.value, 1234, "9f2c4e", "M1|H1|D1", "EURUSD|US 500")
+    assert BinaryAPI('B', 'i', 's', 's', 's').unpack(InitActionAPI(ProcessID=1, Label="x").serialize())[3:] == (None, None)
 
 def test_a_realtime_run_labels_its_orders_with_its_run_folder():
-    assert RealtimeAPI.label(SimpleNamespace(_run_=Path("Runs") / "9f2c4e", _iid_="instance")) == "9f2c4e"
-    assert RealtimeAPI.label(SimpleNamespace(_run_=None, _iid_="instance")) == "instance"
+    assert RealtimeAPI.label(SimpleNamespace(_deployment_=None, _run_=Path("Runs") / "9f2c4e", _iid_="instance")) == "9f2c4e"
+    assert RealtimeAPI.label(SimpleNamespace(_deployment_=None, _run_=None, _iid_="instance")) == "instance"
+
+def test_a_deployment_labels_every_run_of_it_alike_so_a_restart_finds_its_positions():
+    assert RealtimeAPI.label(SimpleNamespace(_deployment_="a1b2c3", _run_=Path("Runs") / "9f2c4e", _iid_="instance")) == "a1b2c3"
 
 def test_codec_field_count_validation():
     codec = BinaryAPI('B', 'i', 'd')
@@ -264,31 +270,31 @@ def test_codec_fixed_size():
     assert with_str._size_ is None
 
 def test_update_construction_with_security_field():
-    update = TickUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Portfolio=None, Tick=None)
+    update = TickUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=None, Tick=None)
     assert update.Tick is None
     assert update.Security is None
     assert update.Account is None
 
 def test_complete_update_construction():
-    update = CompleteUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Portfolio=None)
+    update = CompleteUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=None)
     assert update.Account is None
     assert update.Security is None
 
 def test_filled_order_carries_order():
-    update = FilledBuyStopOrderUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Portfolio=None, Bar=None, Order=None)
+    update = FilledBuyStopOrderUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=None, Bar=None, Order=None)
     assert hasattr(update, "Order")
 
 def test_denied_update_fields():
-    update = DeniedUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Portfolio=None, ActionID=ActionID.OpenBuyPosition, Reason="margin")
+    update = DeniedUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=None, ActionID=ActionID.OpenBuyPosition, Reason="margin")
     assert update.ActionID == ActionID.OpenBuyPosition
     assert update.Reason == "margin"
 
 def test_exception_update_fields():
-    update = ExceptionUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Portfolio=None, Reason="disconnect")
+    update = ExceptionUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=None, Reason="disconnect")
     assert update.Reason == "disconnect"
 
 def test_position_close_carries_trade():
-    update = StopLossBuyPositionUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Portfolio=None, Bar=None, Position=None, Trade=None)
+    update = StopLossBuyPositionUpdateAPI(Account=None, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=None, Bar=None, Position=None, Trade=None)
     assert hasattr(update, "Trade")
 
 def test_update_id_matches_connector_enum(connector_enums):
@@ -296,3 +302,24 @@ def test_update_id_matches_connector_enum(connector_enums):
 
 def test_action_id_matches_connector_enum(connector_enums):
     assert connector_enums["ActionID"] == {member.name: member.value for member in ActionID}
+
+def test_an_order_carries_its_expiry_in_epoch_milliseconds_and_zero_without_one():
+    from datetime import datetime
+    from Library.Protocol.Action import OpenBuyLimitOrderActionAPI, OpenSellStopLimitOrderActionAPI
+    _, volume, price, stop, target, expiry = BinaryAPI('B', 'd', 'd', 'D', 'D', 'q').unpack(OpenBuyLimitOrderActionAPI(Volume=1000.0, LimitPrice=1.1, StopLoss=None, TakeProfit=1.2, Expiry=datetime(2023, 1, 9, 12)).serialize())
+    assert (volume, price, stop, target, expiry) == (1000.0, 1.1, None, 1.2, 1673265600000)
+    unpacked = BinaryAPI('B', 'd', 'd', 'd', 'D', 'D', 'q').unpack(OpenSellStopLimitOrderActionAPI(Volume=1000.0, StopPrice=1.1, LimitPrice=1.09, StopLoss=None, TakeProfit=None).serialize())
+    assert unpacked[-1] == 0
+
+def test_an_open_position_carries_its_trailing_flag_as_one_byte():
+    from Library.Protocol.Action import OpenBuyPositionActionAPI
+    codec = BinaryAPI('B', 's', 'd', 'D', 'D', 'B')
+    assert codec.unpack(OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=10.0, TakeProfit=None, Trailing=True).serialize())[-1] == 1
+    assert codec.unpack(OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=10.0, TakeProfit=None).serialize())[-1] == 0
+
+def test_an_order_expiry_change_carries_epoch_milliseconds_and_zero_to_remove_it():
+    from datetime import datetime
+    from Library.Protocol.Action import ModifySellStopOrderExpiryActionAPI
+    codec = BinaryAPI('B', 'i', 'q')
+    assert codec.unpack(ModifySellStopOrderExpiryActionAPI(OrderID=5, Expiry=datetime(2023, 1, 9, 12)).serialize())[1:] == (5, 1673265600000)
+    assert codec.unpack(ModifySellStopOrderExpiryActionAPI(OrderID=5, Expiry=None).serialize())[-1] == 0

@@ -88,6 +88,17 @@ class UniverseAPI(ServiceAPI):
         self._log_.info(lambda: f"Ticker Operation: Fetched {len(df)} ticker details ({timer.result()})")
         return df
 
+    def leverages(self, ids: list[int]) -> dict[int, str]:
+        def _fetch_():
+            api, tiers = self._api_, {}
+            for identifier in sorted({int(each) for each in ids if each}):
+                response = api._request_("ProtoOAGetDynamicLeverageByIDReq", leverageId=identifier)
+                tiers[identifier] = "|".join(f"{api._units_(tier.volume):g}:{tier.leverage / 100:g}" for tier in response.leverage.tiers) or None
+            return tiers
+        timer, tiers = super()._fetch_(callback=_fetch_)
+        self._log_.info(lambda: f"Leverage Operation: Fetched {len(tiers)} leverage schedules ({timer.result()})")
+        return tiers
+
     def assets(self, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         def _fetch_():
             response = self._api_._request_("ProtoOAAssetListReq")
@@ -141,6 +152,7 @@ class UniverseAPI(ServiceAPI):
         specifications = {}
         for start in range(0, len(current), 100):
             for row in self.ticker(current[start:start + 100], legacy=False).iter_rows(named=True): specifications[row["Symbol"]] = row
+        leverages = self.leverages([specification.get("LeverageId") for specification in specifications.values()])
         rows = []
         for symbol in symbols.iter_rows(named=True):
             group, category = categories.get(symbol["CategoryId"], (None, None))
@@ -180,9 +192,10 @@ class UniverseAPI(ServiceAPI):
                 "SwapPeriod": specification.get("SwapPeriod"),
                 "SwapTime": specification.get("SwapTime"),
                 "SwapSkip": specification.get("SkipSwapPeriods"),
-                "SwapExtraDay": specification.get("SwapRollover3Days"),
+                "SwapExtraDay": None if specification.get("SwapRollover3Days") == "None" else specification.get("SwapRollover3Days"),
                 "SwapWeekends": specification.get("ChargeSwapAtWeekends"),
-                "TradingMode": specification.get("TradingMode")
+                "TradingMode": specification.get("TradingMode"),
+                "Leverage": leverages.get(specification.get("LeverageId"))
             })
         self._log_.info(lambda: f"Catalog Operation: Fetched {len(rows)} Symbols · {len(specifications)} Term Sheets")
         return self._api_.frame(rows, legacy=legacy)

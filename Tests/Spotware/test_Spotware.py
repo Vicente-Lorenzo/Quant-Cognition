@@ -2,9 +2,9 @@ import pytest
 from datetime import datetime, timedelta, timezone
 
 import Library.Market
-import Library.Portfolio
-from Library.Portfolio.Order import OrderStatus, TimeInForce
-from Library.Spotware import SpotwareAPI, UniverseAPI, MarketAPI, StreamingAPI, PortfolioAPI
+import Library.Book
+from Library.Book.Order import OrderStatus, TimeInForce
+from Library.Spotware import SpotwareAPI, UniverseAPI, MarketAPI, StreamingAPI, BookAPI
 from Library.Spotware.Messages import (
     ProtoMessage,
     ProtoOAAccountAuthRes,
@@ -41,11 +41,11 @@ def test_sub_apis_are_bound():
     assert isinstance(api.universe, UniverseAPI)
     assert isinstance(api.market, MarketAPI)
     assert isinstance(api.streaming, StreamingAPI)
-    assert isinstance(api.portfolio, PortfolioAPI)
+    assert isinstance(api.book, BookAPI)
     assert api.universe._api_ is api
     assert api.market._api_ is api
     assert api.streaming._api_ is api
-    assert api.portfolio._api_ is api
+    assert api.book._api_ is api
 def test_authenticate_sends_application_auth(spotware):
     spotware._responses_.append(ProtoOAApplicationAuthRes())
     spotware._responses_.append(ProtoOAAccountAuthRes())
@@ -181,7 +181,7 @@ def test_test_answers_for_the_application_alone_without_a_token(monkeypatch):
     assert SpotwareAPI.test({"Identifier": "cid", "Secret": "cs"}) == "Application authenticated"
 def test_test_counts_the_accounts_a_token_reaches(monkeypatch):
     _offline_(monkeypatch)
-    monkeypatch.setattr(PortfolioAPI, "accounts", lambda self, legacy=None: [1, 2])
+    monkeypatch.setattr(BookAPI, "accounts", lambda self, legacy=None: [1, 2])
     assert SpotwareAPI.test({"Identifier": "cid", "Secret": "cs", "AccessToken": "at"}) == "Application authenticated · Token reaches 2 account(s)"
 def test_a_historical_request_waits_longer_than_the_rest(monkeypatch):
     api = SpotwareAPI(client_id="x", client_secret="y", account_id=1, timeout=7, historical_timeout=90)

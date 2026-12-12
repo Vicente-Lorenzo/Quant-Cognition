@@ -4,17 +4,20 @@ from dataclasses import dataclass
 from Library.Market.Price import Direction
 from Library.Utility.Typing import cast
 from Library.Protocol.Binary import BinaryAPI
-from Library.Portfolio.Position import PositionType
+from Library.Book.Position import PositionType
 from Library.Protocol.Action.Action import ActionAPI, ActionID
 
 @dataclass(slots=True)
 class _OpenPositionActionAPI_(ActionAPI):
 
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 's', 'd', 'D', 'D')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 's', 'd', 'D', 'D', 'B', 's')
     PositionType: PositionType
     Volume: float
     StopLoss: Union[float, None]
     TakeProfit: Union[float, None]
+    Net: bool = False
+    Trailing: bool = False
+    Reference: Union[str, None] = None
 
     def __post_init__(self):
         self.PositionType = PositionType(self.PositionType)
@@ -22,7 +25,7 @@ class _OpenPositionActionAPI_(ActionAPI):
         self.TakeProfit = cast(self.TakeProfit, float, None)
 
     def serialize(self) -> bytes:
-        return self._binary_.pack(self.ActionID.value, self.PositionType.name, self.Volume, self.StopLoss, self.TakeProfit)
+        return self._binary_.pack(self.ActionID.value, self.PositionType.name, self.Volume, self.StopLoss, self.TakeProfit, int(self.Trailing), self.Reference)
 
 @dataclass(slots=True)
 class _PositionVolumeActionAPI_(ActionAPI):

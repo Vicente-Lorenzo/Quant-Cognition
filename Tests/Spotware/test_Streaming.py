@@ -3,7 +3,7 @@ from typing import Union
 import pytest
 
 import Library.Market
-import Library.Portfolio
+import Library.Book
 from Library.Spotware.Messages import (
     PROTO_OA_SPOT_EVENT,
     ProtoOADepthEvent,

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 import Library.Market
-import Library.Portfolio
+import Library.Book
 from Library.Spotware import SpotwareAPI
 from Library.Spotware.Client import ClientAPI
 from Library.Spotware.Messages import ProtoMessage, ProtoOAAccountDisconnectEvent, ProtoOAAccountsTokenInvalidatedEvent, ProtoOAClientDisconnectEvent

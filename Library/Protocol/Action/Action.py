@@ -1,12 +1,15 @@
-from enum import IntFlag
-from typing import Union, ClassVar
-from dataclasses import dataclass
+from __future__ import annotations
+
+from enum import Enum, IntFlag
+from datetime import datetime
+from typing import Any, Union, ClassVar
+from dataclasses import dataclass, field, fields
 
 from Library.Market.Price import Direction
 from Library.Protocol.Binary import BinaryAPI
 from Library.Database.Dataclass import DataclassAPI
 from Library.Utility.Enumeration import EnumerationAPI
-from Library.Utility.Typing import cast
+from Library.Utility.Typing import MISSING, cast
 
 class ActionID(EnumerationAPI):
 
@@ -72,15 +75,43 @@ class ActionID(EnumerationAPI):
     Unsubscribe = 59
     Shutdown = 60
     Complete = 61
+    ModifyBuyStopOrderExpiry = 62
+    ModifySellStopOrderExpiry = 63
+    ModifyBuyLimitOrderExpiry = 64
+    ModifySellLimitOrderExpiry = 65
+    ModifyBuyStopLimitOrderExpiry = 66
+    ModifySellStopLimitOrderExpiry = 67
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
 
     ActionID: ClassVar[ActionID]
     Direction: ClassVar[Direction] = Direction.Neutral
+    Security: Union[str, None] = field(default=None, kw_only=True)
 
     def serialize(self) -> bytes:
         raise NotImplementedError
+
+    @staticmethod
+    def _plain_(value: Any) -> Any:
+        if isinstance(value, Enum): return value.name
+        if isinstance(value, datetime): return value.isoformat()
+        return value
+
+    def record(self) -> dict:
+        return {"ActionID": self.ActionID.name, **{each.name: self._plain_(getattr(self, each.name)) for each in fields(self) if getattr(self, each.name) is not MISSING}}
+
+    @staticmethod
+    def kinds() -> dict:
+        from Library.Protocol import Action as package
+        kinds = (getattr(package, name) for name in package.__all__)
+        return {kind.__dict__["ActionID"]: kind for kind in kinds if isinstance(kind, type) and "ActionID" in kind.__dict__}
+
+    @classmethod
+    def parse(cls, record: dict) -> ActionAPI:
+        values = {name: value for name, value in record.items() if name != "ActionID"}
+        if values.get("Expiry"): values["Expiry"] = datetime.fromisoformat(values["Expiry"])
+        return cls.kinds()[ActionID[record["ActionID"]]](**values)
 
 @dataclass(slots=True)
 class _EmptyActionAPI_(ActionAPI):
@@ -104,12 +135,14 @@ class ShutdownActionAPI(_EmptyActionAPI_):
 class InitActionAPI(ActionAPI):
 
     ActionID: ClassVar[ActionID] = ActionID.Init
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's', 's', 's')
     ProcessID: int
     Label: str
+    Markets: str = ""
+    Tickers: str = ""
 
     def serialize(self) -> bytes:
-        return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label)
+        return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label, self.Markets, self.Tickers)
 
 @dataclass(slots=True)
 class ExecutionActionAPI(_EmptyActionAPI_):

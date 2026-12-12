@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Globalization;
 using System.Text;
 using cAlgo.API;
 using cAlgo.API.Internals;
@@ -17,7 +19,15 @@ public class SystemAPI : IDisposable
 
     public bool PeerDead => _transport_.PeerDead;
 
+    public void Stopping() => _transport_.Stopping();
+
     public void Watchdog(System.Diagnostics.Process peer) => _transport_.Watchdog(peer);
+
+    public void Beat() => _transport_.Beat();
+
+    public void Timeout(long milliseconds) => _transport_.Timeout(milliseconds);
+
+    public void Deadline(long milliseconds) => _transport_.Deadline(milliseconds);
 
     private void Send(byte[] data) => _transport_.Send(data);
 
@@ -45,16 +55,17 @@ public class SystemAPI : IDisposable
     private static PositionTypeID ParsePositionType(string comment)
     {
         if (comment == null) return PositionTypeID.Normal;
-        if (Enum.TryParse<PositionTypeID>(comment, out var result)) return result;
+        if (Enum.TryParse<PositionTypeID>(comment.Split('|')[0], out var result)) return result;
         return PositionTypeID.Normal;
     }
 
-    private static void WriteAccount(MemoryStream ms, IAccount account)
+    private static void WriteAccount(MemoryStream ms, IAccount account, AccountType type)
     {
         WriteString(ms, account.Number.ToString());
         WriteString(ms, account.IsLive ? "Live" : "Demo");
-        ms.WriteByte((byte)account.AccountType);
+        ms.WriteByte((byte)type);
         WriteString(ms, account.Asset.Name);
+        ms.WriteByte((byte)account.Asset.Digits);
         ms.Write(BitConverter.GetBytes(account.Balance), 0, 8);
         ms.Write(BitConverter.GetBytes(account.Equity), 0, 8);
         ms.Write(BitConverter.GetBytes(account.Credit), 0, 8);
@@ -86,6 +97,7 @@ public class SystemAPI : IDisposable
         ms.Write(BitConverter.GetBytes(symbol.SwapShort), 0, 8);
         ms.Write(BitConverter.GetBytes(symbol.Swap3DaysRollover.HasValue ? (int)symbol.Swap3DaysRollover.Value : -1), 0, 4);
         ms.WriteByte((byte)symbol.TradingMode);
+        WriteString(ms, string.Join("|", symbol.DynamicLeverage.Select(tier => $"{tier.Volume.ToString(CultureInfo.InvariantCulture)}:{tier.Leverage.ToString(CultureInfo.InvariantCulture)}")));
     }
 
     private static void WriteTick(MemoryStream ms, RobotAPI.xTick tick)
@@ -124,12 +136,13 @@ public class SystemAPI : IDisposable
         ms.Write(BitConverter.GetBytes(order.TargetPrice), 0, 8);
         ms.Write(BitConverter.GetBytes(NanIfNull(order.StopLoss)), 0, 8);
         ms.Write(BitConverter.GetBytes(NanIfNull(order.TakeProfit)), 0, 8);
+        ms.Write(BitConverter.GetBytes(NanIfNull(order.StopLimitRangePips)), 0, 8);
         long expMs = order.ExpirationTime.HasValue ? ((DateTimeOffset)order.ExpirationTime.Value).ToUnixTimeMilliseconds() : 0L;
         ms.Write(BitConverter.GetBytes(expMs), 0, 8);
         WriteString(ms, order.Label);
     }
 
-    private static void WritePosition(MemoryStream ms, Position position)
+    private static void WritePosition(MemoryStream ms, Position position, double margin)
     {
         ms.Write(BitConverter.GetBytes(position.Id), 0, 4);
         ms.WriteByte((byte)ParsePositionType(position.Comment));
@@ -143,6 +156,7 @@ public class SystemAPI : IDisposable
         ms.Write(BitConverter.GetBytes(position.Swap), 0, 8);
         ms.Write(BitConverter.GetBytes(position.NetProfit), 0, 8);
         ms.Write(BitConverter.GetBytes(position.Margin), 0, 8);
+        ms.Write(BitConverter.GetBytes(margin), 0, 8);
         ms.Write(BitConverter.GetBytes(NanIfNull(position.StopLoss)), 0, 8);
         ms.Write(BitConverter.GetBytes(NanIfNull(position.TakeProfit)), 0, 8);
         WriteString(ms, position.Label);
@@ -167,86 +181,103 @@ public class SystemAPI : IDisposable
         WriteString(ms, trade.Label);
     }
 
+    private static MemoryStream Header(UpdateID update_id, byte lane)
+    {
+        var ms = new MemoryStream();
+        ms.WriteByte((byte)update_id);
+        ms.WriteByte(lane);
+        return ms;
+    }
+
     public void SendUpdateInit(int pid)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)UpdateID.Init);
+        using var ms = Header(UpdateID.Init, 0);
         ms.Write(BitConverter.GetBytes(pid), 0, 4);
         Send(ms.ToArray());
     }
 
     public void SendUpdateComplete()
     {
-        Send(new[] { (byte)UpdateID.Complete });
+        Send(new[] { (byte)UpdateID.Complete, (byte)0 });
     }
 
     public void SendUpdateExecution()
     {
-        Send(new[] { (byte)UpdateID.Execution });
+        Send(new[] { (byte)UpdateID.Execution, (byte)0 });
     }
 
     public void SendUpdateShutdown()
     {
-        Send(new[] { (byte)UpdateID.Shutdown });
+        Send(new[] { (byte)UpdateID.Shutdown, (byte)0 });
     }
 
-    public void SendUpdateAccount(IAccount account)
+    public void SendUpdateAccount(IAccount account, AccountType type)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)UpdateID.Account);
-        WriteAccount(ms, account);
+        using var ms = Header(UpdateID.Account, 0);
+        WriteAccount(ms, account, type);
         Send(ms.ToArray());
     }
 
-    public void SendUpdateSymbol(Symbol symbol)
+    public void SendUpdateSymbol(byte lane, Symbol symbol)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)UpdateID.Security);
+        using var ms = Header(UpdateID.Security, lane);
         WriteSymbol(ms, symbol);
         Send(ms.ToArray());
     }
 
-    public byte[] BuildUpdateTick(UpdateID update_id, RobotAPI.xTick tick)
+    public byte[] BuildUpdateTick(UpdateID update_id, byte lane, RobotAPI.xTick tick)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)update_id);
+        using var ms = Header(update_id, lane);
         WriteTick(ms, tick);
         return ms.ToArray();
     }
 
-    public byte[] BuildUpdateBar(UpdateID update_id, RobotAPI.xBar bar)
+    public byte[] BuildUpdateBar(UpdateID update_id, byte lane, byte market, RobotAPI.xBar bar)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)update_id);
+        using var ms = Header(update_id, lane);
+        ms.WriteByte(market);
         WriteBar(ms, bar);
         return ms.ToArray();
     }
 
-    public byte[] BuildUpdateOrder(UpdateID update_id, RobotAPI.xBar bar, PendingOrder order)
+    public byte[] BuildUpdateOrder(UpdateID update_id, byte lane, RobotAPI.xBar bar, PendingOrder order)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)update_id);
+        using var ms = Header(update_id, lane);
         WriteBar(ms, bar);
         WriteOrder(ms, order);
         return ms.ToArray();
     }
 
-    public byte[] BuildUpdatePosition(UpdateID update_id, RobotAPI.xBar bar, Position position)
+    public byte[] BuildUpdatePosition(UpdateID update_id, byte lane, RobotAPI.xBar bar, Position position, double margin)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)update_id);
+        using var ms = Header(update_id, lane);
         WriteBar(ms, bar);
-        WritePosition(ms, position);
+        WritePosition(ms, position, margin);
         return ms.ToArray();
     }
 
-    public byte[] BuildUpdatePositionTrade(UpdateID update_id, RobotAPI.xBar bar, Position position, HistoricalTrade trade)
+    public byte[] BuildUpdatePositionTrade(UpdateID update_id, byte lane, RobotAPI.xBar bar, Position position, HistoricalTrade trade, double margin)
     {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)update_id);
+        using var ms = Header(update_id, lane);
         WriteBar(ms, bar);
-        WritePosition(ms, position);
+        WritePosition(ms, position, margin);
         WriteTrade(ms, trade);
+        return ms.ToArray();
+    }
+
+    public byte[] BuildUpdateMarginCall(byte lane, double level, double threshold)
+    {
+        using var ms = Header(UpdateID.MarginCallTrigger, lane);
+        ms.Write(BitConverter.GetBytes(level), 0, 8);
+        ms.Write(BitConverter.GetBytes(threshold), 0, 8);
+        return ms.ToArray();
+    }
+
+    public byte[] BuildUpdateDenied(byte lane, ActionID action_id, string reason)
+    {
+        using var ms = Header(UpdateID.Denied, lane);
+        ms.WriteByte((byte)action_id);
+        WriteString(ms, reason);
         return ms.ToArray();
     }
 

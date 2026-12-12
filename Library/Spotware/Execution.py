@@ -5,7 +5,7 @@ from datetime import datetime
 from collections.abc import Sequence
 
 from Library.Database.Dataframe import pd, pl
-from Library.Portfolio.Order import TimeInForce
+from Library.Book.Order import TimeInForce
 from Library.Spotware.Messages import ProtoOAExecutionEvent, ProtoOAOrderErrorEvent, ProtoOAOrderType, ProtoOATimeInForce, ProtoOATradeSide
 from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
@@ -148,7 +148,7 @@ class ExecutionAPI(ServiceAPI):
 
     def _resolve_orders_(self, order: Union[int, Sequence[int], None]) -> list[int]:
         if order is None:
-            orders = self._api_.portfolio.orders(legacy=False)
+            orders = self._api_.book.orders(legacy=False)
             return [] if orders.is_empty() else orders["OrderID"].to_list()
         return [int(i) for i in order] if self._is_seq_(order) else [int(order)]
 
@@ -156,11 +156,11 @@ class ExecutionAPI(ServiceAPI):
                             position: Union[int, Sequence[int], None],
                             volume: Union[float, Sequence[float], None]) -> list[tuple[int, float]]:
         if position is None:
-            positions = self._api_.portfolio.positions(legacy=False)
+            positions = self._api_.book.positions(legacy=False)
             return [] if positions.is_empty() else list(zip(positions["PositionID"].to_list(), positions["Volume"].to_list()))
         ids = [int(i) for i in position] if self._is_seq_(position) else [int(position)]
         if volume is None:
-            positions = self._api_.portfolio.positions(legacy=False)
+            positions = self._api_.book.positions(legacy=False)
             volumes = {} if positions.is_empty() else dict(zip(positions["PositionID"].to_list(), positions["Volume"].to_list()))
             missing = [str(i) for i in ids if i not in volumes]
             if missing: raise LookupError(f"Close Position Operation: Failed · Position {' · '.join(missing)} is not open")

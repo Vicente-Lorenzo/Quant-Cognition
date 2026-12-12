@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from Library.Market.Price import Direction
 from Library.Database.Dataclass import DataclassAPI
 from Library.Utility.Enumeration import EnumerationAPI
-from Library.Portfolio.Account import AccountAPI
+from Library.Book.Account import AccountAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Market.Bar import BarAPI
 from Library.Market.Tick import TickAPI
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from Library.Indicator.Technical import TechnicalAPI
     from Library.Indicator.Fundamental import FundamentalAPI
     from Library.Indicator.Sentimental import SentimentalAPI
-    from Library.Portfolio.Portfolio import PortfolioAPI
+    from Library.Book.Book import BookAPI
 
 class UpdateID(EnumerationAPI):
 
@@ -103,6 +103,16 @@ class UpdateID(EnumerationAPI):
     Exception = 80
     Shutdown = 81
     Complete = 82
+    ModifiedBuyStopOrderExpiry = 83
+    ModifiedSellStopOrderExpiry = 84
+    ModifiedBuyLimitOrderExpiry = 85
+    ModifiedSellLimitOrderExpiry = 86
+    ModifiedBuyStopLimitOrderExpiry = 87
+    ModifiedSellStopLimitOrderExpiry = 88
+    MarginCallDecreasedBuyPositionVolume = 89
+    MarginCallDecreasedSellPositionVolume = 90
+    MarginCallTrigger = 91
+    Proposals = 92
 
 @dataclass(slots=True)
 class UpdateAPI(DataclassAPI):
@@ -114,7 +124,7 @@ class UpdateAPI(DataclassAPI):
     Technical: TechnicalAPI
     Fundamental: FundamentalAPI
     Sentimental: SentimentalAPI
-    Portfolio: PortfolioAPI
+    Book: BookAPI
 
 @dataclass(slots=True)
 class CompleteUpdateAPI(UpdateAPI):
@@ -130,6 +140,12 @@ class InitUpdateAPI(UpdateAPI):
 class AccountUpdateAPI(UpdateAPI):
 
     pass
+
+@dataclass(slots=True)
+class MarginCallTriggerUpdateAPI(UpdateAPI):
+
+    Level: float
+    Threshold: float
 
 @dataclass(slots=True)
 class SecurityUpdateAPI(UpdateAPI):
@@ -157,6 +173,7 @@ __all__ = [
     "CompleteUpdateAPI",
     "InitUpdateAPI",
     "AccountUpdateAPI",
+    "MarginCallTriggerUpdateAPI",
     "SecurityUpdateAPI",
     "ExecutionUpdateAPI",
     "TickUpdateAPI",

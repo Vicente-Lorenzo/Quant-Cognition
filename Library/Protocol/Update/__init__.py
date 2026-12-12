@@ -10,9 +10,13 @@ from Library.Protocol.Update.Order import *
 from Library.Protocol.Update import Failure
 from Library.Protocol.Update.Failure import *
 
+from Library.Protocol.Update import Portfolio
+from Library.Protocol.Update.Portfolio import *
+
 __all__ = [
     *Update.__all__,
     *Position.__all__,
     *Order.__all__,
-    *Failure.__all__
+    *Failure.__all__,
+    *Portfolio.__all__
 ]

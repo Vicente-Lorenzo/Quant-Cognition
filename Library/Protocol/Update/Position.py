@@ -3,8 +3,8 @@ from dataclasses import dataclass
 
 from Library.Market.Price import Direction
 from Library.Protocol.Update.Update import UpdateAPI
-from Library.Portfolio.Position import PositionAPI
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Position import PositionAPI
+from Library.Book.Trade import TradeAPI
 from Library.Market.Bar import BarAPI
 
 @dataclass(slots=True)
@@ -108,6 +108,16 @@ class MarginCallSellPositionUpdateAPI(_TradeUpdateAPI_):
 
     Direction: ClassVar[Direction] = Direction.Sell
 
+@dataclass(slots=True)
+class MarginCallDecreasedBuyPositionVolumeUpdateAPI(_TradeUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class MarginCallDecreasedSellPositionVolumeUpdateAPI(_TradeUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Sell
+
 __all__ = [
     "OpenedBuyPositionUpdateAPI",
     "OpenedSellPositionUpdateAPI",
@@ -126,5 +136,7 @@ __all__ = [
     "TakeProfitBuyPositionUpdateAPI",
     "TakeProfitSellPositionUpdateAPI",
     "MarginCallBuyPositionUpdateAPI",
-    "MarginCallSellPositionUpdateAPI"
+    "MarginCallSellPositionUpdateAPI",
+    "MarginCallDecreasedBuyPositionVolumeUpdateAPI",
+    "MarginCallDecreasedSellPositionVolumeUpdateAPI"
 ]

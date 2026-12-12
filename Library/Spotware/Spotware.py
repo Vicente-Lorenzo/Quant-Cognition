@@ -14,7 +14,7 @@ from Library.Spotware.Client import ClientAPI
 from Library.Spotware.Execution import ExecutionAPI
 from Library.Spotware.Market import MarketAPI
 from Library.Spotware.Messages import ERROR_RES, PROTO_OA_ACCOUNT_DISCONNECT_EVENT, PROTO_OA_ACCOUNTS_TOKEN_INVALIDATED_EVENT, PROTO_OA_CLIENT_DISCONNECT_EVENT, PROTO_OA_ERROR_RES
-from Library.Spotware.Portfolio import PortfolioAPI
+from Library.Spotware.Book import BookAPI
 from Library.Spotware.Streaming import StreamingAPI
 from Library.Spotware.Token import TokenAPI
 from Library.Spotware.Universe import UniverseAPI
@@ -67,7 +67,7 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
         self.universe = UniverseAPI(self)
         self.market = MarketAPI(self)
         self.streaming = StreamingAPI(self)
-        self.portfolio = PortfolioAPI(self)
+        self.book = BookAPI(self)
         self.execution = ExecutionAPI(self)
 
     @classmethod
@@ -79,7 +79,7 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
     def test(cls, values: dict) -> str:
         with cls.of(values) as api:
             if not api._access_token_: return "Application authenticated"
-            reached = api.portfolio.accounts()
+            reached = api.book.accounts()
         return f"Application authenticated · Token reaches {len(reached)} account(s)"
 
     @classmethod

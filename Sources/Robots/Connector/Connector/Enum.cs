@@ -16,6 +16,8 @@ public enum StrategyType
     DDPG = 3,
     Trend = 4,
     Test = 5,
+    Context = 6,
+    Script = 7,
 }
 
 public enum VerboseLevel
@@ -124,6 +126,16 @@ public enum UpdateID
     Exception = 80,
     Shutdown = 81,
     Complete = 82,
+    ModifiedBuyStopOrderExpiry = 83,
+    ModifiedSellStopOrderExpiry = 84,
+    ModifiedBuyLimitOrderExpiry = 85,
+    ModifiedSellLimitOrderExpiry = 86,
+    ModifiedBuyStopLimitOrderExpiry = 87,
+    ModifiedSellStopLimitOrderExpiry = 88,
+    MarginCallDecreasedBuyPositionVolume = 89,
+    MarginCallDecreasedSellPositionVolume = 90,
+    MarginCallTrigger = 91,
+    Proposals = 92,
 }
 
 public enum ActionID
@@ -190,6 +202,12 @@ public enum ActionID
     Unsubscribe = 59,
     Shutdown = 60,
     Complete = 61,
+    ModifyBuyStopOrderExpiry = 62,
+    ModifySellStopOrderExpiry = 63,
+    ModifyBuyLimitOrderExpiry = 64,
+    ModifySellLimitOrderExpiry = 65,
+    ModifyBuyStopLimitOrderExpiry = 66,
+    ModifySellStopLimitOrderExpiry = 67,
 }
 
 [System.Flags]

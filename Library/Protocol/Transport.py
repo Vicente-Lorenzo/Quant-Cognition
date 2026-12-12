@@ -1,8 +1,10 @@
 import mmap
+import time
 import struct
 import ctypes
 import ctypes.wintypes as wt
 import threading
+from typing import Union
 
 class PeerExit(SystemExit):
 
@@ -23,6 +25,8 @@ class TransportAPI:
     _K32_.CloseHandle.restype = wt.BOOL
     _K32_.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
     _K32_.OpenProcess.restype = wt.HANDLE
+    _K32_.GetTickCount64.argtypes = []
+    _K32_.GetTickCount64.restype = ctypes.c_uint64
 
     _INFINITE_ = 0xFFFFFFFF
     _SYNCHRONIZE_ = 0x00100000
@@ -31,14 +35,17 @@ class TransportAPI:
     _BUF_SIZE_ = 4096
     _POLL_MS_ = 500
     _LENGTH_ = struct.Struct('<I')
+    _BEAT_ = struct.Struct('<q')
 
-    def __init__(self, iid: str, create: bool = False) -> None:
+    def __init__(self, iid: str, create: bool = False, timeout: float = 0.0) -> None:
         self._iid_: str = iid
+        self._timeout_: float = timeout
         self._closed_: bool = False
         self._peer_dead_: threading.Event = threading.Event()
         prefix = f"cAlgo_{iid}"
         self._update_buf_ = mmap.mmap(-1, self._BUF_SIZE_, f"{prefix}_update")
         self._action_buf_ = mmap.mmap(-1, self._BUF_SIZE_, f"{prefix}_action")
+        self._beat_buf_ = mmap.mmap(-1, 2 * self._BEAT_.size, f"{prefix}_beat")
         if create:
             self._ur_ = self._K32_.CreateEventW(None, False, False, f"{prefix}_ur")
             self._uc_ = self._K32_.CreateEventW(None, False, False, f"{prefix}_uc")
@@ -64,16 +71,30 @@ class TransportAPI:
         size = TransportAPI._LENGTH_.unpack(buf.read(4))[0]
         return buf.read(size)
 
-    def _wait_(self, handle) -> None:
+    def bound(self) -> bool:
+        return all((self._ur_, self._uc_, self._ar_, self._ac_))
+
+    def beat(self) -> None:
+        self._BEAT_.pack_into(self._beat_buf_, self._BEAT_.size, self._K32_.GetTickCount64())
+
+    def silence(self) -> float:
+        peer = self._BEAT_.unpack_from(self._beat_buf_, 0)[0]
+        return (self._K32_.GetTickCount64() - peer) / 1000.0 if peer > 0 else 0.0
+
+    def _wait_(self, handle, timeout: Union[float, None] = None) -> None:
+        deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             if self._closed_:
                 raise SystemExit("Transport closed")
             if self._peer_dead_.is_set():
                 raise PeerExit("Peer process exited")
+            self.beat()
             result = self._K32_.WaitForSingleObject(handle, self._POLL_MS_)
             if result == 0:
                 return
             if result == self._WAIT_TIMEOUT_:
+                if deadline is not None and time.monotonic() >= deadline: raise TimeoutError(f"Transport Wait: Failed · No peer message within {timeout:g}s")
+                if self._timeout_ > 0 and (silent := self.silence()) > self._timeout_: raise PeerExit(f"Peer silent for {silent:.0f}s")
                 continue
             raise SystemExit(f"WaitForSingleObject failed: {result}")
 
@@ -84,10 +105,10 @@ class TransportAPI:
         self._K32_.SetEvent(self._ar_)
         self._wait_(self._ac_)
 
-    def receive(self) -> bytes:
+    def receive(self, timeout: Union[float, None] = None) -> bytes:
         if self._closed_:
             raise SystemExit("Transport closed")
-        self._wait_(self._ur_)
+        self._wait_(self._ur_, timeout)
         data = self._read_(self._update_buf_)
         self._K32_.SetEvent(self._uc_)
         return data
@@ -103,6 +124,13 @@ class TransportAPI:
         t = threading.Thread(target=_watch_, name="Watchdog", daemon=True)
         t.start()
 
+    @classmethod
+    def stop(cls, iid: str) -> bool:
+        handle = cls._K32_.OpenEventW(cls._EVENT_ACCESS_, False, f"cAlgo_{iid}_stop")
+        if not handle: return False
+        try: return bool(cls._K32_.SetEvent(handle))
+        finally: cls._K32_.CloseHandle(handle)
+
     def close(self) -> None:
         if self._closed_:
             return
@@ -110,7 +138,7 @@ class TransportAPI:
         for h in (self._ur_, self._uc_, self._ar_, self._ac_):
             if h:
                 self._K32_.CloseHandle(h)
-        for buf in (self._update_buf_, self._action_buf_):
+        for buf in (self._update_buf_, self._action_buf_, self._beat_buf_):
             if buf:
                 buf.close()
 

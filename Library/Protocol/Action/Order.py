@@ -1,19 +1,23 @@
 from typing import Union, ClassVar
+from datetime import datetime
 from dataclasses import dataclass
 
 from Library.Market.Price import Direction
 from Library.Utility.Typing import cast
+from Library.Utility.Datetime import datetime_to_epoch
 from Library.Protocol.Binary import BinaryAPI
 from Library.Protocol.Action.Action import ActionAPI, ActionID
 
 @dataclass(slots=True)
 class _OpenStopOrderActionAPI_(ActionAPI):
 
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'd', 'd', 'D', 'D')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'd', 'd', 'D', 'D', 'q', 's')
     Volume: float
     StopPrice: float
     StopLoss: Union[float, None]
     TakeProfit: Union[float, None]
+    Expiry: Union[datetime, None] = None
+    Reference: Union[str, None] = None
 
     def __post_init__(self):
         self.StopPrice = cast(self.StopPrice, float, None)
@@ -21,16 +25,18 @@ class _OpenStopOrderActionAPI_(ActionAPI):
         self.TakeProfit = cast(self.TakeProfit, float, None)
 
     def serialize(self) -> bytes:
-        return self._binary_.pack(self.ActionID.value, self.Volume, self.StopPrice, self.StopLoss, self.TakeProfit)
+        return self._binary_.pack(self.ActionID.value, self.Volume, self.StopPrice, self.StopLoss, self.TakeProfit, datetime_to_epoch(self.Expiry) if self.Expiry else 0, self.Reference)
 
 @dataclass(slots=True)
 class _OpenLimitOrderActionAPI_(ActionAPI):
 
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'd', 'd', 'D', 'D')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'd', 'd', 'D', 'D', 'q', 's')
     Volume: float
     LimitPrice: float
     StopLoss: Union[float, None]
     TakeProfit: Union[float, None]
+    Expiry: Union[datetime, None] = None
+    Reference: Union[str, None] = None
 
     def __post_init__(self):
         self.LimitPrice = cast(self.LimitPrice, float, None)
@@ -38,17 +44,19 @@ class _OpenLimitOrderActionAPI_(ActionAPI):
         self.TakeProfit = cast(self.TakeProfit, float, None)
 
     def serialize(self) -> bytes:
-        return self._binary_.pack(self.ActionID.value, self.Volume, self.LimitPrice, self.StopLoss, self.TakeProfit)
+        return self._binary_.pack(self.ActionID.value, self.Volume, self.LimitPrice, self.StopLoss, self.TakeProfit, datetime_to_epoch(self.Expiry) if self.Expiry else 0, self.Reference)
 
 @dataclass(slots=True)
 class _OpenStopLimitOrderActionAPI_(ActionAPI):
 
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'd', 'd', 'd', 'D', 'D')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'd', 'd', 'd', 'D', 'D', 'q', 's')
     Volume: float
     StopPrice: float
     LimitPrice: float
     StopLoss: Union[float, None]
     TakeProfit: Union[float, None]
+    Expiry: Union[datetime, None] = None
+    Reference: Union[str, None] = None
 
     def __post_init__(self):
         self.StopPrice = cast(self.StopPrice, float, None)
@@ -57,7 +65,7 @@ class _OpenStopLimitOrderActionAPI_(ActionAPI):
         self.TakeProfit = cast(self.TakeProfit, float, None)
 
     def serialize(self) -> bytes:
-        return self._binary_.pack(self.ActionID.value, self.Volume, self.StopPrice, self.LimitPrice, self.StopLoss, self.TakeProfit)
+        return self._binary_.pack(self.ActionID.value, self.Volume, self.StopPrice, self.LimitPrice, self.StopLoss, self.TakeProfit, datetime_to_epoch(self.Expiry) if self.Expiry else 0, self.Reference)
 
 @dataclass(slots=True)
 class _ModifyOrderVolumeActionAPI_(ActionAPI):
@@ -358,6 +366,52 @@ class CloseSellStopLimitOrderActionAPI(_CloseOrderActionAPI_):
     ActionID: ClassVar[ActionID] = ActionID.CloseSellStopLimitOrder
     Direction: ClassVar[Direction] = Direction.Sell
 
+@dataclass(slots=True)
+class _ModifyOrderExpiryActionAPI_(ActionAPI):
+
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 'q')
+    OrderID: int
+    Expiry: Union[datetime, None]
+
+    def serialize(self) -> bytes:
+        return self._binary_.pack(self.ActionID.value, self.OrderID, datetime_to_epoch(self.Expiry) if self.Expiry else 0)
+
+@dataclass(slots=True)
+class ModifyBuyStopOrderExpiryActionAPI(_ModifyOrderExpiryActionAPI_):
+
+    ActionID: ClassVar[ActionID] = ActionID.ModifyBuyStopOrderExpiry
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class ModifySellStopOrderExpiryActionAPI(_ModifyOrderExpiryActionAPI_):
+
+    ActionID: ClassVar[ActionID] = ActionID.ModifySellStopOrderExpiry
+    Direction: ClassVar[Direction] = Direction.Sell
+
+@dataclass(slots=True)
+class ModifyBuyLimitOrderExpiryActionAPI(_ModifyOrderExpiryActionAPI_):
+
+    ActionID: ClassVar[ActionID] = ActionID.ModifyBuyLimitOrderExpiry
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class ModifySellLimitOrderExpiryActionAPI(_ModifyOrderExpiryActionAPI_):
+
+    ActionID: ClassVar[ActionID] = ActionID.ModifySellLimitOrderExpiry
+    Direction: ClassVar[Direction] = Direction.Sell
+
+@dataclass(slots=True)
+class ModifyBuyStopLimitOrderExpiryActionAPI(_ModifyOrderExpiryActionAPI_):
+
+    ActionID: ClassVar[ActionID] = ActionID.ModifyBuyStopLimitOrderExpiry
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class ModifySellStopLimitOrderExpiryActionAPI(_ModifyOrderExpiryActionAPI_):
+
+    ActionID: ClassVar[ActionID] = ActionID.ModifySellStopLimitOrderExpiry
+    Direction: ClassVar[Direction] = Direction.Sell
+
 __all__ = [
     "OpenBuyStopOrderActionAPI",
     "OpenSellStopOrderActionAPI",
@@ -396,5 +450,11 @@ __all__ = [
     "ModifyBuyStopLimitOrderTakeProfitActionAPI",
     "ModifySellStopLimitOrderTakeProfitActionAPI",
     "CloseBuyStopLimitOrderActionAPI",
-    "CloseSellStopLimitOrderActionAPI"
+    "CloseSellStopLimitOrderActionAPI",
+    "ModifyBuyStopOrderExpiryActionAPI",
+    "ModifySellStopOrderExpiryActionAPI",
+    "ModifyBuyLimitOrderExpiryActionAPI",
+    "ModifySellLimitOrderExpiryActionAPI",
+    "ModifyBuyStopLimitOrderExpiryActionAPI",
+    "ModifySellStopLimitOrderExpiryActionAPI"
 ]

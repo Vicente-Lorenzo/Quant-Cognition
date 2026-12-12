@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from Library.Market.Price import Direction
 from Library.Protocol.Update.Update import UpdateAPI
-from Library.Portfolio.Order import OrderAPI
+from Library.Book.Order import OrderAPI
 from Library.Market.Bar import BarAPI
 
 @dataclass(slots=True)
@@ -262,6 +262,36 @@ class ExpiredSellStopLimitOrderUpdateAPI(_OrderUpdateAPI_):
 
     Direction: ClassVar[Direction] = Direction.Sell
 
+@dataclass(slots=True)
+class ModifiedBuyStopOrderExpiryUpdateAPI(_OrderUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class ModifiedSellStopOrderExpiryUpdateAPI(_OrderUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Sell
+
+@dataclass(slots=True)
+class ModifiedBuyLimitOrderExpiryUpdateAPI(_OrderUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class ModifiedSellLimitOrderExpiryUpdateAPI(_OrderUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Sell
+
+@dataclass(slots=True)
+class ModifiedBuyStopLimitOrderExpiryUpdateAPI(_OrderUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Buy
+
+@dataclass(slots=True)
+class ModifiedSellStopLimitOrderExpiryUpdateAPI(_OrderUpdateAPI_):
+
+    Direction: ClassVar[Direction] = Direction.Sell
+
 __all__ = [
     "OpenedBuyStopOrderUpdateAPI",
     "OpenedSellStopOrderUpdateAPI",
@@ -312,5 +342,11 @@ __all__ = [
     "FilledBuyStopLimitOrderUpdateAPI",
     "FilledSellStopLimitOrderUpdateAPI",
     "ExpiredBuyStopLimitOrderUpdateAPI",
-    "ExpiredSellStopLimitOrderUpdateAPI"
+    "ExpiredSellStopLimitOrderUpdateAPI",
+    "ModifiedBuyStopOrderExpiryUpdateAPI",
+    "ModifiedSellStopOrderExpiryUpdateAPI",
+    "ModifiedBuyLimitOrderExpiryUpdateAPI",
+    "ModifiedSellLimitOrderExpiryUpdateAPI",
+    "ModifiedBuyStopLimitOrderExpiryUpdateAPI",
+    "ModifiedSellStopLimitOrderExpiryUpdateAPI"
 ]

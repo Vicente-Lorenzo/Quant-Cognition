@@ -6,7 +6,7 @@ from twisted.internet import reactor
 from twisted.internet.threads import blockingCallFromThread
 
 import Library.Market
-import Library.Portfolio
+import Library.Book
 from Library.Credential import VaultAPI
 from Library.Database.Dataframe import pl
 from Library.Spotware import SpotwareAPI
@@ -36,7 +36,7 @@ def live(request):
     api = SpotwareAPI.of(values, account=account)
     assert api._host_ == "demo.ctraderapi.com"
     with api:
-        listed = api.portfolio.accounts()
+        listed = api.book.accounts()
         assert not bool(listed.filter(pl.col("AccountID") == account)["IsLive"][0])
         yield api, account
 
@@ -69,7 +69,7 @@ def _ours_(api) -> tuple:
 
 def test_the_account_is_a_demo_account(live):
     api, account = live
-    frame = api.portfolio.account()
+    frame = api.book.account()
     assert frame["AccountID"][0] == account and frame["MoneyDigits"][0] >= 0
 
 def test_the_universe_describes_eurusd(live, eurusd):
@@ -121,21 +121,21 @@ def test_an_execution_round_trip_leaves_nothing_open(live, trading):
         buy = opened["PositionID"][0]
         assert buy is not None
         time.sleep(1.5)
-        entry = float(api.portfolio.position(buy)["EntryPrice"][0])
+        entry = float(api.book.position(buy)["EntryPrice"][0])
         api.execution.modify_position(buy, stop_loss=round(entry * 0.99, digits), take_profit=round(entry * 1.01, digits))
         api.execution.close_position(buy, volume=minimum)
         time.sleep(1.5)
-        assert api.portfolio.position(buy)["Volume"][0] == minimum
+        assert api.book.position(buy)["Volume"][0] == minimum
         api.execution.close_position(buy, volume=minimum)
         pending = [api.execution.limit_buy_order(symbol, minimum, round(bid * 0.95, digits), label=LABEL)["OrderID"][0], api.execution.stop_buy_order(symbol, minimum, round(bid * 1.05, digits), label=LABEL)["OrderID"][0], api.execution.stop_limit_buy_order(symbol, minimum, round(bid * 1.05, digits), 100, label=LABEL)["OrderID"][0]]
         assert None not in pending
         api.execution.modify_order(pending[0], limit_price=round(bid * 0.94, digits))
         api.execution.close_order(pending)
         time.sleep(2)
-        trades = api.portfolio.trades(session)
+        trades = api.book.trades(session)
         ours = trades.filter(pl.col("PositionID") == buy)
         assert len(ours) == 2 and set(ours["Direction"].to_list()) == {"Buy"}
-        paged = api.portfolio.trades(session, rows=1)
+        paged = api.book.trades(session, rows=1)
         assert sorted(paged["TradeID"].to_list()) == sorted(trades["TradeID"].to_list())
     finally:
         time.sleep(1.5)
@@ -150,7 +150,7 @@ def test_every_reader_answers(live):
     start = utc_now() - timedelta(days=30)
     assert len(api.universe.tickers()) > 800 and len(api.universe.tickers(archived=True)) >= len(api.universe.tickers())
     for frame in (api.universe.assets(), api.universe.classes(), api.universe.categories(), api.universe.catalog()): assert len(frame) > 0
-    for frame in (api.portfolio.positions(), api.portfolio.orders(), api.portfolio.pnl(), api.portfolio.orders(start), api.portfolio.trades(start), api.portfolio.deals(start), api.portfolio.cashflow(start)): assert frame is not None and hasattr(frame, "columns")
+    for frame in (api.book.positions(), api.book.orders(), api.book.pnl(), api.book.orders(start), api.book.trades(start), api.book.deals(start), api.book.cashflow(start)): assert frame is not None and hasattr(frame, "columns")
     stop = api.universe.changes(lambda changed: None)
     stop()
 
@@ -158,18 +158,18 @@ def test_a_round_trip_moves_the_balance_by_exactly_its_net_pnl(live, trading):
     api, _ = live
     symbol, _, _ = trading
     minimum = float(api.universe.ticker(symbol)["MinVolume"][0])
-    info = api.portfolio.account()
+    info = api.book.account()
     before, digits = float(info["Balance"][0]), int(info["MoneyDigits"][0])
     session = utc_now() - timedelta(seconds=5)
     try:
         position = api.execution.market_buy_order(symbol, minimum, label=LABEL)["PositionID"][0]
         time.sleep(1.5)
-        assert float(api.portfolio.account()["Balance"][0]) == before
+        assert float(api.book.account()["Balance"][0]) == before
         api.execution.close_position(position)
     finally:
         _flatten_(api)
-    after = float(api.portfolio.account()["Balance"][0])
-    trade = api.portfolio.trades(session).filter(pl.col("PositionID") == position)
+    after = float(api.book.account()["Balance"][0])
+    trade = api.book.trades(session).filter(pl.col("PositionID") == position)
     assert len(trade) == 1
     assert round(after - before, digits) == round(float(trade["NetPnL"][0]), digits) and round(float(trade["ExitBalance"][0]), digits) == round(after, digits)
 
@@ -182,7 +182,7 @@ def test_the_sell_side_and_every_order_type_round_trip(live, trading):
     try:
         sold = api.execution.market_sell_order(symbol, minimum, relative_stop_loss=100 * pip, relative_take_profit=100 * pip, label=LABEL)["PositionID"][0]
         time.sleep(1.5)
-        held = api.portfolio.position(sold)
+        held = api.book.position(sold)
         assert held["Direction"][0] == "Sell" and held["StopLossPrice"][0] > held["EntryPrice"][0] > held["TakeProfitPrice"][0]
         api.execution.close_position(sold)
         ranged = [api.execution.range_buy_order(symbol, minimum, round(bid, digits), 100, label=LABEL)["PositionID"][0], api.execution.range_sell_order(symbol, minimum, round(bid, digits), 100, label=LABEL)["PositionID"][0]]
@@ -194,10 +194,10 @@ def test_the_sell_side_and_every_order_type_round_trip(live, trading):
         api.execution.modify_order(limit, limit_price=round(bid * 1.06, digits))
         api.execution.modify_order(pending[1], volume=2 * minimum)
         time.sleep(1.5)
-        order = api.portfolio.order(limit)
+        order = api.book.order(limit)
         assert (order["LimitPrice"][0], order["StopLossPrice"][0], order["TakeProfitPrice"][0]) == (round(bid * 1.06, digits), round(bid * 1.07, digits), round(bid * 1.03, digits))
         assert order["ExpirationTimestamp"][0] == expiry and order["TimeInForce"][0] == "GoodTillDate"
-        assert api.portfolio.order(pending[1])["Volume"][0] == 2 * minimum
+        assert api.book.order(pending[1])["Volume"][0] == 2 * minimum
         api.execution.close_order(pending)
     finally:
         _flatten_(api)
@@ -210,4 +210,4 @@ def test_a_dropped_socket_restores_the_session(live):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not (api._ready_.is_set() and api._connection_._protocol_ not in (None, before)): time.sleep(0.2)
     assert api._connection_._protocol_ is not before and api._ready_.is_set()
-    assert len(api.portfolio.account()) == 1
+    assert len(api.book.account()) == 1
