@@ -1,6 +1,7 @@
 """Main Bloomberg interface backed by the xbbg 1.4.1 engine with optional ZMQ remote calls."""
 from Library.Database.Dataframe import DataframeAPI, pd, pl
 from Library.Utility.Remote import RemoteAPI
+from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 from Library.Bloomberg.Reference import ReferenceAPI
@@ -8,6 +9,21 @@ from Library.Bloomberg.Historical import HistoricalAPI
 from Library.Bloomberg.Intraday import IntradayAPI
 from Library.Bloomberg.Query import QueryAPI
 from Library.Bloomberg.Streaming import StreamingAPI
+
+class Call(EnumerationAPI):
+    """
+    The engine calls a server runs for remote clients: the six xbbg functions the sub-APIs use.
+
+    Member names mirror xbbg verbatim, hence lowercase. Without the allow-list a client could name any
+    callable xbbg.blp exposes and pass it its own arguments.
+    """
+
+    bdp = "bdp"
+    bds = "bds"
+    bdh = "bdh"
+    bdib = "bdib"
+    bdtick = "bdtick"
+    bql = "bql"
 
 class BloombergAPI(RemoteAPI, DataframeAPI):
     """
@@ -19,8 +35,9 @@ class BloombergAPI(RemoteAPI, DataframeAPI):
     - Remote mode (host and port given): ships each call as a JSON envelope to a serve() peer over
       ZMQ REQ/REP and rebuilds the resulting frame from Arrow IPC bytes, so neither xbbg nor the
       Bloomberg runtime is needed on the client machine.
-    serve(port, token, whitelist, blacklist) turns a local interface into the server side, with
-    optional shared-secret and client-address filtering (inherited from RemoteAPI).
+    serve(port, token, whitelist, blacklist, bind) turns a local interface into the server side, with
+    optional shared-secret and client-address filtering, bound to loopback unless widened (inherited
+    from RemoteAPI); it runs only the engine calls listed in Call. Main.py is its command-line launcher.
     xbbg opens the underlying Bloomberg session lazily, so local connection is a lightweight state
     flag rather than an explicit session handshake.
     """
@@ -75,7 +92,12 @@ class BloombergAPI(RemoteAPI, DataframeAPI):
         return df
 
     def _dispatch_(self, name: str, args: list, kwargs: dict) -> bytes:
-        """Serves one remote envelope by running the local engine call and encoding the frame as Arrow IPC."""
+        """
+        Serves one remote envelope by running the local engine call and encoding the frame as Arrow IPC.
+        :raises PermissionError: The name is not an allowed engine call (Call); the match is exact, so case
+            variants, padded names and non-strings are refused. Local calls through _call_ stay unrestricted.
+        """
+        if name not in Call.names(): raise PermissionError(f"Call Not Allowed · {name}")
         return self.serialize(self._call_(name, *args, legacy=False, **kwargs))
 
     def _publish_(self, name: str, args: list, kwargs: dict):

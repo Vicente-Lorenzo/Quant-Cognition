@@ -1,6 +1,7 @@
 ﻿import sys
 import types
 import threading
+import subprocess
 from datetime import date
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +15,12 @@ except ImportError:
     sys.modules["xbbg"] = xbbg
 
 from Library.Database.Dataframe import pd, pl
+from Library.Logging import VerboseLevel
+from Library.Utility.Path import traceback_root
+from Library.Utility.Typing import MISSING
 from Library.Bloomberg import BloombergAPI, ReferenceAPI, HistoricalAPI, IntradayAPI, QueryAPI, StreamingAPI
+from Library.Bloomberg import Main
+from Library.Bloomberg.Bloomberg import Call
 
 def test_wiring():
     bbg = BloombergAPI()
@@ -215,3 +221,101 @@ def test_remote_connect_raises_when_server_is_down():
                 client.reference.fetch("AAPL US Equity", "PX_LAST")
         finally:
             client.disconnect()
+
+def test_engine_call_lists_the_sub_api_functions():
+    assert Call.names() == ["bdp", "bds", "bdh", "bdib", "bdtick", "bql"]
+
+@pytest.mark.parametrize("name", Call.names())
+def test_dispatch_serves_every_engine_call(name):
+    engine = MagicMock()
+    getattr(engine, name).return_value = pl.DataFrame({"value": [1.0]})
+    with patch.object(xbbg, "blp", engine, create=True):
+        payload = BloombergAPI()._dispatch_(name, ["A"], {})
+    args, kwargs = getattr(engine, name).call_args
+    assert args == ("A",) and kwargs["backend"] == "polars"
+    assert BloombergAPI().deserialize(payload)["value"][0] == 1.0
+
+@pytest.mark.parametrize("name", ["connect", "stream", "ping", "__class__", "BDP", "bdp ", "bd", ["bdp"]])
+def test_dispatch_refuses_names_outside_the_allow_list(name):
+    engine = MagicMock()
+    with patch.object(xbbg, "blp", engine, create=True):
+        with pytest.raises(PermissionError, match="Call Not Allowed"):
+            BloombergAPI()._dispatch_(name, [], {})
+    assert not engine.method_calls
+
+def test_local_calls_stay_unrestricted():
+    engine = MagicMock()
+    with patch.object(xbbg, "blp", engine, create=True):
+        BloombergAPI()._call_("connect")
+    assert engine.connect.called
+
+def test_remote_refuses_calls_outside_the_allow_list():
+    engine = MagicMock()
+    engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
+    with patch.object(xbbg, "blp", engine, create=True):
+        _serve_(engine, port=55573, token="secret")
+        client = BloombergAPI(host="127.0.0.1", port=55573, token="secret", timeout=10)
+        try:
+            with pytest.raises(RuntimeError, match="Call Not Allowed · connect"):
+                client.connect()._request_("connect")
+            assert len(client.reference.fetch("AAPL US Equity", "PX_LAST")) == 1
+        finally:
+            client.disconnect()
+    assert not engine.connect.called
+
+def _launch_(arguments: list):
+    with patch.object(BloombergAPI, "serve", autospec=True) as serve, patch.object(Main, "LoggingAPI") as logging:
+        code = Main.BloombergCommandAPI().main(arguments)
+    return code, serve, logging.return_value
+
+def test_launcher_forwards_every_flag_to_serve():
+    code, serve, log = _launch_(["--port", "5555", "--token", "secret", "--bind", "0.0.0.0", "--whitelist", "10.0.0.7", "10.0.0.8",
+                                 "--blacklist", "10.0.0.9", "--console", "Warning", "--file", "Info"])
+    assert code == 0
+    serve.assert_called_once()
+    assert serve.call_args.kwargs == {"port": 5555, "token": "secret", "whitelist": ["10.0.0.7", "10.0.0.8"], "blacklist": ["10.0.0.9"], "bind": "0.0.0.0"}
+    log.console.set_level.assert_called_once_with(VerboseLevel.Warning)
+    log.file.set_level.assert_called_once_with(VerboseLevel.Info)
+    assert log.__enter__.called and log.__exit__.called
+
+def test_launcher_binds_to_loopback_without_filters_by_default():
+    code, serve, log = _launch_(["--port", "5555", "--token", "secret"])
+    assert code == 0
+    kwargs = serve.call_args.kwargs
+    assert kwargs["whitelist"] is MISSING and kwargs["blacklist"] is MISSING and kwargs["bind"] == "127.0.0.1"
+    log.console.set_level.assert_called_once_with(VerboseLevel.Info)
+    log.file.set_level.assert_called_once_with(VerboseLevel.Debug)
+
+@pytest.mark.parametrize("arguments", [["--token", "secret"], ["--port", "abc", "--token", "secret"], ["--port", "5555", "--token", "secret", "--whitelist"],
+                                       ["--port", "5555", "--token", "secret", "--console", "Loud"]])
+def test_launcher_rejects_invalid_arguments(arguments):
+    with pytest.raises(SystemExit) as raised:
+        _launch_(arguments)
+    assert raised.value.code == 2
+
+@pytest.mark.parametrize("token", [[], ["--token", ""]])
+def test_launcher_refuses_to_serve_without_a_token(capsys, token):
+    code, serve, log = _launch_(["--port", "5555", *token, "--whitelist", "127.0.0.1"])
+    assert code == 1
+    assert not serve.called and not log.__enter__.called
+    assert "Rejected · Unprotected Server · Pass --token" in capsys.readouterr().out
+
+def test_launcher_runs_as_a_module():
+    result = subprocess.run([sys.executable, "-m", "Library.Bloomberg.Main", "--port", "5555"], cwd=str(traceback_root()), capture_output=True,
+                            text=True, encoding="utf-8", timeout=120)
+    assert result.returncode == 1
+    assert "Rejected · Unprotected Server · Pass --token" in result.stdout
+
+def test_launcher_serves_engine_calls_and_refuses_others_over_loopback():
+    engine = MagicMock()
+    engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
+    with patch.object(xbbg, "blp", engine, create=True):
+        threading.Thread(target=lambda: Main.BloombergCommandAPI().main(["--port", "55574", "--token", "secret"]), daemon=True).start()
+        client = BloombergAPI(host="127.0.0.1", port=55574, token="secret", timeout=10)
+        try:
+            with pytest.raises(RuntimeError, match="Call Not Allowed · connect"):
+                client.connect()._request_("connect")
+            assert len(client.reference.fetch("AAPL US Equity", "PX_LAST")) == 1
+        finally:
+            client.disconnect()
+    assert not engine.connect.called
