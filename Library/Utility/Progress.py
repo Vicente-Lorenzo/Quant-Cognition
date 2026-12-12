@@ -1,3 +1,4 @@
+"""Progress reporting: `ProgressAPI` draws a bar on a terminal's stderr or writes `~progress~` JSON lines for a supervisor reading stdout, and `Phase` marks a run's lifecycle on the same wire."""
 import json
 import sys
 import time
@@ -14,6 +15,12 @@ class Phase(EnumerationAPI):
     Terminating = 2
 
 class ProgressAPI:
+    """A progress tracker over a known total, plus the process-wide mute switch and the phase lines.
+
+    `mute()` silences every phase line from the moment it is called and every tracker built while it holds. A tracker
+    decides at construction: one built before `mute()` keeps reporting, so an outer tracker survives the mute that
+    silences the trackers nested inside it (a sweep over many nested runs).
+    """
 
     SENTINEL: str = "~progress~"
     _MUTED_: bool = False
@@ -48,12 +55,17 @@ class ProgressAPI:
 
     @classmethod
     def mute(cls, muted: bool = True) -> None:
+        """Turns the process-wide mute on or off (see the class docstring for what it silences)."""
         cls._MUTED_ = muted
 
     @classmethod
     def phase(cls, phase: Phase) -> None:
+        """Writes a phase line for a supervisor reading stdout; nothing on a terminal or while muted.
+
+        The mute is read at write time, so muting mid-run silences every later phase line.
+        """
         stream = sys.__stdout__
-        if stream is None or cls._attached_(stream): return
+        if cls._MUTED_ or stream is None or cls._attached_(stream): return
         try:
             stream.write(cls.SENTINEL + json.dumps({"phase": phase.name}, separators=(",", ":")) + "\n")
             stream.flush()

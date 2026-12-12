@@ -90,12 +90,19 @@ class TrayAPI:
         sys.stderr = handle
 
     @classmethod
-    def main(cls, log, headless: Callable) -> None:
+    def main(cls, log, headless: Callable, **kwargs) -> None:
+        """Runs the tray with every log sink at Debug, or the headless fallback when the tray cannot start (no display).
+
+        Args:
+            log: The caller's logger, bound to the tray unless the subclass bound its own.
+            headless: Called instead of the tray when building it fails.
+            **kwargs: The subclass's constructor arguments (a database name, for one), forwarded as `cls(**kwargs)`.
+        """
         from Library.Logging import VerboseLevel
         log.console.set_level(VerboseLevel.Debug)
         log.file.set_level(VerboseLevel.Debug)
         try:
-            tray = cls()
+            tray = cls(**kwargs)
         except Exception as error:
             log.error(lambda error=error: f"Tray Start: Failed · Due to {error} · Running Headless")
             headless()

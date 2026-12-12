@@ -1,3 +1,4 @@
+"""The `Library.Utility` package: generic helpers free of framework vocabulary, re-exported in one flat namespace."""
 from Library.Utility.Memory import memory_to_string
 from Library.Utility.Math import equals, truncate, quantize, EPSILON
 from Library.Utility.Datetime import (
@@ -52,6 +53,9 @@ from Library.Utility.Typing import (
     findvariable,
     normalize,
     cast,
+    clean,
+    as_float,
+    to_str,
     contains,
     format
 )
@@ -60,9 +64,6 @@ from Library.Utility.Runtime import (
     is_windows,
     is_linux,
     is_mac,
-    is_local,
-    is_remote,
-    is_service,
     find_ipython,
     find_shell,
     is_python,
@@ -135,6 +136,7 @@ from Library.Utility.HTML import (
     formatize,
     stylize,
     htmlize,
+    diffize,
     HtmlAPI
 )
 from Library.Utility.Service import ServiceAPI
@@ -159,16 +161,16 @@ from Library.Utility.Remote import RemoteAPI
 
 __all__ = [
     "PROFILE", "Timer", "timer", "profiler",
-    "formatize", "stylize", "htmlize", "HtmlAPI",
+    "formatize", "stylize", "htmlize", "diffize", "HtmlAPI",
     "MISSING", "Missing",
     "isclass", "iscallable", "ismethod", "isproperty", "getclass", "getmro", "getslots", "getclasses",
     "hasmember", "getmember", "hasattribute", "getattribute", "hasmethod", "getmethod", "hasproperty", "getproperty",
     "getvariable", "findvariable",
-    "normalize", "cast", "contains", "format",
+    "normalize", "cast", "clean", "as_float", "to_str", "contains", "format",
     "EPOCH", "MILLISECOND", "MICROSECOND", "STAMP", "datetime_to_string", "instant_to_string", "string_to_datetime", "datetime_to_timestamp", "datetime_to_epoch", "epoch_to_datetime", "timestamp_to_datetime", "datetime_to_iso", "iso_to_datetime", "parse_datetime", "seconds_to_string", "seconds_to_clock", "utc_now", "zones", "local_now", "local_to_utc", "utc_to_local",
     "EPSILON", "equals", "truncate", "quantize",
     "memory_to_string",
-    "find_user", "is_windows", "is_linux", "is_mac", "is_local", "is_remote", "is_service",
+    "find_user", "is_windows", "is_linux", "is_mac",
     "find_ipython", "find_shell", "is_python", "is_ipython", "is_console", "is_terminal", "is_notebook", "find_notebook",
     "find_env_var", "match_env_vars", "find_host_port", "find_host", "split_arguments", "join_arguments", "windowless", "terminate", "tail_terminal",
     "inspect_local", "inspect_root", "inspect_temporary", "inspect_persistent", "inspect_cached", "inspect_destination", "inspect_separator", "inspect_file", "inspect_path", "inspect_file_path", "inspect_module", "inspect_module_path",

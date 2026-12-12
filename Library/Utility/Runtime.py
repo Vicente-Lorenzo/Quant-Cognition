@@ -1,3 +1,7 @@
+"""Runtime probes and process helpers: platform and shell detection, the notebook entry file, environment lookups, free ports, caller frames and child processes.
+
+A pure-function module; the only state is the `lru_cache` of answers that cannot change within a process.
+"""
 import os
 import re
 import sys
@@ -6,6 +10,8 @@ import subprocess
 from pathlib import Path
 from typing import Union
 from functools import lru_cache
+
+from Library.Utility.Typing import MISSING, Missing
 
 _ARGUMENT_ = re.compile(r"\"[^\"]*\"?|'[^']*'?|[^ \t\r\n]+")
 
@@ -24,15 +30,6 @@ def is_linux():
 
 def is_mac():
     return sys.platform.startswith("darwin")
-
-def is_local():
-    return is_windows() or is_mac()
-
-def is_remote():
-    return is_linux()
-
-def is_service():
-    return is_remote() and not find_user()
 
 @lru_cache(maxsize=1)
 def find_ipython():
@@ -63,10 +60,54 @@ def is_terminal():
 def is_console():
     return find_shell() == "PyDevTerminalInteractiveShell"
 
+def _server_notebook_() -> Union[str, None]:
+    """Asks the running Jupyter servers which notebook owns this kernel.
+
+    The kernel id is the connection file's stem without its `kernel-` prefix; each server's `api/sessions` maps
+    kernels to notebook paths, relative to the server's root.
+
+    Returns:
+        The notebook's path, or `None` outside a kernel, when no reachable server knows the kernel, or on any failure.
+    """
+    try:
+        import json
+        from ipykernel import get_connection_file
+        from urllib.request import ProxyHandler, Request, build_opener
+        kernel = Path(get_connection_file()).stem.removeprefix("kernel-")
+        # Older servers ship as the classic notebook package
+        try: from jupyter_server.serverapp import list_running_servers
+        except ImportError: from notebook.notebookapp import list_running_servers
+        # An empty proxy map keeps the server token from ever reaching a proxy
+        opener = build_opener(ProxyHandler({}))
+        for server in list_running_servers():
+            request = Request(f"{server['url']}api/sessions", headers={"Authorization": f"token {server.get('token', '')}"})
+            # A stale server file names a server that is gone: skip it after one short attempt
+            try:
+                with opener.open(request, timeout=1) as response: sessions = json.load(response)
+            except Exception: continue
+            for session in sessions:
+                if session["kernel"]["id"] != kernel: continue
+                root = server.get("root_dir") or server["notebook_dir"]
+                return str(Path(root) / (session.get("path") or session["notebook"]["path"]))
+        return None
+    except Exception:
+        return None
+
 @lru_cache(maxsize=1)
-def find_notebook():
-    ipython = find_ipython()
-    return ipython.user_ns["__session__"]
+def find_notebook() -> Union[str, None]:
+    """Resolves the notebook file this kernel runs, the first resolver that answers winning.
+
+    The chain: the `__session__` that recent Jupyter front ends inject · VS Code's `__vsc_ipynb_file__` · the
+    `JPY_SESSION_NAME` a recent server sets in the kernel environment (read to discover a fact, never to configure)
+    · the running servers' session lists. Kernels from older servers and other front ends lack some of them, so
+    no single resolver is required. The answer, `None` included, is cached: a kernel's notebook never changes.
+
+    Returns:
+        The notebook path as its resolver gave it, or `None` outside a notebook or when nothing answers.
+    """
+    if not is_notebook(): return None
+    namespace = find_ipython().user_ns
+    return namespace.get("__session__") or namespace.get("__vsc_ipynb_file__") or find_env_var("JPY_SESSION_NAME") or _server_notebook_()
 
 def find_env_var(key: str, *, case_sensitive: bool = True) -> Union[str, None]:
     if key in os.environ:
@@ -98,7 +139,27 @@ def match_env_vars(*, keyword: str, case_sensitive: bool = True) -> dict[str, st
             matches[env_key] = env_value
     return matches
 
-def find_host_port(*, host: str = "localhost", port_min: int = 1024, port_max: int = 65535) -> Union[int, tuple[str, int]]:
+def find_host_port(*, host: str = "localhost", port_min: int = 1024, port_max: int = 65535, timeout: float = 0.25) -> int:
+    """Finds the first port in a range that a server can bind on `host` and nothing answers on.
+
+    A port is free only if a probe socket binds `(host, port)` and a loopback connection to it then fails. A
+    connect-only probe is blind on a wildcard host (Windows refuses to connect to `0.0.0.0` for every port, so the
+    first port always looked free) and waits the OS connect timeout behind a dropping firewall. The answer can still
+    be taken by another process before the caller binds it.
+
+    Args:
+        host: The address the caller will bind; `""`, `"0.0.0.0"` and `"::"` are probed through loopback.
+        port_min: The first port tried.
+        port_max: The last port tried.
+        timeout: Seconds each connect probe waits.
+
+    Returns:
+        The free port.
+
+    Raises:
+        ValueError: The range is outside `[0, 65535]` or inverted.
+        RuntimeError: Every port in the range is taken.
+    """
     import socket
     if not (0 <= port_min <= 65535):
         raise ValueError("Invalid min port range: [0, 65535]")
@@ -106,10 +167,22 @@ def find_host_port(*, host: str = "localhost", port_min: int = 1024, port_max: i
         raise ValueError("Invalid max port range: [0, 65535]")
     if port_min > port_max:
         raise ValueError("Invalid port range: min port cannot be larger than max port")
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    target = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
     for port in range(port_min, port_max + 1):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            rc = probe.connect_ex((host, port))
-            if rc != 0: return port
+        # Bind half: an exclusive bind (Windows) fails even against a listener on another address of the same port;
+        # SO_REUSEADDR is never set, so a port still in use always fails here
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as probe:
+                if exclusive is not None: probe.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+                probe.bind((host, port))
+        except OSError:
+            continue
+        # Connect half: catches a listener the bind could share the port with (a specific address beside a wildcard)
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.settimeout(timeout)
+            if probe.connect_ex((target, port)) != 0: return port
     raise RuntimeError(f"No free port found in range [{port_min}, {port_max}] on {host}")
 
 def find_frame_module(frame) -> Union[str, None]:
@@ -131,10 +204,31 @@ def find_frame_class(frame) -> Union[str, None]:
         if not prefix.endswith("<locals>"): return prefix.rsplit(".", 1)[-1]
     return find_frame_module(frame)
 
-def find_frame_package(frame, *, package: Union[str, tuple] = ("Library", "Script")) -> Union[str, None]:
+def find_root_package() -> str:
+    """Returns the root package's name, the package that holds `Utility`, derived from this module's own name.
+
+    Never a literal, so a copy imported under another name (or nested, `Acme.Toolkit`) finds its own root.
+    """
+    return __name__.rsplit(".", 2)[0]
+
+def find_frame_package(frame, *, package: Union[str, tuple, Missing] = MISSING) -> Union[str, None]:
+    """Names the subsystem a frame runs in: the package right under a root, else a dotted module's top package.
+
+    Args:
+        frame: The frame, or `None`.
+        package: The root package or packages, each possibly dotted; `MISSING` is the root package alone.
+
+    Returns:
+        The subsystem; for `__main__` or an undotted module, the folder of the frame's file; `None` without one.
+    """
     if frame is None: return None
-    parts = [part for part in frame.f_globals.get("__name__", "").split(".") if part]
-    if len(parts) >= 2: return parts[1] if parts[0] in ((package,) if isinstance(package, str) else package) else parts[0]
+    roots = (find_root_package(),) if package is MISSING else ((package,) if isinstance(package, str) else package)
+    name = frame.f_globals.get("__name__", "")
+    for root in roots:
+        # The first listed root the module sits under decides; a dotted root matches as a whole prefix
+        if name.startswith(root + ".") and (inner := name[len(root) + 1:]): return inner.split(".", 1)[0]
+    parts = [part for part in name.split(".") if part]
+    if len(parts) >= 2: return parts[0]
     origin = frame.f_globals.get("__file__")
     if not origin: return None
     return Path(origin).resolve().parent.name or None
@@ -151,7 +245,7 @@ def find_caller_module(*, depth: int = 0, skip: Union[str, None] = None) -> Unio
 def find_caller_class(*, depth: int = 0, skip: Union[str, None] = None) -> Union[str, None]:
     return find_frame_class(find_caller_frame(depth=depth + 1, skip=skip))
 
-def find_caller_package(*, depth: int = 0, skip: Union[str, None] = None, package: Union[str, tuple] = ("Library", "Script")) -> Union[str, None]:
+def find_caller_package(*, depth: int = 0, skip: Union[str, None] = None, package: Union[str, tuple, Missing] = MISSING) -> Union[str, None]:
     return find_frame_package(find_caller_frame(depth=depth + 1, skip=skip), package=package)
 
 def find_host() -> str:

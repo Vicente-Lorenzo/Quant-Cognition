@@ -29,6 +29,12 @@ class _OwnedTrayAPI(TrayAPI):
     def __init__(self) -> None:
         super().__init__(self.OWN)
 
+class _ConfiguredTrayAPI(TrayAPI):
+
+    def __init__(self, database: str) -> None:
+        super().__init__()
+        self.database = database
+
 @pytest.fixture
 def ran(monkeypatch):
     import pystray
@@ -55,3 +61,7 @@ def test_main_runs_headless_when_the_tray_cannot_start(monkeypatch):
     TrayAPI.main(log, lambda: headless.append(True))
     assert headless == [True]
     assert "No Display" in log.errors[0]
+
+def test_main_forwards_constructor_arguments_to_the_subclass(ran):
+    _ConfiguredTrayAPI.main(_LogAPI(), lambda: pytest.fail("Headless"), database="Tests")
+    assert ran[0].database == "Tests"

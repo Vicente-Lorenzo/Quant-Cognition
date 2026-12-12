@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from Library.Utility.Typing import (
     cast,
+    clean,
+    as_float,
+    to_str,
+    format,
     contains,
     hasmember,
     hasmethod,
@@ -199,3 +203,44 @@ def test_contains():
     assert contains("Hello World", "WORLD", case_sensitive=True) is False
     assert contains("Hello World", ("bye", "world")) is True
     assert contains("Hello World", ["bye", "mars"]) is False
+
+def test_clean_strips_text_and_nulls_blanks():
+    assert clean(None) is None and clean("") is None and clean("   ") is None
+    assert clean(" x ") == "x"
+    assert clean(5) == 5 and clean(0) == 0 and clean(False) is False
+
+def test_as_float_parses_numbers_and_refuses_the_rest():
+    assert as_float("1.5") == 1.5 and as_float(" 2 ") == 2.0 and as_float(3) == 3.0
+    for value in ("abc", "  ", None, [1]):
+        assert as_float(value) is None
+
+def test_as_float_refuses_non_finite_values():
+    for value in ("nan", "inf", float("-inf"), 10 ** 400):
+        assert as_float(value) is None
+
+def test_to_str_renders_cell_text():
+    assert to_str(3.0) == "3" and to_str(2.5) == "2.5" and to_str(-0.0) == "0" and to_str(7) == "7"
+    assert to_str(" x ") == "x"
+    assert to_str("  ") is None and to_str(None) is None
+
+def test_to_str_refuses_non_finite_values():
+    for value in (float("nan"), float("inf"), float("-inf")):
+        assert to_str(value) is None
+
+def test_bool_is_refused_in_both_directions():
+    for value in (True, False):
+        assert as_float(value) is None and to_str(value) is None
+
+def test_format_resolves_positional_and_named_fields_together():
+    assert format("Hi {0} {name}", "a", name="b") == "Hi a b"
+    assert format("Hi {0} {name} {{lit}} {missing}", "a", name="b") == "Hi a b {lit} "
+
+def test_format_unescapes_literal_braces_once():
+    assert format("{{x}} {0}", "a") == "{x} a"
+    assert format("{{x}} {name}", name="b") == "{x} b"
+    assert format("{{x}} {0} {name}", "a", name="b") == "{x} a b"
+
+def test_format_renders_a_missing_name_empty_and_numbers_positions():
+    assert format("[{missing}]", name="b") == "[]"
+    assert format("{} {}", "a", "b") == "a b"
+    assert format("{untouched}") == "{untouched}"

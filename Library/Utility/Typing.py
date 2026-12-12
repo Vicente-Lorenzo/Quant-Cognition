@@ -1,3 +1,8 @@
+"""Typing, reflection and text helpers: the `MISSING` sentinel, member lookups, casting, form values and safe formatting.
+
+A pure-function module: every helper is stateless and free of framework vocabulary.
+"""
+import math
 from typing import Union, Final
 
 class Missing:
@@ -182,6 +187,48 @@ def cast(cast_value, cast_type: type, cast_default):
     except (TypeError, ValueError):
         return cast_default
 
+def clean(value):
+    """Strips a string and turns a blank one into `None`; any other value, `None` and `bool` included, passes through unchanged.
+
+    `None` is the right sentinel here, not `MISSING`: it is the value a blank form cell persists as (SQL NULL).
+    """
+    if isinstance(value, str): return value.strip() or None
+    return value
+
+def as_float(value) -> Union[float, None]:
+    """Reads a raw form value as a finite float.
+
+    Args:
+        value: A cell or input value: a number, a numeric string with stray spaces, a blank or anything else.
+
+    Returns:
+        The float, or `None` for a blank, a `bool`, anything `float()` refuses and a non-finite result.
+    """
+    value = clean(value)
+    # A bool is an int to float(), but a checkbox is never a number
+    if value is None or isinstance(value, bool): return None
+    # OverflowError covers integers past the float range (10 ** 400)
+    try: number = float(value)
+    except (TypeError, ValueError, OverflowError): return None
+    return number if math.isfinite(number) else None
+
+def to_str(value) -> Union[str, None]:
+    """Renders a stored value back as input-cell text, the inverse of `as_float` and `clean`.
+
+    Args:
+        value: The stored value.
+
+    Returns:
+        The text (a whole float drops its `.0`, so `3.0` gives `"3"` and `-0.0` gives `"0"`), or `None` for `None`, a `bool`, a non-finite float and blank text.
+    """
+    if value is None or isinstance(value, bool): return None
+    if isinstance(value, float):
+        # int() raises on NaN and infinity, so non-finite values are refused before it
+        if not math.isfinite(value): return None
+        return str(int(value)) if value.is_integer() else str(value)
+    if isinstance(value, int): return str(value)
+    return str(value).strip() or None
+
 def contains(text: str, substrings: Union[str, tuple, list], case_sensitive: bool = False) -> bool:
     if isinstance(substrings, str):
         subs: list[str] = [substrings]
@@ -193,7 +240,20 @@ def contains(text: str, substrings: Union[str, tuple, list], case_sensitive: boo
     return any(sub in text for sub in subs)
 
 def format(original: str, *args, **kwargs) -> str:
+    """Formats a template in one pass, rendering a missing named field as empty text.
+
+    Positional and named fields resolve together and `{{`/`}}` unescape exactly once; a second pass would
+    re-parse the first pass's output, which failed on mixed arguments and substituted escaped braces.
+
+    Args:
+        original: The template.
+        *args: Positional field values (`{0}` or auto-numbered `{}`).
+        **kwargs: Named field values; a name the template uses but the call omits renders as `""`.
+
+    Returns:
+        The formatted text, or `original` unchanged when no argument is given.
+    """
+    from string import Formatter
     from collections import defaultdict
-    with_args = original.format(*args) if args else original
-    with_kwargs = with_args.format_map(defaultdict(str, **kwargs)) if kwargs else with_args
-    return with_kwargs
+    if not args and not kwargs: return original
+    return Formatter().vformat(original, args, defaultdict(str, kwargs))

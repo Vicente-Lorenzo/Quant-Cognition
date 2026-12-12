@@ -1,3 +1,4 @@
+"""Timing and profiling helpers: `Timer`, the `timer` decorator and `profiler`, which saves a `cProfile` snapshot of one call."""
 import io
 import pstats
 import cProfile
@@ -45,6 +46,18 @@ PROFILES: str = "Profiles"
 PROFILE: str = ".pstats"
 
 def profiler(func: Callable, destination=True):
+    """Wraps a function so each call is profiled and its snapshot saved as `Profile-<stamp>.pstats`.
+
+    The snapshot is best effort: a folder that cannot be created or written (a read-only filesystem) logs a warning,
+    and the call's result is returned either way, since the profiled work has already run.
+
+    Args:
+        func: The function to profile.
+        destination: Where the snapshot goes, read by `inspect_destination`: True for the temporary tier's `Profiles`, a path for that folder.
+
+    Returns:
+        The wrapper.
+    """
     @wraps(func)
     def wrapper(*args, **kwargs):
         from Library.Logging import LoggingAPI
@@ -56,9 +69,12 @@ def profiler(func: Callable, destination=True):
             result = func(*args, **kwargs)
         stats = pstats.Stats(pr, stream=io.StringIO())
         folder = inspect_destination(destination, PROFILES)
-        mkdir(folder, safe=False)
         snapshot = folder / f"Profile-{timestamp}{PROFILE}"
-        stats.dump_stats(str(snapshot))
-        log.warning(lambda: f"Profile @ {func.__name__}: Snapshot {snapshot}")
+        try:
+            mkdir(folder, safe=False)
+            stats.dump_stats(str(snapshot))
+            log.warning(lambda: f"Profile @ {func.__name__}: Snapshot {snapshot}")
+        except OSError as error:
+            log.warning(lambda error=error: f"Profile Snapshot: Failed · {error}")
         return result
     return wrapper

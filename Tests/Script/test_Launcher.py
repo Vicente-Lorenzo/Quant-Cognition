@@ -150,8 +150,9 @@ def test_the_base_is_the_conda_root_above_any_environment(monkeypatch, tmp_path)
     assert Launcher.find_base() == base.resolve()
 
 def test_the_launcher_writes_its_log_beside_the_frameworks_logs(monkeypatch, tmp_path):
-    written = []
+    # Resolved before Path is patched: the first resolution probes the root's writability through Path.open
+    expected, written = FileAPI.folder() / "Launcher.log", []
     monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: written.append(self) or open(tmp_path / "Launcher.log", *args, **kwargs))
     monkeypatch.setattr(Path, "mkdir", lambda self, *args, **kwargs: None)
     Launcher.journal("Scheduler Launch: Started")
-    assert written == [FileAPI.folder() / "Launcher.log"]
+    assert written == [expected]

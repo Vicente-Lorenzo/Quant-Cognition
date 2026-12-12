@@ -1,3 +1,10 @@
+"""`RemoteAPI`: a service that runs locally or forwards every call to a `serve()` peer over ZeroMQ.
+
+The client sends a JSON envelope per call over REQ/REP and reads streams over PUB/SUB; the server side filters
+peers by address and checks a shared token. The token travels in clear (no CURVE), so a server binds to loopback
+unless told otherwise.
+"""
+import hmac
 import json
 import threading
 from typing import Callable
@@ -7,6 +14,7 @@ from Library.Utility.Profiler import Timer
 from Library.Utility.Typing import MISSING, Missing
 
 class RemoteAPI(ServiceAPI):
+    """A service reachable in process or through a ZeroMQ server; subclasses implement `_dispatch_` and `_publish_`."""
 
     _PING_: int = 5
 
@@ -74,8 +82,24 @@ class RemoteAPI(ServiceAPI):
 
     @staticmethod
     def _filter_(peer: str | None, whitelist: list[str] | Missing, blacklist: list[str] | Missing) -> None:
+        """Refuses a peer outside the whitelist or on the blacklist; an unknown peer (`None`) is never whitelisted.
+
+        Raises:
+            PermissionError: The peer is refused.
+        """
         if whitelist is not MISSING and peer not in whitelist: raise PermissionError("Address Not Whitelisted")
         if blacklist is not MISSING and peer in blacklist: raise PermissionError("Address Blacklisted")
+
+    @staticmethod
+    def _authorize_(envelope: dict, token: str | Missing) -> None:
+        """Checks the envelope's token against the server's in constant time; a `MISSING` server token checks nothing.
+
+        Comparing bytes keeps `compare_digest` usable for a non-ASCII token.
+
+        Raises:
+            PermissionError: The token is wrong or missing.
+        """
+        if token is not MISSING and not hmac.compare_digest(str(envelope.get("token") or "").encode(), str(token).encode()): raise PermissionError("Invalid Token")
 
     @staticmethod
     def _reply_(socket, header: dict, payload: bytes = b"") -> None:
@@ -164,13 +188,26 @@ class RemoteAPI(ServiceAPI):
               port: int,
               token: str | Missing = MISSING,
               whitelist: list[str] | Missing = MISSING,
-              blacklist: list[str] | Missing = MISSING) -> None:
+              blacklist: list[str] | Missing = MISSING,
+              bind: str = "127.0.0.1") -> None:
+        """Serves calls from remote clients until interrupted.
+
+        Args:
+            port: The request port.
+            token: The shared secret every envelope must carry; `MISSING` accepts any.
+            whitelist: The only peer addresses served; `MISSING` serves any.
+            blacklist: Peer addresses refused.
+            bind: The interface the request and stream sockets bind; loopback unless widened (`0.0.0.0` or `*` for all).
+
+        Raises:
+            RuntimeError: The interface is itself remote.
+        """
         if self.remote(): raise RuntimeError("Serving requires a local interface")
         import zmq
         self.connect()
         socket = zmq.Context.instance().socket(zmq.REP)
-        socket.bind(f"tcp://*:{port}")
-        self._log_.info(lambda: f"Serve Operation: Listening (tcp://{self._address_()}:{port})")
+        socket.bind(f"tcp://{bind}:{port}")
+        self._log_.info(lambda: f"Serve Operation: Listening (tcp://{self._address_() if bind in ('*', '0.0.0.0') else bind}:{port})")
         try:
             while True:
                 request = socket.recv(copy=False)
@@ -179,14 +216,14 @@ class RemoteAPI(ServiceAPI):
                 try:
                     self._filter_(peer, whitelist, blacklist)
                     envelope = json.loads(bytes(request.buffer))
-                    if token is not MISSING and envelope.get("token") != token: raise PermissionError("Invalid Token")
+                    self._authorize_(envelope, token)
                     if envelope["call"] == "ping":
                         timer.stop()
                         self._reply_(socket, {"status": "ok"})
                         self._log_.debug(lambda: f"Serve Operation: Answered ping ({timer.result()} · {peer})")
                     elif "stream" in envelope:
                         publisher = zmq.Context.instance().socket(zmq.XPUB)
-                        stream = publisher.bind_to_random_port("tcp://*")
+                        stream = publisher.bind_to_random_port(f"tcp://{bind}")
                         threading.Thread(target=self._broadcast_, args=(publisher, envelope), daemon=True).start()
                         timer.stop()
                         self._reply_(socket, {"status": "ok", "port": stream})
