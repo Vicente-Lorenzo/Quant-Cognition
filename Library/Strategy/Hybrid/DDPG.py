@@ -8,8 +8,8 @@ from Library.Database.Dataframe import np
 from Library.Engine import MachineAPI
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.Indicator.Technical.Technical import TechnicalType
-from Library.Portfolio import PositionType
-from Library.Portfolio.Sizing import calculate_conversion_rate, calculate_fixed_fractional_volume, calculate_normalized_volume
+from Library.Book import PositionType
+from Library.Book.Sizing import calculate_conversion_rate, calculate_fixed_fractional_volume, calculate_normalized_volume
 from Library.Protocol.Action import Stream, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID, BarUpdateAPI
 from Library.Strategy.Model.Normalizer import NormalizerAPI
@@ -42,6 +42,15 @@ class DDPGNormalizationAPI(NormalizerAPI):
     def reset(self) -> None:
         self._mean_ = None
         self._variance_ = None
+
+    def memory(self) -> dict:
+        """Returns the EWMA mean and variance as plain values."""
+        return {"Mean": ObservationAPI.plain(self._mean_), "Variance": ObservationAPI.plain(self._variance_)}
+
+    def recall(self, memory: dict) -> None:
+        """Restores the EWMA mean and variance saved by memory()."""
+        self._mean_ = ObservationAPI.array(memory["Mean"])
+        self._variance_ = ObservationAPI.array(memory["Variance"])
 
     def transform(self, values: np.ndarray, mask: np.ndarray) -> np.ndarray:
         if self._mean_ is None:
@@ -119,6 +128,14 @@ class DDPGObservationAPI(ObservationAPI):
         self._position_uid_ = None
         self._position_bars_ = 0
 
+    def _memory_(self) -> dict:
+        return {"PreviousClose": self._previous_close_, "PositionUID": self._position_uid_, "PositionBars": self._position_bars_}
+
+    def _recall_(self, memory: dict) -> None:
+        self._previous_close_ = memory["PreviousClose"]
+        self._position_uid_ = memory["PositionUID"]
+        self._position_bars_ = memory["PositionBars"]
+
     def _frame_size_(self) -> int:
         return 8 + (4 if self._account_state_ else 0) + (5 if self._account_state_ else 1) + 6 + 4 + len(self._momentum_features_) + 2 * len(self._overlap_features_)
 
@@ -129,9 +146,9 @@ class DDPGObservationAPI(ObservationAPI):
 
     @staticmethod
     def _open_position_(update: BarUpdateAPI):
-        buys = update.Portfolio.BuyPositions
+        buys = update.Book.BuyPositions
         if buys: return buys[0]
-        sells = update.Portfolio.SellPositions
+        sells = update.Book.SellPositions
         if sells: return sells[0]
         return None
 
@@ -143,13 +160,13 @@ class DDPGObservationAPI(ObservationAPI):
             features.append((math.cos(angle), False))
 
     def _account_features_(self, update: BarUpdateAPI, features: list) -> None:
-        portfolio = update.Portfolio
-        initial = portfolio.InitialBalance or 0.0
-        balance = portfolio.Account.Balance if portfolio.Account and portfolio.Account.Balance is not None else 0.0
+        book = update.Book
+        initial = book.InitialBalance or 0.0
+        balance = book.Account.Balance if book.Account and book.Account.Balance is not None else 0.0
         features.append((balance / initial - 1.0 if initial else 0.0, True))
-        features.append((portfolio.Equity / initial - 1.0 if initial else 0.0, True))
-        features.append((portfolio.EquityDrawdown, False))
-        features.append((portfolio.EquityRunup, True))
+        features.append((book.Equity / initial - 1.0 if initial else 0.0, True))
+        features.append((book.EquityDrawdown, False))
+        features.append((book.EquityRunup, True))
 
     def _position_features_(self, update: BarUpdateAPI, features: list) -> None:
         position = self._open_position_(update)
@@ -246,6 +263,7 @@ class DDPGStrategyAPI(StrategyAPI):
     Defaults: ClassVar[dict] = {
         "Realtime": {
             'FundamentalManagement': None,
+            'MarketManagement': None,
             'MoneyManagement': {
                 'ATRScale': [1.5],
                 'RiskPercentage': [1.0],
@@ -297,6 +315,7 @@ class DDPGStrategyAPI(StrategyAPI):
         },
         "Learning": {
             'FundamentalManagement': None,
+            'MarketManagement': None,
             'MoneyManagement': {
                 'ATRScale': [1.5],
                 'RiskPercentage': [1.0],
@@ -361,7 +380,7 @@ class DDPGStrategyAPI(StrategyAPI):
     Reward: RewardType = RewardType.LogReturn
     RewardScale: float = 1.0
     RewardClip: float = 1.0
-    TrainFrequency: int = 1
+    GradientFrequency: int = 1
     GradientSteps: int = 1
 
     LAYOUT: str = "Observation.json"
@@ -376,8 +395,9 @@ class DDPGStrategyAPI(StrategyAPI):
                  technical_management: Parameter,
                  fundamental_management: Parameter,
                  sentimental_management: Parameter,
-                 portfolio_management: Parameter) -> None:
-        super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management)
+                 portfolio_management: Parameter,
+                 market_management: Union[Parameter, None] = None) -> None:
+        super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management, market_management)
         self._risk_percentage_, = self.MoneyManagement.RiskPercentage
         self._atr_scale_, = self.MoneyManagement.ATRScale
         self._configured_weights_ = self.SignalManagement.first("Weights")
@@ -463,9 +483,9 @@ class DDPGStrategyAPI(StrategyAPI):
 
     def _reference_volume_(self, update: BarUpdateAPI) -> float:
         atr = update.Technical.ATR.Result.last()
-        contract = update.Portfolio.Security.Contract
+        contract = update.Book.Security.Contract
         if not atr or atr <= 0.0 or not contract or not contract.PipSize: return 0.0
-        return calculate_fixed_fractional_volume(self._risk_percentage_, self._atr_scale_ * atr / contract.PipSize, update.Portfolio.Account, contract, calculate_conversion_rate(update.Bar.ClosePoint.BidTick.BidQuoteConversion))
+        return calculate_fixed_fractional_volume(self._risk_percentage_, self._atr_scale_ * atr / contract.PipSize, update.Book.Account, contract, calculate_conversion_rate(update.Bar.ClosePoint.BidTick.BidQuoteConversion))
 
     def _target_(self, update: BarUpdateAPI, action: float) -> Union[float, None]:
         if self._neutral_(action, self.DirectionalEntryThreshold): return None
@@ -477,7 +497,7 @@ class DDPGStrategyAPI(StrategyAPI):
         if self._neutral_(action, self.DirectionalExitThreshold) and self._net_exposure_(update): target = 0.0
         else: target = self._target_(update, action)
         if target is None: return None
-        contract = update.Portfolio.Security.Contract
+        contract = update.Book.Security.Contract
         delta = target - self._net_exposure_(update)
         floor = contract.VolumeMin
         if self._rebalance_threshold_ > 0.0:
@@ -503,7 +523,7 @@ class DDPGStrategyAPI(StrategyAPI):
         return self._turnover_cost_ * abs(self._held_exposure_(update, close) - self._previous_exposure_)
 
     def _held_exposure_(self, update: BarUpdateAPI, close: float) -> float:
-        equity = update.Portfolio.Equity
+        equity = update.Book.Equity
         if not equity or not close: return 0.0
         return self._net_exposure_(update) * close / equity
 
@@ -517,7 +537,7 @@ class DDPGStrategyAPI(StrategyAPI):
 
     def _step_(self, update: BarUpdateAPI) -> Union[list, None]:
         observation = self._observation_.encode(update)
-        equity = update.Portfolio.Equity
+        equity = update.Book.Equity
         close = update.Bar.ClosePoint.Bid.Price
         if self.Training and self._previous_observation_ is not None:
             self._pending_reward_ += self._reward_.reward(equity, self._previous_equity_, self._hedge_(update, close) + self._turnover_(update, close))
@@ -528,7 +548,7 @@ class DDPGStrategyAPI(StrategyAPI):
             if self.Training and self._previous_observation_ is not None:
                 self._agent_.memorize(self._previous_observation_, self._previous_action_, self._pending_reward_, observation, False)
                 self._step_index_ += 1
-                if self._step_index_ % self.TrainFrequency == 0:
+                if self._step_index_ % self.GradientFrequency == 0:
                     for _ in range(self.GradientSteps): self._agent_.learn()
             self._pending_reward_ = 0.0
             action = self._agent_.decide(observation, explore=self.Training)
@@ -567,17 +587,54 @@ class DDPGStrategyAPI(StrategyAPI):
         self._reward_.reset()
         self._clear_()
 
+    def memory(self) -> dict:
+        """Returns the strategy's run state, its encoder's and its reward's, as plain values, so a live deployment can save them; the weights are files of their own."""
+        bucket = self._decision_bucket_
+        return {
+            **super().memory(),
+            "Observation": self._observation_.memory(),
+            "Reward": self._reward_.memory(),
+            "PreviousObservation": ObservationAPI.plain(self._previous_observation_),
+            "PreviousAction": ObservationAPI.plain(self._previous_action_),
+            "PreviousEquity": self._previous_equity_,
+            "PreviousBarClose": self._previous_bar_close_,
+            "PreviousExposure": self._previous_exposure_,
+            "SmoothedSignal": self._smoothed_signal_,
+            "CurrentAction": ObservationAPI.plain(self._current_action_),
+            "PendingReward": self._pending_reward_,
+            "DecisionIndex": self._decision_index_,
+            "DecisionBucket": list(bucket) if bucket is not None else None,
+            "StepIndex": self._step_index_
+        }
+
+    def recall(self, memory: dict) -> None:
+        """Restores the run state saved by memory()."""
+        super().recall(memory)
+        self._observation_.recall(memory["Observation"])
+        self._reward_.recall(memory["Reward"])
+        self._previous_observation_ = ObservationAPI.array(memory["PreviousObservation"])
+        self._previous_action_ = ObservationAPI.array(memory["PreviousAction"])
+        self._previous_equity_ = memory["PreviousEquity"]
+        self._previous_bar_close_ = memory["PreviousBarClose"]
+        self._previous_exposure_ = memory["PreviousExposure"]
+        self._smoothed_signal_ = memory["SmoothedSignal"]
+        self._current_action_ = ObservationAPI.array(memory["CurrentAction"])
+        self._pending_reward_ = memory["PendingReward"]
+        self._decision_index_ = memory["DecisionIndex"]
+        self._decision_bucket_ = tuple(memory["DecisionBucket"]) if memory["DecisionBucket"] is not None else None
+        self._step_index_ = memory["StepIndex"]
+
     def signal_management(self) -> MachineAPI:
-        signal_engine = MachineAPI(Name="Signal Management", Events=len(UpdateID))
+        signal_engine = self.machine("Signal Management")
 
         initialization = signal_engine.state(name="Initialization")
         waiting_signal = signal_engine.state(name="Waiting Signal")
         termination = signal_engine.state(name="Termination", end=True)
 
-        initialization.on(event=UpdateID.Execution, to=waiting_signal, action=self._initialize_, reason="Initialized")
-        initialization.on(event=UpdateID.Shutdown, to=termination, action=None, reason="Abruptly Terminated")
+        initialization.on(event=UpdateID.Execution, action=self._initialize_, to=waiting_signal, reason="Initialized")
+        initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
 
-        waiting_signal.on(event=UpdateID.BarClosed, to=waiting_signal, action=self._step_, reason=None)
-        waiting_signal.on(event=UpdateID.Shutdown, to=termination, action=None, reason="Safely Terminated")
+        waiting_signal.on(event=UpdateID.BarClosed, action=self._step_)
+        waiting_signal.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
         return signal_engine

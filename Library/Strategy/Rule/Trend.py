@@ -5,9 +5,10 @@ from typing import ClassVar, Union, TYPE_CHECKING
 from Library.Engine import MachineAPI
 from Library.Indicator.Indicator import IndicatorMode
 from Library.Market.Price import Direction
-from Library.Portfolio import PositionType
+from Library.Book import PositionType
 from Library.Protocol.Update import UpdateID, BarUpdateAPI
 from Library.Strategy.Rule.NNFX import NNFXStrategyAPI
+from Library.Strategy.Syntax import SweepAPI
 
 if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
@@ -17,6 +18,7 @@ class TrendStrategyAPI(NNFXStrategyAPI):
     Defaults: ClassVar[dict] = {
         "Realtime": {
             'FundamentalManagement': None,
+            'MarketManagement': None,
             'MoneyManagement': {
                 'DrawdownFactor': [1.0],
                 'DrawdownThreshold': [0.0],
@@ -53,17 +55,18 @@ class TrendStrategyAPI(NNFXStrategyAPI):
         },
         "Optimization": {
             'FundamentalManagement': None,
+            'MarketManagement': None,
             'MoneyManagement': {
-                'RiskPercentage': [[0.5, 1.0, 1.5, 2.0]],
+                'RiskPercentage': [SweepAPI(0.5, 1.0, 1.5, 2.0)],
             },
             'PortfolioManagement': None,
             'RiskManagement': {
-                'StopLossScale': [[1.0, 1.5, 2.0, 2.5]],
+                'StopLossScale': [SweepAPI(1.0, 1.5, 2.0, 2.5)],
             },
             'SentimentalManagement': None,
             'SignalManagement': None,
             'TechnicalManagement': {
-                'Baseline': [['SMA', 'EMA'], ['Auto']],
+                'Baseline': [SweepAPI('SMA', 'EMA'), 'Auto'],
             },
         },
     }
@@ -75,8 +78,9 @@ class TrendStrategyAPI(NNFXStrategyAPI):
                  technical_management: Parameter,
                  fundamental_management: Parameter,
                  sentimental_management: Parameter,
-                 portfolio_management: Parameter) -> None:
-        super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management)
+                 portfolio_management: Parameter,
+                 market_management: Union[Parameter, None] = None) -> None:
+        super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management, market_management)
         modes = {
             "Baseline": self.SignalManagement.BaselineMode,
             "Filter1": self.SignalManagement.Filter1Mode,
@@ -117,31 +121,31 @@ class TrendStrategyAPI(NNFXStrategyAPI):
         return self._emit_(update, self._signal_position_(update))
 
     def _signal_position_(self, update: BarUpdateAPI) -> Union[list, None]:
-        if not update.Portfolio.BuyPositions and self._normal_entry_buy_(update):
+        if not update.Book.BuyPositions and self._normal_entry_buy_(update):
             return self.open_buy_position(update, PositionType.Normal)
-        if not update.Portfolio.SellPositions and self._normal_entry_sell_(update):
+        if not update.Book.SellPositions and self._normal_entry_sell_(update):
             return self.open_sell_position(update, PositionType.Normal)
-        if update.Portfolio.BuyPositions and self._normal_exit_buy_(update):
+        if update.Book.BuyPositions and self._normal_exit_buy_(update):
             return self.close_buy_position(update)
-        if update.Portfolio.SellPositions and self._normal_exit_sell_(update):
+        if update.Book.SellPositions and self._normal_exit_sell_(update):
             return self.close_sell_position(update)
-        if not update.Portfolio.BuyPositions and self._last_position_trade_type_ == Direction.Buy and self._continuation_entry_buy_(update):
+        if not update.Book.BuyPositions and self._last_position_trade_type_ == Direction.Buy and self._continuation_entry_buy_(update):
             return self.open_buy_position(update, PositionType.Continuation)
-        if not update.Portfolio.SellPositions and self._last_position_trade_type_ == Direction.Sell and self._continuation_entry_sell_(update):
+        if not update.Book.SellPositions and self._last_position_trade_type_ == Direction.Sell and self._continuation_entry_sell_(update):
             return self.open_sell_position(update, PositionType.Continuation)
         return None
 
     def signal_management(self) -> MachineAPI:
-        signal_engine = MachineAPI(Name="Signal Management", Events=len(UpdateID))
+        signal_engine = self.machine("Signal Management")
 
         initialization = signal_engine.state(name="Initialization")
         waiting_signal = signal_engine.state(name="Waiting Signal")
         termination = signal_engine.state(name="Termination", end=True)
 
-        initialization.on(event=UpdateID.Execution, to=waiting_signal, action=None, reason="Initialized")
-        initialization.on(event=UpdateID.Shutdown, to=termination, action=None, reason="Abruptly Terminated")
+        initialization.on(event=UpdateID.Execution, to=waiting_signal, reason="Initialized")
+        initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
 
-        waiting_signal.on(event=UpdateID.BarClosed, to=waiting_signal, action=self.update_position, reason=None)
-        waiting_signal.on(event=UpdateID.Shutdown, to=termination, action=None, reason="Safely Terminated")
+        waiting_signal.on(event=UpdateID.BarClosed, action=self.update_position)
+        waiting_signal.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
         return signal_engine

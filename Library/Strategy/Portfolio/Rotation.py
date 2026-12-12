@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Union, TYPE_CHECKING
+
+from Library.Book.Position import PositionType
+from Library.Logging import LoggingAPI
+from Library.Market.Price import Direction
+from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
+from Library.Protocol.Update import UpdateID
+from Library.Strategy.Portfolio.Portfolio import PortfolioAPI
+
+if TYPE_CHECKING:
+    from Library.Engine import MachineAPI
+    from Library.Protocol.Update import ProposalsUpdateAPI
+    from Library.Utility.Parameter import Parameter
+
+class RotationPortfolioAPI(PortfolioAPI):
+
+    def __init__(self, portfolio_management: Union[Parameter, None] = None) -> None:
+        super().__init__(portfolio_management)
+        self.Lookback: int = int(self._setting_("Lookback", 20))
+        self.Top: int = int(self._setting_("Top", 1))
+        self.Period: int = int(self._setting_("Period", 1))
+        self.Volume: float = float(self._setting_("Volume", 10000.0))
+        self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
+
+    def _momentum_(self, update: ProposalsUpdateAPI) -> dict:
+        momentum = {}
+        for ticker, market in update.Markets.items():
+            closes = market.ClosePoints.Price.tail(self.Lookback + 1)
+            if closes.len() > self.Lookback and closes[0]: momentum[ticker] = closes[-1] / closes[0] - 1.0
+        return momentum
+
+    def _due_(self, update: ProposalsUpdateAPI) -> bool:
+        bar = next((market.Bar for market in update.Markets.values() if market.Bar is not None), None)
+        return bar is not None and int((bar.Timestamp.DateTime - datetime(1970, 1, 1)).total_seconds() // (bar.Timeframe.Minutes * 60.0)) % self.Period == 0
+
+    def _rotate_(self, update: ProposalsUpdateAPI) -> list:
+        momentum = self._momentum_(update)
+        ranked = sorted(momentum, key=lambda ticker: -momentum[ticker])
+        longs = {ticker for ticker in ranked[:self.Top] if momentum[ticker] > 0.0}
+        shorts = {ticker for ticker in ranked[::-1][:self.Top] if momentum[ticker] < 0.0} - longs
+        actions = []
+        for ticker, book in update.Books.items():
+            target = Direction.Buy if ticker in longs else Direction.Sell if ticker in shorts else None
+            actions += [CloseBuyPositionActionAPI(PositionID=position.UID, Security=ticker) for position in book.BuyPositions if target is not Direction.Buy]
+            actions += [CloseSellPositionActionAPI(PositionID=position.UID, Security=ticker) for position in book.SellPositions if target is not Direction.Sell]
+            if target is Direction.Buy and not book.BuyPositions: actions.append(OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=self.Volume, StopLoss=None, TakeProfit=None, Security=ticker))
+            if target is Direction.Sell and not book.SellPositions: actions.append(OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=self.Volume, StopLoss=None, TakeProfit=None, Security=ticker))
+        if actions: self._log_.info(lambda: f"Portfolio Operation: Rotated (Long {' · '.join(sorted(longs)) or 'None'} · Short {' · '.join(sorted(shorts)) or 'None'})")
+        return actions
+
+    def review(self, update: ProposalsUpdateAPI) -> list:
+        rotation = self._rotate_(update) if update.Event is UpdateID.BarClosed and self._due_(update) else []
+        closed = {action.PositionID for action in rotation if action.ActionID in (ActionID.CloseBuyPosition, ActionID.CloseSellPosition)}
+        return [proposal.Action for proposal in update.Proposals if not self._grows_(update, proposal) and getattr(proposal.Action, "PositionID", None) not in closed] + rotation
+
+    def portfolio_management(self) -> MachineAPI:
+        return self._reviewer_()
+
+__all__ = ["RotationPortfolioAPI"]

@@ -1,13 +1,13 @@
 from types import SimpleNamespace
 
-from Library.Portfolio.Sizing import SizingMode
+from Library.Book.Sizing import SizingMode
 from Library.Strategy.Model.Action import ActionAPI
 
 def _update_(close=1.15, balance=10000.0):
     contract = SimpleNamespace(VolumeStep=1000.0, VolumeMin=1000.0, VolumeMax=100000.0)
-    portfolio = SimpleNamespace(Account=SimpleNamespace(Balance=balance), Security=SimpleNamespace(Contract=contract))
+    book = SimpleNamespace(Account=SimpleNamespace(Balance=balance), Security=SimpleNamespace(Contract=contract))
     bar = SimpleNamespace(ClosePoint=SimpleNamespace(Bid=SimpleNamespace(Price=close), BidTick=SimpleNamespace(BidBaseConversion=SimpleNamespace(Price=close), BidQuoteConversion=SimpleNamespace(Price=1.0))))
-    return SimpleNamespace(Bar=bar, Portfolio=portfolio)
+    return SimpleNamespace(Bar=bar, Book=book)
 
 def test_volume_mode_caps_at_fixed_units():
     action = ActionAPI(mode=SizingMode.Volume, maximum=5000.0, deadzone=0.0)

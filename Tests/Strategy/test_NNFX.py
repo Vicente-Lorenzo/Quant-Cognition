@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from Library.Utility.Parameter import Parameter
-from Library.Portfolio.Position import PositionType
+from Library.Book.Position import PositionType
 from Library.Protocol.Action import CloseBuyPositionActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Rule.NNFX import NNFXStrategyAPI
@@ -15,14 +15,14 @@ def _position_(volume, long, uid=1):
 def _update_(buys=None, sells=None, drawdown=0.0, atr=0.01, close=1.0):
     technical = SimpleNamespace(ATR=_indicator_(atr))
     bar = SimpleNamespace(ClosePoint=SimpleNamespace(Bid=SimpleNamespace(Price=close), BidTick=SimpleNamespace(BidBaseConversion=SimpleNamespace(Price=close), BidQuoteConversion=SimpleNamespace(Price=1.0))))
-    portfolio = SimpleNamespace(
+    book = SimpleNamespace(
         BuyPositions=buys or [],
         SellPositions=sells or [],
         Account=SimpleNamespace(Balance=10000.0),
         EquityDrawdown=drawdown,
         Security=SimpleNamespace(Contract=SimpleNamespace(VolumeStep=1000.0, VolumeMin=1000.0, VolumeMax=100000.0, PipSize=0.0001, PointSize=0.00001))
     )
-    return SimpleNamespace(Bar=bar, Technical=technical, Portfolio=portfolio)
+    return SimpleNamespace(Bar=bar, Technical=technical, Book=book)
 
 def _strategy_(time_stop=0, threshold=0.0, factor=1.0, mode="Risk", maximum=2.0):
     money = Parameter({"SizingMode": [mode], "RiskPercentage": [maximum], "DrawdownThreshold": [threshold], "DrawdownFactor": [factor]}, ".")
@@ -98,7 +98,7 @@ def test_pure_tsl_when_scaling_out_disabled():
     transition = engine.state(name="No Position")._transitions_[UpdateID.OpenedBuyPosition.value]
     assert transition.To.Name == "Waiting TSL"
     strategy._last_position_atr_ = 0.01
-    update = SimpleNamespace(Position=SimpleNamespace(UID=4, StopLossPrice=SimpleNamespace(Price=1.0850)), Portfolio=SimpleNamespace(Security=SimpleNamespace(Contract=SimpleNamespace(PointSize=0.00001))))
+    update = SimpleNamespace(Position=SimpleNamespace(UID=4, StopLossPrice=SimpleNamespace(Price=1.0850)), Book=SimpleNamespace(Security=SimpleNamespace(Contract=SimpleNamespace(PointSize=0.00001))))
     actions = strategy.define_tsl_open_buy_action(update)
     assert abs(actions[0].Bid - (1.0850 + 1.75 * 0.01 + 0.00001)) < 1e-12
 

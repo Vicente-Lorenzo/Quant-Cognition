@@ -5,12 +5,13 @@ from abc import ABC, abstractmethod
 from typing import Any, ClassVar, NamedTuple, Union, TYPE_CHECKING
 
 from Library.Engine import MachineAPI
+from Library.Strategy.Machine import MarketMachineAPI
 from Library.Logging import LoggingAPI
+from Library.Book.Order import OrderStatus
 from Library.Market.Price import PriceMode
 from Library.Protocol.Action import Stream, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import (
     UpdateID,
-    CompleteUpdateAPI,
     AccountUpdateAPI,
     SecurityUpdateAPI,
     TickUpdateAPI,
@@ -32,11 +33,14 @@ from Library.Protocol.Update import (
     TakeProfitBuyPositionUpdateAPI,
     TakeProfitSellPositionUpdateAPI,
     MarginCallBuyPositionUpdateAPI,
+    MarginCallDecreasedBuyPositionVolumeUpdateAPI,
+    MarginCallDecreasedSellPositionVolumeUpdateAPI,
     MarginCallSellPositionUpdateAPI,
     DeniedUpdateAPI,
     ExceptionUpdateAPI
 )
 from Library.Utility.Enumeration import EnumerationAPI
+from Library.Utility.Typing import MISSING, Missing
 
 if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
@@ -47,6 +51,8 @@ class StrategyType(EnumerationAPI):
     DDPG = 3
     Trend = 4
     Test = 5
+    Context = 6
+    Script = 7
 
 class Threshold(NamedTuple):
 
@@ -89,7 +95,8 @@ class StrategyAPI(ABC):
                  technical_management: Parameter,
                  fundamental_management: Parameter,
                  sentimental_management: Parameter,
-                 portfolio_management: Parameter) -> None:
+                 portfolio_management: Parameter,
+                 market_management: Union[Parameter, None] = None) -> None:
         self.MoneyManagement: Parameter = money_management
         self.RiskManagement: Parameter = risk_management
         self.SignalManagement: Parameter = signal_management
@@ -97,11 +104,15 @@ class StrategyAPI(ABC):
         self.FundamentalManagement: Parameter = fundamental_management
         self.SentimentalManagement: Parameter = sentimental_management
         self.PortfolioManagement: Parameter = portfolio_management
+        self.MarketManagement: Union[Parameter, None] = market_management
+        self.Markets: dict = {}
+        self.Lane: Union[str, Missing] = MISSING
         self.DirectionalEntryThreshold: Threshold = self._threshold_("DirectionalEntryThreshold")
         self.DirectionalExitThreshold: Threshold = self._threshold_("DirectionalExitThreshold")
         self.VolumeEntryThreshold: Threshold = self._threshold_("VolumeEntryThreshold")
         self.VolumeExitThreshold: Threshold = self._threshold_("VolumeExitThreshold")
         self.Signals: list = []
+        self.Signal: Union[float, None] = None
         self._long_bars_: int = 0
         self._short_bars_: int = 0
         self._previous_signal_: Union[float, None] = None
@@ -131,17 +142,17 @@ class StrategyAPI(ABC):
 
     @staticmethod
     def _net_exposure_(update: BarUpdateAPI) -> float:
-        portfolio = update.Portfolio
-        if portfolio is None: return 0.0
-        return sum(position.Volume for position in portfolio.BuyPositions) - sum(position.Volume for position in portfolio.SellPositions)
+        book = update.Book
+        if book is None: return 0.0
+        return sum(position.Volume for position in book.BuyPositions) - sum(position.Volume for position in book.SellPositions)
 
     def _emit_(self, update: BarUpdateAPI, actions: Union[list, None], raw: Union[float, None] = None) -> Union[list, None]:
         delta = self._signed_volume_(actions)
         exposure = self._net_exposure_(update) + delta
         if exposure > 0.0: self._long_bars_ += 1
         elif exposure < 0.0: self._short_bars_ += 1
+        signal = self.Signal = raw if raw is not None else float((exposure > 0.0) - (exposure < 0.0))
         if not self.Recording: return actions
-        signal = raw if raw is not None else float((exposure > 0.0) - (exposure < 0.0))
         previous = self._previous_signal_
         self._previous_signal_ = signal
         self.Signals.append((update.Bar.Timestamp.DateTime, signal, signal - previous if previous is not None else 0.0, exposure, delta))
@@ -174,11 +185,31 @@ class StrategyAPI(ABC):
     def _log_margin_call_(self, update: Union[MarginCallBuyPositionUpdateAPI, MarginCallSellPositionUpdateAPI]) -> None:
         self._log_.error(lambda: f"Margin Call on {update.Direction.name} ({self._type_name_(update.Position)} Position)")
 
+    def _log_margin_call_decrease_(self, update: Union[MarginCallDecreasedBuyPositionVolumeUpdateAPI, MarginCallDecreasedSellPositionVolumeUpdateAPI]) -> None:
+        self._log_.error(lambda: f"Margin Call Decreased {update.Direction.name} Volume ({update.Trade.Volume} · {update.Position.Volume} Left)")
+
     def _log_denied_(self, update: DeniedUpdateAPI) -> None:
-        self._log_.error(lambda: f"Action Denied: {update.ActionID.name} · {update.Reason}")
+        if update.Reason == "Recovery": self._log_.debug(lambda: f"Action Denied: {update.ActionID.name} · {update.Reason}")
+        else: self._log_.error(lambda: f"Action Denied: {update.ActionID.name} · {update.Reason}")
 
     def _log_exception_(self, update: ExceptionUpdateAPI) -> None:
         self._log_.exception(lambda: f"Exception: {update.Reason}")
+
+    def memory(self) -> dict:
+        return {"Signal": self.Signal, "PreviousSignal": self._previous_signal_, "LongBars": self._long_bars_, "ShortBars": self._short_bars_}
+
+    def recall(self, memory: dict) -> None:
+        self.Signal = memory["Signal"]
+        self._previous_signal_ = memory["PreviousSignal"]
+        self._long_bars_ = memory["LongBars"]
+        self._short_bars_ = memory["ShortBars"]
+
+    def tag(self, lane: str) -> None:
+        self.Lane = lane
+        self._log_ = LoggingAPI(lane, "Strategy Management")
+
+    def machine(self, name: str) -> MarketMachineAPI:
+        return MarketMachineAPI(Name=name, Events=len(UpdateID), Markets=self.Markets, Lane=self.Lane)
 
     @abstractmethod
     def risk_management(self) -> Union[MachineAPI, None]:
@@ -189,205 +220,218 @@ class StrategyAPI(ABC):
         raise NotImplementedError
 
     def strategy_management(self) -> Union[MachineAPI, None]:
-        strategy_engine = MachineAPI(Name="Strategy Management", Events=len(UpdateID))
+        strategy_engine = self.machine("Strategy Management")
 
         initialization = strategy_engine.state(name="Initialization")
         execution = strategy_engine.state(name="Execution")
         termination = strategy_engine.state(name="Termination", end=True)
 
         def init_account(update: AccountUpdateAPI):
-            update.Portfolio.Account = update.Account
+            update.Book.Account = update.Account
 
         def init_security(update: SecurityUpdateAPI):
-            update.Portfolio.Security = update.Security
-
-        def init_indicators(update: CompleteUpdateAPI):
-            update.Technical.init_data(update.Market)
-            update.Fundamental.init_data(update.Market)
-            update.Sentimental.init_data(update.Market)
+            update.Book.Security = update.Security
 
         def update_bar(update: BarUpdateAPI):
             update.Technical.update_data(update.Market)
             update.Fundamental.update_data(update.Market)
             update.Sentimental.update_data(update.Market)
-            update.Portfolio.update_data(update.Bar)
+            update.Book.update_data(update.Bar)
 
         def update_target(update: TickUpdateAPI):
-            update.Portfolio.update_data(update.Tick)
+            update.Book.update_data(update.Tick)
 
         def update_opened(update: Union[OpenedBuyPositionUpdateAPI, OpenedSellPositionUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.open_position(None, update.Position)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.open_position(None, update.Position)
             self._log_opened_(update)
 
         def update_increased_volume(update: Union[IncreasedBuyPositionVolumeUpdateAPI, IncreasedSellPositionVolumeUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.modify_position(update.Position)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.modify_position(update.Position)
             self._log_increased_volume_(update)
 
         def update_decreased_volume(update: Union[DecreasedBuyPositionVolumeUpdateAPI, DecreasedSellPositionVolumeUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_position(update.Position.UID, update.Position, update.Trade)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.close_position(update.Position.UID, update.Position, update.Trade)
             self._log_decreased_volume_(update)
 
         def update_modified_stop_loss(update: Union[ModifiedBuyPositionStopLossUpdateAPI, ModifiedSellPositionStopLossUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.modify_position(update.Position)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.modify_position(update.Position)
             self._log_modified_stop_loss_(update)
 
         def update_modified_take_profit(update: Union[ModifiedBuyPositionTakeProfitUpdateAPI, ModifiedSellPositionTakeProfitUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.modify_position(update.Position)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.modify_position(update.Position)
             self._log_modified_take_profit_(update)
 
         def update_closed(update: Union[ClosedBuyPositionUpdateAPI, ClosedSellPositionUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_position(update.Position.UID, None, update.Trade)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.close_position(update.Position.UID, None, update.Trade)
             self._log_closed_(update)
 
         def update_stop_loss(update: Union[StopLossBuyPositionUpdateAPI, StopLossSellPositionUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_position(update.Position.UID, None, update.Trade)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.close_position(update.Position.UID, None, update.Trade)
             self._log_stop_loss_(update)
 
         def update_take_profit(update: Union[TakeProfitBuyPositionUpdateAPI, TakeProfitSellPositionUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_position(update.Position.UID, None, update.Trade)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.close_position(update.Position.UID, None, update.Trade)
             self._log_take_profit_(update)
 
         def update_margin_call(update: Union[MarginCallBuyPositionUpdateAPI, MarginCallSellPositionUpdateAPI]):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_position(update.Position.UID, None, update.Trade)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.stop_out(update.Position.UID, None, update.Trade)
             self._log_margin_call_(update)
 
+        def update_margin_call_decrease(update: Union[MarginCallDecreasedBuyPositionVolumeUpdateAPI, MarginCallDecreasedSellPositionVolumeUpdateAPI]):
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.stop_out(update.Position.UID, update.Position, update.Trade)
+            self._log_margin_call_decrease_(update)
+
         def update_opened_order(update: Any):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.open_order(update.Order)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Order.OrderStatus = update.Order.OrderStatus or OrderStatus.Accepted
+            update.Book.open_order(update.Order)
             self._log_.alert(lambda: f"Opened {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_modified_order(update: Any):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.modify_order(update.Order)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Book.modify_order(update.Order)
             self._log_.alert(lambda: f"Modified {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_closed_order(update: Any):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_order(update.Order.UID)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Order.OrderStatus = OrderStatus.Rejected if update.Order.OrderStatus == OrderStatus.Rejected else OrderStatus.Cancelled
+            update.Book.close_order(update.Order)
             self._log_.alert(lambda: f"Closed {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_filled_order(update: Any):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_order(update.Order.UID)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Order.OrderStatus = OrderStatus.Filled
+            update.Book.close_order(update.Order)
             self._log_.alert(lambda: f"Filled {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_expired_order(update: Any):
-            update.Portfolio.update_data(update.Bar)
-            update.Portfolio.Account = update.Account
-            update.Portfolio.close_order(update.Order.UID)
+            update.Book.update_data(update.Bar)
+            update.Book.Account = update.Account
+            update.Order.OrderStatus = OrderStatus.Expired
+            update.Book.close_order(update.Order)
             self._log_.alert(lambda: f"Expired {update.Order.Type.name} {update.Order.Direction.name} Order")
 
-        initialization.on(event=UpdateID.Account, to=initialization, action=init_account, reason="Account Initialized")
-        initialization.on(event=UpdateID.Security, to=initialization, action=init_security, reason="Security Initialized")
-        initialization.on(event=UpdateID.Execution, to=execution, action=init_indicators, reason="Initialized")
-        initialization.on(event=UpdateID.Denied, to=initialization, action=self._log_denied_, reason=None)
-        initialization.on(event=UpdateID.Exception, to=termination, action=self._log_exception_, reason="Exception")
-        initialization.on(event=UpdateID.Shutdown, to=termination, action=None, reason="Abruptly Terminated")
+        initialization.on(event=UpdateID.Account, action=init_account, reason="Account Initialized")
+        initialization.on(event=UpdateID.Security, action=init_security, reason="Security Initialized")
+        initialization.on(event=UpdateID.Execution, to=execution, reason="Initialized")
+        initialization.on(event=UpdateID.Denied, action=self._log_denied_)
+        initialization.on(event=UpdateID.Exception, action=self._log_exception_, to=termination, reason="Exception")
+        initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
 
-        execution.on(event=UpdateID.Account, to=execution, action=init_account, reason="Account Updated")
-        execution.on(event=UpdateID.Security, to=execution, action=init_security, reason="Security Updated")
-        execution.on(event=UpdateID.BarClosed, to=execution, action=update_bar, reason=None)
-        execution.on(event=UpdateID.AskAboveTarget, to=execution, action=update_target, reason=None)
-        execution.on(event=UpdateID.AskBelowTarget, to=execution, action=update_target, reason=None)
-        execution.on(event=UpdateID.BidAboveTarget, to=execution, action=update_target, reason=None)
-        execution.on(event=UpdateID.BidBelowTarget, to=execution, action=update_target, reason=None)
+        execution.on(event=UpdateID.Account, action=init_account, reason="Account Updated")
+        execution.on(event=UpdateID.Security, action=init_security, reason="Security Updated")
+        execution.on(event=UpdateID.BarClosed, action=update_bar)
+        execution.on(event=UpdateID.AskAboveTarget, action=update_target)
+        execution.on(event=UpdateID.AskBelowTarget, action=update_target)
+        execution.on(event=UpdateID.BidAboveTarget, action=update_target)
+        execution.on(event=UpdateID.BidBelowTarget, action=update_target)
 
-        execution.on(event=UpdateID.OpenedBuyPosition, to=execution, action=update_opened, reason="Opened Buy Position")
-        execution.on(event=UpdateID.OpenedSellPosition, to=execution, action=update_opened, reason="Opened Sell Position")
-        execution.on(event=UpdateID.IncreasedBuyPositionVolume, to=execution, action=update_increased_volume, reason="Increased Buy Volume")
-        execution.on(event=UpdateID.IncreasedSellPositionVolume, to=execution, action=update_increased_volume, reason="Increased Sell Volume")
-        execution.on(event=UpdateID.DecreasedBuyPositionVolume, to=execution, action=update_decreased_volume, reason="Decreased Buy Volume")
-        execution.on(event=UpdateID.DecreasedSellPositionVolume, to=execution, action=update_decreased_volume, reason="Decreased Sell Volume")
-        execution.on(event=UpdateID.ModifiedBuyPositionStopLoss, to=execution, action=update_modified_stop_loss, reason="Modified Buy Stop-Loss")
-        execution.on(event=UpdateID.ModifiedSellPositionStopLoss, to=execution, action=update_modified_stop_loss, reason="Modified Sell Stop-Loss")
-        execution.on(event=UpdateID.ModifiedBuyPositionTakeProfit, to=execution, action=update_modified_take_profit, reason="Modified Buy Take-Profit")
-        execution.on(event=UpdateID.ModifiedSellPositionTakeProfit, to=execution, action=update_modified_take_profit, reason="Modified Sell Take-Profit")
-        execution.on(event=UpdateID.ClosedBuyPosition, to=execution, action=update_closed, reason="Closed Buy Position")
-        execution.on(event=UpdateID.ClosedSellPosition, to=execution, action=update_closed, reason="Closed Sell Position")
-        execution.on(event=UpdateID.StopLossBuyPosition, to=execution, action=update_stop_loss, reason="Stop-Loss Hit on Buy")
-        execution.on(event=UpdateID.StopLossSellPosition, to=execution, action=update_stop_loss, reason="Stop-Loss Hit on Sell")
-        execution.on(event=UpdateID.TakeProfitBuyPosition, to=execution, action=update_take_profit, reason="Take-Profit Hit on Buy")
-        execution.on(event=UpdateID.TakeProfitSellPosition, to=execution, action=update_take_profit, reason="Take-Profit Hit on Sell")
-        execution.on(event=UpdateID.MarginCallBuyPosition, to=execution, action=update_margin_call, reason="Margin Call on Buy")
-        execution.on(event=UpdateID.MarginCallSellPosition, to=execution, action=update_margin_call, reason="Margin Call on Sell")
+        execution.on(event=UpdateID.OpenedBuyPosition, action=update_opened, reason="Opened Buy Position")
+        execution.on(event=UpdateID.OpenedSellPosition, action=update_opened, reason="Opened Sell Position")
+        execution.on(event=UpdateID.IncreasedBuyPositionVolume, action=update_increased_volume, reason="Increased Buy Volume")
+        execution.on(event=UpdateID.IncreasedSellPositionVolume, action=update_increased_volume, reason="Increased Sell Volume")
+        execution.on(event=UpdateID.DecreasedBuyPositionVolume, action=update_decreased_volume, reason="Decreased Buy Volume")
+        execution.on(event=UpdateID.DecreasedSellPositionVolume, action=update_decreased_volume, reason="Decreased Sell Volume")
+        execution.on(event=UpdateID.ModifiedBuyPositionStopLoss, action=update_modified_stop_loss, reason="Modified Buy Stop-Loss")
+        execution.on(event=UpdateID.ModifiedSellPositionStopLoss, action=update_modified_stop_loss, reason="Modified Sell Stop-Loss")
+        execution.on(event=UpdateID.ModifiedBuyPositionTakeProfit, action=update_modified_take_profit, reason="Modified Buy Take-Profit")
+        execution.on(event=UpdateID.ModifiedSellPositionTakeProfit, action=update_modified_take_profit, reason="Modified Sell Take-Profit")
+        execution.on(event=UpdateID.ClosedBuyPosition, action=update_closed, reason="Closed Buy Position")
+        execution.on(event=UpdateID.ClosedSellPosition, action=update_closed, reason="Closed Sell Position")
+        execution.on(event=UpdateID.StopLossBuyPosition, action=update_stop_loss, reason="Stop-Loss Hit on Buy")
+        execution.on(event=UpdateID.StopLossSellPosition, action=update_stop_loss, reason="Stop-Loss Hit on Sell")
+        execution.on(event=UpdateID.TakeProfitBuyPosition, action=update_take_profit, reason="Take-Profit Hit on Buy")
+        execution.on(event=UpdateID.TakeProfitSellPosition, action=update_take_profit, reason="Take-Profit Hit on Sell")
+        execution.on(event=UpdateID.MarginCallBuyPosition, action=update_margin_call, reason="Margin Call on Buy")
+        execution.on(event=UpdateID.MarginCallSellPosition, action=update_margin_call, reason="Margin Call on Sell")
+        execution.on(event=UpdateID.MarginCallDecreasedBuyPositionVolume, action=update_margin_call_decrease, reason="Margin Call Decreased Buy Volume")
+        execution.on(event=UpdateID.MarginCallDecreasedSellPositionVolume, action=update_margin_call_decrease, reason="Margin Call Decreased Sell Volume")
 
-        execution.on(event=UpdateID.OpenedBuyStopOrder, to=execution, action=update_opened_order, reason="Opened Buy Stop Order")
-        execution.on(event=UpdateID.OpenedSellStopOrder, to=execution, action=update_opened_order, reason="Opened Sell Stop Order")
-        execution.on(event=UpdateID.ModifiedBuyStopOrderVolume, to=execution, action=update_modified_order, reason="Modified Buy Stop Order Volume")
-        execution.on(event=UpdateID.ModifiedBuyStopOrderStopPrice, to=execution, action=update_modified_order, reason="Modified Buy Stop Order Stop-Price")
-        execution.on(event=UpdateID.ModifiedBuyStopOrderStopLoss, to=execution, action=update_modified_order, reason="Modified Buy Stop Order Stop-Loss")
-        execution.on(event=UpdateID.ModifiedBuyStopOrderTakeProfit, to=execution, action=update_modified_order, reason="Modified Buy Stop Order Take-Profit")
-        execution.on(event=UpdateID.ModifiedSellStopOrderVolume, to=execution, action=update_modified_order, reason="Modified Sell Stop Order Volume")
-        execution.on(event=UpdateID.ModifiedSellStopOrderStopPrice, to=execution, action=update_modified_order, reason="Modified Sell Stop Order Stop-Price")
-        execution.on(event=UpdateID.ModifiedSellStopOrderStopLoss, to=execution, action=update_modified_order, reason="Modified Sell Stop Order Stop-Loss")
-        execution.on(event=UpdateID.ModifiedSellStopOrderTakeProfit, to=execution, action=update_modified_order, reason="Modified Sell Stop Order Take-Profit")
-        execution.on(event=UpdateID.ClosedBuyStopOrder, to=execution, action=update_closed_order, reason="Closed Buy Stop Order")
-        execution.on(event=UpdateID.ClosedSellStopOrder, to=execution, action=update_closed_order, reason="Closed Sell Stop Order")
-        execution.on(event=UpdateID.FilledBuyStopOrder, to=execution, action=update_filled_order, reason="Filled Buy Stop Order")
-        execution.on(event=UpdateID.FilledSellStopOrder, to=execution, action=update_filled_order, reason="Filled Sell Stop Order")
-        execution.on(event=UpdateID.ExpiredBuyStopOrder, to=execution, action=update_expired_order, reason="Expired Buy Stop Order")
-        execution.on(event=UpdateID.ExpiredSellStopOrder, to=execution, action=update_expired_order, reason="Expired Sell Stop Order")
+        execution.on(event=UpdateID.OpenedBuyStopOrder, action=update_opened_order, reason="Opened Buy Stop Order")
+        execution.on(event=UpdateID.OpenedSellStopOrder, action=update_opened_order, reason="Opened Sell Stop Order")
+        execution.on(event=UpdateID.ModifiedBuyStopOrderVolume, action=update_modified_order, reason="Modified Buy Stop Order Volume")
+        execution.on(event=UpdateID.ModifiedBuyStopOrderStopPrice, action=update_modified_order, reason="Modified Buy Stop Order Stop-Price")
+        execution.on(event=UpdateID.ModifiedBuyStopOrderStopLoss, action=update_modified_order, reason="Modified Buy Stop Order Stop-Loss")
+        execution.on(event=UpdateID.ModifiedBuyStopOrderTakeProfit, action=update_modified_order, reason="Modified Buy Stop Order Take-Profit")
+        execution.on(event=UpdateID.ModifiedSellStopOrderVolume, action=update_modified_order, reason="Modified Sell Stop Order Volume")
+        execution.on(event=UpdateID.ModifiedSellStopOrderStopPrice, action=update_modified_order, reason="Modified Sell Stop Order Stop-Price")
+        execution.on(event=UpdateID.ModifiedSellStopOrderStopLoss, action=update_modified_order, reason="Modified Sell Stop Order Stop-Loss")
+        execution.on(event=UpdateID.ModifiedSellStopOrderTakeProfit, action=update_modified_order, reason="Modified Sell Stop Order Take-Profit")
+        execution.on(event=UpdateID.ClosedBuyStopOrder, action=update_closed_order, reason="Closed Buy Stop Order")
+        execution.on(event=UpdateID.ClosedSellStopOrder, action=update_closed_order, reason="Closed Sell Stop Order")
+        execution.on(event=UpdateID.FilledBuyStopOrder, action=update_filled_order, reason="Filled Buy Stop Order")
+        execution.on(event=UpdateID.FilledSellStopOrder, action=update_filled_order, reason="Filled Sell Stop Order")
+        execution.on(event=UpdateID.ExpiredBuyStopOrder, action=update_expired_order, reason="Expired Buy Stop Order")
+        execution.on(event=UpdateID.ExpiredSellStopOrder, action=update_expired_order, reason="Expired Sell Stop Order")
 
-        execution.on(event=UpdateID.OpenedBuyLimitOrder, to=execution, action=update_opened_order, reason="Opened Buy Limit Order")
-        execution.on(event=UpdateID.OpenedSellLimitOrder, to=execution, action=update_opened_order, reason="Opened Sell Limit Order")
-        execution.on(event=UpdateID.ModifiedBuyLimitOrderVolume, to=execution, action=update_modified_order, reason="Modified Buy Limit Order Volume")
-        execution.on(event=UpdateID.ModifiedBuyLimitOrderLimitPrice, to=execution, action=update_modified_order, reason="Modified Buy Limit Order Limit-Price")
-        execution.on(event=UpdateID.ModifiedBuyLimitOrderStopLoss, to=execution, action=update_modified_order, reason="Modified Buy Limit Order Stop-Loss")
-        execution.on(event=UpdateID.ModifiedBuyLimitOrderTakeProfit, to=execution, action=update_modified_order, reason="Modified Buy Limit Order Take-Profit")
-        execution.on(event=UpdateID.ModifiedSellLimitOrderVolume, to=execution, action=update_modified_order, reason="Modified Sell Limit Order Volume")
-        execution.on(event=UpdateID.ModifiedSellLimitOrderLimitPrice, to=execution, action=update_modified_order, reason="Modified Sell Limit Order Limit-Price")
-        execution.on(event=UpdateID.ModifiedSellLimitOrderStopLoss, to=execution, action=update_modified_order, reason="Modified Sell Limit Order Stop-Loss")
-        execution.on(event=UpdateID.ModifiedSellLimitOrderTakeProfit, to=execution, action=update_modified_order, reason="Modified Sell Limit Order Take-Profit")
-        execution.on(event=UpdateID.ClosedBuyLimitOrder, to=execution, action=update_closed_order, reason="Closed Buy Limit Order")
-        execution.on(event=UpdateID.ClosedSellLimitOrder, to=execution, action=update_closed_order, reason="Closed Sell Limit Order")
-        execution.on(event=UpdateID.FilledBuyLimitOrder, to=execution, action=update_filled_order, reason="Filled Buy Limit Order")
-        execution.on(event=UpdateID.FilledSellLimitOrder, to=execution, action=update_filled_order, reason="Filled Sell Limit Order")
-        execution.on(event=UpdateID.ExpiredBuyLimitOrder, to=execution, action=update_expired_order, reason="Expired Buy Limit Order")
-        execution.on(event=UpdateID.ExpiredSellLimitOrder, to=execution, action=update_expired_order, reason="Expired Sell Limit Order")
+        execution.on(event=UpdateID.OpenedBuyLimitOrder, action=update_opened_order, reason="Opened Buy Limit Order")
+        execution.on(event=UpdateID.OpenedSellLimitOrder, action=update_opened_order, reason="Opened Sell Limit Order")
+        execution.on(event=UpdateID.ModifiedBuyLimitOrderVolume, action=update_modified_order, reason="Modified Buy Limit Order Volume")
+        execution.on(event=UpdateID.ModifiedBuyLimitOrderLimitPrice, action=update_modified_order, reason="Modified Buy Limit Order Limit-Price")
+        execution.on(event=UpdateID.ModifiedBuyLimitOrderStopLoss, action=update_modified_order, reason="Modified Buy Limit Order Stop-Loss")
+        execution.on(event=UpdateID.ModifiedBuyLimitOrderTakeProfit, action=update_modified_order, reason="Modified Buy Limit Order Take-Profit")
+        execution.on(event=UpdateID.ModifiedSellLimitOrderVolume, action=update_modified_order, reason="Modified Sell Limit Order Volume")
+        execution.on(event=UpdateID.ModifiedSellLimitOrderLimitPrice, action=update_modified_order, reason="Modified Sell Limit Order Limit-Price")
+        execution.on(event=UpdateID.ModifiedSellLimitOrderStopLoss, action=update_modified_order, reason="Modified Sell Limit Order Stop-Loss")
+        execution.on(event=UpdateID.ModifiedSellLimitOrderTakeProfit, action=update_modified_order, reason="Modified Sell Limit Order Take-Profit")
+        execution.on(event=UpdateID.ClosedBuyLimitOrder, action=update_closed_order, reason="Closed Buy Limit Order")
+        execution.on(event=UpdateID.ClosedSellLimitOrder, action=update_closed_order, reason="Closed Sell Limit Order")
+        execution.on(event=UpdateID.FilledBuyLimitOrder, action=update_filled_order, reason="Filled Buy Limit Order")
+        execution.on(event=UpdateID.FilledSellLimitOrder, action=update_filled_order, reason="Filled Sell Limit Order")
+        execution.on(event=UpdateID.ExpiredBuyLimitOrder, action=update_expired_order, reason="Expired Buy Limit Order")
+        execution.on(event=UpdateID.ExpiredSellLimitOrder, action=update_expired_order, reason="Expired Sell Limit Order")
 
-        execution.on(event=UpdateID.OpenedBuyStopLimitOrder, to=execution, action=update_opened_order, reason="Opened Buy Stop-Limit Order")
-        execution.on(event=UpdateID.OpenedSellStopLimitOrder, to=execution, action=update_opened_order, reason="Opened Sell Stop-Limit Order")
-        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderVolume, to=execution, action=update_modified_order, reason="Modified Buy Stop-Limit Order Volume")
-        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderStopPrice, to=execution, action=update_modified_order, reason="Modified Buy Stop-Limit Order Stop-Price")
-        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderLimitPrice, to=execution, action=update_modified_order, reason="Modified Buy Stop-Limit Order Limit-Price")
-        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderStopLoss, to=execution, action=update_modified_order, reason="Modified Buy Stop-Limit Order Stop-Loss")
-        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderTakeProfit, to=execution, action=update_modified_order, reason="Modified Buy Stop-Limit Order Take-Profit")
-        execution.on(event=UpdateID.ModifiedSellStopLimitOrderVolume, to=execution, action=update_modified_order, reason="Modified Sell Stop-Limit Order Volume")
-        execution.on(event=UpdateID.ModifiedSellStopLimitOrderStopPrice, to=execution, action=update_modified_order, reason="Modified Sell Stop-Limit Order Stop-Price")
-        execution.on(event=UpdateID.ModifiedSellStopLimitOrderLimitPrice, to=execution, action=update_modified_order, reason="Modified Sell Stop-Limit Order Limit-Price")
-        execution.on(event=UpdateID.ModifiedSellStopLimitOrderStopLoss, to=execution, action=update_modified_order, reason="Modified Sell Stop-Limit Order Stop-Loss")
-        execution.on(event=UpdateID.ModifiedSellStopLimitOrderTakeProfit, to=execution, action=update_modified_order, reason="Modified Sell Stop-Limit Order Take-Profit")
-        execution.on(event=UpdateID.ClosedBuyStopLimitOrder, to=execution, action=update_closed_order, reason="Closed Buy Stop-Limit Order")
-        execution.on(event=UpdateID.ClosedSellStopLimitOrder, to=execution, action=update_closed_order, reason="Closed Sell Stop-Limit Order")
-        execution.on(event=UpdateID.FilledBuyStopLimitOrder, to=execution, action=update_filled_order, reason="Filled Buy Stop-Limit Order")
-        execution.on(event=UpdateID.FilledSellStopLimitOrder, to=execution, action=update_filled_order, reason="Filled Sell Stop-Limit Order")
-        execution.on(event=UpdateID.ExpiredBuyStopLimitOrder, to=execution, action=update_expired_order, reason="Expired Buy Stop-Limit Order")
-        execution.on(event=UpdateID.ExpiredSellStopLimitOrder, to=execution, action=update_expired_order, reason="Expired Sell Stop-Limit Order")
+        execution.on(event=UpdateID.OpenedBuyStopLimitOrder, action=update_opened_order, reason="Opened Buy Stop-Limit Order")
+        execution.on(event=UpdateID.OpenedSellStopLimitOrder, action=update_opened_order, reason="Opened Sell Stop-Limit Order")
+        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderVolume, action=update_modified_order, reason="Modified Buy Stop-Limit Order Volume")
+        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderStopPrice, action=update_modified_order, reason="Modified Buy Stop-Limit Order Stop-Price")
+        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderLimitPrice, action=update_modified_order, reason="Modified Buy Stop-Limit Order Limit-Price")
+        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderStopLoss, action=update_modified_order, reason="Modified Buy Stop-Limit Order Stop-Loss")
+        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderTakeProfit, action=update_modified_order, reason="Modified Buy Stop-Limit Order Take-Profit")
+        execution.on(event=UpdateID.ModifiedSellStopLimitOrderVolume, action=update_modified_order, reason="Modified Sell Stop-Limit Order Volume")
+        execution.on(event=UpdateID.ModifiedSellStopLimitOrderStopPrice, action=update_modified_order, reason="Modified Sell Stop-Limit Order Stop-Price")
+        execution.on(event=UpdateID.ModifiedSellStopLimitOrderLimitPrice, action=update_modified_order, reason="Modified Sell Stop-Limit Order Limit-Price")
+        execution.on(event=UpdateID.ModifiedSellStopLimitOrderStopLoss, action=update_modified_order, reason="Modified Sell Stop-Limit Order Stop-Loss")
+        execution.on(event=UpdateID.ModifiedSellStopLimitOrderTakeProfit, action=update_modified_order, reason="Modified Sell Stop-Limit Order Take-Profit")
+        execution.on(event=UpdateID.ClosedBuyStopLimitOrder, action=update_closed_order, reason="Closed Buy Stop-Limit Order")
+        execution.on(event=UpdateID.ClosedSellStopLimitOrder, action=update_closed_order, reason="Closed Sell Stop-Limit Order")
+        execution.on(event=UpdateID.FilledBuyStopLimitOrder, action=update_filled_order, reason="Filled Buy Stop-Limit Order")
+        execution.on(event=UpdateID.FilledSellStopLimitOrder, action=update_filled_order, reason="Filled Sell Stop-Limit Order")
+        execution.on(event=UpdateID.ExpiredBuyStopLimitOrder, action=update_expired_order, reason="Expired Buy Stop-Limit Order")
+        execution.on(event=UpdateID.ExpiredSellStopLimitOrder, action=update_expired_order, reason="Expired Sell Stop-Limit Order")
+        execution.on(event=UpdateID.ModifiedBuyStopOrderExpiry, action=update_modified_order, reason="Modified Buy Stop Order Expiry")
+        execution.on(event=UpdateID.ModifiedSellStopOrderExpiry, action=update_modified_order, reason="Modified Sell Stop Order Expiry")
+        execution.on(event=UpdateID.ModifiedBuyLimitOrderExpiry, action=update_modified_order, reason="Modified Buy Limit Order Expiry")
+        execution.on(event=UpdateID.ModifiedSellLimitOrderExpiry, action=update_modified_order, reason="Modified Sell Limit Order Expiry")
+        execution.on(event=UpdateID.ModifiedBuyStopLimitOrderExpiry, action=update_modified_order, reason="Modified Buy Stop-Limit Order Expiry")
+        execution.on(event=UpdateID.ModifiedSellStopLimitOrderExpiry, action=update_modified_order, reason="Modified Sell Stop-Limit Order Expiry")
 
-        execution.on(event=UpdateID.Denied, to=execution, action=self._log_denied_, reason=None)
-        execution.on(event=UpdateID.Exception, to=termination, action=self._log_exception_, reason="Exception")
-        execution.on(event=UpdateID.Shutdown, to=termination, action=None, reason="Safely Terminated")
+        execution.on(event=UpdateID.Denied, action=self._log_denied_)
+        execution.on(event=UpdateID.Exception, action=self._log_exception_, to=termination, reason="Exception")
+        execution.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
         return strategy_engine

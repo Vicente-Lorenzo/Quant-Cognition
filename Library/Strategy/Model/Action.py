@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from Library.Portfolio.Sizing import SizingMode, calculate_conversion_rate, calculate_normalized_volume, calculate_notional_volume
+from Library.Book.Sizing import SizingMode, calculate_conversion_rate, calculate_normalized_volume, calculate_notional_volume
 
 if TYPE_CHECKING:
     from Library.Protocol.Update import BarUpdateAPI
@@ -33,14 +33,14 @@ class ActionAPI:
         self._deadzone_ = deadzone
 
     def maximum_volume(self, update: BarUpdateAPI) -> float:
-        contract = update.Portfolio.Security.Contract
+        contract = update.Book.Security.Contract
         if self._mode_ == SizingMode.Balance:
-            return calculate_notional_volume(self._maximum_, update.Portfolio.Account, contract, calculate_conversion_rate(update.Bar.ClosePoint.BidTick.BidBaseConversion))
+            return calculate_notional_volume(self._maximum_, update.Book.Account, contract, calculate_conversion_rate(update.Bar.ClosePoint.BidTick.BidBaseConversion))
         return calculate_normalized_volume(self._maximum_, contract)
 
     def target(self, action: float, update: BarUpdateAPI) -> float:
         if abs(action) < self._deadzone_: return 0.0
-        contract = update.Portfolio.Security.Contract
+        contract = update.Book.Security.Contract
         raw = abs(action) * self.maximum_volume(update)
         if raw < contract.VolumeMin: return 0.0
         volume = calculate_normalized_volume(raw, contract)

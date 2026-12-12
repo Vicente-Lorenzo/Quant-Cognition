@@ -18,6 +18,14 @@ class NormalizerAPI(ABC):
     def reset(self) -> None:
         pass
 
+    def memory(self) -> dict:
+        """Returns the running statistics as plain values, so a live deployment can save them."""
+        return {}
+
+    def recall(self, memory: dict) -> None:
+        """Restores the running statistics saved by memory()."""
+        pass
+
     @abstractmethod
     def transform(self, values: np.ndarray, mask: np.ndarray) -> np.ndarray:
         raise NotImplementedError

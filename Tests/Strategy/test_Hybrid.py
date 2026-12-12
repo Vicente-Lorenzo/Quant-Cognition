@@ -76,7 +76,7 @@ def _update_(buys=None, sells=None, close=1.11, atr=0.01, equity=10000.0):
         ClosePoint=SimpleNamespace(Bid=SimpleNamespace(Price=close), BidTick=SimpleNamespace(BidBaseConversion=SimpleNamespace(Price=close), BidQuoteConversion=SimpleNamespace(Price=1.0))),
         Volume=5000.0
     )
-    portfolio = SimpleNamespace(
+    book = SimpleNamespace(
         BuyPositions=buys or [],
         SellPositions=sells or [],
         Account=SimpleNamespace(Balance=10000.0),
@@ -86,7 +86,7 @@ def _update_(buys=None, sells=None, close=1.11, atr=0.01, equity=10000.0):
         EquityRunup=0.0,
         Security=SimpleNamespace(Contract=SimpleNamespace(VolumeStep=1000.0, VolumeMin=1000.0, VolumeMax=100000.0, PipSize=0.0001, PointSize=0.00001))
     )
-    return SimpleNamespace(Bar=bar, Technical=technical, Portfolio=portfolio)
+    return SimpleNamespace(Bar=bar, Technical=technical, Book=book)
 
 def _strategy_(risk=1.0, atr_scale=1.5, entry=None, exit=None, action=0.0, training=False, neutralize=False, technical=None):
     _FakeDDPG_.Fake = action

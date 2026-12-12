@@ -5,7 +5,7 @@ from typing import Union
 from Library.Logging import LoggingAPI
 from Library.Strategy.Strategy import StrategyAPI
 from Library.Utility.IO import read_yaml, write_yaml
-from Library.Strategy.Syntax import SyntaxAPI
+from Library.Strategy.Syntax import SweepAPI, SyntaxAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Path import inspect_persistent
 
@@ -44,7 +44,7 @@ class LadderAPI:
 
     def _load_(self, path: Path) -> dict:
         if not path.is_file(): return {}
-        try: return read_yaml(path, safe=False)
+        try: return read_yaml(path, safe=False, sets=SweepAPI)
         except Exception as error:
             self._log_.warning(lambda path=path, error=error: f"Override Load: Failed · {path} · {error}")
             return {}
@@ -71,7 +71,7 @@ class LadderAPI:
         return Parameter(sections, self.override(kind, *rungs)), trail
 
     def pin(self, strategy: type[StrategyAPI], kind: str, source: Union[str, Path], target: Union[str, Path]) -> tuple[Parameter, list]:
-        source, pinned, defaults = Path(source), read_yaml(Path(source), safe=False) or {}, strategy.defaults(kind)
+        source, pinned, defaults = Path(source), read_yaml(Path(source), safe=False, sets=SweepAPI) or {}, strategy.defaults(kind)
         unknown = [str(section) for section in pinned if section not in defaults]
         if unknown: raise ValueError(f"Parameters Pin: Failed · Unknown sections {' · '.join(unknown)} in {source.name} · A pinned file keeps its sections at the top level")
         return Parameter(self.arrange(self.merge(defaults, pinned), pinned), Path(target)), [self._ORIGIN_, str(source)]
@@ -93,7 +93,7 @@ class LadderAPI:
         document = self._load_(path)
         document[strategy.key()] = sections
         if origin: document.setdefault("Provenance", {})[strategy.key()] = origin
-        write_yaml(path, document, safe=False)
+        write_yaml(path, document, safe=False, sets=SweepAPI)
         self._log_.info(lambda: f"Override Promote: Saved · {strategy.key()} · {kind} · {path}")
         return path
 

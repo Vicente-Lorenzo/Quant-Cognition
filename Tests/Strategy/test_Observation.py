@@ -33,7 +33,7 @@ def _update_(open=1.10, high=1.13, low=1.09, close=1.11, volume=5000.0, atr=0.01
         ClosePoint=SimpleNamespace(Bid=SimpleNamespace(Price=close)),
         Volume=volume
     )
-    portfolio = SimpleNamespace(
+    book = SimpleNamespace(
         BuyPositions=buys or [],
         SellPositions=sells or [],
         Account=SimpleNamespace(Balance=balance),
@@ -43,7 +43,7 @@ def _update_(open=1.10, high=1.13, low=1.09, close=1.11, volume=5000.0, atr=0.01
         EquityRunup=runup,
         Security=SimpleNamespace(Contract=SimpleNamespace(VolumeStep=1000.0, VolumeMin=1000.0, VolumeMax=100000.0))
     )
-    return SimpleNamespace(Bar=bar, Technical=technical, Portfolio=portfolio)
+    return SimpleNamespace(Bar=bar, Technical=technical, Book=book)
 
 def test_shape_essential_and_with_moving_averages():
     assert _encoder_().shape() == 30

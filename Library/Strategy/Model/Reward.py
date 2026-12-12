@@ -55,6 +55,16 @@ class RewardAPI:
         self._square_ = 0.0
         self._downside_ = 0.0
 
+    def memory(self) -> dict:
+        """Returns the running moments as plain values, so a live deployment can save them."""
+        return {"Mean": self._mean_, "Square": self._square_, "Downside": self._downside_}
+
+    def recall(self, memory: dict) -> None:
+        """Restores the running moments saved by memory()."""
+        self._mean_ = memory["Mean"]
+        self._square_ = memory["Square"]
+        self._downside_ = memory["Downside"]
+
     def reward(self, equity: float, previous_equity: float, hedge: float = 0.0) -> float:
         if previous_equity is None or previous_equity <= 0.0 or equity is None or equity <= 0.0:
             log_return = 0.0

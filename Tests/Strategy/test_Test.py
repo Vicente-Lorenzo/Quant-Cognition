@@ -3,7 +3,7 @@ import pytest
 from types import SimpleNamespace
 
 from Library.Market.Price import Direction
-from Library.Portfolio.Position import PositionType
+from Library.Book.Position import PositionType
 from Library.Protocol.Action import (
     AskBelowTargetActionAPI,
     BidAboveTargetActionAPI,
@@ -31,8 +31,8 @@ def _position_(uid, volume=10000.0, take_profit=None, direction=Direction.Buy):
 def _update_(buys=(), sells=(), atr=0.001):
     contract = SimpleNamespace(VolumeStep=1000.0, VolumeMin=1000.0, VolumeMax=10000000.0, PipSize=0.0001, PointSize=0.00001)
     bar = SimpleNamespace(ClosePoint=SimpleNamespace(Bid=SimpleNamespace(Price=1.1), Ask=SimpleNamespace(Price=1.1001), BidTick=SimpleNamespace(BidBaseConversion=SimpleNamespace(Price=1.0), BidQuoteConversion=SimpleNamespace(Price=1.0))))
-    portfolio = SimpleNamespace(BuyPositions=list(buys), SellPositions=list(sells), Account=SimpleNamespace(Balance=10000.0), EquityDrawdown=0.0, Security=SimpleNamespace(Contract=contract))
-    return SimpleNamespace(Bar=bar, Technical=SimpleNamespace(ATR=_indicator_(atr)), Portfolio=portfolio)
+    book = SimpleNamespace(BuyPositions=list(buys), SellPositions=list(sells), Account=SimpleNamespace(Balance=10000.0), EquityDrawdown=0.0, Security=SimpleNamespace(Contract=contract))
+    return SimpleNamespace(Bar=bar, Technical=SimpleNamespace(ATR=_indicator_(atr)), Book=book)
 
 def _strategy_():
     strategy = CatalogAPI.CATALOG["Test"]
@@ -121,7 +121,7 @@ def test_no_trailing_or_widening_once_the_target_is_reached():
     strategy = _strategy_()
     strategy._last_position_id_, strategy._last_position_atr_ = 16, 0.00265
     position = SimpleNamespace(UID=16, Direction=Direction.Buy, TakeProfitPrice=SimpleNamespace(Price=1.07077))
-    tick = lambda bid: SimpleNamespace(Tick=SimpleNamespace(Bid=SimpleNamespace(Price=bid), Ask=SimpleNamespace(Price=bid + 0.00002)), Portfolio=SimpleNamespace(position=lambda uid: position))
+    tick = lambda bid: SimpleNamespace(Tick=SimpleNamespace(Bid=SimpleNamespace(Price=bid), Ask=SimpleNamespace(Price=bid + 0.00002)), Book=SimpleNamespace(position=lambda uid: position))
     assert strategy.detected_tsl_buy_action(tick(1.07086)) == []
     assert isinstance(strategy.detected_tsl_buy_action(tick(1.07067))[0], ModifyBuyPositionStopLossActionAPI)
     strategy._direction_ = Direction.Buy
