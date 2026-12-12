@@ -1,0 +1,33 @@
+Provider: Spotware(cTrader)
+Ticker: XAUUSD
+Type: CFD
+Digits: 2
+PointSize: 0.01
+PipSize: 0.01
+LotSize: 100
+VolumeMin: 1.0
+VolumeMax: 10000.0
+VolumeStep: 1.0
+CommissionMode: BaseAssetPerMillionVolume
+Commission: 25.0
+MinCommission: 0.0
+MinCommissionAsset: USD
+ConversionFee: 0.0
+SwapMode: Pips
+SwapLong: -2.0895
+SwapShort: -1.92
+SwapPeriod: 24
+SwapTime: 1290
+SwapSkip: 0
+SwapExtraDay: Wednesday
+SwapWeekends: false
+TradingMode: Enabled
+Leverage: null
+Variant: null
+Payoff: null
+Strike: null
+Maturity: null
+Exercise: null
+Timestamp: 2026-10-09 13:40:37.965508
+UpdatedAt: 2026-10-12 15:24:02.044948
+UpdatedBy: Connector

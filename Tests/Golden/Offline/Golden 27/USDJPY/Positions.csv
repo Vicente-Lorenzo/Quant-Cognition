@@ -1,0 +1,1 @@
+Security,UID,Direction,Volume (USD),Quantity,EntryTimestamp,EntryPrice (JPY),ExitPrice (JPY),EntryBalance (GBP),MidBalance (GBP),Points,MaxEquityDrawdownPoints,MaxEquityRunupPoints,Return,MaxEquityDrawdownReturn,MaxEquityRunupReturn,RiskAdjustedReturn,GrossPnL (GBP),SpreadPnL (GBP),CommissionPnL (GBP),SwapPnL (GBP),NetPnL (GBP)

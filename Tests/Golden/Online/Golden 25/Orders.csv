@@ -1,0 +1,7 @@
+Security,UID,Position,Direction,OrderType,OrderStatus,Volume (BTC),ExecutedVolume (BTC),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (USD),LimitPrice (USD),StopPrice (USD),StopLossPrice (USD),TakeProfitPrice (USD)
+BTCUSD,19,,Sell,Limit,Cancelled,0.2,,,2023-01-11T22:00:00.000000,,17730.64,,17930.64,17330.64
+BTCUSD,18,,Buy,Limit,Cancelled,0.1,,,,,17270.55,,17070.55,17670.55
+BTCUSD,20,,Buy,Stop,Filled,0.1,,,,,,17590.18,17290.18,17990.18
+BTCUSD,22,,Buy,StopLimit,Filled,0.1,,,,,18036.76,17936.76,17736.76,18336.76
+BTCUSD,23,,Sell,StopLimit,Expired,0.1,,,2023-01-12T22:00:00.000000,,16880.64,16930.64,,16530.64
+BTCUSD,21,,Sell,Stop,,0.1,,,,,,17030.64,17230.64,16430.64

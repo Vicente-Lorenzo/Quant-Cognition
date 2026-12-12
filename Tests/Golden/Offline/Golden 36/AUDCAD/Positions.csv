@@ -1,0 +1,1 @@
+Security,UID,Direction,Volume (AUD),Quantity,EntryTimestamp,EntryPrice (CAD),ExitPrice (CAD),EntryBalance (EUR),MidBalance (EUR),Points,MaxEquityDrawdownPoints,MaxEquityRunupPoints,Return,MaxEquityDrawdownReturn,MaxEquityRunupReturn,RiskAdjustedReturn,GrossPnL (EUR),SpreadPnL (EUR),CommissionPnL (EUR),SwapPnL (EUR),NetPnL (EUR)

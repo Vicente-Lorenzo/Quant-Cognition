@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from Library.Database import PostgresDatabaseAPI
 from Library.Database.Dataframe import np
 from Library.Market.Tape import TapeAPI
-from Library.Portfolio.Sizing import calculate_fixed_fractional_volume
+from Library.Book.Sizing import calculate_fixed_fractional_volume
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
 from Library.System.Learning import LearningAPI
 from Library.System.Main import SystemCommandAPI
@@ -24,28 +24,45 @@ from Library.Utility.Runtime import split_arguments
 
 ROOT = traceback_root()
 GOLDENS = sorted([*(ROOT / "Tests" / "Golden" / "Offline").glob("Golden *"), *(ROOT / "Tests" / "Golden" / "Consistency").iterdir()])
-EXPORTS = ("trades", "positions", "orders", "deals")
+EXPORTS = ("Trades", "Positions", "Orders", "Deals")
 MAJORS = ("EUR", "USD", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD")
 
 def _command_(golden) -> list:
-    command = json.loads((golden / "Run.json").read_text(encoding="utf-8"))["Command"]
-    arguments = split_arguments(command.split(" --run ", 1)[0])
+    manifest = json.loads((golden / "Run.json").read_text(encoding="utf-8"))
+    arguments = split_arguments(manifest["Command"].split(" --run ", 1)[0])
     if "--parameters" not in arguments: arguments += ["--parameters", (golden / "Parameters.yml").relative_to(ROOT).as_posix()]
     if "--contract" not in arguments: arguments += ["--contract", (golden / "Contract.yml").relative_to(ROOT).as_posix()]
+    if "--account-type" not in arguments: arguments += ["--account-type", manifest["AccountType"]]
+    if "--account-digits" not in arguments: arguments += ["--account-digits", str(manifest["AssetDigits"])]
     return arguments
+
+def _lanes_(golden) -> list:
+    return sorted(path.stem for path in (golden / "Parameters").glob("*.yml"))
+
+def _exports_(golden, names: tuple = EXPORTS) -> list:
+    lanes = _lanes_(golden)
+    return [f"{lane}/{name}.csv" for lane in lanes for name in names] if lanes else [f"{name}.csv" for name in names]
 
 def test_every_golden_folder_is_complete():
     assert GOLDENS
     for golden in GOLDENS:
-        assert all((golden / name).is_file() for name in ("Run.json", "Parameters.yml", "Contract.yml", *(f"{export}.csv" for export in EXPORTS))), golden
+        lanes = _lanes_(golden)
+        inputs = [f"{kind}/{lane}.yml" for kind in ("Parameters", "Contract") for lane in lanes] if lanes else ["Parameters.yml", "Contract.yml"]
+        assert all((golden / name).is_file() for name in ("Run.json", *inputs, *_exports_(golden))), golden
+
+def test_a_golden_of_several_securities_is_gated():
+    assert any(len(_lanes_(golden)) > 1 for golden in GOLDENS)
 
 @pytest.mark.parametrize("golden", GOLDENS, ids=lambda golden: f"{golden.parent.name}/{golden.name}")
 def test_a_golden_replays_byte_identically(golden, tmp_path):
-    process = subprocess.run([sys.executable, "-m", "Library.System.Main", *_command_(golden), "--run", str(tmp_path)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    arguments = _command_(golden)
+    process = subprocess.run([sys.executable, "-m", "Library.System.Main", *arguments, "--run", str(tmp_path)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert process.returncode == 0, process.stderr[-2000:]
-    for export in EXPORTS:
-        produced = tmp_path / "Output" / "Export" / f"{export}.csv"
-        assert produced.is_file() and filecmp.cmp(produced, golden / f"{export}.csv", shallow=False), f"{golden.name} {export}.csv drifted"
+    for export in _exports_(golden):
+        produced = tmp_path / "Output" / "Export" / export
+        assert produced.is_file() and filecmp.cmp(produced, golden / export, shallow=False), f"{golden.name} {export} drifted"
+    manifest = json.loads((tmp_path / "Run.json").read_text(encoding="utf-8"))
+    assert (manifest["Currency"], manifest["AccountType"], manifest["AssetDigits"]) == (arguments[arguments.index("--account-asset") + 1] if "--account-asset" in arguments else "EUR", arguments[arguments.index("--account-type") + 1], int(arguments[arguments.index("--account-digits") + 1]))
 
 def test_backtests_in_one_process_equal_their_standalone_runs(tmp_path):
     offline = [golden for golden in GOLDENS if golden.parent.name == "Offline"][:3]
@@ -53,15 +70,23 @@ def test_backtests_in_one_process_equal_their_standalone_runs(tmp_path):
         assert subprocess.run([sys.executable, "-m", "Library.System.Main", *_command_(golden), "--run", str(tmp_path / "Alone" / golden.name)], cwd=ROOT, capture_output=True).returncode == 0
     for golden in reversed(offline): assert SystemCommandAPI().main([*_command_(golden), "--run", str(tmp_path / "Together" / golden.name)]) == 0
     for golden in offline:
-        for export in (*EXPORTS, "net"):
-            assert filecmp.cmp(tmp_path / "Alone" / golden.name / "Output" / "Export" / f"{export}.csv", tmp_path / "Together" / golden.name / "Output" / "Export" / f"{export}.csv", shallow=False), f"{golden.name} {export}.csv"
+        for export in _exports_(golden, (*EXPORTS, "Net")):
+            assert filecmp.cmp(tmp_path / "Alone" / golden.name / "Output" / "Export" / export, tmp_path / "Together" / golden.name / "Output" / "Export" / export, shallow=False), f"{golden.name} {export}"
 
 def test_an_optimization_delivers_what_a_backtest_of_its_parameters_produces(tmp_path):
     search = ["Optimization", "--strategy", "Trend", "--ticker", "EURUSD", "--timeframe", "Daily", "--start", "2023-01-01", "--stop", "2024-01-01", "--validation", "3", "--testing", "3", "--workers", "4", "--console", "Warning", "--file", "Warning", "--export", "--run", str(tmp_path / "Search")]
     assert subprocess.run([sys.executable, "-m", "Library.System.Main", *search], cwd=ROOT, capture_output=True).returncode == 0
     replay = ["Backtesting", "--strategy", "Trend", "--ticker", "EURUSD", "--timeframe", "Daily", "--start", "2023-01-01", "--stop", "2024-01-01", "--console", "Warning", "--file", "Warning", "--export", "--parameters", str(tmp_path / "Search" / "Output" / "Parameters.yml"), "--contract", str(tmp_path / "Search" / "Input" / "Contract.yml"), "--run", str(tmp_path / "Replay")]
     assert subprocess.run([sys.executable, "-m", "Library.System.Main", *replay], cwd=ROOT, capture_output=True).returncode == 0
-    for export in (*EXPORTS, "net"):
+    for export in (*EXPORTS, "Net"):
+        assert filecmp.cmp(tmp_path / "Search" / "Output" / "Export" / f"{export}.csv", tmp_path / "Replay" / "Output" / "Export" / f"{export}.csv", shallow=False), export
+
+def test_a_multi_market_optimization_delivers_what_a_backtest_of_its_parameters_produces(tmp_path):
+    common = ["--strategy", "Context", "--ticker", "EURUSD", "--timeframe", "M1", "--start", "2024-01-01", "--stop", "2024-03-01", "--account-asset", "USD", "--console", "Warning", "--file", "Warning", "--export"]
+    assert subprocess.run([sys.executable, "-m", "Library.System.Main", "Optimization", *common, "--workers", "2", "--run", str(tmp_path / "Search")], cwd=ROOT, capture_output=True).returncode == 0
+    replay = [*common, "--parameters", str(tmp_path / "Search" / "Output" / "Parameters.yml"), "--contract", str(tmp_path / "Search" / "Input" / "Contract.yml"), "--run", str(tmp_path / "Replay")]
+    assert subprocess.run([sys.executable, "-m", "Library.System.Main", "Backtesting", *replay], cwd=ROOT, capture_output=True).returncode == 0
+    for export in (*EXPORTS, "Net"):
         assert filecmp.cmp(tmp_path / "Search" / "Output" / "Export" / f"{export}.csv", tmp_path / "Replay" / "Output" / "Export" / f"{export}.csv", shallow=False), export
 
 def test_a_learning_pass_on_cached_indicators_equals_a_fresh_one():

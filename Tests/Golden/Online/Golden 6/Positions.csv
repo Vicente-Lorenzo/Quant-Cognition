@@ -1,0 +1,2 @@
+UID,Direction,Volume (XAU),Quantity,EntryTimestamp,EntryPrice (USD),ExitPrice (USD),EntryBalance (EUR),MidBalance (EUR),Points,MaxEquityDrawdownPoints,MaxEquityRunupPoints,Return,MaxEquityDrawdownReturn,MaxEquityRunupReturn,RiskAdjustedReturn,GrossPnL (EUR),SpreadPnL (EUR),CommissionPnL (EUR),SwapPnL (EUR),NetPnL (EUR)
+927,Sell,10.0,0.1,2024-01-01T23:01:00.252000,2063.85,,6081.644854256849,6081.644854256849,0.0,0.0,0.0,-0.001494661430885339,0.0,0.0,0.0,-8.15,-8.14922129663248,-0.47,0.0,-9.09

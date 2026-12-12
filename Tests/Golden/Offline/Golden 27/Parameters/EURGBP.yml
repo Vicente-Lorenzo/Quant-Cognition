@@ -1,0 +1,23 @@
+PortfolioManagement:
+  PositionMode:
+  - Native
+SignalManagement:
+  Script:
+  - 45 BuyLimit 20000 30 Stop 20 Target 40
+  - 45 SellLimit 20000 30 Stop 20 Target 40 Expiry 1440
+  - 45 BuyStop 20000 40 Stop 20 Target 40
+  - 45 SellStop 20000 40 Stop 20 Target 40
+  - 45 BuyStopLimit 20000 50 5 Stop 20 Target 40
+  - 45 SellStopLimit 20000 50 5 Stop 20 Target 40 Expiry 2880
+  - 47 Move O1 20
+  - 55 Cancel O1
+  - 75 Close P1
+  - 75 Close P2
+  - 75 Close P3
+  - 75 Close P4
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+RiskManagement: null
+SentimentalManagement: null
+TechnicalManagement: null

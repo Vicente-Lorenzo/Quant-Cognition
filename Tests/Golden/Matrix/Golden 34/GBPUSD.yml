@@ -1,0 +1,14 @@
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+PortfolioManagement:
+  PositionMode:
+  - Native
+RiskManagement: null
+SentimentalManagement: null
+SignalManagement:
+  Script:
+  - 20 Close P1
+  - 20 Close P2
+  - 40 Close P3
+TechnicalManagement: null

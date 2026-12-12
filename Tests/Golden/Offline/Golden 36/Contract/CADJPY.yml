@@ -1,0 +1,33 @@
+Provider: Spotware(cTrader)
+Ticker: CADJPY
+Type: Spot
+Digits: 3
+PointSize: 0.001
+PipSize: 0.01
+LotSize: 100000
+VolumeMin: 1000.0
+VolumeMax: 10000000.0
+VolumeStep: 1000.0
+CommissionMode: BaseAssetPerMillionVolume
+Commission: 45.0
+MinCommission: 0.0
+MinCommissionAsset: JPY
+ConversionFee: 0.0
+SwapMode: Pips
+SwapLong: -0.12
+SwapShort: -1.8
+SwapPeriod: 24
+SwapTime: 1290
+SwapSkip: 0
+SwapExtraDay: Wednesday
+SwapWeekends: false
+TradingMode: Enabled
+Leverage: 1000000:500|5000000:200|10000000:100
+Variant: null
+Payoff: null
+Strike: null
+Maturity: null
+Exercise: null
+Timestamp: 2026-10-15 16:07:35.303846
+UpdatedAt: 2026-10-20 16:22:15.872372
+UpdatedBy: Connector

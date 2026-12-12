@@ -1,0 +1,12 @@
+PortfolioManagement:
+  PositionMode:
+  - Native
+SignalManagement:
+  Script:
+  - 2 Sell 90000
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+RiskManagement: null
+SentimentalManagement: null
+TechnicalManagement: null

@@ -1,0 +1,13 @@
+PortfolioManagement:
+  PositionMode:
+  - Native
+SignalManagement:
+  Script:
+  - 2 Buy 20000 Stop 15 Trail
+  - 2 Sell 20000 Stop 15 Trail
+  - 4 Buy 10000 Stop 10 Target 30 Trail
+  - 6 StopLoss P1 5
+  - 6 StopLoss P2 5
+  - 40 Close P1
+  - 40 Close P2
+  - 40 Close P3

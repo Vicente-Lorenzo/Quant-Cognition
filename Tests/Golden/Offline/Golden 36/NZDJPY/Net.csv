@@ -1,0 +1,79 @@
+Statistical Metrics,Unit,Net Buy Metrics (Individual),Net Sell Metrics (Individual),Net Total Metrics (Individual),Net Buy Metrics (Aggregated),Net Sell Metrics (Aggregated),Net Total Metrics (Aggregated)
+Total Trades,Count,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Trades,Count,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Trades,Count,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Winning Streak,Count,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Losing Streak,Count,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Rate,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Winning P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Winning P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Min. Winning P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Winning Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Winning Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Min. Winning Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Expected Winning Return,%,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Return,%,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Return Annualized [µ↑],%,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Volatility [σ↑],%,0.0,0.0,0.0,0.0,0.0,0.0
+Winning Volatility Annualized [σ↑],%,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Rate,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Losing P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Losing P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Min. Losing P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Losing Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Losing Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Min. Losing Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Expected Losing Return,%,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Return,%,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Return Annualized [µ↓],%,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Volatility [σ↓],%,0.0,0.0,0.0,0.0,0.0,0.0
+Losing Volatility Annualized [σ↓],%,0.0,0.0,0.0,0.0,0.0,0.0
+Gross P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Spread P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Commission P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Swap P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Net P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Total Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Average P&L,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Average Points,Points,0.0,0.0,0.0,0.0,0.0,0.0
+Expected Net Return,%,0.0,0.0,0.0,0.0,0.0,0.0
+Net Return,%,0.0,0.0,0.0,0.0,0.0,0.0
+Net Return Annualized [µ],%,0.0,0.0,0.0,0.0,0.0,0.0
+Net Volatility [σ],%,0.0,0.0,0.0,0.0,0.0,0.0
+Net Volatility Annualized [σ],%,0.0,0.0,0.0,0.0,0.0,0.0
+Upside Volatility [σ+],%,0.0,0.0,0.0,0.0,0.0,0.0
+Upside Volatility Annualized [σ+],%,0.0,0.0,0.0,0.0,0.0,0.0
+Downside Volatility [σ-],%,0.0,0.0,0.0,0.0,0.0,0.0
+Downside Volatility Annualized [σ-],%,0.0,0.0,0.0,0.0,0.0,0.0
+Risk-free Rate,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Balance Runup Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Balance Runup Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Balance Runup Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Balance Runup Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Equity Runup Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Equity Runup Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Equity Runup Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Equity Runup Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Balance Drawdown Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Balance Drawdown Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Balance Drawdown Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Balance Drawdown Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Equity Drawdown Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Equity Drawdown Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Equity Drawdown Abs.,EUR,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Equity Drawdown Rel.,%,0.0,0.0,0.0,0.0,0.0,0.0
+Max. Holding Time,Days,0.0,0.0,0.0,0.0,0.0,0.0
+Avg. Holding Time,Days,0.0,0.0,0.0,0.0,0.0,0.0
+Min. Holding Time,Days,0.0,0.0,0.0,0.0,0.0,0.0
+Profit Factor,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Risk-to-Reward Ratio,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Sharpe Ratio,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Sharpe Ratio Annualized,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Sortino Ratio,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Sortino Ratio Annualized,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Calmar Ratio,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Calmar Ratio Annualized,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Sterling Ratio,Ratio,0.0,0.0,0.0,0.0,0.0,0.0
+Sterling Ratio Annualized,Ratio,0.0,0.0,0.0,0.0,0.0,0.0

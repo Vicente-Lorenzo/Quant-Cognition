@@ -1,0 +1,7 @@
+Security,UID,Position,Direction,OrderType,OrderStatus,Volume (USD),ExecutedVolume (USD),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (JPY),LimitPrice (JPY),StopPrice (JPY),StopLossPrice (JPY),TakeProfitPrice (JPY)
+USDJPY,14,,Sell,Limit,Filled,40000.0,,,2023-01-11T22:00:00.000000,,132.46,,132.66,132.06
+USDJPY,15,,Buy,Stop,Filled,20000.0,,,,,,132.47,132.17,132.87
+USDJPY,17,,Buy,StopLimit,Filled,20000.0,,,,,132.785,132.685,132.485,133.085
+USDJPY,13,,Buy,Limit,Cancelled,20000.0,,,,,132.066,,131.866,132.466
+USDJPY,16,,Sell,Stop,Filled,20000.0,,,,,,131.76,131.96,131.16
+USDJPY,18,,Sell,StopLimit,Filled,20000.0,,,2023-01-12T22:00:00.000000,,131.61,131.66,,131.26

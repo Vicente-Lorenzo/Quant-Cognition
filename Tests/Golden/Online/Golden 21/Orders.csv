@@ -1,0 +1,7 @@
+Security,UID,Position,Direction,OrderType,OrderStatus,Volume (EUR),ExecutedVolume (EUR),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (USD),LimitPrice (USD),StopPrice (USD),StopLossPrice (USD),TakeProfitPrice (USD)
+EURUSD,17,,Sell,Limit,Cancelled,40000.0,,,2023-01-11T22:00:00.000000,,1.07652,,1.07852,1.07252
+EURUSD,16,,Buy,Limit,Cancelled,20000.0,,,,,1.07253,,1.07053,1.07653
+EURUSD,18,,Buy,Stop,Filled,20000.0,,,,,,1.07611,1.07311,1.08011
+EURUSD,20,,Buy,StopLimit,Filled,20000.0,,,,,1.07969,1.07869,1.07669,1.08269
+EURUSD,21,,Sell,StopLimit,Expired,20000.0,,,2023-01-12T22:00:00.000000,,1.06802,1.06852,,1.06452
+EURUSD,19,,Sell,Stop,,20000.0,,,,,,1.06952,1.07152,1.06352

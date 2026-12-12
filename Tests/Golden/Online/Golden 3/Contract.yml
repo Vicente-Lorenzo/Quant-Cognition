@@ -17,16 +17,17 @@ SwapMode: Pips
 SwapLong: -0.585
 SwapShort: -2.97
 SwapPeriod: 24
-SwapTime: 1259
+SwapTime: 1290
 SwapSkip: 0
 SwapExtraDay: Wednesday
 SwapWeekends: false
 TradingMode: Enabled
+Leverage: null
 Variant: null
 Payoff: null
 Strike: null
 Maturity: null
 Exercise: null
-Timestamp: 2026-09-28 21:08:21.614656
-UpdatedAt: 2026-09-28 22:37:54.402987
+Timestamp: 2026-10-09 13:40:37.965508
+UpdatedAt: 2026-10-12 15:43:51.217717
 UpdatedBy: Connector

@@ -1,0 +1,7 @@
+Security,UID,Position,Direction,OrderType,OrderStatus,Volume (EUR),ExecutedVolume (EUR),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (GBP),LimitPrice (GBP),StopPrice (GBP),StopLossPrice (GBP),TakeProfitPrice (GBP)
+EURGBP,24,,Buy,Limit,Cancelled,20000.0,,,,,0.88174,,0.87974,0.88574
+EURGBP,25,,Sell,Limit,Filled,20000.0,,,2023-01-11T22:00:00.000000,,0.88652,,0.88852,0.88252
+EURGBP,26,,Buy,Stop,Filled,20000.0,,,,,,0.88782,0.88582,0.89182
+EURGBP,28,,Buy,StopLimit,Filled,20000.0,,,,,0.88932,0.88882,0.88682,0.89282
+EURGBP,29,,Sell,StopLimit,Expired,20000.0,,,2023-01-12T22:00:00.000000,,0.87802,0.87852,0.88052,0.87452
+EURGBP,27,,Sell,Stop,Filled,20000.0,,,,,,0.87952,0.88152,0.87552

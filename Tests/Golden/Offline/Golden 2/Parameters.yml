@@ -1,4 +1,5 @@
 FundamentalManagement: null
+MarketManagement: null
 MoneyManagement:
   DrawdownFactor:
   - 1.0
@@ -8,7 +9,9 @@ MoneyManagement:
   - 1.0
   SizingMode:
   - Risk
-PortfolioManagement: null
+PortfolioManagement:
+  PositionMode:
+  - Native
 RiskManagement:
   ScalingOutPercentage:
   - 50.0

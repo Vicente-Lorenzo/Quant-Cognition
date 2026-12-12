@@ -1,0 +1,48 @@
+PortfolioManagement:
+  PositionMode:
+  - Hedging
+SignalManagement:
+  Script:
+  - 2 Buy 20000 Stop 30 Target 60
+  - 3 Sell 40000 Stop 25 Target 50
+  - 4 Increase P1 60000
+  - 5 Decrease P2 20000
+  - 6 Resize P1 30000
+  - 7 Resize P2 50000
+  - 8 StopLoss P1 10
+  - 9 TakeProfit P1 None
+  - 10 StopLoss P2 None
+  - 11 TakeProfit P2 15
+  - 12 Buy 10000
+  - 14 Close P3
+  - 16 Close P1
+  - 20 Close P2
+  - 22 Sell 20000 Stop 15 Target 15
+  - 23 Buy 20000 Stop 15 Target 15
+  - 40 Close P4
+  - 40 Close P5
+  - 45 BuyLimit 20000 30 Stop 20 Target 40
+  - 45 SellLimit 20000 30 Stop 20 Target 40 Expiry 1440
+  - 45 BuyStop 20000 40 Stop 20 Target 40
+  - 45 SellStop 20000 40 Stop 20 Target 40
+  - 45 BuyStopLimit 20000 50 5 Stop 20 Target 40
+  - 45 SellStopLimit 20000 50 5 Stop 20 Target 40 Expiry 2880
+  - 47 Move O1 20
+  - 47 Volume O2 40000
+  - 48 OrderStop O3 30
+  - 48 OrderTarget O4 60
+  - 49 Range O5 10
+  - 49 OrderStop O6 None
+  - 51 Cancel O2
+  - 53 Move O3 15
+  - 55 Cancel O1
+  - 75 Close P6
+  - 75 Close P7
+  - 75 Close P8
+  - 75 Close P9
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+RiskManagement: null
+SentimentalManagement: null
+TechnicalManagement: null

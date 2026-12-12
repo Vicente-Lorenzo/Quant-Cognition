@@ -1,0 +1,6 @@
+PortfolioManagement:
+  PositionMode:
+  - Native
+SignalManagement:
+  Script:
+  - 2 Sell 90000

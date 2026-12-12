@@ -1,0 +1,15 @@
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+PortfolioManagement:
+  PositionMode:
+  - Native
+RiskManagement: null
+SentimentalManagement: null
+SignalManagement:
+  Script:
+  - 3 Buy 10000 On GBPUSD Stop 15 Target 30
+  - 5 Sell 20000 On GBPUSD Stop 20
+  - 7 Buy 10000 Stop 25 Target 25
+  - 30 Close P1
+TechnicalManagement: null

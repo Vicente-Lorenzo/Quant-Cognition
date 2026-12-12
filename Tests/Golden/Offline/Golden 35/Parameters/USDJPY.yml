@@ -1,0 +1,21 @@
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+PortfolioManagement:
+  PositionMode:
+  - Native
+  Portfolio:
+  - Rotation
+  Lookback:
+  - 24
+  Top:
+  - 1
+  Period:
+  - 24
+  Volume:
+  - 10000
+RiskManagement: null
+SentimentalManagement: null
+SignalManagement:
+  Script: []
+TechnicalManagement: null

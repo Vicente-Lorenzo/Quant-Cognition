@@ -1,0 +1,26 @@
+PortfolioManagement:
+  PositionMode:
+  - Native
+SignalManagement:
+  Script:
+  - 2 Buy 20000 Stop 30 Target 60
+  - 3 Sell 40000 Stop 25 Target 50
+  - 4 Increase P1 60000
+  - 5 Decrease P2 20000
+  - 6 Resize P1 30000
+  - 7 Resize P2 50000
+  - 8 StopLoss P1 10
+  - 9 TakeProfit P1 None
+  - 10 StopLoss P2 None
+  - 11 TakeProfit P2 15
+  - 12 Buy 10000
+  - 14 Close P3
+  - 30 Close P1
+  - 30 Close P2
+  - 30 Close P3
+FundamentalManagement: null
+MarketManagement: null
+MoneyManagement: null
+RiskManagement: null
+SentimentalManagement: null
+TechnicalManagement: null

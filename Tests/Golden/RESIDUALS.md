@@ -1,5 +1,7 @@
 # Golden runs — the record
 
+Each section is dated, and a plan number in it is the plan's on that date (`PLAN.md`, Appendix C).
+
 > **Two halves, two engines. `Online/` and `Offline/` hold different things.**
 >
 > **`Online/`** is `Simulation` — `RealtimeAPI`, the Connector cBot launched from cTrader's Backtesting
@@ -10,7 +12,7 @@
 > places.
 >
 > **`Offline/`** is `Backtesting` — `BacktestingAPI`, which reads its own tick tape from Postgres and
-> computes its own fills, spread, commission, swap and sizing. This is the engine Phase 2 targets, the
+> computes its own fills, spread, commission, swap and sizing. This is the engine under test, the
 > one `Optimization` and `Learning` run on, and the only half whose agreement with cTrader means
 > anything. Run 2026-09-11 with the contract terms then frozen in `Contract.json`, verified unchanged
 > since the online half; since 2026-09-17 each folder carries those terms as its own `Contract.yml`,
@@ -19,10 +21,10 @@
 > Compare `Offline/` against cTrader for accuracy. Compare either against itself across a change for
 > regression.
 >
-> **`Online/*/net.csv` predates the 2026-09-11 `generate_net_report` fix** and still carries the four
+> **`Online/*/Net.csv` predates the 2026-09-11 `generate_net_report` fix** and still carries the four
 > defects recorded below — aggregation disabled, holding time collapsed, the wrong drawdown denominator.
-> Regenerating it needs a cTrader session, and `net.csv` is outside the gate, so the files stand as the
-> evidence that found the defects rather than as corrected output. `Offline/*/net.csv` is post-fix, and was regenerated on 2026-09-17 for the redefinition of "Net Return (%)" as Σ NetPnL / opening balance (13 return and ratio rows changed; the four byte-gated exports replayed identically), and again the same day when every equity row moved onto per-column curves (Buy and Sell equity drawdown, volatility and ratios; the per-bar ratios and `Risk-free Rate (%)` rows added, 90 rows in all). No number below depends on those rows.
+> Regenerating it needs a cTrader session, and `Net.csv` is outside the gate, so the files stand as the
+> evidence that found the defects rather than as corrected output. `Offline/*/Net.csv` is post-fix, and was regenerated on 2026-09-17 for the redefinition of "Net Return (%)" as Σ NetPnL / opening balance (13 return and ratio rows changed; the four byte-gated exports replayed identically), and again the same day when every equity row moved onto per-column curves (Buy and Sell equity drawdown, volatility and ratios; the per-bar ratios and `Risk-free Rate (%)` rows added, 90 rows in all). No number below depends on those rows.
 
 # The `Test` goldens — the cTrader session, 2026-09-29
 
@@ -31,13 +33,21 @@ retired with this session and everything after this section records them (git hi
 `Online/Golden N` is the cTrader backtest as run (its `Run.json`, the parameters and contract terms it recorded, its
 exports); each `Offline/Golden N` is `BacktestingAPI` on the same parameters and terms, and is what the gate replays.
 
-| # | Symbol | TF | Window | Account | Balance |
+| # | Symbol | TF | Window (cTrader From → To) | Account | Balance |
 |---|---|---|---|---|---|
-| 1 | EURUSD | H1 | 2023 | EUR | 10 000 |
-| 2 | EURUSD | H1 | 2023 | USD | 10 000 |
-| 3 | GBPJPY | H1 | 2023 | CHF | 10 000 |
-| 4 | AUDUSD | D1 | 2015-2025 | EUR | 10 000 |
-| 5 | US500 | H1 | 2023 | EUR | 10 000 |
+| 1 | EURUSD | H1 | 01/01/2023 → 01/01/2024 | EUR | 10 000 |
+| 2 | EURUSD | H1 | 01/01/2023 → 01/01/2024 | USD | 10 000 |
+| 3 | GBPJPY | H1 | 01/01/2023 → 01/01/2024 | CHF | 10 000 |
+| 4 | AUDUSD | D1 | 01/01/2015 → 01/01/2026 | EUR | 10 000 |
+| 5 | US500 | H1 | 01/01/2023 → 01/01/2024 | EUR | 10 000 |
+
+**"To" is always the first day of the next period** (01/01/2024 for 2023, 01/03/2024 for January-February), never
+the period's last day; decided 2026-10-07 for every cTrader run. cTrader's To is inclusive, so a window that reaches
+1 January also runs into the market's reopen that evening, which closes the last bar of the year and values the open
+position there; a symbol that trades on 1 January (crypto) trades through it. The re-run of 2026-10-07 used 31/12/2023
+and 31/12/2025 by mistake: every trade, order and deal stayed identical, but the open position and the net report
+moved, because the window ended a session earlier. Golden 5 was recorded to 31/12/2023 and is identical to
+01/01/2024, since US500 does not reopen on 1 January.
 
 **How they were run, to run them again.** cTrader's Backtesting tab · the Connector cBot · strategy `Test` ·
 leverage 1:100 · accurate commission on · swap on · "download historical data for additional symbols" on · the
@@ -86,7 +96,7 @@ Every position opens at the same time on the same side in both engines. Net is c
    run 3 1 173 → 1 198). The live broker books the same way (Live 1 below).
 2. **The average entry is exact (fixed 2026-09-29).** The engine rounded a position's average to five digits
    after every increase; the broker keeps it exact (Live 1: 1.137063 for 10 M at 1.13706 and 5 M at 1.13707, 50 USD
-   on one deal).
+   on one deal). The deal is booked on it; the entry the position reports is rounded half up (2026-10-11, at the end).
 3. **US500's minimum commission — cTrader's backtester omits it, the live server charges it; the engine keeps
    it.** The backtester charged 0.72 EUR per contract round trip (0.01 % of value, two sides, no floor); a
    one-contract round trip on the live demo server cost 7.04 EUR, 2 × 4 USD. Spotware's own forum answers say
@@ -156,7 +166,7 @@ observation reads the realised P&L, so its path moved (net 3 600.07 → 3 950.62
 The five `Trend` runs defined in `PLAN.md` §0.1, their artifacts, and the measured residual against cTrader.
 This file exists so the runs never have to be repeated. Each folder holds `Run.json`,
 `Parameters.yml` and the five exports; `trades`, `positions`, `orders` and `deals` are the gated
-files, `net.csv` is excluded from the gate by design.
+files, `Net.csv` is excluded from the gate by design.
 
 Engine determinism is established: run 1 was executed twice on 2026-09-10 (19:03 and 19:10) and
 reproduced to the cent on every aggregate.
@@ -177,9 +187,9 @@ runs. The cBot's `Description` parameter carries the label into `Run.json`.
 | 5 | EURUSD | Daily | 2015-01-01 | 2026-01-01 | EUR | 10 000 | `Golden 5` |
 
 **Counting convention.** cTrader closes any position still open at the stop date and counts it, so its
-"Total trades" is our closed trades plus the open one. Run 1: 1024 rows in `trades.csv` plus 1 row in
-`positions.csv` equals the 1025 both sides report. `net.csv` already reconciles the two, which is why
-its totals — not `trades.csv` alone — are what compare against cTrader.
+"Total trades" is our closed trades plus the open one. Run 1: 1024 rows in `Trades.csv` plus 1 row in
+`Positions.csv` equals the 1025 both sides report. `Net.csv` already reconciles the two, which is why
+its totals — not `Trades.csv` alone — are what compare against cTrader.
 
 ## Run 1 — EURUSD h1 2023, EUR 10 000
 
@@ -228,23 +238,23 @@ run 2, where minimum-volume trades make the quantisation proportionally largest.
 
 **Swap, -0.53.** Same cause as commission: cTrader carries the final position further.
 
-## Defects found, both in `net.csv`
+## Defects found, both in `Net.csv`
 
-`net.csv` is outside the golden gate, so neither of these would ever be caught by it.
+`Net.csv` is outside the golden gate, so neither of these would ever be caught by it.
 
 **1. `Max Balance Drawdown (%)` is wrong — 44.24% against cTrader's 31.64%**, and exceeds its own
 equity drawdown (32.51%), which is impossible. **Root cause found, one line:**
 `generate_net_report` sets `initial_balance = account.Balance`, which at report time is the *closing*
 balance, not the opening one. `calculate_excursion` is correct — given the opening balance it returns
 31.6415%, cTrader's figure exactly; given the closing balance it returns 44.2376%, which is what
-`net.csv` prints. Fixed 2026-09-11 (`PLAN.md` §2.6.1 before the 2026-09-18 renumbering).
+`Net.csv` prints. Fixed 2026-09-11 (`PLAN.md` §2.6.1 before the 2026-09-18 renumbering).
 
-**2. Holding time is wrong whenever a position is open at the stop date.** `net.csv` reports avg 181.64
-days for an H1 strategy inside one year where `trades.csv` gives avg 4.85 hours.
+**2. Holding time is wrong whenever a position is open at the stop date.** `Net.csv` reports avg 181.64
+days for an H1 strategy inside one year where `Trades.csv` gives avg 4.85 hours.
 `calculate_holding_times` is correct; the report path hands it a frame with **no `ExitTimestamp`
 column**, so every exit fills with the run stop. Reconstructed exactly. Fixed 2026-09-11 (§2.6.3 before the renumbering).
 
-**3. The Aggregated half of `net.csv` silently degrades to a copy of Individual** whenever a position is
+**3. The Aggregated half of `Net.csv` silently degrades to a copy of Individual** whenever a position is
 open — 85 of 85 rows identical in run 1, where the correct Aggregated trade count is 697 not 1025. The
 concat takes the **intersection** of the trades and positions columns, `Position` is not declared on
 `PositionAPI`, and `aggregate_items` returns its input unchanged without it. Fixed 2026-09-11 (§2.6 before the renumbering).
@@ -436,13 +446,13 @@ Equity drawdown matches cTrader in all four runs, so only the balance percentage
 ## Holding time — the function is correct, the reporting path is not
 
 `calculate_holding_times` at `Portfolio/Statistic.py:348` computes `exit - entry` per row and, called
-directly on run 1's `trades.csv`, returns **max 3.67 days, avg 0.20 days, min 0** — which matches a
+directly on run 1's `Trades.csv`, returns **max 3.67 days, avg 0.20 days, min 0** — which matches a
 manual computation exactly and is right for an H1 strategy.
 
-`net.csv` for the same run reports **max 360.71, avg 181.64**. So the defect is in what reaches the
+`Net.csv` for the same run reports **max 360.71, avg 181.64**. So the defect is in what reaches the
 function in the report path, not in the function itself. The `fill_null(stop_dt)` branch on
 `ExitTimestamp` is the obvious suspect, since filling every exit with the stop date would produce
-durations of exactly this shape, but `trades.csv` has zero nulls in that column, so the frame the
+durations of exactly this shape, but `Trades.csv` has zero nulls in that column, so the frame the
 report passes is not the one exported. **The earlier note that holding time is "measured from a fixed
 origin" was a guess and is withdrawn** — the mechanism is unconfirmed, the symptom is not.
 
@@ -451,7 +461,7 @@ origin" was a guess and is withdrawn** — the mechanism is unconfirmed, the sym
 Folder `Golden 5`, run uid `77dd4367`, executed labelled `Golden 4`. Window 2015-02-12 → 2025-12-17,
 510 trades over 359 deals, volumes 1 000-14 000 across 14 distinct sizes.
 
-**`positions.csv` is empty — no position was open at the stop date.** That makes run 5 the control for
+**`Positions.csv` is empty — no position was open at the stop date.** That makes run 5 the control for
 every hypothesis the other four runs raised, and it is an exact match on every figure:
 
 | Component | Ours | cTrader | Δ |
@@ -481,13 +491,13 @@ residual" note can only be tested against `BacktestingAPI`, which none of these 
 **Holding time is correct here** — 5.4848 days reported against 5.485 measured — which is what pinned
 the defect below.
 
-## The two `net.csv` defects, both now diagnosed
+## The two `Net.csv` defects, both now diagnosed
 
 **Holding time — confirmed mechanism.** `calculate_holding_times` is correct; the report path passes it
 a frame with **no `ExitTimestamp` column** whenever an open position exists, so `exits` becomes the run
 stop date for every row and holding time collapses to `stop - entry`. Proven by reconstruction on run 1:
 dropping the column yields max 363.71 / avg 184.82 against the 2024-01-01 argument, and using the run's
-real stop of 2023-12-29 gives **max 360.71, avg 181.64, min 0** — exactly what `net.csv` reports,
+real stop of 2023-12-29 gives **max 360.71, avg 181.64, min 0** — exactly what `Net.csv` reports,
 including the zero minimum, which arises because the last entry is later than the stop and clips.
 Run 5 has no open position and reports correctly. Runs 1-4 each have one and report wrongly.
 
@@ -656,10 +666,10 @@ eleven years, which is the closest sizing agreement in the set.
 
 ## The switch — 2026-09-25
 
-The engine moved to the UTC tape (`PLAN.md`, Done log, Phase 3), and the offline goldens tripped, as rule 2
+The engine moved to the UTC tape (`PLAN.md`, Done log, "The market database"), and the offline goldens tripped, as rule 2
 of the plan expects. Every number below is from a fresh run of the switched code with each golden's own
 `Parameters.yml` and `Contract.yml`, compared with cTrader's own result for the same run
-(`Online/Golden N/trades.csv`, closed trades only, so the open position of 5.6 is outside all three columns).
+(`Online/Golden N/Trades.csv`, closed trades only, so the open position of 5.6 is outside all three columns).
 
 | Run | cTrader | Before | After | Gap before | Gap after | Trades matching cTrader, before → after |
 |---|---|---|---|---|---|---|
@@ -712,7 +722,7 @@ strategies, so its sizing moved with this change too, and the pairs are re-run t
 session (2026-09-29, above). Until then, compare a closed trade with cTrader only on run 3, whose sizing did not
 move. "Before" below is a fresh run of the code as it stood this morning.
 
-| Run | Trades | Closed-trade net | Open position net | `net.csv` net | Max equity drawdown % | Distinct volumes | Swap |
+| Run | Trades | Closed-trade net | Open position net | `Net.csv` net | Max equity drawdown % | Distinct volumes | Swap |
 |---|---|---|---|---|---|---|---|
 | 1 EURUSD H1 EUR | 1024 → 1024 | -2 946.19 → -3 200.55 | 25.38 → 25.27 | -2 920.81 → -3 175.28 | 33.37 → 35.23 | 60 → 65 | -461.21 → -491.59 |
 | 2 USDJPY H1 EUR | 709 → 1017 | -61.17 → -4 173.69 | -0.80 → -23.80 | -61.96 → -4 197.49 | 0.88 → 43.88 | 1 → 69 | -6.81 → -291.03 |
@@ -746,7 +756,7 @@ move. "Before" below is a fresh run of the code as it stood this morning.
    the live-contract twin of run 1, whose 16:59 New York roll falls inside an H1 bar). Feeding the exports back
    through the mirror's `ReplayAPI` reproduces every excursion price and entry balance, and the drawdown P&L
    to a cent (runs 1, 3, 5).
-5. **`SpreadPnL`** is a new column on every export and a new `net.csv` row (Spreads Profit/Loss), between gross
+5. **`SpreadPnL`** is a new column on every export and a new `Net.csv` row (Spreads Profit/Loss), between gross
    and commission. It is part of gross — never add it to net.
 6. **DDPG** moved because its exposure feature is now normalised by the order sizer's own reference volume
    (6.3): the weights are stale by design and the golden only proves determinism until Phase 7 retrains.
@@ -754,3 +764,784 @@ move. "Before" below is a fresh run of the code as it stood this morning.
 **Golden 6** is the cross-currency case: a CHF account on GBPJPY, where neither side of the pair is the account
 — profit converts through CHFJPY and the commission's base through GBPCHF, both direct pairs on the tape. It
 has no cTrader twin yet: a CHF demo account now exists, so it joins the 6.13 session.
+
+## cTrader's level rules — the offline half re-baselined, 2026-10-08
+
+Every stop and target the strategy asks for is now logged as sent (`Position Operation: Requested`) and as cTrader
+stored it (`Position Operation: Modified…`, the exact double). Paired over about 7 000 changes and 3 000 openings
+across FX, a JPY cross, gold, oil, two indices, crypto and a stock, cTrader's rule is not one rounding but four:
+
+| Level | cTrader stores | Matched |
+|---|---|---|
+| Opening stop | entry ± round(pips, k) × pip, kept as that double (k = the decimals between pip and point) | every one but a few on indices and a stock, where pairing requests to positions by time slips |
+| Opening target | the same sum, then cut down to whole points: `trunc(x × 10^d) / 10^d` | 856 of 862 |
+| Changed stop | the price rounded to the point, then cut down: `trunc(round(p, d) × 10^d) / 10^d` | every one |
+| Changed target | the price rounded to the point | every one |
+
+The cut-down step is why a stop sometimes lands one point below the nearest: 1.06313 is held as 1.06312999…, so
+it becomes 1.06312. A buy stop kept as 1.0514299999999999 is not hit by a bid of exactly 1.05143; the trigger
+compares the doubles. `BacktestingAPI` now computes all four the same way (`_span_pips_`, `_truncate_`), and the
+earlier flooring experiments (all stops, or changed stops only) were worse because they missed this split.
+
+The same day the offline window learnt to end at `--stop` and to leave its last bar unclosed (`ARCHITECTURE.md`),
+which changed no stored golden. The level rules did, so the five offline goldens were regenerated on their own
+pinned commands; the DDPG consistency golden did not move. Against the cTrader recordings:
+
+| Golden | Positions | Same open | Same close before → after |
+|---|---|---|---|
+| 1 EURUSD H1 EUR | 908 | 908 | 846 → 892 (93.2 % → 98.2 %) |
+| 2 EURUSD H1 USD | 908 | 908 | 845 → 893 (93.1 % → 98.3 %) |
+| 3 GBPJPY H1 CHF | 953 | 953 | 949 → 951 (99.6 % → 99.8 %) |
+| 4 AUDUSD D1 EUR | 476 | 476 | 467 → 471 (98.1 % → 98.9 %) |
+| 5 US500 H1 EUR | 494 | 494 | 483 → 487 (97.8 % → 98.6 %) |
+
+The new runs of the session agree as far: XTIUSD 834 of 843, XAUUSD 923 of 926, GERMANY40 493 of 508 (its
+minimum commission moves volumes), BTCUSD 1 395 of 1 400, APPLE 210 of 212, EURUSD H4 237 of 241 and W1 96 of 96,
+and the multi-timeframe `Context` runs 15 of 15, 37 of 37 and 60 of 60. **What is left on Golden 1 (16 closes):**
+5 are the volume drift of the commission policy (by design); 11 exit at another time, a few by one tick and a few
+by hours, and are the next thing to diagnose. Golden 13 (a netted account) proved that cTrader's backtester hedges
+regardless of the account's mode: it equals Golden 1 byte for byte, with buys and sells open together 198 times.
+Golden 14 (EUR 1 000) and 15a (JPY 10 000) are margin-bound in cTrader (634 and 189 refused orders) and wait for
+the margin model (Phase 18, built 2026-10-13).
+
+## Levels follow the live server — the offline half re-based again, 2026-10-09
+
+`Netted Live` (EURUSD M1, a EUR netted demo account, 2026-10-08 22:04-23:33 UTC) logged 13 changes and 7 openings
+as asked and as the live server stored them. The live server keeps every level on the point grid: all 20 equal
+`round(x, d)`, where x is the opening sum (entry ± round(pips, k) × pip) or the changed price. Six of them tell the
+two rule sets apart, and all six go against cTrader's backtester:
+
+| Level | Asked | Backtester's rule | Live server |
+|---|---|---|---|
+| Opening stop | buy at 1.12136, 1.8 pips | 1.1211799999999998 | 1.12118 |
+| Opening stop | sell at 1.12136, 1.3 pips | 1.1214899999999999 | 1.12149 |
+| Opening stop | buy at 1.12126, 1.5 pips | 1.1211099999999998 | 1.12111 |
+| Opening target | buy at 1.12126, 3.0 pips | 1.12155 | 1.12156 |
+| Changed stop | 1.12136 (break-even, buy) | 1.12135 | 1.12136 |
+| Changed stop | 1.12136 (break-even, sell) | 1.12135 | 1.12136 |
+
+So the four rules above are cTrader's backtester's, not the broker's. Under the invariant "Live trading over
+cTrader's backtester" the engine follows the live server: every level is rounded to the point (`_round_`;
+`_truncate_` is gone), and a stop fires at the first tick at or beyond that price. The five offline goldens were
+regenerated on their own pinned commands (DDPG did not move) and return to the closes they had before the four
+rules; the 46 closes Golden 1 had gained were the backtester's doubles, which live trading does not have:
+
+| Golden | Same close, backtester's rules → live rules | Net, cTrader / offline |
+|---|---|---|
+| 1 EURUSD H1 EUR | 892 → 846 (98.2 % → 93.2 %) | −3 543.65 / −3 558.12 |
+| 2 EURUSD H1 USD | 893 → 845 (98.3 % → 93.1 %) | −3 483.67 / −3 567.31 |
+| 3 GBPJPY H1 CHF | 951 → 949 (99.8 % → 99.6 %) | −6 289.88 / −6 309.67 |
+| 4 AUDUSD D1 EUR | 471 → 467 (98.9 % → 98.1 %) | −3 815.19 / −3 814.24 |
+| 5 US500 H1 EUR | 487 → 483 (98.6 % → 97.8 %) | −2 548.86 / −5 099.42 |
+
+**Netting on the live server.** Three adds (positions 296318003, 296318801 and 296320406) moved the position's stop
+and target to the add's own fill ± the add's own pips (1.12148 − 1.8 and + 3.5 pips gave 1.1213 and 1.12183); the
+levels of a reducing order were ignored; every reduction closed the oldest fill first, as recorded on 2026-09-29.
+`BacktestingAPI` now moves the levels on an add that carries them; an add without levels keeps the position's, which
+no run has measured yet. **Open:** after an opposite order reduced 296318003, the live position's entry was its
+remaining fill (1.12148), not the average of all its fills (1.12142) that cTrader's backtester keeps after a
+scale-out (finding 1 of 2026-09-29). It is one case, and the operation differs (an opposite order, not a partial
+close), so the engine keeps the average until a live run settles it.
+
+**The Connector reported one change twice.** On a volume change it returned before remembering the position's new
+levels, so the next change of the stop also sent a `Modified…TakeProfit` for the target the add had already moved
+(1.12183 → 1.12183, three times in the run). Fixed in `OnPositionModified`; it takes a Connector rebuild.
+
+## Money in the account currency's digits — the offline half re-based, 2026-10-09
+
+cTrader books every amount in the account currency's own decimals: Golden 15a's JPY account (EURUSD H1, 1 500 000
+JPY) has every trade's gross, commission and net in whole yen, and Golden 1's EUR account every trade's gross in
+cents (33.95 where the engine had 33.953249). `BacktestingAPI` now rounds each fee, each night's swap and each trade's
+gross half up to the account currency's digits (`AssetDigits`, cTrader's; 2 for every stored golden). Positions and
+closes did not move; the amounts did, so the five offline goldens and the DDPG consistency golden were regenerated
+(DDPG makes the same 1 056 trades, its net 3 945.63 → 3 945.66). Against the cTrader recordings, positions identical to
+the cent:
+
+| Golden | Before | After |
+|---|---|---|
+| 1 EURUSD H1 EUR | 99 | 101 |
+| 2 EURUSD H1 USD | 159 | 159 |
+| 3 GBPJPY H1 CHF | 432 | 452 |
+| 4 AUDUSD D1 EUR | 282 | 290 |
+| 5 US500 H1 EUR | 0 | 0 |
+
+**Golden 15a, the JPY test.** The twin (offline over cTrader's window, same parameters and contract) at 1 500 000 JPY,
+with the cent and with whole yen: 908 positions open identically and 845 close identically either way; positions
+identical to the yen 0 → 106; of the 942 trades that match, gross equal 56 → 924.
+
+**Still open: JPY commission is 0.46 % higher than cTrader's.** Of those 942 trades, 196 have cTrader's commission to
+the yen, 438 are 1 or 2 yen off, the rest more (−590 191 against −587 944 for the year). The rate cTrader's commission
+implies follows EURJPY but sits 0.45 % below it on average and up to 1 % on a single trade (the first: 138.56 against
+140.00 at the fill). It is not the entry, exit, cross or previous daily close rate, nor rounding. A JPY account run live
+would tell whether the broker does the same; until then the engine converts at the fill's own rate. (Settled the same
+day, below: the broker converts at the market, as the engine does.)
+
+## The four-account live rows — the entry after a reduction, the offline half re-based, 2026-10-09
+
+Four Connector runs of the `Test` strategy at once, 16:54-19:00 UTC, each on its own demo account in its own cTrader
+instance: `Netted Live 2` (EUR netted, EURUSD m1), `Hedged Live` (EUR hedged, EURUSD m1), `Hybrid Live` (GBP hedged,
+GBPUSD m1, `Hybrid`) and `JPY Live` (JPY hedged, EURUSD m1). 165 trades, no error, no `Late`; each run's orders only on
+its own account; the Book mirror's trades equal each cBot's count (38 · 41 · 45 · 41).
+
+**The entry after a reduction is the average of the fills still open.** A reduction closes the oldest fills first —
+known since 2026-09-29 — and the position's own entry becomes the volume-weighted price of what is left, on the netted
+and the hedged account alike:
+
+| Position | Fills | Reduced by | Closed part's entry | Entry of the rest |
+|---|---|---|---|---|
+| `Netted Live 2` …808 | 10 000 at 1.11964 · 5 000 at 1.11950 · 5 000 at 1.11940 | 10 000 | 1.11964 | 1.11945 |
+| `Hedged Live` …810 | the same fills | 10 000 | 1.11964 | 1.11945 |
+| `Netted Live 2` …403 | 10 000 at 1.11925 · 5 000 at 1.11925 · 5 000 at 1.11931 | 10 000 | 1.11925 | 1.11928 |
+| `Netted Live 2` …949 | 10 000 at 1.11977 · 5 000 at 1.11982 | 5 000 | 1.11977 | 1.119795 |
+| `Netted Live 2` …993 | 10 000 at 1.11979 · 5 000 at 1.11975 | 5 000 | 1.11979 | 1.11977 |
+
+cTrader's backtester keeps the average of every fill, so its break-even after a scale-out sits elsewhere.
+`BacktestingAPI` now follows the live server (`_emit_reduce_`). Every position still opens as cTrader's, and every
+close that moved belongs to a position closed in parts at more than one entry. Against the cTrader recordings:
+
+| Golden | Identical closes before | After | Moved |
+|---|---|---|---|
+| 1 EURUSD H1 EUR | 846 (93.2 %) | 813 (89.5 %) | 33 |
+| 2 EURUSD H1 USD | 845 (93.1 %) | 811 (89.3 %) | 34 |
+| 3 GBPJPY H1 CHF | 949 (99.6 %) | 906 (95.1 %) | 43 |
+| 4 AUDUSD D1 EUR | 467 (98.1 %) | 442 (92.9 %) | 25 |
+| 5 US500 H1 EUR | 483 (97.8 %) | 469 (94.9 %) | 15 lost, 1 gained |
+
+The DDPG consistency golden makes the same 1 056 trades with the same gross and net (3 945.66); the excursion returns
+of 465 trades and the entry of the position still open at the end moved.
+
+**The JPY commission is the broker's market rate — the 0.46 % gap was cTrader's backtester's.** `JPY Live` paid
+160 JPY per 10 000 round trip and 80 per 5 000: each side 45 EUR per million, converted at EURJPY at the fill and
+rounded half up to the yen (0.45 EUR × 177.2 = 79.7 → 80). All 28 whole round trips match that rule to the yen with
+EURJPY's bid, ask or mid at entry and exit (−3 840 JPY either way). That is the engine's rule, so the gap against
+Golden 15a is cTrader's backtester converting below the market, a residual we accept.
+
+**`Hybrid` live.** Each `Net` open of the Hedge scenario became a decrease of the oldest opposite position (17:15,
+17:35 and 17:39 UTC among others), never a hedge: over 93 fills the GBP account never held a buy and a sell together.
+
+**A `--stop` with a time was run to the end of its day.** `parse_datetime(stop, end_of_day=True)` replaced any time
+with 23:59:59.999999, so the offline twins of the live rows walked past 19:00:29 to the end of the tape, and Goldens
+1-3 (stopped at 2024-01-01 23:00) marked their last open position an hour late. A time is now kept; a bare date still
+means the whole day. Goldens 1-3's last open position, before and after, against cTrader's:
+
+| Golden | Gross before | After | cTrader |
+|---|---|---|---|
+| 1 | 27.59 | 2.63 | 2.53 (29 000 against 28 000 units) |
+| 2 | 27.30 | 2.60 | 2.60 |
+| 3 | 19.47 | 25.97 | 25.97 |
+
+No trade moved; Goldens 4, 5 and DDPG are byte-identical.
+
+**The twins of the live rows, with the stop kept.** Each twin replays its run's own parameters and contract from the
+run's first bar to 19:00:29, against the broker's own records (the Book mirror):
+
+| Run | Positions (live / twin) | Same open | Same close (±3 s) | Commission (live / twin) | Net (live / twin) |
+|---|---|---|---|---|---|
+| `Netted Live 2` | 29 / 29 | 29 | 29 | −32.54 / −32.54 EUR | −30.98 / −31.96 |
+| `Hedged Live` | 36 / 36 | 36 | 36 | −32.11 / −32.11 EUR | −31.62 / −31.99 |
+| `Hybrid Live` | 39 / 39 | 39 | 36 | −36.60 / −36.60 GBP | −53.99 / −53.97 |
+| `JPY Live` | 36 / 36 | 36 | 36 | −5 678 / −5 678 JPY | −5 654 / −5 664 |
+
+The nets differ by the live fills, a few hundred milliseconds after the bar close. Two of the three `Hybrid Live` closes
+that differ are that too (a break-even one point away). The third is a rule: **cTrader reports a position's entry rounded
+half up to the point** while it books the deal on the exact average — 5 000 at 1.32331 and 5 000 at 1.32338 reach the
+cBot as 1.32335, not 1.323345 (and 1.119795 as 1.1198 on `Netted Live 2`). The strategy's break-even went to 1.32335
+live and to 1.32334 offline, where `round` takes the float 1.32334499… down. In the engine since 2026-10-11 (below).
+
+## The entry a position reports — rounded half up, the offline half re-based, 2026-10-11
+
+The live server books each deal on the exact average of the fills it closes, but reports the position's entry rounded
+half up to the point (above). The engine had one entry for both. `BacktestingAPI` now keeps the exact average beside
+the position (`_average_price_`) for all the money: each trade from its lots, the open position's marks, and its stop
+and target P&L. The position's `EntryPrice`, which the strategy reads, is rounded half up whenever it averages more
+than one fill; a single fill is left as it is.
+
+| Golden | Trades changed | Positions | Net before | After | Identical closes against cTrader |
+|---|---|---|---|---|---|
+| 1 EURUSD H1 EUR | 6 | 6 | −3 459.67 | −3 457.93 | 813 (89.5 %), unchanged |
+| 2 EURUSD H1 USD | 4 | 4 | −3 430.12 | −3 431.52 | 811 (89.3 %), unchanged |
+| 3 GBPJPY H1 CHF | 4 | 3 | −6 188.16 | −6 189.15 | 906 (95.1 %), unchanged |
+| 4 AUDUSD D1 EUR | 2 | 2 | −3 851.63 | −3 851.34 | 442 (92.9 %), unchanged |
+| 5 US500 H1 EUR | 0 | 0 | | | byte-identical |
+
+Each changed trade is a break-even on an average that ends in a half point: Golden 1's sell of 2023-02-24 07:00
+averaged 1.059365, and its break-even now goes to 1.05937, where it went to 1.05936. In six positions the strategy
+also traded one volume step more or less, because its break-even check compares a partial close with the entry it
+reads (`Test.py`). The count of closes identical to cTrader's did not move, but three positions that matched cTrader
+to the cent with the exact entry now differ by that step, one in each of Goldens 1-3. So cTrader's backtester seems to
+hand the strategy the unrounded average, where the live server rounds it: a residual we accept. DDPG is
+byte-identical.
+
+**The twins of the live rows.** `Hybrid Live` now closes 37 of 39 positions within 3 s (36 before), and 40 of its 45
+closes are at live's exact price (39 before). The 17:56 buy (10 000 at 1.32319, 5 000 at 1.32331, 5 000 at 1.32338,
+reduced by 10 000) has its break-even at 1.32335 and closes at 17:58:52, as live. `Netted Live 2` moved one close the
+other way (32 to 31 at live's price). The twin's own fills averaged 1.119775, so its break-even now goes half up to
+1.11978; live filled a few hundred milliseconds later at 1.11979 and 1.11975, an average of exactly 1.11977. Both
+remaining `Hybrid Live` differences and this one come from the fill prices. `Hedged Live` and `JPY Live` did not change.
+
+## The asset-class goldens — the twins diagnosed and gated, 2026-10-11
+
+Goldens 6-10 are the `Test` strategy in cTrader, H1, 2023, on a EUR account at 10 000, recorded on 2026-10-08 and
+identical to the recordings of the day before: XAUUSD (a metal), XTIUSD (energy), GERMANY 40 (an index quoted in EUR),
+BTCUSD (crypto, through both clock changes) and APPLE (a stock). Each twin replays its run's own parameters and
+contract. It ends just after the tick that closes cTrader's last bar, which cTrader processes before it stops: gold's
+last bar of 2023-12-29 closes at the reopen, 2024-01-01 23:01:00.252, where cTrader closed its buy and opened a sell.
+Ending one bar after the last bar left that position open on Goldens 6 and 10.
+
+| Golden | Positions | Same open | Same close | Closes that differ: in parts · volume · one entry |
+|---|---|---|---|---|
+| 6 XAUUSD | 926 | 926 | 887 (95.8 %) | 30 · 1 · 8 |
+| 7 XTIUSD | 843 | 843 | 761 (90.3 %) | 31 · 8 · 43 |
+| 8 GERMANY 40 | 508 | 508 | 474 (93.3 %) | 21 · 10 · 3 |
+| 9 BTCUSD | 1 400 | 1 400 | 1 340 (95.7 %) | 56 · 2 · 2 |
+| 10 APPLE | 212 | 212 | 195 (92.0 %) | 11 · 6 · 0 |
+
+"In parts" is a position closed in parts at more than one entry, where the engine follows the live server (2026-10-09).
+"Volume" is a position sized from a balance that had already drifted, or, on GERMANY 40, moved by the minimum
+commission (residual 3). Each of the 56 closes at one entry was traced to cTrader's own log:
+
+| Cause | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|
+| A changed stop cut down one point (cTrader's backtester, 2026-10-08) | 1 | 17 | 0 | 1 |
+| An opening stop kept as a double just beyond the point (74.41999999999999 is not hit by a bid of 74.42) | 4 | 14 | 0 | 0 |
+| A change of target re-stored the stop one point lower (`Stop 74.6 → 74.59 · Target 76.77 → 77.25`); the strategy took that as its break-even and skipped the scale-out | 0 | 5 | 1 | 0 |
+| An opening target cut down one point | 0 | 3 | 0 | 0 |
+| Left: seven filled by cTrader one tick after the twin's trigger, three further apart | 3 | 4 | 2 | 1 |
+
+The first four rows are cTrader's backtester's level rules, which the live server does not have (levels on the point,
+2026-10-09). The last row is the same as Golden 1's 11 exits and stays open with them.
+
+**The money on identical trades.** Gross is equal to the cent on 1 014 of 1 020 gold trades, all 872 oil trades, all
+1 071 BTCUSD trades and all 135 APPLE trades: cTrader converts USD to EUR at EURUSD's ask at the exit, as the engine
+does. Commission (gold and oil only) differs by one cent on about one trade in seven, as often up as down; it is equal in
+sum within 0.2 %. Swap is equal to the cent on 82 of 82 whole gold trades and 72 of 73 oil trades, and equal in sum on
+GERMANY 40.
+
+**APPLE's swap is charged at the next tick in cTrader's backtester.** The twin matches 6 of 30 whole trades with swap.
+cTrader's backtester charges a night's swap at the symbol's first tick at or after the roll, and converts it at that
+moment: that rule matches 29 of 30. In US summer time APPLE stops trading at 20:00 UTC, so the night is charged and
+converted at the next 13:30 open. The live server charges at the rollover whether the symbol trades or not, so the
+engine keeps the roll's own moment: a residual we accept, to confirm with a demo position in a US stock held over a
+summer night. One trade (2023-10-24) was charged two thirds of a night by cTrader; it is not explained.
+
+The five twins now join the byte-identical gate (`Offline/Golden 6-10`, their recordings in `Online/Golden 6-10`).
+
+## The swap time moved — every golden re-based, and Golden 16 gated, 2026-10-12
+
+**What moved.** Spotware changed the symbols' swap time from 1259 to 1290 minutes, 20:59 to 21:30 UTC; the Universe
+recorded it on 2026-10-09. The cTrader session of 2026-10-12, on the Connector built for several securities (Phase 18), ran every golden again.
+Goldens 5, 8, 9 and 10 and Contexts 1-4 came out identical to their last runs. The others opened every position as
+before and changed from their first swap night on: a night charged at 21:30 instead of 20:59 changes the balance, the
+balance changes the risk-sized volume of a later position by one step, and the rest follows. On Golden 1 the first
+different swap is trade 130 and the first different volume trade 152. Nothing in the Connector or `RealtimeAPI` moved
+a figure: the swap comes from cTrader on the wire. The twin of Golden 1 on the new terms charges the same swap as
+cTrader on 548 of 559 positions that close alike, so the engine's UTC schedule follows the new time.
+
+**Re-based.** Both halves of Goldens 1-10 now come from the runs of 2026-10-12: each `Online/` folder is the cTrader run
+as recorded, each `Offline/` folder its twin on that run's own parameters and terms, from its first bar to the tick that
+closes cTrader's last bar. The exports gained a `Security` column that day, first in every row of positions, trades,
+deals and orders; before the re-base every recorded golden and the DDPG golden replayed byte for byte once that column
+was dropped, so the column changed nothing else.
+
+| Golden | Positions | Same open | Same close | Same to the cent |
+|---|---|---|---|---|
+| 1 EURUSD H1 EUR | 908 | 908 | 813 (89.5 %) | 88 |
+| 2 EURUSD H1 USD | 908 | 908 | 812 (89.4 %) | 179 |
+| 3 GBPJPY H1 CHF | 953 | 953 | 906 (95.1 %) | 412 |
+| 4 AUDUSD D1 EUR | 476 | 476 | 442 (92.9 %) | 252 |
+| 5 US 500 H1 EUR | 494 | 494 | 469 (94.9 %) | 0 |
+| 6 XAUUSD H1 EUR | 926 | 926 | 887 (95.8 %) | 686 |
+| 7 XTIUSD H1 EUR | 843 | 843 | 761 (90.3 %) | 502 |
+| 8 GERMANY 40 H1 EUR | 508 | 508 | 474 (93.3 %) | 0 |
+| 9 BTCUSD H1 EUR | 1 400 | 1 400 | 1 340 (95.7 %) | 803 |
+| 10 APPLE H1 EUR | 212 | 212 | 195 (92.0 %) | 64 |
+| 16 EURUSD | 908 | 908 | 813 (89.5 %) | 20 |
+| 16 USDJPY | 906 | 906 | 865 (95.5 %) | 85 |
+| 16 AUDUSD | 945 | 944 | 879 (93.0 %) | 35 |
+
+The closes are those of the last record; Golden 2 gained one. Goldens 5 and 8 match no position to the cent because of
+the minimum commission (residual 3).
+
+**Golden 16** is the first golden of several securities: `Test` on EURUSD, USDJPY and AUDUSD, H1, 2023, one EUR account
+at 10 000, chart EURUSD. Every lane opens every position as cTrader did, and closes as often alike as a single golden
+does. The one AUDUSD position the twin lacks closed in cTrader at 23:48 on 1 January 2024, after the twin's end at the
+chart's closing tick (23:00:00.167); the twin keeps it open.
+
+**cTrader's backtester charges each night's swap to one symbol only.** In Golden 16 cTrader charged 483 EUR of swap
+where the twin charges 1 381. On the 118 nights where two or more lanes held a position over one night, cTrader charged
+exactly one lane on 90 and none on 28, never two; where it charges, the amount equals the twin's (per unit, a ratio of
+1.000). In Golden 1, the same EURUSD positions alone, it charges every night. The live server charges every position
+at the rollover, so the engine keeps the live rule: a residual we accept, to confirm with two demo positions on two
+symbols held over one night. The shared balance then moves the lanes' volumes apart, which is why so few positions
+match to the cent. In cTrader's History of Golden 16, the EURUSD buy opened 2023-01-10 17:00 UTC and closed 22:05
+shows no swap, where Golden 1 charges it 9.11.
+
+**`Lanes Live 1` did not finish.** The two-lane live demo (EURUSD and GBPUSD m1) hung at 15:59 UTC, its first trade
+that met the other lane's bar close in the same second, and cTrader terminated the cBot as not responding. It is a
+defect in the Connector, fixed that day (Phase 18); the run is to repeat on the rebuilt Connector.
+
+
+## cTrader's command line — every golden again, 2026-10-13
+
+**What ran.** `AutomateAPI` (`Library/System/Automate.py`) drove `ctrader-cli` 5.10.18 with the Connector rebuilt that
+day: tick data, each symbol's own commission, precise conversions, 10 000 on the account of each golden's currency,
+the description `Golden N`. No file under `Online/` changed: this is a re-run, not a re-baseline.
+
+**Every online golden came out as recorded.** Trades, positions, orders, deals and the net report are byte-identical
+to the recordings once the `Security` column, which the recordings do not carry, is dropped; Golden 16's account net
+report too. `pytest Tests/Golden --ctrader` now repeats this.
+
+| Golden | Exports | Seconds end to end |
+|---|---|---|
+| 1 EURUSD H1 EUR | identical | 30 |
+| 2 EURUSD H1 USD | identical | 30 |
+| 3 GBPJPY H1 CHF | identical | 96 |
+| 4 AUDUSD D1 EUR, 2015-2026 | identical | 346 |
+| 5 US 500 H1 EUR | identical | 33 |
+| 6 XAUUSD H1 EUR | identical | 61 |
+| 7 XTIUSD H1 EUR | identical | 37 |
+| 8 GERMANY 40 H1 EUR | identical | 20 |
+| 9 BTCUSD H1 EUR | identical | 78 |
+| 10 APPLE H1 EUR | identical | 32 |
+| 16 EURUSD · USDJPY · AUDUSD H1 EUR | identical | 124 |
+
+**Goldens 5 and 8 found a defect first.** Both stopped at their first bar: Python returned the run's tickers in the
+init action as the Universe names them (`US500`, `GERMANY40`), the cBot found no lane by that name and stopped. Every
+run on a symbol whose name holds a space failed this way since the merged ticker list went back to the cBot
+(2026-10-12), in cTrader's window as well. Python now sends back the cBot's own spelling (ARCHITECTURE, "The run's
+tickers"); both goldens then ran identically.
+
+**The other runs of the session, the same way.**
+
+| Run | Against | Result |
+|---|---|---|
+| Context 1-5 (`Context`, M1 or M15 with H1/H4 and D1) | their cTrader runs of 2026-10-12/13 | identical on every export |
+| Chart 1 (three benchmarks) | its cTrader run of 2026-10-13 | identical on every export |
+| Text 1 (`GBPUSD, AUDUSD; NZDUSD,USDJPY`) and Picker 1 (the same four picked) | each other | byte-identical; lanes EURUSD · GBPUSD · AUDUSD · NZDUSD · USDJPY |
+| Typo 1 (`GBPUSD, EURUSDX`) | — | refused by name before Python started |
+| A watchlist name the account lacks | — | refused by name: the command line reads watchlists |
+| Golden 1 Optimization (`Profile` swept, two passes) | Golden 1 | both passes identical |
+| Layout 1 (`Context`, EURUSD M1 and GBPUSD, two benchmarks, USD, January 2024) | — | `EURUSD/`, `GBPUSD/` with `Prices/Signal·Daily·Minute`, `Account/Net·Benchmark·Equity` |
+
+Text 1 and Defaults 1 now trade the chart's EURUSD beside their other lanes, so they no longer match their runs of
+2026-10-13, which did not; both still meet cTrader's margin refusals (`NoMoney`), so their twins part after the first
+one (Phase 18's margin model).
+
+**The twins.** Each run's offline twin on its own parameters and terms, from its first bar to the tick that closes its
+last:
+
+| Run | Positions cTrader / engine | Same open | Same close |
+|---|---|---|---|
+| Layout 1 EURUSD | 9 / 9 | 9 | 6 |
+| Layout 1 GBPUSD | 18 / 18 | 18 | 16 (88.9 %) |
+| Context 1 | 22 / 22 | 22 | 19 (86.4 %) |
+| Chart 1 | 86 / 86 | 86 | 76 (88.4 %) |
+
+**The live rows.** `Lanes Live 1` (EURUSD and GBPUSD m1 on the EUR hedged demo) and `Netted Live 3` (EURUSD m1 on the
+EUR netted demo) ran at once from 18:15 to 18:50 UTC, two command-line instances on two accounts, and ended through the
+cBot's stop event: no error, no `Late`, Python's reports written. Against the broker's mirror, every position the runs
+opened appears in their twins at the same second, side and volume: 19 of 19 on two lanes and 8 of 8. All of them close
+alike within three seconds but one GBPUSD buy, whose first half both closed at 18:43:00 and whose second half was still
+open at the stop. The positions still open at the stop were closed afterwards by their label; in the twins they stay
+open.
+
+## Take profits fill at the tick — the offline half re-based, 2026-10-13
+
+**The finding.** cTrader fills a take profit at the price of the tick that reaches it, not at the level: in Golden 1,
+21 of its 40 take profits that closed at the same tick in both engines closed better than the level and 19 at it; on
+the live demo, 2 of 5 closed better and 3 at it. The engine filled every take profit at the level. When it walks the
+tape (`Auto` or `T1`) it now fills at the tick, as it already did for stops (`_fill_stop_`); at a coarser resolution,
+where the tick is a bar's synthetic point, the level stays the price.
+
+**The re-base.** Every offline golden was replayed and its exports replaced (49 files; the 17 that did not move are the
+13 orders files, which the `Test` strategy leaves empty, and four positions files). Against
+cTrader, every position opens identically as before and every position that closes at the same tick now closes at the
+same price:
+
+| Golden | Same close | Same exit price | Net to the cent, before → after |
+|---|---|---|---|
+| 1 EURUSD H1 EUR | 813 (89.5 %) | 813 | 88 → 90 |
+| 2 EURUSD H1 USD | 812 | 812 | 179 |
+| 3 GBPJPY H1 CHF | 906 | 906 | 412 → 431 |
+| 4 AUDUSD D1 EUR | 442 | 442 | 252 → 257 |
+| 5 US 500 H1 EUR | 469 | 469 | 0 (the minimum commission) |
+| 6 XAUUSD H1 EUR | 887 | 887 | 686 → 697 |
+| 7 XTIUSD H1 EUR | 761 | 761 | 512 |
+| 8 GERMANY 40 H1 EUR | 475 | 475 | 0 (the minimum commission) |
+| 9 BTCUSD H1 EUR | 1 340 | 1 340 | 803 → 818 |
+| 10 APPLE H1 EUR | 195 | 195 | 55 |
+| 16 EURUSD · USDJPY · AUDUSD | 813 · 865 · 879 | the same | 24 · 85 → 110 · 46 |
+
+The positions whose net still differs by a few cents differ by commission alone: cTrader's backtester truncates each
+side (0.225 → 0.22) where the live server and the engine round half up (Live 2, 2026-09-29). On the 549 Golden 1
+positions closed at the same tick and volume, gross differs on one and swap on eleven.
+
+## Scripted orders and positions — the `Script` strategy against cTrader, 2026-10-13
+
+**What ran.** `ScriptStrategyAPI` (`Library/Strategy/Rule/Script.py`) acts on fixed bars from steps in its parameters
+(`2 Buy 10000 Stop 30 Target 60`, `4 Move O1 20`, `6 Range O5 10`), so one run exercises every order and position
+action on purpose. Each script ran through `ctrader-cli` on a demo account, 2023-01-09 to 2023-01-21, and against its
+offline twin event by event: positions on H1, orders on H4, on EURUSD (EUR), USDJPY (JPY), GBPJPY (CHF), XAUUSD (USD),
+US 500 (EUR) and BTCUSD (GBP).
+
+**What the engine did not do, and now does.**
+
+| Finding | cTrader | The engine before | Now |
+|---|---|---|---|
+| A stop or target set to none | removed | kept the old level (`PriceAPI.assign` ignored `None`) | removed, on positions and orders |
+| A pending order's price moved | its stop and target move with it | stayed | shifted by the same amount, and a stop-limit's limit too (`_shift_`) |
+| A moved order fills with slippage | stop and target set from the fill, at their distances | absolute | relative after a move, absolute otherwise; a stop or target set after the move is absolute again |
+| A triggered order the account cannot afford | the order is removed (`Closed…Order`), no position | `Filled…Order` and a `Denied` open | the order is closed as `Rejected`, no fill, no denial |
+| `Cancel O2` while O2 is pending | — | the script read `O2` as a number | fixed |
+| A trailing stop | the stop follows the closing price (bid for a buy, ask for a sell) at its distance from that price when the position opened, a point at a time; a stop set by hand trails at its new distance | no trailing stop existed | `Trailing` on the open-position actions (cAlgo's `hasTrailingStop`), `Trail` in the scripts, the engine's `_trail_` at every walked tick: 212 of 212 and 128 of 128 events against cTrader, every step of the stop equal |
+| An order's expiry changed | the order expires at its new time, or never once removed (`Modified…OrderExpiry`) | no action carried it | `Modify…OrderExpiry` actions (wire IDs 62-67, updates 83-88), cAlgo's `ModifyExpirationTime`, `Expire On M` in the scripts: 13 of 13 events against cTrader, no difference |
+| An order with an expiry | expires at its time (`Expired…Order`) | no action carried one; the Connector reported an expiry as `Closed…Order` | `Expiry` on every open-order action, sent as epoch milliseconds and passed to cAlgo's `expiration`; the engine expires the order at the first tick at or after it, before its trigger |
+| A volume beyond the contract (GERMANY 40 above 25, BTCUSD above 50) | `Denied` `BadVolume` | an error in the log, no update | `Denied` `BadVolume` on opens, orders, order volumes and position volumes |
+
+**The Connector.** It sent a stop-limit's trigger as its limit price and never reported a range change: the wire now
+carries the range (`StopLimitRangePips`) and Python derives the limit (`RealtimeAPI.receive_update_order`); a range
+change emits `Modified…StopLimitOrderLimitPrice`, an expiry `Expired…Order` (it was `Closed…Order` for every reason),
+and the range is rounded to the point, since cTrader kept 4.99999 pips as 4.9.
+
+**After the fixes** (positions twins re-run against the same recordings):
+
+| Script | Events cTrader / engine | Differing | What differs |
+|---|---|---|---|
+| Positions EURUSD | 17 / 17 | 5 | commission truncation (0.02), the entry of a reduced position (cTrader's backtester averages every fill) |
+| Positions USDJPY | 6 / 6 | 0 | — |
+| Positions GBPJPY | 10 / 10 | 3 | commission truncation, a stop at exactly its level (cTrader's unrounded double, 2026-10-09) |
+| Positions XAUUSD | 11 / 11 | 0 | — |
+| Positions US 500 | 18 / 18 | 9 | the minimum commission, the averaged entry |
+| Orders EURUSD | 24 / 24 | 6 | the range rounding (fixed after this run), a filled target one point lower (cTrader truncates) |
+| Orders USDJPY | 16 / 16 | 3 | the range rounding; every fill unaffordable on 10 000 JPY, closed alike |
+| Orders GBPJPY | 27 / 27 | 5 | the range rounding, truncated target, commission, one margin a cent apart |
+| Orders XAUUSD | 27 / 27 | 1 | a truncated target |
+| Orders US 500 | 15 / 15 | 0 | — |
+| Expiry EURUSD (M30) | 14 / 14 | 1 | a truncated target; three orders expire and two fill before their expiry, alike |
+
+Every order and position event happens at the same tick, on the same side and volume, in both engines.
+
+**Leverage tiers.** Two scripts held growing positions on 100 000 accounts: BTCUSD on USD from 1 to 20 BTC (about
+344 000 USD) at 1:25, GERMANY 40 on EUR from 5 to 20 at 1:20; every margin equals cTrader's to the cent. Whether a
+tier's volume counts units or notional cannot be told on these 1:100 accounts: EURUSD's tiers are all at or above
+1:100, GERMANY 40 and US 500 have one tier, and BTCUSD's first boundary is 10 000 000 either way. On the 1:30 account the
+user opened the same day (EUR hedged, …258) the account's leverage caps the symbol's and a lower tier still wins:
+EURUSD at 1:30 (333.33 for 10 000), XAUUSD at 1:30 where the symbol allows 1:100, BTCUSD at its 1:25 and US 500 at its
+1:20 — every margin to the cent.
+
+**Orders in the exports.** `Orders.csv` now lists every order a run placed with its final status (`Filled`,
+`Cancelled`, `Rejected`, `Expired`, or `Accepted` when still pending), where it listed only the orders open at the end;
+the book keeps them (`BookAPI._history_`) and the strategy's order handlers set the status in both engines.
+
+## Stop-out — 2026-10-13
+
+**cTrader's backtester,** on 1 000 EUR at 1:100 with a 30 % stop-out:
+
+- netted, one sell of 90 000: closed at 2023-01-09 15:37:42.395 at 1.07483, net −734.04, and the backtest stopped
+  ("Margin Level dropped below Stop Out Level");
+- hedged, sells of 50 000 and 40 000 and a buy of 10 000: all three closed at 2023-01-11 14:28:43.940 (the sells at
+  1.07649, the buy at 1.07645), the 50 000 first, and the backtest stopped — although closing the 50 000 alone lifted
+  the margin level to about 67 %.
+
+**The live server** has two stop-outs, set per account (cTrader help, "Trading conditions"): fair closes the position
+using the most margin in full, then the next while the level stays at or below the stop-out; smart closes just enough
+of it, rounded up to the volume step. The Open API does not say which an account has.
+
+**The engine** follows the live fair stop-out: at every tick where the margin level (equity over used margin) is at or
+below the account's stop-out, it closes the position holding the most margin as `MarginCall…Position` and checks
+again (`BacktestingAPI._liquidate_`); the walk visits such ticks through the gate, which bounds equity linearly in bid
+and ask (`_exposure_`). Equity is the ledger's balance with each position's gross at the tick plus its opening
+commission and swap. Both scripts stop out **at cTrader's tick, at cTrader's price, with cTrader's gross and swap to the
+cent**; the commission differs by the truncation above (8.10 against 8.06). After that the hedged twin keeps the 40 000
+sell and the buy open, as the live rule does, where cTrader's backtester closed them and ended the run. In a run of
+several securities, each other lane's positions count at that lane's latest tick.
+
+## The server's conversion chain — Golden 6 re-based, 2026-10-13
+
+**The finding.** A margin of BTCUSD on a GBP account missed cTrader by up to 0.1 % on five of five positions: the
+engine converted bitcoin through the traded pair (BTCUSD, then GBPUSD), the server through BTCEUR and EURGBP. Asked
+directly (`ProtoOASymbolsForConversionReq`), the server takes the direct pair, and otherwise two pairs through the bridge
+asset first in alphabetical order: 29 of 29 cases where another rule would choose differently (gold, silver, bitcoin,
+the yuan, the lira, the rand, the peso, the krona and the krone into the majors). With that rule the five margins match
+to the cent (`ARCHITECTURE.md`, "Currency conversion").
+
+**The data.** Gold and bitcoin reach every account outside USD through XAUEUR and BTCEUR, which the tape did not hold.
+Both are tracked since 2026-10-13 and their 2022-11 to 2024-01 days were fetched at once (the Data service backfills the
+rest from 2014); without them Goldens 6 and 9 are refused by name.
+
+**The re-base.** Golden 6 (XAUUSD on EUR) charges commission on the base, so its fees moved: every position still opens
+as cTrader's and the same 887 close alike; 696 positions are equal to the cent against 697 before, and 132 differ in
+commission against 131, all by the backtester's truncation or by a cent. Golden 9 (BTCUSD, no commission, no margin
+refusal) did not move. Whether cTrader reckons this commission in US dollars first (it names the mode
+`usdPerMillionUsdVolume`) was tested on five goldens: the direct conversion matches cTrader's commission on more trades
+in four of them (683 against 666 on Golden 1), and on Golden 6 the two readings differ by one trade in 1 190, so the
+commission stays on the server's chain like the margin.
+
+**Market data.** On every scripted run the bars cTrader built and the engine built are identical on every common bar:
+1 815 bars over EURUSD, USDJPY, GBPJPY, XAUUSD, US 500 and BTCUSD on M15, M30, H1 and H4 (`Prices.csv`).
+
+## The golden matrix — Goldens 21-31, 2026-10-13
+
+**What it is.** Eleven runs recorded through cTrader's command line on the demo accounts, each with its offline twin,
+chosen so that every axis meets the others at least once (Phase 18): five account currencies and a 1:30 account,
+forex on its base, its quote and a third currency, a metal, crypto through the server's chain, an index, three
+securities in one run, several timeframes, the `Script` strategy's positions and orders (expiry included), the `Test`
+strategy for a quarter, and two stop-outs. `Tests/Golden/Matrix.yml` lists them, each run's parameters are pinned in
+`Tests/Golden/Matrix/` (the Connector's `Parameters` field passes the file to Python), and
+`python -m Script.Setup.Golden [--only "Golden 21,…"]` records cTrader's half into `Online/` and the twin into `Offline/`
+in one step; `pytest Tests/Golden --ctrader` re-runs them from the same spec (24 and 27 again: identical).
+
+| Golden | Run | Trades cTrader / engine | Same close | To the cent | What differs |
+|---|---|---|---|---|---|
+| 21 | EURUSD H1 · EUR 1:100 · `Hedging` | 7 / 7 | 7 | 4 | commission truncation |
+| 22 | GBPJPY H4 · CHF | 10 / 10 | 9 | 2 | a stop at exactly its level (unrounded double); commission |
+| 23 | USDJPY H1 · JPY 2 000 000 | 10 / 10 | 10 | 6 | commission to the yen |
+| 24 | XAUUSD M30 · USD · expiry | 8 / 8 | 8 | 8 | — |
+| 25 | BTCUSD H1 · GBP | 7 / 7 | 7 | 7 | — |
+| 26 | US 500 H1 · EUR 1:30 | 5 / 5 | 5 | 0 | the minimum commission |
+| 27 | EURUSD · USDJPY · EURGBP H1 · GBP | 12 / 12 | 12 | 4 | swap on one symbol only in cTrader's multi-symbol backtest; commission |
+| 28 | `Test` EURUSD H1 · EUR 1:30 · a quarter | 225 / 225 | 199 (88.4 %) | 21 | as Golden 1: commission, levels, the averaged entry |
+| 29 | stop-out · EURUSD M15 · 1 000 EUR netted | 0 / 1 | — | — | cTrader ends the run at the stop-out before Python sees the close |
+| 30 | stop-out · EURUSD M30 · 1 000 EUR hedged | 0 / 1 | — | — | the same, and the twin closes only the position holding most margin |
+| 31 | `Context` EURUSD M1 with H1, H4, D1 · USD | 7 / 7 | 4 | 0 | levels a fraction of a point apart (rounded live, unrounded in the backtester) |
+| 32 | trailing stops · EURUSD M30 · EUR | 3 / 3 | 3 | 1 | commission truncation (added 2026-10-14) |
+| 33 | an order's expiry moved, removed, extended · EURUSD M30 · EUR | 2 / 2 | 2 | 2 | — (added 2026-10-14) |
+| 34 | actions on another lane's security · EURUSD and GBPUSD M30 · EUR | 3 / 3 | 3 | 3 | — (added 2026-10-14) |
+| 35 | the rotation portfolio strategy · four majors H1 · EUR | 29 / 29 | 29 | 8 | swap on one symbol only in cTrader's multi-symbol backtest; commission (added 2026-10-14) |
+| 36 | `Trend` on the 28 pairs under `Limits` · H1 · EUR | 263 opens / 262 | 44 opens identical | — | the first night's swap uncharged by cTrader moves the balance, then the volumes and decisions (added 2026-10-14) |
+
+Every position opens at the same tick on the same side and volume in both halves; every difference above is a residual
+already recorded in this file. When cTrader ends a backtest early (a stop-out), the twin runs to just past cTrader's
+last close in its report rather than to its last bar, so it covers what cTrader covered.
+
+**Not in the matrix.** Netting: inside its backtester cTrader hedges a netted account (the Connector reports
+`Hedged`), so a `Netting` run is refused there; it is covered by the unit tests and the live rows of 2026-10-09.
+`Hybrid` likewise. Goldens 1-10 and 16 stay beside the matrix: a year each, they cover what short scripts cannot.
+
+## Every engine choice end to end — `--modes`, 2026-10-14
+
+**What it checks.** `pytest Tests/Golden/test_Modes.py --modes` runs the offline engines through their command line on the
+Quant tape, choice by choice, and checks every exported trade against the formula the choice names, recomputed from the
+tape and the run's own contract rather than from the engine's code.
+
+| Choice | How it is checked | Result |
+|---|---|---|
+| Spread `Accurate` | every fill at the tape's ask or bid | exact |
+| Spread default | the same exports as `Accurate`, byte for byte | identical; `Approximate`, which had meant `Accurate` since it was added, was removed the same day, and `Auto`, the same again, on 2026-10-20; both are refused |
+| Spread `Points`, `Percentage` | every fill that pays the ask at the bid plus the spread, rounded to the point | exact |
+| Spread `Markup` (2026-10-20) | every fill that pays the ask at the tape's ask plus the markup, rounded to the point; every other at the tape's bid | exact |
+| Spread `Random` | inside its bound; the same run again with `--spread-seed` (new), another seed differs | exact |
+| Commission `Points`, `Percentage`, `Amount`, `Units`, `Lots` | each side by its formula, rounded half up to the cent | exact |
+| Commission `Accurate` | the contract's per million on the base, each side rounded, with its minimum | exact |
+| Swap `Points`, `Amount`, `Lots` (`Lots` 2026-10-20) | each night by its formula on the contract's schedule (`SwapTime`, weekends, triple day), each night rounded | exact |
+| Swap `Percentage` | each night on that night's price | within 2 % |
+| Swap `Accurate` | charged exactly on the nights held | exact |
+| Spread, commission and swap `Off` (2026-10-20) | every fill at the tape's bid; no spread, commission or swap on any trade, though positions are held over nights; net equal to gross | exact |
+| `--resolution` `Auto` | the same exports as `T1`, byte for byte | identical |
+| `--resolution` `T10`, `M1`, `M5`, `H1` | every opening fill on a real tick | exact |
+| `--account-leverage`, `--account-margin-mode` | an open beyond the free margin denied as `NoMoney`; a hedge free under `Max` and `Net`, charged under `Sum` | as stated |
+| `--account-stop-out-level` | Golden 29 at 30 % closes at cTrader's tick, at 60 % sooner | as stated |
+| `--account-asset`, `--account-digits` | money in the account's currency and digits | as stated |
+| `--account-type` | a `Hedging` strategy refused on a netted account; a netted account nets | as stated |
+| `--bridge` | forces its chain where no pair exists (BTC → GBP through USD: other margins), a bridge without a chain refused by name | as stated |
+| Output flags | `--report`, `--plot`, `--profile`, `--risk-free`, `--benchmark`, `--description`, `--user` each write what they name | as stated |
+| Optimization `--fitness` (6), `--selection` (5), `--election` (7) | each delivers the exports a backtest of its elected parameters produces | identical, 18 of 18 |
+| Optimization folds, `--rolling`, `--continuous`, `--purge`, `--embargo`, `--workers` | each runs and elects | 5 of 5 |
+| Learning `--reward` (3), `--mirror`, `--final`, `--epochs`, `--gradient-frequency`, `--gradient-steps`, folds, `--patience`, `--activity`, `--balance`, `--ratio`, `--seeds`, `--workers`, `--threads` | each runs and delivers its result | 10 of 10 |
+| Learning `--seed` | the same run twice, byte for byte | identical |
+
+**The realtime systems** take the same output flags and, since 2026-10-13, `--parameters` (the Connector's `Parameters`
+field); `Simulation` ran all day through the command line, and a `Live` run on the EUR hedged demo (EURUSD M1, a trailing
+buy, a buy limit with a three-minute expiry, a close) behaved as the scripts say on the live server — the stop trailed a
+point, the limit expired, the position closed — and its offline twin from the tape repeats every event, price and net to
+the cent, the fills 0.4 s earlier on the tape than at the server.
+
+## Margin figures, and how cTrader prices used margin — 2026-10-14
+
+**The figures.** Every run now writes `Margin.csv` (`Account/Margin.csv` with several securities): the most margin used,
+the lowest free margin and margin level, and the positions stopped out. The account's `Equity.csv` carries Used Margin,
+Free Margin and Margin Level at each point it records. The lows are taken at each bar's equity low, the same
+excursions as the drawdowns. `Net.csv` is unchanged, so no recording moved.
+
+**Online, the margin is the broker's.** The cBot sent the account once, at the start, so the online engine never saw
+a margin. Every position update now carries the account's used margin after the position's own (eight bytes; the
+Connector rebuilt). Four matrix goldens ran again in cTrader and were compared with their offline twins.
+
+**cTrader's rule, read from those runs.**
+
+- A side of a symbol (its buys, or its sells) is priced again at the current rate when its volume changes. The other
+  side and the other symbols keep their price. On Golden 25 (BTCUSD, GBP), position 6 held 57.87 at its open and the
+  account held 118.24 = 2 × 59.12 once position 7 opened on the same side, while a sell held 141.39 through four buy
+  events. EURUSD on a EUR account never moves, since its base is the account's currency.
+- Each position shows its margin truncated to the cent; the account sums the unrounded margins and truncates once
+  (Golden 27: 329.42 + 351.71 shown, 681.14 held).
+
+The engine now does both (`BacktestingAPI._hold_`, `_side_`, `_priced_`). A margin check for an open prices the side
+it joins at the current rate.
+
+| Golden | Most margin used, cTrader · engine | Margin changes, cTrader · engine | Remaining difference |
+|---|---|---|---|
+| 25 BTCUSD H1 GBP | 169.82 · 169.82 | 14 · 14, identical | — |
+| 26 US 500 H1 EUR (1:30) | 1097.40 · 1097.40 | 10 · 10, identical | — |
+| 27 three securities GBP | 1021.36 · 1021.36 | 21 · 21, same values | events in one bar grouped in another row |
+| 29 stop-out EURUSD M15 EUR | 900.00 · 900.00 | 2 · 3 | cTrader's backtester ends the run at the stop-out and sends no close |
+
+Two residuals remain. An open on the first tick of a bar lands, online, in the row of the bar that just closed, so the
+rows move by one bar around events while the values match. The lowest free margin and margin level differ by the
+equity lows of each engine (Golden 27: 8925.04 against 8914.20 GBP), the same sampling as their drawdowns. Every
+offline golden stayed byte-identical (33 of 33), since no export carries a position's margin and no denial or
+stop-out moved. The figures cost about 20 ms of Golden 1's 3.7 s.
+
+**Removed:** `SpreadType.Approximate`, which had meant `Accurate` since it was added (asked 2026-10-14). The other
+values keep their numbers; no stored task or run used it, and the command line refuses it.
+
+## Stop-out modes and margin calls — 2026-10-14
+
+**Stop-out modes** (`--account-stop-out-mode`, asked 2026-10-14; the broker's setting, so the online engine only
+observes it). Each mode looks across every lane of the account.
+
+| Mode | At the first tick at or below the stop-out level | Source |
+|---|---|---|
+| `Fair` (default) | closes the position holding the most margin, then again while the level stays there | cTrader's Fair Stop Out |
+| `Smart` | closes the least volume of that position, in its volume step, that lifts the level above the stop-out; all of it when a part cannot, or when what is left would fall under the minimum | cTrader's Smart Stop Out (Spotware, 2017: 1,000 units on forex or the lowest step) |
+| `Loss` | closes the position with the largest floating loss first | MetaTrader's rule |
+| `All` | closes every position at once | cTrader's backtester |
+
+A partial close by `Smart` is its own update (`MarginCallDecreased…PositionVolume`, 89-90). Live, cTrader shows it to a
+cBot as a plain decrease, so a live run counts it as one. Golden 29 kept open over four days: `Fair`, `Loss` and `All`
+close the 90 000 sell at cTrader's tick; `Smart` sheds 49 parts of 1 000 to 8 000 as the price climbs. `Margin.csv`
+counts each close as a `Stop-Out Close`.
+
+**Found on the way:** a decrease left the rest of the position with the P&L of its full volume until the next price
+mark, so two decreases on one tick counted the first one's loss twice in the account's equity. The engine now marks
+the rest at the tick (`_emit_reduce_`); every golden stayed byte-identical.
+
+**Margin calls** (`--account-margin-call 100 60` offline, the cBot's `Margin Calls` parameter online). A level raises
+`MarginCallTrigger` (91) at the first tick at or below it and arms again at a bar close above it. Offline the engine's
+level decides; online the cBot reads cTrader's `Account.MarginLevel`. On Golden 29 with 100 % and 60 % both engines
+raise the same ten calls at the same levels (99.79 %, 99.98 %, … 59.06 %). `Margin.csv` counts them.
+
+**Leverage tiers** (decided 2026-10-14): the engine applies one tier, the first, capped by the account's leverage.
+Volumes beyond a symbol's first boundary are left unmodelled.
+
+## Actions on another lane, and the portfolio strategy — Goldens 34-36, 2026-10-14
+
+**Another lane's action.** cTrader fills an action on another symbol at the moment of the event that sent it, at that
+symbol's latest quote; a tick of that symbol in the same millisecond has not arrived yet. The engine now does the
+same (`_catch_up_`), and the lane announces its next event again from that moment, so a stop set by the late open is
+walked. The `Script` strategy names the security with `On` (`3 Buy 10000 On GBPUSD Stop 15 Target 30`).
+
+**The portfolio strategy** reviews every lane's actions before they are sent. Actions from a bar close wait until every
+active lane has closed that boundary, then go out together (`UpdateID.Proposals`). `LimitsPortfolioAPI` caps the
+positions, the risk to the stop per currency and side (as % of the balance) and the margin usage (as % of equity),
+approving opens in `Ranking` order. `RotationPortfolioAPI` holds the strongest and weakest securities by return,
+rebalancing on a fixed calendar.
+
+| Golden | What | Opens and closes | Difference |
+|---|---|---|---|
+| 34 | EURUSD lane trades GBPUSD; GBPUSD lane closes | 3 / 3, every price and net to the cent | — |
+| 35 | Rotation on EURUSD, GBPUSD, USDJPY, AUDUSD, H1, January 2023 | 29 / 29 open and close at the same tick and price, gross identical | swap (cTrader's backtester charges at most one symbol a night, and some nights none); commission truncation on 3 |
+| 36 | `Trend` on the 28 pairs, `Limits` (5 positions, 2 % per currency), H1, 10-21 January 2023 | the first 44 opens identical in time, side and volume, the rejections identical | from 11 January 01:00: cTrader charged no swap on the first night (the twin 23.09 EUR) and truncated 0.73 EUR of commission; the balance gap moves one risk-sized volume a step (EURAUD 20 000 against 19 000), the currency risk with it, and every later decision |
+
+**Golden 36 replayed with cTrader's money, 2026-10-15.** cTrader's command line has no switch to turn swap off, so the
+twin ran again offline with cTrader's own money: no nightly swap, and each closed trade booked with the commission,
+swap and gross cTrader recorded for it (a diagnostic, not an engine option). With swap and commission alone, all 132
+opens up to 13 January 00:00 are identical (44 before); the next difference is an EURUSD stop cTrader filled 1.2 s and a
+point later (0.39 EUR), which flips one `Limits` decision at the next boundary (GBPNZD against GBPCHF). With each
+trade's whole net replayed, the twin decides as cTrader did to the end: 298 of 298 opens at the same moment, side and
+volume, 339 of 346 closes at the same tick and price, and the same five positions open at the stop. Every difference
+in Golden 36 is money (swap, commission truncation, an exit a tick later), none a decision.
+
+**cTrader's swap with several symbols has no rule we can copy.** Of Golden 35's 23 positions held over exactly one
+night, cTrader charged 8, never two on the same night; on 2023-01-05, with a single position open, it charged nothing,
+and on 2023-01-11 neither of the two. The live server charges every position, as the twin does.
+
+**Found on the way, and fixed.**
+
+- **Warm-up history.** The online engine warmed a lane from the 20 database bars before its first cTrader bar, then
+  added cTrader's bars. A lane given two cTrader bars before trading started (CADCHF, NZDCHF on a Monday) began its ATR a
+  bar earlier than the twin, so its stop and volume differed. Each lane now keeps the last window plus one bar,
+  as a lane with one cTrader bar and the offline engine do.
+- **The twin's start.** With several lanes, the recorder starts the twin one bar before cTrader's first trading bar,
+  since cTrader starts trading when every lane is warm and lanes prime at different times.
+- **The rotation's calendar.** Rebalancing every `Period` bars counted from the first review made the schedule depend
+  on the start; it now counts bars since the epoch.
+
+**Not to be judged on a holiday.** On 2 January 2023 cTrader's data starts hours apart across the pairs, so lanes
+warm on different bars; the matrix windows start on an ordinary day.
+
+## `Limits` counts risk from the entry — Golden 36 recorded again, 2026-10-20
+
+`LimitsPortfolioAPI` now checks every proposal that adds risk or margin, not only opens: a larger volume and a wider
+or removed stop count what they add. That needs the risk to a stop measured from the entry, on the losing side only, so
+a stop moved beyond its entry risks nothing. Before, the distance counted on either side: a trailing stop in profit
+counted as risk, and with the new check every later trailing move would have been rejected (20 190 in Golden 36). The
+fix moves Golden 36's decisions, the only golden with `Limits`, so it was recorded again in cTrader and twinned the same
+day; every other golden replays byte for byte.
+
+| Golden 36, recorded 2026-10-20 | Result |
+|---|---|
+| Trades | cTrader 340 · twin 340 |
+| Opens identical before the first difference | 46 of 46, to 11 January 01:00 (EURAUD, the night cTrader charged no swap, as before) |
+| Opens identical over the run | 221 of 296 |
+| cTrader's swap and commission replayed per trade | 296 of 296 opens, 332 of 340 closes at the same tick and price, the same 5 positions open at the stop; net of closed trades -3380.02 EUR against -3380.17 EUR |
+| cTrader's whole net replayed per trade | the same opens and closes; net of closed trades -3380.02 EUR on both |
+
+With cTrader's swap and commission alone the twin now decides as cTrader did to the end; the 0.39 EUR exit that
+flipped one decision in the previous recording no longer does. The eight closes that differ are exits a tick later.
+
+## Where the closes part, and why — 2026-10-23
+
+Plan item 2.1 asks for 99 % of closes at cTrader's time and a named cause for every other one. Positions are matched on
+open time and side, and a close is the same when the position's last exit is the same to the millisecond. Every open
+still matches on every golden.
+
+**The engine as it stands, and with cTrader's backtester level rules put back for the diagnosis only.** The four rules
+of 2026-10-08 (an opening stop kept as entry ± the rounded pips, an opening target cut down to the point, a changed stop
+rounded then cut down) were patched into a copy of the engine in a scratch script and each golden replayed on its own
+pinned command; the engine and the goldens were not changed.
+
+| Golden | Same close, live rules | With the backtester's rules | Closes the level rules account for |
+|---|---|---|---|
+| 1 EURUSD H1 EUR | 813 / 908 (89.5 %) | 856 (94.3 %) | 43 |
+| 2 EURUSD H1 USD | 812 / 908 (89.4 %) | 856 (94.3 %) | 44 |
+| 3 GBPJPY H1 CHF | 906 / 953 (95.1 %) | 908 (95.3 %) | 2 |
+| 4 AUDUSD D1 EUR | 442 / 476 (92.9 %) | 445 (93.5 %) | 3 |
+| 5 US500 H1 EUR | 469 / 494 (94.9 %) | 473 (95.7 %) | 4 |
+| 6 XAUUSD H1 EUR | 887 / 926 (95.8 %) | 893 (96.4 %) | 6 |
+| 7 XTIUSD H1 EUR | 761 / 843 (90.3 %) | 805 (95.5 %) | 44 |
+| 8 GERMANY40 H1 EUR | 475 / 508 (93.5 %) | 475 (93.5 %) | 0 |
+| 9 BTCUSD H1 EUR | 1 340 / 1 400 (95.7 %) | 1 340 (95.7 %) | 0 |
+| 10 APPLE H1 EUR | 195 / 212 (92.0 %) | 200 (94.3 %) | 5 |
+
+The matrix goldens close identically but for Golden 22 (9 of 10), 28 (199 of 225), 31 (2 of 5, the trailing-stop
+golden) and 36 (239 of 247). Since 2026-10-08, when the same rules gave Golden 1 98.2 %, later changes that follow the
+live server (take profits at the tick, money in the account's digits, the entry after a reduction, the swap time)
+moved closes too; each was recorded with its own section above.
+
+**A new cause: a take-profit change moves cTrader's stop.** On Golden 1, the short of 2023-01-30 16:00 at 1.08707 opened
+with its stop at 1.0897 kept as 1.0896999…; the strategy then changed only the target, and cTrader stored the stop again
+by its changed-stop rule, cut one point down to 1.08969, and the Connector reported `ModifiedSellPositionStopLoss`. The
+`Test` strategy reads a stop change while it waits for its scale-out as the move to break-even, so in cTrader it never
+scaled out and trailed instead; the twin scaled half out at 18:13:53 at 1.08516, on the very tick cTrader moved the stop.
+The live server keeps every level on the point grid, so a target change cannot move its stop: this is cTrader's
+backtester, and the engine keeps the live behavior. Emulating it in the scratch copy turned 8 of Golden 1's skipped or
+extra scale-outs into 2, but moved Golden 3 back by 7, so the emulation is not yet cTrader's exact rule on a 3-digit
+symbol.
+
+**Money, where the volumes agree.** On Golden 1's 815 trades of equal volume the gross is identical to the cent on every
+one; commission differs on 645 (ours 1 or 2 cents more, finding 6: the engine rounds each side half up as the live
+broker does, and no rule found reproduces cTrader's backtester) and swap on 15 (the partial-close split, kept
+deliberately). Those cents move the balance, the balance moves risk sizing by one 1 000-unit step, and a different
+volume changes the scale-out and every later exit of that position: most of what remains after the level rules is this
+cascade, and the rest is trailing exits seconds to hours apart that follow from it or from finding 5.
+
+**What it means for the plan.** 99 % of closes at cTrader's backtester's time cannot be reached while the engine follows
+the live server where the two differ — the level rules and the commission rounding alone stand between them — and every
+cause found so far is one of those or follows from one. Measuring against the live server, or against the backtester
+with its known artefacts emulated in a diagnostic, would measure what the plan means; the choice is the user's
+(`PLAN.md`, 2.1).
+
+**The Golden 7 drift of the same day was data.** The Universe service had let every broker rewrite every ticker, and
+XTIUSD's base asset became `XTI`; repaired the same day (`ARCHITECTURE.md`, "Every broker rewrote every ticker"), and all
+36 goldens replay byte for byte.

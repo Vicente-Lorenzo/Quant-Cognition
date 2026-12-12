@@ -1,0 +1,1 @@
+Security,UID,Direction,Volume (BTC),Quantity,EntryTimestamp,EntryPrice (USD),ExitPrice (USD),EntryBalance (GBP),MidBalance (GBP),Points,MaxEquityDrawdownPoints,MaxEquityRunupPoints,Return,MaxEquityDrawdownReturn,MaxEquityRunupReturn,RiskAdjustedReturn,GrossPnL (GBP),SpreadPnL (GBP),CommissionPnL (GBP),SwapPnL (GBP),NetPnL (GBP)

@@ -1,0 +1,42 @@
+PortfolioManagement:
+  PositionMode:
+  - Native
+SignalManagement:
+  Script:
+  - 2 Buy 2 Stop 300 Target 600
+  - 3 Sell 4 Stop 250 Target 500
+  - 4 Increase P1 6
+  - 5 Decrease P2 2
+  - 6 Resize P1 3
+  - 7 Resize P2 5
+  - 8 StopLoss P1 100
+  - 9 TakeProfit P1 None
+  - 10 StopLoss P2 None
+  - 11 TakeProfit P2 150
+  - 12 Buy 1
+  - 14 Close P3
+  - 16 Close P1
+  - 20 Close P2
+  - 22 Sell 2 Stop 150 Target 150
+  - 23 Buy 2 Stop 150 Target 150
+  - 40 Close P4
+  - 40 Close P5
+  - 45 BuyLimit 2 300 Stop 200 Target 400
+  - 45 SellLimit 2 300 Stop 200 Target 400 Expiry 1440
+  - 45 BuyStop 2 400 Stop 200 Target 400
+  - 45 SellStop 2 400 Stop 200 Target 400
+  - 45 BuyStopLimit 2 500 50 Stop 200 Target 400
+  - 45 SellStopLimit 2 500 50 Stop 200 Target 400 Expiry 2880
+  - 47 Move O1 200
+  - 47 Volume O2 4
+  - 48 OrderStop O3 300
+  - 48 OrderTarget O4 600
+  - 49 Range O5 100
+  - 49 OrderStop O6 None
+  - 51 Cancel O2
+  - 53 Move O3 150
+  - 55 Cancel O1
+  - 75 Close P6
+  - 75 Close P7
+  - 75 Close P8
+  - 75 Close P9

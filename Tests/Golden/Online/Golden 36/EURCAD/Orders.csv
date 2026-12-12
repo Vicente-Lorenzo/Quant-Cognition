@@ -1,0 +1,1 @@
+Security,UID,Position,Direction,OrderType,OrderStatus,Volume (EUR),ExecutedVolume (EUR),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (CAD),LimitPrice (CAD),StopPrice (CAD),StopLossPrice (CAD),TakeProfitPrice (CAD)

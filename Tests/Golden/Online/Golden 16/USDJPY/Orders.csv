@@ -1,0 +1,1 @@
+UID,Position,Direction,OrderType,OrderStatus,Volume (USD),ExecutedVolume (USD),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (JPY),LimitPrice (JPY),StopPrice (JPY),StopLossPrice (JPY),TakeProfitPrice (JPY)

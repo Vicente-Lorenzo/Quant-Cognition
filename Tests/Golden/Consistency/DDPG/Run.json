@@ -20,5 +20,7 @@
         "Forex(Major)",
         "EURUSD",
         "H1"
-    ]
+    ],
+    "AccountType": "Netted",
+    "AssetDigits": 2
 }

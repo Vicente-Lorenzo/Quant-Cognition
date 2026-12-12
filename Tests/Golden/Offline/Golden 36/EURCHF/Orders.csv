@@ -1,0 +1,1 @@
+Security,UID,Position,Direction,OrderType,OrderStatus,Volume (EUR),ExecutedVolume (EUR),EntryTimestamp,ExpirationTimestamp,ExecutionPrice (CHF),LimitPrice (CHF),StopPrice (CHF),StopLossPrice (CHF),TakeProfitPrice (CHF)

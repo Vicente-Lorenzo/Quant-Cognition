@@ -1,0 +1,33 @@
+Provider: Spotware(cTrader)
+Ticker: XTIUSD
+Type: CFD
+Digits: 2
+PointSize: 0.01
+PipSize: 0.01
+LotSize: 100
+VolumeMin: 10.0
+VolumeMax: 100000.0
+VolumeStep: 10.0
+CommissionMode: BaseAssetPerMillionVolume
+Commission: 40.0
+MinCommission: 0.0
+MinCommissionAsset: USD
+ConversionFee: 0.0
+SwapMode: Pips
+SwapLong: -1.3275
+SwapShort: 0.4375
+SwapPeriod: 24
+SwapTime: 1290
+SwapSkip: 0
+SwapExtraDay: Wednesday
+SwapWeekends: false
+TradingMode: Enabled
+Leverage: null
+Variant: null
+Payoff: null
+Strike: null
+Maturity: null
+Exercise: null
+Timestamp: 2026-10-09 13:40:37.965508
+UpdatedAt: 2026-10-12 15:25:47.914481
+UpdatedBy: Connector

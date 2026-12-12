@@ -1,0 +1,248 @@
+Golden 21:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Timeframe: h1
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 10000
+  Covers: "positions and orders \xB7 forex on its base currency \xB7 Hedging"
+Golden 22:
+  Strategy: Script
+  Account:
+  - CHF
+  - Hedged
+  - 100
+  Chart: GBPJPY
+  Timeframe: h4
+  Window:
+  - 09/01/2023
+  - 04/02/2023
+  Balance: 10000
+  Covers: "positions and orders \xB7 a cross in a third currency \xB7 JPY digits \xB7\
+    \ H4"
+Golden 23:
+  Strategy: Script
+  Account:
+  - JPY
+  - Hedged
+  - 100
+  Chart: USDJPY
+  Timeframe: h1
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 2000000
+  Covers: "positions and orders \xB7 the account on the quote \xB7 yen money"
+Golden 24:
+  Strategy: Script
+  Account:
+  - USD
+  - Hedged
+  - 100
+  Chart: XAUUSD
+  Timeframe: m30
+  Window:
+  - 09/01/2023
+  - 14/01/2023
+  Balance: 10000
+  Covers: "positions and orders with expiry \xB7 a metal \xB7 M30"
+Golden 25:
+  Strategy: Script
+  Account:
+  - GBP
+  - Hedged
+  - 100
+  Chart: BTCUSD
+  Timeframe: h1
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 10000
+  Covers: "positions and orders \xB7 crypto through the server's chain (BTCEUR \xB7\
+    \ EURGBP) \xB7 weekends"
+Golden 26:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 30
+  Chart: US 500
+  Timeframe: h1
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 10000
+  Covers: "positions and orders \xB7 an index \xB7 the minimum commission \xB7 a 1:30\
+    \ account under a 1:20 tier"
+Golden 27:
+  Strategy: Script
+  Account:
+  - GBP
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Symbols:
+  - USDJPY
+  - EURGBP
+  Timeframe: h1
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 10000
+  Covers: three securities quoted in USD, JPY and the account's GBP
+Golden 28:
+  Strategy: Test
+  Account:
+  - EUR
+  - Hedged
+  - 30
+  Chart: EURUSD
+  Timeframe: h1
+  Window:
+  - 01/01/2023
+  - 01/04/2023
+  Balance: 10000
+  Covers: the Test strategy for a quarter on a 1:30 account
+Golden 29:
+  Strategy: Script
+  Account:
+  - EUR
+  - Netted
+  - 100
+  Chart: EURUSD
+  Timeframe: m15
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 1000
+  Covers: a stop-out on one position
+Golden 30:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Timeframe: m30
+  Window:
+  - 09/01/2023
+  - 21/01/2023
+  Balance: 1000
+  Covers: a stop-out on a hedged book
+Golden 31:
+  Strategy: Context
+  Account:
+  - USD
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Timeframe: m1
+  Window:
+  - 02/01/2024
+  - 16/01/2024
+  Balance: 10000
+  Covers: several timeframes (Context)
+Golden 32:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Timeframe: m30
+  Window:
+  - 09/01/2023
+  - 13/01/2023
+  Balance: 10000
+  Covers: "trailing stops \xB7 a stop set by hand while trailing"
+Golden 33:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Timeframe: m30
+  Window:
+  - 09/01/2023
+  - 14/01/2023
+  Balance: 10000
+  Covers: an order's expiry moved, removed and extended
+Golden 34:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Symbols:
+  - GBPUSD
+  Timeframe: m30
+  Window:
+  - 09/01/2023
+  - 14/01/2023
+  Balance: 10000
+  Covers: actions on another lane's security
+Golden 35:
+  Strategy: Script
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Symbols:
+  - GBPUSD
+  - USDJPY
+  - AUDUSD
+  Timeframe: h1
+  Window:
+  - 02/01/2023
+  - 01/02/2023
+  Balance: 10000
+  Covers: the rotation portfolio strategy
+Golden 36:
+  Strategy: Trend
+  Account:
+  - EUR
+  - Hedged
+  - 100
+  Chart: EURUSD
+  Symbols:
+  - GBPUSD
+  - USDJPY
+  - USDCHF
+  - AUDUSD
+  - USDCAD
+  - NZDUSD
+  - EURGBP
+  - EURJPY
+  - EURCHF
+  - EURAUD
+  - EURCAD
+  - EURNZD
+  - GBPJPY
+  - GBPCHF
+  - GBPAUD
+  - GBPCAD
+  - GBPNZD
+  - AUDJPY
+  - CHFJPY
+  - CADJPY
+  - NZDJPY
+  - AUDCHF
+  - CADCHF
+  - NZDCHF
+  - AUDCAD
+  - AUDNZD
+  - NZDCAD
+  Timeframe: h1
+  Window:
+  - 10/01/2023
+  - 21/01/2023
+  Balance: 10000
+  Covers: Trend on the 28 pairs under the limits portfolio strategy
