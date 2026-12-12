@@ -12,11 +12,14 @@ from Library.Utility.Runtime import is_mac, is_notebook, is_windows, find_notebo
 def inspect_application() -> str:
     return traceback_root().name
 
-def inspect_root(builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+def inspect_local(*folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
     if is_windows(): home = builder(environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     elif is_mac(): home = builder(Path.home() / "Library" / "Application Support")
     else: home = builder(Path.home() / ".local" / "share")
-    return home / inspect_application()
+    return home.joinpath(*folders)
+
+def inspect_root(builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    return inspect_local(inspect_application(), builder=builder)
 
 def inspect_temporary(*folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
     return inspect_root(builder).joinpath("Temp", *folders)

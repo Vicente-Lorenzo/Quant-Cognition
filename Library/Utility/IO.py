@@ -1,5 +1,8 @@
 from typing import Union
 from pathlib import Path
+from functools import cache
+
+from Library.Utility.Typing import MISSING, Missing
 
 def is_readable(path: Path) -> bool:
     try:
@@ -111,21 +114,60 @@ def write_json(path: Path, data: dict, *, safe: bool = True, encoding: str = "ut
             return False
         raise
 
-def read_yaml(path: Path, *, safe: bool = True, encoding: str = "utf-8") -> dict:
+@cache
+def _yaml_loader_(sets: type) -> type:
+    import yaml
+    null = "tag:yaml.org,2002:null"
+    class _SetLoader_(yaml.SafeLoader):
+        pass
+    def mapping(loader, node):
+        if node.flow_style and node.value and all(value.tag == null for _, value in node.value):
+            return sets(*(loader.construct_object(key, deep=True) for key, _ in node.value))
+        return loader.construct_mapping(node, deep=True)
+    _SetLoader_.add_constructor("tag:yaml.org,2002:map", mapping)
+    return _SetLoader_
+
+@cache
+def _yaml_dumper_(sets: type) -> type:
+    import yaml
+    from yaml.events import MappingStartEvent, ScalarEvent, SequenceStartEvent
+    null = "tag:yaml.org,2002:null"
+    class _SetDumper_(yaml.SafeDumper):
+        def check_simple_key(self):
+            if isinstance(self.event, (SequenceStartEvent, MappingStartEvent)) and self.event.flow_style and self.flow_level: return True
+            return super().check_simple_key()
+        def expect_flow_mapping_simple_value(self):
+            if isinstance(self.event, ScalarEvent) and self.event.tag == null and self.event.value == "":
+                self.state = self.expect_flow_mapping_key
+                return
+            super().expect_flow_mapping_simple_value()
+    def flowing(node):
+        if isinstance(node, (yaml.SequenceNode, yaml.MappingNode)):
+            node.flow_style = True
+            for child in node.value:
+                for part in (child if isinstance(child, tuple) else (child,)): flowing(part)
+        return node
+    def represent(dumper, value):
+        return yaml.MappingNode("tag:yaml.org,2002:map", [(flowing(dumper.represent_data(item)), yaml.ScalarNode(null, "")) for item in value], flow_style=True)
+    _SetDumper_.add_representer(sets, represent)
+    return _SetDumper_
+
+def read_yaml(path: Path, *, safe: bool = True, encoding: str = "utf-8", sets: Union[type, Missing] = MISSING) -> dict:
     import yaml
     try:
-        data = yaml.safe_load(path.read_text(encoding=encoding)) or {}
+        text = path.read_text(encoding=encoding)
+        data = (yaml.safe_load(text) if sets is MISSING else yaml.load(text, Loader=_yaml_loader_(sets))) or {}
         return data if isinstance(data, dict) else {}
     except Exception:
         if safe:
             return {}
         raise
 
-def write_yaml(path: Path, data: dict, *, safe: bool = True, encoding: str = "utf-8") -> bool:
+def write_yaml(path: Path, data: dict, *, safe: bool = True, encoding: str = "utf-8", sets: Union[type, Missing] = MISSING) -> bool:
     import yaml
     try:
         mkdir(path.parent, safe=True)
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding=encoding)
+        path.write_text(yaml.safe_dump(data, sort_keys=False) if sets is MISSING else yaml.dump(data, Dumper=_yaml_dumper_(sets), sort_keys=False), encoding=encoding)
         return True
     except Exception:
         if safe:

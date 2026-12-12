@@ -54,14 +54,14 @@ def iso_to_datetime(iso_str: str) -> datetime:
 
 def parse_datetime(value: Union[str, date, datetime], end_of_day: bool = False) -> datetime:
     if isinstance(value, datetime): return value
-    if isinstance(value, date): base = datetime(value.year, value.month, value.day)
+    if isinstance(value, date): base, timed = datetime(value.year, value.month, value.day), False
     else:
-        base = None
+        base, timed = None, False
         for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d", "%d/%m/%Y"):
             try: base = datetime.strptime(value, fmt); break
             except ValueError: continue
-        if base is None: base = datetime.fromisoformat(value)
-    return base.replace(hour=23, minute=59, second=59, microsecond=999999) if end_of_day else base
+        if base is None: base, timed = datetime.fromisoformat(value), True
+    return base.replace(hour=23, minute=59, second=59, microsecond=999999) if end_of_day and not timed else base
 
 def seconds_to_string(seconds: float) -> str:
     seconds, milliseconds = divmod(seconds, 1)

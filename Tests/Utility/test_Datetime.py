@@ -14,6 +14,11 @@ def test_parse_datetime_formats():
 def test_parse_datetime_end_of_day():
     end = parse_datetime("2023-01-01", end_of_day=True)
     assert (end.hour, end.minute, end.second, end.microsecond) == (23, 59, 59, 999999)
+    assert parse_datetime(date(2023, 1, 1), end_of_day=True) == end
+
+def test_parse_datetime_end_of_day_keeps_a_given_time():
+    assert parse_datetime("2026-10-09 19:00:29", end_of_day=True) == datetime(2026, 10, 9, 19, 0, 29)
+    assert parse_datetime("2023-12-29T19:00:00.250000", end_of_day=True) == datetime(2023, 12, 29, 19, 0, 0, 250000)
 
 def test_epoch_to_datetime_inverts_datetime_to_epoch():
     assert epoch_to_datetime(0) == datetime(1970, 1, 1)

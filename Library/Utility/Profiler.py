@@ -57,7 +57,7 @@ def profiler(func: Callable, destination=True):
         stats = pstats.Stats(pr, stream=io.StringIO())
         folder = inspect_destination(destination, PROFILES)
         mkdir(folder, safe=False)
-        snapshot = folder / f"profile-{timestamp}{PROFILE}"
+        snapshot = folder / f"Profile-{timestamp}{PROFILE}"
         stats.dump_stats(str(snapshot))
         log.warning(lambda: f"Profile @ {func.__name__}: Snapshot {snapshot}")
         return result

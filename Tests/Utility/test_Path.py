@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 
-from Library.Utility.Path import inspect_application, inspect_cached, inspect_destination, inspect_persistent, inspect_root, inspect_temporary
+from Library.Utility.Path import inspect_application, inspect_cached, inspect_destination, inspect_local, inspect_persistent, inspect_root, inspect_temporary
 
 def test_application_is_the_project_root_name():
     assert inspect_application() == Path(__file__).resolve().parents[2].name
@@ -15,6 +15,10 @@ def test_every_tier_is_namespaced_by_the_application():
 def test_no_tier_hardcodes_a_product_name():
     for tier in (inspect_temporary(), inspect_persistent(), inspect_cached()):
         assert "Quant" not in str(tier)
+
+def test_the_application_root_sits_in_the_user_local_folder_beside_other_vendors():
+    assert inspect_root() == inspect_local(inspect_application())
+    assert inspect_local("Spotware", "cTrader").parent.parent == inspect_root().parent
 
 def test_every_tier_shares_one_application_root():
     assert inspect_temporary("Runs") == inspect_root() / "Temp" / "Runs"
