@@ -26,7 +26,7 @@ from Library.Statistic.Metric import (
     align_series,
     series_returns
 )
-from Library.Portfolio.Statistic import (
+from Library.Book.Statistic import (
     generate_benchmark_report
 )
 

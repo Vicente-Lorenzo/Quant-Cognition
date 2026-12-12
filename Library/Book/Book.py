@@ -9,7 +9,7 @@ from Library.Database.Datapoint import DatapointAPI
 from Library.Database.Query import QueryAPI
 from Library.Market.Price import Direction, PriceAPI
 from Library.Market.Tick import TickAPI
-from Library.Portfolio.PnL import PnLAPI
+from Library.Book.PnL import PnLAPI
 from Library.Statistic.Curve import CurveAPI
 from Library.Statistic.Metric import (
     calculate_annualized_log_return,
@@ -22,26 +22,28 @@ from Library.Statistic.Metric import (
     calculate_pnl_difference,
     calculate_pnl_return
 )
+from Library.Utility.Math import EPSILON
 from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
     from Library.Database.Database import DatabaseAPI
-    from Library.Portfolio.Account import AccountAPI
-    from Library.Portfolio.Order import OrderAPI
-    from Library.Portfolio.Position import PositionAPI
-    from Library.Portfolio.Trade import TradeAPI
+    from Library.Book.Account import AccountAPI
+    from Library.Book.Order import OrderAPI
+    from Library.Book.Position import PositionAPI
+    from Library.Book.Trade import TradeAPI
     from Library.Market.Bar import BarAPI
     from Library.Universe.Security import SecurityAPI
 
 @dataclass(kw_only=True)
-class PortfolioAPI(DatapointAPI):
+class BookAPI(DatapointAPI):
 
-    Schema: ClassVar[str] = "Portfolio"
-    Table: ClassVar[str] = "Portfolio"
+    Schema: ClassVar[str] = "Book"
+    Table: ClassVar[str] = "Book"
 
     _account_: Union[AccountAPI, None] = field(default=None, init=False)
     _security_: Union[SecurityAPI, None] = field(default=None, init=False)
     _orders_: dict[int, OrderAPI] = field(default_factory=dict, init=False)
+    _history_: list[OrderAPI] = field(default_factory=list, init=False)
     _positions_: dict[int, PositionAPI] = field(default_factory=dict, init=False)
     _trades_: list[TradeAPI] = field(default_factory=list, init=False)
 
@@ -56,6 +58,13 @@ class PortfolioAPI(DatapointAPI):
     _buy_equity_curve_: CurveAPI = field(default_factory=CurveAPI, init=False)
     _sell_equity_curve_: CurveAPI = field(default_factory=CurveAPI, init=False)
     _last_conversion_: float = field(default=1.0, init=False)
+    _ledger_: Union[BookAPI, None] = field(default=None, init=False)
+    _margin_track_: list[tuple] = field(default_factory=list, init=False)
+    _used_margin_peak_: float = field(default=0.0, init=False)
+    _free_margin_trough_: Union[float, None] = field(default=None, init=False)
+    _margin_level_trough_: Union[float, None] = field(default=None, init=False)
+    _stop_outs_: int = field(default=0, init=False)
+    _margin_calls_: int = field(default=0, init=False)
 
     def __post_init__(self,
                       db: Union[DatabaseAPI, None],
@@ -67,7 +76,7 @@ class PortfolioAPI(DatapointAPI):
 
     @staticmethod
     def pull_accounts(db: DatabaseAPI) -> pl.DataFrame:
-        from Library.Portfolio.Account import AccountAPI
+        from Library.Book.Account import AccountAPI
         sql = f'''
         SELECT a.*,
                p."UID" AS "Provider_UID", p."Platform" AS "Provider_Platform", p."Name" AS "Provider_Name", p."Abbreviation" AS "Provider_Abbreviation"
@@ -79,22 +88,22 @@ class PortfolioAPI(DatapointAPI):
 
     @staticmethod
     def push_accounts(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
-        from Library.Portfolio.Account import AccountAPI
+        from Library.Book.Account import AccountAPI
         db.upsert(schema=AccountAPI.Schema, table=AccountAPI.Table, data=data, key=["UID"])
 
     @staticmethod
     def push_orders(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
-        from Library.Portfolio.Order import OrderAPI
+        from Library.Book.Order import OrderAPI
         db.upsert(schema=OrderAPI.Schema, table=OrderAPI.Table, data=data, key=["UID"])
 
     @staticmethod
     def push_positions(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
-        from Library.Portfolio.Position import PositionAPI
+        from Library.Book.Position import PositionAPI
         db.upsert(schema=PositionAPI.Schema, table=PositionAPI.Table, data=data, key=["UID"])
 
     @staticmethod
     def push_trades(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
-        from Library.Portfolio.Trade import TradeAPI
+        from Library.Book.Trade import TradeAPI
         db.upsert(schema=TradeAPI.Schema, table=TradeAPI.Table, data=data, key=["UID"])
 
     def init_data(self, account: AccountAPI, orders: list[OrderAPI] = MISSING, positions: list[PositionAPI] = MISSING, trades: list[TradeAPI] = MISSING) -> None:
@@ -120,12 +129,32 @@ class PortfolioAPI(DatapointAPI):
         if self._equity_peak_ is None or equity > self._equity_peak_: self._equity_peak_ = equity
         if self._equity_trough_ is None or equity < self._equity_trough_: self._equity_trough_ = equity
 
+    def _used_margin_(self) -> float:
+        return (self._account_.MarginUsed if self._account_ else None) or 0.0
+
+    def _gauge_margin_(self, low: float) -> None:
+        used = self._used_margin_()
+        if used > self._used_margin_peak_: self._used_margin_peak_ = used
+        if self._free_margin_trough_ is None or low - used < self._free_margin_trough_: self._free_margin_trough_ = low - used
+        if used > EPSILON and (self._margin_level_trough_ is None or low / used * 100.0 < self._margin_level_trough_): self._margin_level_trough_ = low / used * 100.0
+
+    def _watch_margin_(self) -> None:
+        if self._ledger_ is not None: self._ledger_._watch_margin_()
+        else: self._gauge_margin_(self.Equity)
+
+    def _record_margin_(self, stamp: datetime) -> None:
+        mark = (stamp, self._used_margin_())
+        if self._margin_track_ and self._margin_track_[-1][0] == stamp: self._margin_track_[-1] = mark
+        else: self._margin_track_.append(mark)
+
     def _record_equity_(self, equity: float) -> None:
+        if self._ledger_ is None: self._gauge_margin_(equity)
         if self._equity_stamp_ is None: return
         origin = self._initial_balance_ or 0.0
         self._equity_curve_.record(self._equity_stamp_, equity)
         self._buy_equity_curve_.record(self._equity_stamp_, origin + self._buy_realized_ + self.BuyUnrealizedPnL)
         self._sell_equity_curve_.record(self._equity_stamp_, origin + self._sell_realized_ + self.SellUnrealizedPnL)
+        if self._ledger_ is None: self._record_margin_(self._equity_stamp_)
 
     @staticmethod
     def _high_first_(high: Union[TickAPI, None], low: Union[TickAPI, None]) -> bool:
@@ -193,7 +222,7 @@ class PortfolioAPI(DatapointAPI):
             current_price = bid if is_long else ask
             best_price, best_rate = (high_bid, high_bid_rate) if is_long else (low_ask, low_ask_rate)
             worst_price, worst_rate = (low_bid, low_bid_rate) if is_long else (high_ask, high_ask_rate)
-            entry_price = entry.Price
+            entry_price = pos._average_price_ or entry.Price
             comm = commission.PnL if commission else 0.0
             swap = swapped.PnL if swapped else 0.0
             pnl_diff = calculate_pnl_difference(current_price, entry_price, is_long)
@@ -244,19 +273,29 @@ class PortfolioAPI(DatapointAPI):
                 runup_pnl.Duration = duration
         equity = self.Equity
         self._track_equity_(equity)
-        if isinstance(data, TickAPI): return
+        if isinstance(data, TickAPI):
+            if self._ledger_ is not None: self._ledger_.track()
+            return
         self._equity_stamp_ = timestamp
         origin = self._initial_balance_ or 0.0
         buy_base, sell_base = origin + self._buy_realized_, origin + self._sell_realized_
         self._equity_curve_.record(timestamp, equity)
         self._buy_equity_curve_.record(timestamp, buy_base + buy_pnl)
         self._sell_equity_curve_.record(timestamp, sell_base + sell_pnl)
-        base = self._account_.Balance if (self._account_ and self._account_.Balance is not None) else 0.0
+        base = (self._account_.Balance if (self._account_ and self._account_.Balance is not None) else 0.0) if self._ledger_ is None else origin + self._buy_realized_ + self._sell_realized_
         bid_first = self._high_first_(data.HighPoint.BidTick if data.HighPoint else None, data.LowPoint.BidTick if data.LowPoint else None)
         ask_first = self._high_first_(data.HighPoint.AskTick if data.HighPoint else None, data.LowPoint.AskTick if data.LowPoint else None)
         self._observe_(self._equity_curve_, base + high_pnl, base + low_pnl, equity, bid_first if longs else ask_first)
+        if self._ledger_ is None:
+            self._record_margin_(timestamp)
+            self._gauge_margin_(min(equity, base + high_pnl, base + low_pnl))
         self._observe_(self._buy_equity_curve_, buy_base + buy_high_pnl, buy_base + buy_low_pnl, buy_base + buy_pnl, bid_first)
         self._observe_(self._sell_equity_curve_, sell_base + sell_high_pnl, sell_base + sell_low_pnl, sell_base + sell_pnl, ask_first)
+        if self._ledger_ is not None: self._ledger_.mark(timestamp, (high_pnl - buy_pnl - sell_pnl, low_pnl - buy_pnl - sell_pnl), (buy_high_pnl - buy_pnl, buy_low_pnl - buy_pnl), (sell_high_pnl - sell_pnl, sell_low_pnl - sell_pnl), (bid_first if longs else ask_first, bid_first, ask_first))
+
+    def restore(self, positions: list[PositionAPI], orders: list[OrderAPI]) -> None:
+        for order in orders: self.open_order(order)
+        for position in positions: self.open_position(None, position)
 
     def open_order(self, order: OrderAPI) -> None:
         self._orders_[order.UID] = order
@@ -265,9 +304,9 @@ class PortfolioAPI(DatapointAPI):
         if order.UID in self._orders_:
             self._orders_[order.UID] = order
 
-    def close_order(self, order_uid: int) -> None:
-        if order_uid in self._orders_:
-            del self._orders_[order_uid]
+    def close_order(self, order: OrderAPI) -> None:
+        self._orders_.pop(order.UID, None)
+        self._history_.append(order)
 
     @staticmethod
     def _extend_price_(backing: Union[PriceAPI, None], price: float, rising: bool, falling: bool) -> None:
@@ -282,7 +321,7 @@ class PortfolioAPI(DatapointAPI):
 
     @staticmethod
     def _inherit_position_state_(src: PositionAPI, dst: PositionAPI) -> None:
-        from Library.Portfolio.Trade import TradeAPI
+        from Library.Book.Trade import TradeAPI
         if dst._type_ is None: setattr(dst, 'Type', src.Type)
         if dst._direction_ is None: setattr(dst, 'Direction', src.Direction)
         if dst._security_ is None: setattr(dst, 'Security', src.Security)
@@ -316,7 +355,7 @@ class PortfolioAPI(DatapointAPI):
             if pnl is not None: setattr(trade, name, PnLAPI(PnL=pnl.PnL, Reference=pnl.Reference, Duration=pnl.Duration))
 
     def _compute_target_pnl_(self, pos: PositionAPI, target_price: Union[float, None]) -> Union[float, None]:
-        entry = pos.EntryPrice.Price if pos.EntryPrice else None
+        entry = pos._average_price_ or (pos.EntryPrice.Price if pos.EntryPrice else None)
         if target_price is None or entry is None or pos.Volume is None: return None
         comm = pos.CommissionPnL.PnL if pos.CommissionPnL else 0.0
         swap = pos.SwapPnL.PnL if pos.SwapPnL else 0.0
@@ -344,11 +383,13 @@ class PortfolioAPI(DatapointAPI):
         self._positions_[position.UID] = position
         if existing is not None:
             self._inherit_position_state_(existing, position)
-            self._refresh_target_pnls_(position); return
+            self._refresh_target_pnls_(position)
+            self._watch_margin_(); return
         base = self._account_.Balance if self._account_ else 0.0
         setattr(position, 'EntryBalance', base)
         position.MidBalance = base
         self._refresh_target_pnls_(position)
+        self._watch_margin_()
 
     def modify_position(self, position: PositionAPI) -> None:
         if position.UID in self._positions_:
@@ -356,6 +397,7 @@ class PortfolioAPI(DatapointAPI):
             self._inherit_position_state_(old_pos, position)
             self._positions_[position.UID] = position
             self._refresh_target_pnls_(position)
+            self._watch_margin_()
 
     def close_position(self, position_uid: int, position: Union[PositionAPI, None], trade: TradeAPI) -> None:
         if position_uid in self._positions_:
@@ -388,9 +430,17 @@ class PortfolioAPI(DatapointAPI):
         equity = self.Equity
         self._track_equity_(equity)
         self._record_equity_(equity)
+        if self._ledger_ is not None: self._ledger_.close(trade)
+
+    def margin_call(self) -> None:
+        self._margin_calls_ += 1
+
+    def stop_out(self, position_uid: int, position: Union[PositionAPI, None], trade: TradeAPI) -> None:
+        self._stop_outs_ += 1
+        self.close_position(position_uid, position, trade)
 
     def calculate_statistics(self, start: datetime = MISSING, stop: datetime = MISSING) -> pl.DataFrame:
-        from Library.Portfolio.Statistic import generate_net_report
+        from Library.Book.Statistic import generate_net_report
         if not self._account_: return pl.DataFrame()
         start = start or self._equity_curve_.Start
         stop = stop or self._equity_curve_.Stop
@@ -423,6 +473,16 @@ class PortfolioAPI(DatapointAPI):
 
     def trade(self, uid: int) -> Union[TradeAPI, None]:
         return next((t for t in self._trades_ if t.UID == uid), None)
+
+    def offsets(self, direction: Direction, volume: float, taken: dict) -> tuple[list[tuple[PositionAPI, float]], float]:
+        plan, left = [], volume
+        for position in sorted(self.SellPositions if direction == Direction.Buy else self.BuyPositions, key=lambda position: (position.EntryTimestamp.DateTime, position.UID)):
+            free = position.Volume - taken.get(position.UID, 0.0)
+            if left <= EPSILON: break
+            if free <= EPSILON: continue
+            plan.append((position, min(free, left)))
+            left -= min(free, left)
+        return plan, max(left, 0.0)
 
     @property
     def BuyOrders(self) -> list[OrderAPI]:
@@ -496,6 +556,7 @@ class PortfolioAPI(DatapointAPI):
 
     @property
     def Equity(self) -> float:
+        if self._ledger_ is not None: return (self._initial_balance_ or 0.0) + self._buy_realized_ + self._sell_realized_ + self.UnrealizedPnL
         balance = self._account_.Balance if self._account_ and self._account_.Balance is not None else 0.0
         return balance + self.UnrealizedPnL
 
@@ -530,6 +591,30 @@ class PortfolioAPI(DatapointAPI):
     @property
     def EquityCurve(self) -> CurveAPI:
         return self._equity_curve_
+
+    @property
+    def MarginTrack(self) -> list:
+        return self._margin_track_
+
+    @property
+    def UsedMarginPeak(self) -> float:
+        return self._used_margin_peak_
+
+    @property
+    def FreeMarginTrough(self) -> Union[float, None]:
+        return self._free_margin_trough_
+
+    @property
+    def MarginLevelTrough(self) -> Union[float, None]:
+        return self._margin_level_trough_
+
+    @property
+    def StopOuts(self) -> int:
+        return self._stop_outs_
+
+    @property
+    def MarginCalls(self) -> int:
+        return self._margin_calls_
 
     @property
     def Direction(self) -> Direction:
@@ -582,7 +667,7 @@ class PortfolioAPI(DatapointAPI):
 
     @property
     def Orders(self) -> pl.DataFrame:
-        return self._frame_(self._orders_.values())
+        return self._frame_([*self._history_, *self._orders_.values()])
 
     @property
     def Positions(self) -> pl.DataFrame:
@@ -594,6 +679,6 @@ class PortfolioAPI(DatapointAPI):
 
     @property
     def Deals(self) -> pl.DataFrame:
-        from Library.Portfolio.Statistic import aggregate_trades
+        from Library.Book.Statistic import aggregate_trades
         if not self._trades_: return pl.DataFrame()
         return aggregate_trades(self.Trades)

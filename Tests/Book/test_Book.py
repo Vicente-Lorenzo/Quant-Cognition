@@ -3,11 +3,11 @@ from datetime import datetime
 
 from Library.Database.Query import QueryAPI
 from Library.Market.Price import Direction
-from Library.Portfolio.Account import AccountAPI, AccountType, MarginMode, Environment
-from Library.Portfolio.Cashflow import CashflowAPI
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Position import PositionAPI, PositionType
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Account import AccountAPI, AccountType, MarginMode, Environment
+from Library.Book.Cashflow import CashflowAPI
+from Library.Book.Order import OrderAPI
+from Library.Book.Position import PositionAPI, PositionType
+from Library.Book.Trade import TradeAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Category import CategoryAPI
 from Library.Universe.Contract import ContractAPI
@@ -31,10 +31,10 @@ def mirror(db):
 def test_an_account_is_keyed_by_the_broker_and_carries_its_tracking(mirror):
     db, _ = mirror
     AccountAPI(UID=5804942, Provider="Spotware(cTrader)", Number=2024, Timestamp=datetime(2026, 9, 27), Environment=Environment.Demo, AccountType=AccountType.Hedged,
-               MarginMode=MarginMode.Max, Asset="EUR", Balance=10000.0, Leverage=30.0, Tracked=True, db=db).save()
+               MarginMode=MarginMode.Max, Asset="JPY", AssetDigits=0, Balance=10000.0, Leverage=30.0, Tracked=True, db=db).save()
     account = AccountAPI(UID=5804942, db=db, autoload=True)
     assert account.Provider.UID == "Spotware(cTrader)" and account.Environment is Environment.Demo and account.IsHedged
-    assert account.Balance == 10000.0 and account.Tracked is True and account.Asset == "EUR"
+    assert account.Balance == 10000.0 and account.Tracked is True and account.Asset == "JPY" and account.AssetDigits == 0
 
 def test_positions_trades_and_cash_flows_round_trip_by_broker_id(mirror):
     db, security = mirror
@@ -60,6 +60,12 @@ def test_a_trade_outlives_its_closed_position(mirror):
     db.remove(schema=PositionAPI.Schema, table=PositionAPI.Table, condition='"UID" = :uid:', parameters={"uid": 1002})
     assert TradeAPI(UID=2002, db=db, autoload=True).NetPnL.PnL == pytest.approx(10.0)
 
-def test_the_portfolio_tables_carry_no_session():
+def test_the_book_tables_carry_no_session():
     for kind in (AccountAPI, OrderAPI, PositionAPI, TradeAPI):
         assert "Session" not in [str(name) for name in kind(db=None).Structure]
+
+def test_margin_usage_is_used_margin_over_equity_in_percent_and_zero_when_flat():
+    from Library.Book.Account import AccountAPI
+    assert AccountAPI(UID=1, Balance=10000.0, Equity=10000.0, MarginUsed=2500.0, MarginFree=7500.0, MarginLevel=400.0).MarginUsage == 25.0
+    assert AccountAPI(UID=1, Balance=10000.0, Equity=10000.0, MarginUsed=0.0).MarginUsage == 0.0
+    assert AccountAPI(UID=1, Balance=10000.0, Equity=None, MarginUsed=0.0).MarginUsage is None

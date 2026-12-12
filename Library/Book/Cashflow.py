@@ -5,13 +5,13 @@ from typing import Union, ClassVar
 from Library.Database.Dataframe import pl
 from Library.Database.Database import PrimaryKey, ForeignKey
 from Library.Database.Datapoint import DatapointAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
-from Library.Portfolio.Account import AccountAPI
+from Library.Book.Book import BookAPI
+from Library.Book.Account import AccountAPI
 
 @dataclass
 class CashflowAPI(DatapointAPI):
 
-    Schema: ClassVar[str] = PortfolioAPI.Schema
+    Schema: ClassVar[str] = BookAPI.Schema
     Table: ClassVar[str] = "Cashflow"
 
     UID: Union[int, None] = None

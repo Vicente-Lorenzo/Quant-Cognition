@@ -5,11 +5,11 @@ from dataclasses import dataclass, field, InitVar
 from Library.Database.Dataframe import pl
 from Library.Database.Database import PrimaryKey, ForeignKey, DatabaseAPI
 from Library.Database.Datapoint import DatapointAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
+from Library.Book.Book import BookAPI
 from Library.Database.Dataclass import overridefield, coerce
 from Library.Utility.Enumeration import EnumerationAPI
-from Library.Portfolio.Position import PositionAPI
-from Library.Portfolio.Account import AccountAPI
+from Library.Book.Position import PositionAPI
+from Library.Book.Account import AccountAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Contract import ContractAPI
 from Library.Market.Timestamp import TimestampAPI
@@ -42,7 +42,7 @@ class TimeInForce(EnumerationAPI):
 @dataclass
 class OrderAPI(DatapointAPI):
 
-    Schema: ClassVar[str] = PortfolioAPI.Schema
+    Schema: ClassVar[str] = BookAPI.Schema
     Table: ClassVar[str] = "Order"
 
     UID: Union[int, None] = None
@@ -291,7 +291,7 @@ class OrderAPI(DatapointAPI):
         return self._stop_loss_price_
     @StopLossPrice.setter
     def StopLossPrice(self, val: Union[float, PriceAPI, None]) -> None:
-        self._stop_loss_price_ = self._assign_price_(self._stop_loss_price_, val)
+        self._stop_loss_price_ = None if val is None else self._assign_price_(self._stop_loss_price_, val)
 
     @property
     @overridefield
@@ -299,7 +299,7 @@ class OrderAPI(DatapointAPI):
         return self._take_profit_price_
     @TakeProfitPrice.setter
     def TakeProfitPrice(self, val: Union[float, PriceAPI, None]) -> None:
-        self._take_profit_price_ = self._assign_price_(self._take_profit_price_, val)
+        self._take_profit_price_ = None if val is None else self._assign_price_(self._take_profit_price_, val)
 
     @property
     @overridefield
@@ -323,7 +323,7 @@ class OrderAPI(DatapointAPI):
         return self._expiration_timestamp_
     @ExpirationTimestamp.setter
     def ExpirationTimestamp(self, val: Union[datetime, TimestampAPI, None]) -> None:
-        self._expiration_timestamp_ = TimestampAPI.assign(self._expiration_timestamp_, val)
+        self._expiration_timestamp_ = None if val is None else TimestampAPI.assign(self._expiration_timestamp_, val)
 
     @property
     @overridefield

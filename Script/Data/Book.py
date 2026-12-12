@@ -12,12 +12,12 @@ from Library.Database.Dataframe import pl
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Market.Download import DownloadAPI
 from Library.Market.Price import Direction
-from Library.Portfolio.Account import AccountAPI, Environment, MarginMode
-from Library.Portfolio.Cashflow import CashflowAPI
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Position import PositionAPI, PositionStatus, PositionType
-from Library.Portfolio.Replay import ReplayAPI
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Account import AccountAPI, Environment, MarginMode
+from Library.Book.Cashflow import CashflowAPI
+from Library.Book.Order import OrderAPI
+from Library.Book.Position import PositionAPI, PositionStatus, PositionType
+from Library.Book.Replay import ReplayAPI
+from Library.Book.Trade import TradeAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import utc_now
@@ -26,7 +26,7 @@ from Script.Data.Horizon import HORIZON
 from Script.Data.Service import DataServiceAPI, SupervisorAPI
 from Script.Data.Universe import UniverseServiceAPI
 
-class PortfolioWorkerAPI(DataServiceAPI):
+class BookWorkerAPI(DataServiceAPI):
 
     def __init__(self, *, account: int, horizon: datetime, database: str = "Quant", credential: str = "cTrader ID", vault: Union[str, Missing] = MISSING, poll: float = 5.0, overlap: float = 60.0, refresh: float = 300.0) -> None:
         super().__init__(database=database, credential=credential, vault=vault)
@@ -39,11 +39,12 @@ class PortfolioWorkerAPI(DataServiceAPI):
         self._securities_: dict = {}
         self._provider_: Union[str, None] = None
         self._asset_: Union[str, None] = None
+        self._digits_: Union[int, None] = None
         self._failed_: dict = {}
 
     @staticmethod
     def by() -> str:
-        return "Portfolio"
+        return "Book"
 
     @staticmethod
     def _columns_(kind: type) -> set:
@@ -71,11 +72,11 @@ class PortfolioWorkerAPI(DataServiceAPI):
         return float(sides.group_by("Symbol").agg(pl.col("UsedMargin").max())["UsedMargin"].sum())
 
     def _account_row_(self, api, values: dict, positions: pl.DataFrame, unrealized: dict) -> dict:
-        frame = api.portfolio.account(legacy=False).row(0, named=True)
+        frame = api.book.account(legacy=False).row(0, named=True)
         equity = frame["Balance"] + sum(net or 0.0 for _, net in unrealized.values())
         used = self._margin_(positions, frame["MarginMode"])
         return {"UID": self._account_, "Provider": self._provider_, "Number": frame["TraderLogin"], "Environment": (Environment.Live if values.get("Live") else Environment.Demo).name,
-                "AccountType": frame["AccountType"], "MarginMode": frame["MarginMode"], "Asset": self._asset_, "Leverage": frame["Leverage"], "Balance": frame["Balance"], "Equity": equity,
+                "AccountType": frame["AccountType"], "MarginMode": frame["MarginMode"], "Asset": self._asset_, "AssetDigits": self._digits_, "Leverage": frame["Leverage"], "Balance": frame["Balance"], "Equity": equity,
                 "MarginUsed": used, "MarginFree": equity - used if used is not None else None, "MarginLevel": equity / used * 100.0 if used else None}
 
     def _order_rows_(self, frame: pl.DataFrame) -> list[dict]:
@@ -96,6 +97,9 @@ class PortfolioWorkerAPI(DataServiceAPI):
         entries = {row["Position"]: row["EntryTimestamp"] for row in db.records(schema=TradeAPI.Schema, table=TradeAPI.Table, columns=["Position", "EntryTimestamp"], condition='"Account" = :account: AND "EntryTimestamp" IS NOT NULL', parameters={"account": self._account_})}
         entries.update({row["UID"]: row["EntryTimestamp"] for row in db.records(schema=PositionAPI.Schema, table=PositionAPI.Table, columns=["UID", "EntryTimestamp"], condition='"Account" = :account: AND "EntryTimestamp" IS NOT NULL', parameters={"account": self._account_})})
         return entries
+
+    def _labels_(self, db: PostgresDatabaseAPI) -> dict:
+        return {row["Position"]: row["Label"] for row in db.records(schema=OrderAPI.Schema, table=OrderAPI.Table, columns=["Position", "Label"], condition='"Account" = :account: AND "Label" IS NOT NULL AND "Label" <> \'\'', parameters={"account": self._account_})}
 
     def _trade_rows_(self, deals: pl.DataFrame, labels: dict, entries: dict) -> list[dict]:
         entries = dict(entries)
@@ -118,22 +122,21 @@ class PortfolioWorkerAPI(DataServiceAPI):
     def _sync_(self, api, db: PostgresDatabaseAPI, values: dict) -> dict:
         start = self._frontier_ - self._overlap_ if self._frontier_ else self._horizon_
         now = utc_now()
-        unrealized = {row["PositionID"]: (row["GrossPnL"], row["NetPnL"]) for row in api.portfolio.pnl(legacy=False).iter_rows(named=True)}
-        positions = api.portfolio.positions(legacy=False)
+        unrealized = {row["PositionID"]: (row["GrossPnL"], row["NetPnL"]) for row in api.book.pnl(legacy=False).iter_rows(named=True)}
+        positions = api.book.positions(legacy=False)
         self._write_(db, AccountAPI, [self._account_row_(api, values, positions, unrealized)])
-        orders = api.portfolio.orders(start, now, legacy=False)
-        opened = api.portfolio.orders(legacy=False)
+        orders = api.book.orders(start, now, legacy=False)
+        opened = api.book.orders(legacy=False)
         written = self._write_(db, OrderAPI, self._order_rows_(pl.concat([orders, opened], how="diagonal_relaxed")) if orders.height or opened.height else [])
         known = {row["UID"] for row in db.records(schema=OrderAPI.Schema, table=OrderAPI.Table, columns=["UID"], condition='"Account" = :account:', parameters={"account": self._account_})}
-        labels = {row["Position"]: row["Label"] for row in db.records(schema=OrderAPI.Schema, table=OrderAPI.Table, columns=["Position", "Label"], condition='"Account" = :account: AND "Label" IS NOT NULL', parameters={"account": self._account_})}
-        deals = api.portfolio.deals(start, now, legacy=False)
-        trades = [{**row, "Order": row["_Order_"] if row["_Order_"] in known else None} for row in self._trade_rows_(deals, labels, self._entries_(db))] if deals.height else []
+        deals = api.book.deals(start, now, legacy=False)
+        trades = [{**row, "Order": row["_Order_"] if row["_Order_"] in known else None} for row in self._trade_rows_(deals, self._labels_(db), self._entries_(db))] if deals.height else []
         self._write_(db, TradeAPI, trades)
         self._write_(db, PositionAPI, self._position_rows_(positions, unrealized))
         live = set(positions["PositionID"].to_list()) if positions.height else set()
         stored = {row["UID"] for row in db.records(schema=PositionAPI.Schema, table=PositionAPI.Table, columns=["UID"], condition='"Account" = :account:', parameters={"account": self._account_})}
         for closed in stored - live: db.remove(schema=PositionAPI.Schema, table=PositionAPI.Table, condition='"UID" = :uid:', parameters={"uid": closed})
-        flows = api.portfolio.cashflow(start, now, legacy=False)
+        flows = api.book.cashflow(start, now, legacy=False)
         self._write_(db, CashflowAPI, self._cashflow_rows_(flows) if flows.height else [])
         db.update(schema=AccountAPI.Schema, table=AccountAPI.Table, data={"Timestamp": now}, condition='"UID" = :uid:', parameters={"uid": self._account_})
         self._frontier_ = now
@@ -149,9 +152,9 @@ class PortfolioWorkerAPI(DataServiceAPI):
         exits = [trade.ExitTimestamp.DateTime for trade, _ in closes]
         stop = max(exits + ([min(utc_now(), through)] if positions else []), default=start)
         if through < max(exits, default=start) or not DownloadAPI.covers(db, security_uid, start, stop): return 0
-        portfolio = ReplayAPI(db, security, self._asset_, TimeframeAPI(UID="M1")).replay(AccountAPI(UID=self._account_, Asset=self._asset_, Balance=0.0), list(opened.values()), closes, ReplayAPI.balance(facts), start, stop, changes=changes)
-        derived = [{"UID": trade.UID, **ReplayAPI.derived(trade)} for trade in portfolio.closed()]
-        current = [{"UID": row["UID"], **ReplayAPI.derived(portfolio.position(row["UID"]))} for row in positions if portfolio.position(row["UID"]) is not None]
+        book = ReplayAPI(db, security, self._asset_, TimeframeAPI(UID="M1")).replay(AccountAPI(UID=self._account_, Asset=self._asset_, Balance=0.0), list(opened.values()), closes, ReplayAPI.balance(facts), start, stop, changes=changes)
+        derived = [{"UID": trade.UID, **ReplayAPI.derived(trade)} for trade in book.closed()]
+        current = [{"UID": row["UID"], **ReplayAPI.derived(book.position(row["UID"]))} for row in positions if book.position(row["UID"]) is not None]
         self._write_(db, TradeAPI, derived)
         self._write_(db, PositionAPI, current)
         return len(derived) + len(current)
@@ -176,12 +179,12 @@ class PortfolioWorkerAPI(DataServiceAPI):
                 self._failed_.pop(security, None)
             except Exception as error:
                 self._failed_[security] = time.monotonic()
-                self._log_.warning(lambda security=security, error=error: f"Portfolio Derivation: Failed ({self._account_} · Security {security}) · {error}")
+                self._log_.warning(lambda security=security, error=error: f"Book Derivation: Failed ({self._account_} · Security {security}) · {error}")
         return derived
 
     def work(self) -> None:
         values = next((account for account in self.accounts() if int(account["AccountId"]) == self._account_), None)
-        if values is None: raise LookupError(f"Portfolio Worker: Failed · Account {self._account_} is not reachable by the stored token")
+        if values is None: raise LookupError(f"Book Worker: Failed · Account {self._account_} is not reachable by the stored token")
         with PostgresDatabaseAPI(database=self._database_) as db:
             self._provider_ = UniverseServiceAPI.provider(db, values.get("Broker") or "Spotware")
             self._asset_ = values.get("Currency")
@@ -189,7 +192,8 @@ class PortfolioWorkerAPI(DataServiceAPI):
             self._frontier_ = synced["Timestamp"] if synced else None
             self._securities_ = {row["Symbol"]: row["UID"] for row in db.records(schema=SecurityAPI.Schema, table=SecurityAPI.Table, columns=["UID", "Symbol"], condition='"Provider" = :provider:', parameters={"provider": self._provider_})}
             with self.client(self._account_) as api:
-                registration = api.portfolio.account(legacy=False)["Registration"][0]
+                self._digits_ = next(iter(api.universe.assets(legacy=False).filter(pl.col("Name") == self._asset_)["Digits"].to_list()), None)
+                registration = api.book.account(legacy=False)["Registration"][0]
                 if registration is not None: self._horizon_ = max(self._horizon_, registration)
                 outcome = self._sync_(api, db, values)
                 derived = self._derivations_(db, True)
@@ -203,17 +207,17 @@ class PortfolioWorkerAPI(DataServiceAPI):
                         if everything: refreshed = time.monotonic()
                     except Exception as error:
                         if self.stopped(): break
-                        self._log_.warning(lambda error=error: f"Portfolio Sync: Failed ({self._account_}) · {error}")
+                        self._log_.warning(lambda error=error: f"Book Sync: Failed ({self._account_}) · {error}")
 
-class PortfolioServiceAPI(SupervisorAPI):
+class BookServiceAPI(SupervisorAPI):
 
     def __init__(self, *, script: Path, database: str = "Quant", credential: str = "cTrader ID", vault: Union[str, Missing] = MISSING, interval: float = 30.0, backoff: float = 60.0) -> None:
-        super().__init__(script=script, flag="--account", name="Portfolio", database=database, credential=credential, vault=vault, interval=interval, backoff=backoff)
+        super().__init__(script=script, flag="--account", name="Book", database=database, credential=credential, vault=vault, interval=interval, backoff=backoff)
 
     def _discover_(self, db: PostgresDatabaseAPI) -> None:
         stored = {row["UID"] for row in db.records(schema=AccountAPI.Schema, table=AccountAPI.Table, columns=["UID"])}
         fresh = [{"UID": int(account["AccountId"]), "Provider": UniverseServiceAPI.provider(db, account["Broker"]), "Environment": Environment.Demo.name, "Asset": account.get("Currency"), "Tracked": True,
-                  "UpdatedAt": utc_now(), "UpdatedBy": "Portfolio"} for account in self.accounts() if account.get("Broker") and int(account["AccountId"]) not in stored]
+                  "UpdatedAt": utc_now(), "UpdatedBy": "Book"} for account in self.accounts() if account.get("Broker") and int(account["AccountId"]) not in stored]
         if fresh: db.upsert(schema=AccountAPI.Schema, table=AccountAPI.Table, data=fresh, key=["UID"])
 
     def tracked(self) -> dict:
@@ -223,7 +227,7 @@ class PortfolioServiceAPI(SupervisorAPI):
         return {row["UID"]: f"{row['UID']} {row['Asset'] or ''}".strip() for row in rows}
 
 def main() -> int:
-    parser = ArgumentParser(prog="Portfolio")
+    parser = ArgumentParser(prog="Book")
     parser.add_argument("--account", type=int, default=None)
     parser.add_argument("--database", default="Quant")
     args = parser.parse_args()
@@ -231,8 +235,8 @@ def main() -> int:
     log.console.set_level(VerboseLevel.Warning if worker else VerboseLevel.Info)
     log.file.set_level(VerboseLevel.Warning if worker else VerboseLevel.Info)
     with log:
-        if worker: return PortfolioWorkerAPI(account=args.account, horizon=HORIZON, database=args.database).serve()
-        return PortfolioServiceAPI(script=Path(__file__).resolve(), database=args.database).serve()
+        if worker: return BookWorkerAPI(account=args.account, horizon=HORIZON, database=args.database).serve()
+        return BookServiceAPI(script=Path(__file__).resolve(), database=args.database).serve()
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -5,11 +5,11 @@ from dataclasses import dataclass, field, InitVar
 from Library.Database.Dataframe import pl
 from Library.Database.Database import PrimaryKey, ForeignKey, DatabaseAPI
 from Library.Database.Dataclass import overridefield, coerce
-from Library.Portfolio.Portfolio import PortfolioAPI
-from Library.Portfolio.Position import PositionAPI, PositionType, PositionStatus
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Account import AccountAPI
-from Library.Portfolio.PnL import PnLAPI
+from Library.Book.Book import BookAPI
+from Library.Book.Position import PositionAPI, PositionType, PositionStatus
+from Library.Book.Order import OrderAPI
+from Library.Book.Account import AccountAPI
+from Library.Book.PnL import PnLAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Market.Timestamp import TimestampAPI
 from Library.Market.Price import PriceAPI, Direction
@@ -18,7 +18,7 @@ from Library.Utility.Typing import MISSING
 @dataclass
 class TradeAPI(PositionAPI):
 
-    Schema: ClassVar[str] = PortfolioAPI.Schema
+    Schema: ClassVar[str] = BookAPI.Schema
     Table: ClassVar[str] = "Trade"
 
     UID: Union[int, None] = None

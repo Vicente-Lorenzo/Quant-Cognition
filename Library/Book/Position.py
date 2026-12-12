@@ -9,21 +9,29 @@ from Library.Database.Database import PrimaryKey, ForeignKey, DatabaseAPI
 from Library.Database.Datapoint import DatapointAPI
 from Library.Database.Dataclass import overridefield, coerce
 from Library.Utility.Enumeration import EnumerationAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
-from Library.Portfolio.PnL import PnLAPI
-from Library.Portfolio.Account import AccountAPI
+from Library.Book.Book import BookAPI
+from Library.Book.PnL import PnLAPI
+from Library.Book.Account import AccountAPI, AccountType
 from Library.Universe.Security import SecurityAPI
 from Library.Market.Timestamp import TimestampAPI
 from Library.Market.Price import PriceAPI, Direction
 from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
-    from Library.Portfolio.Order import OrderAPI
+    from Library.Book.Order import OrderAPI
 
 class PositionMode(EnumerationAPI):
 
     Hedging = 0
     Netting = 1
+    Hybrid = 2
+    Native = 3
+
+    def account(self) -> AccountType:
+        return AccountType.Netted if self is PositionMode.Netting else AccountType.Hedged
+
+    def accepts(self, account: AccountType) -> bool:
+        return self is PositionMode.Native or account is self.account()
 
 class PositionType(EnumerationAPI):
 
@@ -38,7 +46,7 @@ class PositionStatus(EnumerationAPI):
 @dataclass
 class PositionAPI(DatapointAPI):
 
-    Schema: ClassVar[str] = PortfolioAPI.Schema
+    Schema: ClassVar[str] = BookAPI.Schema
     Table: ClassVar[str] = "Position"
 
     UID: Union[int, None] = None
@@ -80,6 +88,7 @@ class PositionAPI(DatapointAPI):
     _direction_: Union[Direction, None] = field(default=None, init=False, repr=False)
     _entry_timestamp_: Union[TimestampAPI, None] = field(default=None, init=False, repr=False)
     _entry_price_: Union[PriceAPI, None] = field(default=None, init=False, repr=False)
+    _average_price_: Union[float, None] = field(default=None, init=False, repr=False)
     _entry_balance_: Union[float, None] = field(default=None, init=False, repr=False)
     _stop_loss_price_: Union[PriceAPI, None] = field(default=None, init=False, repr=False)
     _take_profit_price_: Union[PriceAPI, None] = field(default=None, init=False, repr=False)
@@ -98,7 +107,7 @@ class PositionAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
-        from Library.Portfolio.Order import OrderAPI
+        from Library.Book.Order import OrderAPI
         cols = {
             self.ID.UID: PrimaryKey(pl.Int64),
             self.ID.Account: ForeignKey(pl.Int64, reference=AccountAPI.reference()),
@@ -163,7 +172,7 @@ class PositionAPI(DatapointAPI):
                       commission_pnl: Union[float, PnLAPI, None],
                       swap_pnl: Union[float, PnLAPI, None],
                       net_pnl: Union[float, PnLAPI, None]) -> None:
-        from Library.Portfolio.Order import OrderAPI
+        from Library.Book.Order import OrderAPI
         account = coerce(account)
         order = coerce(order)
         security = coerce(security)
@@ -238,7 +247,7 @@ class PositionAPI(DatapointAPI):
         return self._order_
     @Order.setter
     def Order(self, val: Union[int, OrderAPI, None]) -> None:
-        from Library.Portfolio.Order import OrderAPI
+        from Library.Book.Order import OrderAPI
         if val is not None: self._order_ = self._relate_(val, OrderAPI, db=self._db_, autoload=True)
 
     @property
@@ -312,7 +321,7 @@ class PositionAPI(DatapointAPI):
         return self._stop_loss_price_
     @StopLossPrice.setter
     def StopLossPrice(self, val: Union[float, PriceAPI, None]) -> None:
-        self._stop_loss_price_ = self._assign_price_(self._stop_loss_price_, val)
+        self._stop_loss_price_ = None if val is None else self._assign_price_(self._stop_loss_price_, val)
 
     @property
     @overridefield
@@ -320,7 +329,7 @@ class PositionAPI(DatapointAPI):
         return self._take_profit_price_
     @TakeProfitPrice.setter
     def TakeProfitPrice(self, val: Union[float, PriceAPI, None]) -> None:
-        self._take_profit_price_ = self._assign_price_(self._take_profit_price_, val)
+        self._take_profit_price_ = None if val is None else self._assign_price_(self._take_profit_price_, val)
 
     @property
     @overridefield

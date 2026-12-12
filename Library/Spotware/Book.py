@@ -7,7 +7,7 @@ from Library.Utility.Datetime import utc_now
 from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 
-class PortfolioAPI(ServiceAPI):
+class BookAPI(ServiceAPI):
 
     def _order_(self, order) -> dict:
         api, trade = self._api_, order.tradeData
@@ -147,7 +147,7 @@ class PortfolioAPI(ServiceAPI):
             }
             return api.frame([row], legacy=legacy)
         timer, result = super()._fetch_(callback=_fetch_)
-        self._log_.info(lambda: f"Account Operation: Fetched account info ({timer.result()})")
+        self._log_.info(lambda: f"Account Operation: Fetched account info ({timer.result()}) · {result['AccountType'][0]} · {result['MarginMode'][0]} Margin")
         return result
 
     def accounts(self, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:

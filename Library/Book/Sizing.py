@@ -7,7 +7,7 @@ from Library.Utility.Enumeration import EnumerationAPI
 
 if TYPE_CHECKING:
     from Library.Universe.Contract import ContractAPI
-    from Library.Portfolio.Account import AccountAPI
+    from Library.Book.Account import AccountAPI
 
 class SizingMode(EnumerationAPI):
 

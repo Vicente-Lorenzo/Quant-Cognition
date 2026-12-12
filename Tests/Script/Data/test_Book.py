@@ -3,15 +3,15 @@ import pytest
 from datetime import datetime, timedelta
 
 from Library.Database.Dataframe import np, pl
-from Script.Data.Portfolio import PortfolioWorkerAPI
+from Script.Data.Book import BookWorkerAPI
 from Library.Market.Download import DownloadAPI, DownloadStatus
 from Library.Market.Tape import TapeAPI
-from Library.Portfolio.Account import AccountAPI
-from Library.Portfolio.Cashflow import CashflowAPI
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Position import PositionAPI
-from Library.Portfolio.Replay import ReplayAPI
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Account import AccountAPI
+from Library.Book.Cashflow import CashflowAPI
+from Library.Book.Order import OrderAPI
+from Library.Book.Position import PositionAPI
+from Library.Book.Replay import ReplayAPI
+from Library.Book.Trade import TradeAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime
@@ -27,7 +27,7 @@ def bids(count: int) -> list[int]:
 def mirror(tape):
     db, security = tape
     for kind in (AccountAPI, OrderAPI, PositionAPI, TradeAPI, CashflowAPI): kind(db=db, migrate=True, autoload=False)
-    for kind in (TradeAPI, PositionAPI, CashflowAPI, AccountAPI): db.remove(schema=kind.Schema, table=kind.Table, condition=f'"{"UID" if kind is AccountAPI else "Account"}" = :account:', parameters={"account": ACCOUNT})
+    for kind in (OrderAPI, TradeAPI, PositionAPI, CashflowAPI, AccountAPI): db.remove(schema=kind.Schema, table=kind.Table, condition=f'"{"UID" if kind is AccountAPI else "Account"}" = :account:', parameters={"account": ACCOUNT})
     db.upsert(schema=AccountAPI.Schema, table=AccountAPI.Table, data=[{"UID": ACCOUNT, "Provider": "Pepperstone(cTrader)", "Asset": "USD", "Balance": DEPOSIT, "Tracked": True, "UpdatedBy": "Tester"}], key=["UID"])
     stamps = [datetime_to_epoch(DAY + timedelta(hours=9)) + 7_000 * index for index in range(1200)]
     path = bids(len(stamps))
@@ -36,7 +36,7 @@ def mirror(tape):
     DownloadAPI(Security=security, Timestamp=DAY, Ticks=frame.height, Status=DownloadStatus.Complete, Through=DAY + timedelta(days=1), db=db).save(by="Tester")
     CashflowAPI(UID=1, Account=ACCOUNT, Timestamp=DAY + timedelta(hours=8), Type="Deposit", Delta=DEPOSIT, Balance=DEPOSIT, Equity=DEPOSIT, db=db).save(by="Tester")
     yield db, security, frame
-    for kind in (TradeAPI, PositionAPI, CashflowAPI, AccountAPI): db.remove(schema=kind.Schema, table=kind.Table, condition=f'"{"UID" if kind is AccountAPI else "Account"}" = :account:', parameters={"account": ACCOUNT})
+    for kind in (OrderAPI, TradeAPI, PositionAPI, CashflowAPI, AccountAPI): db.remove(schema=kind.Schema, table=kind.Table, condition=f'"{"UID" if kind is AccountAPI else "Account"}" = :account:', parameters={"account": ACCOUNT})
 
 def moment(frame: pl.DataFrame, index: int) -> datetime:
     return epoch_to_datetime(int(frame["Stamp"][index]))
@@ -60,8 +60,8 @@ def replayed(db, security: int, trades: list[dict]) -> dict:
     facts = [(DAY + timedelta(hours=8), 0.0, DEPOSIT)] + [(row["ExitTimestamp"], row["ExitBalance"] - row["NetPnL"], row["ExitBalance"]) for row in trades]
     start = min(row["EntryTimestamp"] for row in trades)
     stop = max(row["ExitTimestamp"] for row in trades)
-    portfolio = ReplayAPI(db, item, "USD", TimeframeAPI(UID="M1")).replay(AccountAPI(UID=ACCOUNT, Asset="USD", Balance=0.0), list(opened.values()), closes, ReplayAPI.balance(facts), start, stop)
-    return {trade.UID: ReplayAPI.derived(trade) for trade in portfolio._trades_}
+    book = ReplayAPI(db, item, "USD", TimeframeAPI(UID="M1")).replay(AccountAPI(UID=ACCOUNT, Asset="USD", Balance=0.0), list(opened.values()), closes, ReplayAPI.balance(facts), start, stop)
+    return {trade.UID: ReplayAPI.derived(trade) for trade in book._trades_}
 
 def test_a_long_trades_excursions_equal_the_bid_extremes_of_its_holding_window(mirror):
     db, security, frame = mirror
@@ -121,13 +121,13 @@ def test_the_account_curve_is_the_balance_plus_the_open_pnl_at_each_bar_close(mi
 
 def test_the_margin_follows_the_accounts_calculation_mode():
     positions = pl.DataFrame({"Symbol": [1, 1, 2], "Direction": ["Buy", "Sell", "Buy"], "UsedMargin": [100.0, 40.0, 25.0]})
-    assert PortfolioWorkerAPI._margin_(positions, "Sum") == 165.0
-    assert PortfolioWorkerAPI._margin_(positions, "Max") == 125.0
-    assert PortfolioWorkerAPI._margin_(positions, "Net") is None
-    assert PortfolioWorkerAPI._margin_(pl.DataFrame(), "Max") == 0.0
+    assert BookWorkerAPI._margin_(positions, "Sum") == 165.0
+    assert BookWorkerAPI._margin_(positions, "Max") == 125.0
+    assert BookWorkerAPI._margin_(positions, "Net") is None
+    assert BookWorkerAPI._margin_(pl.DataFrame(), "Max") == 0.0
 
 def test_a_closing_deal_becomes_a_trade_on_its_positions_side_with_its_net():
-    service = PortfolioWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")
+    service = BookWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")
     service._securities_ = {1: 42}
     deals = pl.DataFrame([{"DealID": 70, "OrderID": 60, "PositionID": 50, "Symbol": 1, "Direction": "Buy", "Volume": 1000.0, "ClosedVolume": None, "ExecutionTimestamp": DAY, "ExecutionPrice": 1.1,
                            "EntryPrice": None, "GrossPnL": None, "ClosingCommission": None, "SwapPnL": None, "Balance": None, "Closing": False},
@@ -140,6 +140,14 @@ def test_a_closing_deal_becomes_a_trade_on_its_positions_side_with_its_net():
     assert row["EntryTimestamp"] == DAY and row["ExitBalance"] == 10_095.5
     orphan = service._trade_rows_(deals.filter(pl.col("Closing")), {}, {})[0]
     assert "EntryTimestamp" not in orphan
+
+def test_a_closing_order_without_a_label_leaves_its_position_the_runs(mirror):
+    db, security, _ = mirror
+    orders = [{"UID": 81, "Account": ACCOUNT, "Position": 80, "Security": security, "Direction": "Buy", "Volume": 10_000.0, "Label": "Run", "UpdatedBy": "Tester"},
+              {"UID": 82, "Account": ACCOUNT, "Position": 80, "Security": security, "Direction": "Sell", "Volume": 5_000.0, "Label": "", "UpdatedBy": "Tester"}]
+    db.upsert(schema=OrderAPI.Schema, table=OrderAPI.Table, data=orders, key=["UID"])
+    assert BookWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")._labels_(db) == {80: "Run"}
+
 def test_a_trade_no_tick_saw_open_takes_its_exit_as_both_excursions(mirror):
     db, security, frame = mirror
     trade = closed(9, 19, "Buy", 10_000.0, frame, 100, 100, DEPOSIT)
@@ -150,6 +158,6 @@ def test_a_trade_no_tick_saw_open_takes_its_exit_as_both_excursions(mirror):
 
 def test_an_open_position_on_a_security_without_a_tape_is_left_for_later(tape):
     db, security = tape
-    service = PortfolioWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")
+    service = BookWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")
     position = {"UID": 31, "Security": security, "Direction": "Buy", "Volume": 1000.0, "EntryTimestamp": DAY, "EntryPrice": 1.1, "Status": "Opened", "CommissionPnL": 0.0, "SwapPnL": 0.0}
     assert service._derive_(db, security, [], [position], []) == 0

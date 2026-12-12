@@ -15,7 +15,7 @@ PROVIDER = "PageProbe(cTrader)"
 
 @pytest.fixture(scope="module")
 def pages(application):
-    return {name: application._pages_[f"/database/{name}/"] for name in ("universe", "market", "portfolio")}
+    return {name: application._pages_[f"/database/{name}/"] for name in ("universe", "market", "book")}
 
 @pytest.fixture
 def listed():
@@ -44,7 +44,7 @@ def test_the_section_replaces_the_framework_placeholder_and_each_page_has_its_au
     assert "/framework/database/" not in application._pages_
     assert application._pages_["/database/"].access is RoleAPI.Viewer
     assert pages["universe"].access is RoleAPI.Viewer and pages["market"].access is RoleAPI.Viewer
-    assert pages["portfolio"].access is RoleAPI.Editor
+    assert pages["book"].access is RoleAPI.Editor
 
 def test_the_universe_filters_by_provider_class_status_tracking_and_text(pages):
     row = {"Provider": "Pepperstone(cTrader)", "Category": "Forex(Major)", "Status": "Enabled", "Tracked": True, "Ticker": "EURUSD", "Description": "Euro vs US Dollar"}
@@ -97,24 +97,34 @@ def test_a_month_cell_names_its_state(pages):
     assert state({"Complete": 20, "Empty": 3, "Failed": 1, "Live": 0, "Ticks": 1}) == "is-failed"
     assert state({"Complete": 20, "Empty": 6, "Failed": 0, "Live": 1, "Ticks": 1}, datetime(2026, 9, 1)) == "is-live"
 
-def test_portfolio_filters_bind_their_values_and_leave_the_account_first(pages):
-    condition, parameters = pages["portfolio"]._condition_(7, "3", "Run", datetime(2026, 9, 1), datetime(2026, 9, 2), "ExitTimestamp")
+def test_book_filters_bind_their_values_and_leave_the_account_first(pages):
+    condition, parameters = pages["book"]._condition_(7, "3", "Run", datetime(2026, 9, 1), datetime(2026, 9, 2), "ExitTimestamp")
     assert condition == '"Account" = :account: AND "Security" = :security: AND "Label" = :label: AND "ExitTimestamp" >= :since: AND "ExitTimestamp" < :until:'
     assert parameters == {"account": 7, "security": 3, "label": "Run", "since": datetime(2026, 9, 1), "until": datetime(2026, 9, 2)}
-    assert pages["portfolio"]._condition_(7, None, None, datetime(2026, 9, 1), None, None) == ('"Account" = :account:', {"account": 7})
-    assert pages["portfolio"]._day_("2026-09-01", end=True) == datetime(2026, 9, 2)
+    assert pages["book"]._condition_(7, None, None, datetime(2026, 9, 1), None, None) == ('"Account" = :account:', {"account": 7})
+    assert pages["book"]._day_("2026-09-01", end=True) == datetime(2026, 9, 2)
 
 def test_accounts_are_tracked_only_from_the_accounts_sheet(pages, notes, monkeypatch):
-    page = pages["portfolio"]
+    page = pages["book"]
     monkeypatch.setattr(page, "_permitted_", lambda role=RoleAPI.Editor: True)
     assert page._mark_({"sheet": "Trades", "selected": ["1"]}, True) is dash.no_update
     assert notes[-1] == ("warning", "Select accounts on the Accounts sheet first")
 
 def test_drawing_needs_an_account(pages, notes):
-    assert pages["portfolio"]._draw_(1, None, "", "H1") == (dash.no_update,) * 3
+    assert pages["book"]._draw_(1, None, "", "H1") == (dash.no_update,) * 3
     assert notes[-1] == ("warning", "Choose an account first")
 
 def test_identifiers_render_without_thousands_separators(pages):
-    row = pages["portfolio"]._trade_({"UID": 335671634, "Position": 292866407, "Security": 1, "Direction": "Buy", "Volume": 0.01, "EntryTimestamp": None, "EntryPrice": None, "ExitTimestamp": None,
+    row = pages["book"]._trade_({"UID": 335671634, "Position": 292866407, "Security": 1, "Direction": "Buy", "Volume": 0.01, "EntryTimestamp": None, "EntryPrice": None, "ExitTimestamp": None,
                                        "ExitPrice": None, "GrossPnL": None, "CommissionPnL": None, "SwapPnL": None, "NetPnL": None, "ExitBalance": None, "MaxEquityDrawdownPnL": None, "MaxEquityRunupPnL": None, "Label": None}, {1: "BTCUSD"})
     assert (row["UID"], row["Position"], row["Security"]) == ("335671634", "292866407", "BTCUSD")
+
+def test_book_sheets_name_the_account_currency_and_the_securitys_units(pages):
+    def labels(units):
+        payload = pages["book"]._payload_({}, units).payload()
+        return {sheet["name"]: [column["label"] for column in sheet["columns"]] for sheet in payload["sheets"]}
+    shown = labels({"Account": "CHF", "Quote": "USD", "Base": "EUR"})
+    assert {"Net (CHF)", "Exit Balance (CHF)", "Entry Price (USD)", "Volume (EUR)"} <= set(shown["Trades"])
+    assert {"Margin (CHF)", "Stop Loss (USD)"} <= set(shown["Positions"]) and {"Delta (CHF)", "Equity (CHF)"} <= set(shown["Cashflow"])
+    assert {"Balance", "Equity", "Currency"} <= set(shown["Accounts"])
+    assert {"Net", "Entry Price", "Volume"} <= set(labels({"Account": None})["Trades"])

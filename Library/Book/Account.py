@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, InitVar
 from Library.Database.Dataframe import pl
 from Library.Database.Database import PrimaryKey, ForeignKey
 from Library.Database.Datapoint import DatapointAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
+from Library.Book.Book import BookAPI
 from Library.Database.Dataclass import overridefield, coerce
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Universe.Provider import ProviderAPI
@@ -27,6 +27,13 @@ class MarginMode(EnumerationAPI):
     Max = 1
     Net = 2
 
+class StopOutMode(EnumerationAPI):
+
+    Fair = 0
+    Smart = 1
+    Loss = 2
+    All = 3
+
 class Environment(EnumerationAPI):
 
     Live = 0
@@ -35,7 +42,7 @@ class Environment(EnumerationAPI):
 @dataclass
 class AccountAPI(DatapointAPI):
 
-    Schema: ClassVar[str] = PortfolioAPI.Schema
+    Schema: ClassVar[str] = BookAPI.Schema
     Table: ClassVar[str] = "Account"
 
     UID: Union[int, None] = None
@@ -46,6 +53,7 @@ class AccountAPI(DatapointAPI):
     AccountType: InitVar[Union[AccountType, str, None]] = field(default=MISSING)
     MarginMode: InitVar[Union[MarginMode, str, None]] = field(default=MISSING)
     Asset: Union[str, None] = None
+    AssetDigits: Union[int, None] = None
     Leverage: Union[float, None] = None
     Balance: Union[float, None] = None
     Equity: Union[float, None] = None
@@ -72,6 +80,7 @@ class AccountAPI(DatapointAPI):
             self.ID.AccountType: pl.String(),
             self.ID.MarginMode: pl.String(),
             self.ID.Asset: pl.String(),
+            self.ID.AssetDigits: pl.Int64(),
             self.ID.Leverage: pl.Float64(),
             self.ID.Balance: pl.Float64(),
             self.ID.Equity: pl.Float64(),
@@ -172,9 +181,9 @@ class AccountAPI(DatapointAPI):
         return pnl / self.Balance
 
     @property
-    def MarginRatio(self) -> Union[float, None]:
+    def MarginUsage(self) -> Union[float, None]:
         if not self.Equity or self.MarginUsed is None: return None
-        return self.MarginUsed / self.Equity
+        return self.MarginUsed / self.Equity * 100.0
 
     @property
     def FreeMarginRatio(self) -> Union[float, None]:

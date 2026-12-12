@@ -3,21 +3,23 @@ from dash import html
 from datetime import timedelta
 from dash.exceptions import PreventUpdate
 
-from Library.App.V2 import ButtonAPI, ComponentID, ContainerAPI, FieldAPI, InjectionType, InputAPI, IntervalAPI, LightweightChartAPI, Output, Input, State, PaneAPI, PointAPI, RefreshAPI, SelectAPI, SeriesAPI, SheetAPI, TableAPI, TextAPI, WorkspaceAPI, serverside_callback
+from Library.App.V2 import ButtonAPI, ColumnAPI, ComponentID, ContainerAPI, FieldAPI, InjectionType, InputAPI, IntervalAPI, LightweightChartAPI, Output, Input, State, PaneAPI, PointAPI, RefreshAPI, SelectAPI, SeriesAPI, SheetAPI, TableAPI, TextAPI, WorkspaceAPI, serverside_callback
 from Library.Database import PostgresDatabaseAPI
-from Library.Portfolio.Account import AccountAPI
-from Library.Portfolio.Cashflow import CashflowAPI
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Position import PositionAPI
-from Library.Portfolio.Replay import ReplayAPI
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Account import AccountAPI
+from Library.Book.Cashflow import CashflowAPI
+from Library.Book.Order import OrderAPI
+from Library.Book.Position import PositionAPI
+from Library.Book.Replay import ReplayAPI
+from Library.Book.Trade import TradeAPI
+from Library.Statistic.Label import MONEY_METRICS
 from Library.Universe.Security import SecurityAPI
+from Library.Universe.Ticker import TickerAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import parse_datetime
 from Library.Utility.Typing import MISSING
 from Library.Web.Database.Database import DatabaseTableAPI
 
-class PortfolioDatabasePageAPI(DatabaseTableAPI):
+class BookDatabasePageAPI(DatabaseTableAPI):
 
     _ROW_KEY_ = "UID"
     _SHEET_ = "Positions"
@@ -42,7 +44,7 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
     METRICS_ID: ComponentID | dict = ComponentID()
 
     def __init__(self, *, app) -> None:
-        super().__init__(app=app, path="/database/portfolio", button="Portfolio", icon="bi bi-briefcase", description="The mirrored demo accounts · positions, orders, trades and cash flows with their derived fields, and their balance and equity curves")
+        super().__init__(app=app, path="/database/book", button="Book", icon="bi bi-briefcase", description="The mirrored demo accounts · positions, orders, trades and cash flows with their derived fields, and their balance and equity curves")
 
     def ids(self) -> None:
         super().ids()
@@ -71,6 +73,16 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
             "Trades": ["UID", "Position", "Security", "Direction", "Volume", "Entry", "Entry Price", "Exit", "Exit Price", "Gross", "Spread", "Commission", "Swap", "Net", "Exit Balance", "Max Drawdown", "Max Runup", "Label"],
             "Cashflow": ["UID", "Timestamp", "Type", "Delta", "Balance", "Equity", "Note"],
             "Accounts": ["UID", "Number", "Provider", "Environment", "Type", "Margin Mode", "Currency", "Leverage", "Balance", "Equity", "Tracked", "Updated"],
+        }
+
+    @staticmethod
+    def _denominations_() -> dict:
+        money = ("Gross", "Spread", "Commission", "Swap", "Net", "Max Drawdown", "Max Runup")
+        return {
+            "Positions": {**dict.fromkeys((*money, "Margin", "Entry Balance"), "Account"), **dict.fromkeys(("Entry Price", "Stop Loss", "Take Profit"), "Quote"), "Volume": "Base"},
+            "Orders": {**dict.fromkeys(("Execution Price", "Limit", "Stop", "Stop Loss", "Take Profit"), "Quote"), **dict.fromkeys(("Volume", "Executed"), "Base")},
+            "Trades": {**dict.fromkeys((*money, "Exit Balance"), "Account"), **dict.fromkeys(("Entry Price", "Exit Price"), "Quote"), "Volume": "Base"},
+            "Cashflow": dict.fromkeys(("Delta", "Balance", "Equity"), "Account"),
         }
 
     def _columns_(self) -> list:
@@ -171,8 +183,20 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
         return {"Positions": [self._position_(row, tickers) for row in positions], "Orders": [self._order_(row, tickers) for row in orders], "Trades": [self._trade_(row, tickers) for row in trades],
                 "Cashflow": [self._cashflow_(row) for row in flows], "Accounts": [self._account_(row) for row in accounts]}
 
-    def _payload_(self, records: dict) -> WorkspaceAPI:
-        sheets = [SheetAPI.frame(name, columns, records.get(name, []), "UID") for name, columns in self._sheets_().items()]
+    def _units_(self, account, security) -> dict:
+        if not account: return {}
+        with PostgresDatabaseAPI.attach(database=self.app.Database) as db:
+            row = db.first(schema=AccountAPI.Schema, table=AccountAPI.Table, columns=["Asset"], condition='"UID" = :uid:', parameters={"uid": int(account)})
+            listed = db.first(schema=SecurityAPI.Schema, table=SecurityAPI.Table, columns=["Ticker"], condition='"UID" = :uid:', parameters={"uid": int(security)}) if security else None
+            ticker = TickerAPI(UID=listed["Ticker"], db=db, autoload=True) if listed else None
+        return {"Account": row["Asset"] if row else None, "Base": ticker.Unit if ticker else None, "Quote": ticker.QuoteAsset if ticker else None}
+
+    def _payload_(self, records: dict, units: dict = MISSING) -> WorkspaceAPI:
+        def column(name: str, kinds: dict):
+            unit = (units or {}).get(kinds.get(name))
+            return ColumnAPI(name=name, label=f"{name} ({unit})") if unit else name
+        denominations = self._denominations_()
+        sheets = [SheetAPI.frame(name, [column(entry, denominations.get(name, {})) for entry in columns], records.get(name, []), "UID") for name, columns in self._sheets_().items()]
         return WorkspaceAPI(title=self.button, sheets=sheets, outbound=self.STATE_STORE_ID)
 
     def _workspace_(self, columns: list = MISSING, rows: list = MISSING) -> WorkspaceAPI:
@@ -193,7 +217,7 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
         except ValueError as error:
             self.app.notify.error(str(error), header="Invalid Filter")
             return dash.no_update
-        return self._payload_(records).encode()
+        return self._payload_(records, self._units_(account, security)).encode()
 
     @serverside_callback(
         Output(ACCOUNT_ID, "options"),
@@ -228,13 +252,14 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
         Input(CARDS_POLL_ID, "n_intervals"),
     )
     def _cards_(self, account, intervals):
-        if not account: return self._hint_("No mirrored account yet · the Portfolio service discovers the demo accounts the stored token reaches")
+        if not account: return self._hint_("No mirrored account yet · the Book service discovers the demo accounts the stored token reaches")
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db: row = db.first(schema=AccountAPI.Schema, table=AccountAPI.Table, condition='"UID" = :uid:', parameters={"uid": int(account)})
         if row is None: return self._hint_("Account not found")
         unrealized = row["Equity"] - row["Balance"] if row["Equity"] is not None and row["Balance"] is not None else None
         level = f"{row['MarginLevel']:,.1f}%" if row["MarginLevel"] is not None else None
-        return [self._group_(f"Account {row['UID']} · {row['Asset'] or ''}", [("Balance", row["Balance"]), ("Equity", row["Equity"]), ("Unrealized P&L", unrealized), ("Margin Used", row["MarginUsed"]),
-                                                                            ("Free Margin", row["MarginFree"]), ("Margin Level", level), ("Leverage", row["Leverage"]), ("Updated", row["Timestamp"])])]
+        unit = f" ({row['Asset']})" if row["Asset"] else ""
+        return [self._group_(f"Account {row['UID']} · {row['Asset'] or ''}", [(f"Balance{unit}", row["Balance"]), (f"Equity{unit}", row["Equity"]), (f"Unrealized P&L{unit}", unrealized), (f"Margin Used{unit}", row["MarginUsed"]),
+                                                                            (f"Free Margin{unit}", row["MarginFree"]), ("Margin Level", level), ("Leverage", row["Leverage"]), ("Updated", row["Timestamp"])])]
 
     def _mark_(self, state, tracked: bool):
         if not self._permitted_(): return dash.no_update
@@ -242,7 +267,7 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
             self.app.notify.warning("Select accounts on the Accounts sheet first", header="No Selection")
             return dash.no_update
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db: count = AccountAPI.track(db, [int(key) for key in state["selected"]], tracked, self.app.actor() or "Web")
-        self.app.notify.success(f"{count} account(s) {'tracked' if tracked else 'untracked'} · the Portfolio service follows within a minute", header="Saved")
+        self.app.notify.success(f"{count} account(s) {'tracked' if tracked else 'untracked'} · the Book service follows within a minute", header="Saved")
         return RefreshAPI.token()
 
     @serverside_callback(
@@ -269,9 +294,9 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
                   SeriesAPI(key="balance", name="Balance", color="band", width=2, data=PointAPI.line(list(zip(grid, balances))))]
         return WorkspaceAPI(title="Balance and Equity", currency=currency, panes=[PaneAPI(id="equity", title="Balance and Equity", flex=20, series=series)])
 
-    def _statistics_(self, curve, skipped: list) -> list:
+    def _statistics_(self, curve, skipped: list, currency: str = None) -> list:
         metrics = curve.metrics()
-        groups = [self._group_("Equity Curve", [(label, value) for label, value in metrics.items() if isinstance(value, (int, float))], wide=True)]
+        groups = [self._group_("Equity Curve", [(f"{label} ({currency})" if currency and label in MONEY_METRICS else label, value) for label, value in metrics.items() if isinstance(value, (int, float))], wide=True)]
         if skipped: groups.append(self._hint_(f"Left out · {' · '.join(skipped)}"))
         return groups
 
@@ -296,4 +321,4 @@ class PortfolioDatabasePageAPI(DatabaseTableAPI):
                 return dash.no_update, dash.no_update, dash.no_update
             grid, balances, equities, curve, skipped = ReplayAPI.curves(db, int(account), row["Asset"], TimeframeAPI(UID=timeframe or "H1"), label=scope or MISSING)
         if not grid: return "{}", {"display": "none"}, self._hint_("Nothing to draw · no position of this scope lies on a tracked security's tape")
-        return self._figure_(grid, balances, equities, row["Asset"] or "").encode(), {"display": "block"}, self._statistics_(curve, skipped)
+        return self._figure_(grid, balances, equities, row["Asset"] or "").encode(), {"display": "block"}, self._statistics_(curve, skipped, row["Asset"])

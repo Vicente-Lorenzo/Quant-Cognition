@@ -12,7 +12,13 @@ from Library.Statistic.Label import (
     LOSINGRETURNPERC,
     MAXBALANCEDRAWDOWNPERC,
     MAXEQUITYDRAWDOWNPERC,
+    MARGIN_LABEL,
+    MARGINCALLS,
     MAXHOLDINGTIME,
+    MAXUSEDMARGIN,
+    MINFREEMARGIN,
+    MINMARGINLEVEL,
+    MONEY_METRICS,
     NET_BUY_AGGREGATED,
     NET_BUY_INDIVIDUAL,
     NET_SELL_AGGREGATED,
@@ -28,21 +34,34 @@ from Library.Statistic.Label import (
     SORTINORATIOANN,
     STATISTICS_METRICS_LABEL,
     STERLINGRATIOANN,
+    STOPOUTCLOSES,
     TOTALTRADESVALUE,
+    UNIT_LABEL,
     WINNINGRETURNANNPERC,
     WINNINGRETURNPERC
 )
 from Library.Statistic.Metric import calculate_annualized_return, calculate_annualized_volatility
-from Library.Portfolio.Statistic import (
+from Library.Book.Statistic import (
+    AccountColumns,
+    BaseColumns,
+    DealView,
     Metrics,
+    OrderView,
+    PositionView,
+    QuoteColumns,
+    TradeView,
     _aligned_positions_,
     calculate_drawdown,
     calculate_return,
     calculate_volatility,
-    generate_net_report
+    denominate,
+    generate_margin_report,
+    generate_net_report,
+    metric_unit,
+    unitize
 )
-from Library.Portfolio.Position import PositionAPI
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Position import PositionAPI
+from Library.Book.Trade import TradeAPI
 
 LOG = str(PositionAPI.ID.LogReturn)
 PNL = str(PositionAPI.ID.NetPnL)
@@ -96,7 +115,7 @@ def test_every_column_reads_its_own_curve():
 def test_the_report_keeps_every_row_and_adds_the_risk_free_rate():
     empty = pl.DataFrame()
     report = generate_net_report(empty, empty, SimpleNamespace(Balance=100.0), date(2021, 1, 1), date(2022, 1, 1), _curves_([100.0, 110.0], risk_free=0.03))
-    assert report[STATISTICS_METRICS_LABEL].to_list() == Metrics and len(Metrics) == 91
+    assert report[STATISTICS_METRICS_LABEL].to_list() == Metrics and len(Metrics) == 78
     assert report.filter(pl.col(STATISTICS_METRICS_LABEL) == RISKFREERATEPERC).row(0)[1:] == (3.0,) * 6
 
 def test_a_report_without_curves_leaves_the_curve_rows_at_zero():
@@ -226,7 +245,7 @@ def test_the_balance_path_follows_realization_not_entry_order():
         assert abs(report.filter(pl.col(STATISTICS_METRICS_LABEL) == MAXBALANCEDRAWDOWNPERC)[column].item() - 20.0) < 1e-9
 
 def test_a_deal_still_open_after_a_partial_close_stays_open_when_aggregated():
-    from Library.Portfolio.Statistic import aggregate_items, calculate_holding_times, realize_items
+    from Library.Book.Statistic import aggregate_items, calculate_holding_times, realize_items
     entry = datetime(2023, 1, 2, 8)
     frame = pl.DataFrame({
         str(TradeAPI.ID.UID): [1, 2, 10], str(TradeAPI.ID.Position): [10, 11, 10], str(PositionAPI.ID.Direction): ["Buy", "Buy", "Buy"],
@@ -239,3 +258,31 @@ def test_a_deal_still_open_after_a_partial_close_stays_open_when_aggregated():
     assert deals[str(TradeAPI.ID.ExitTimestamp)].to_list() == [entry + timedelta(hours=5), None]
     maximum, _, _ = calculate_holding_times(deals, date(2023, 2, 1))
     assert abs(maximum - (datetime(2023, 2, 1) - entry).total_seconds() / 86400.0) < 1e-9
+
+def test_every_money_price_and_volume_column_of_a_report_names_its_unit():
+    for view in (OrderView, PositionView, TradeView, DealView):
+        shown = denominate(pl.DataFrame(schema=view), "CHF", "EUR", "USD")
+        for column in view:
+            if column in AccountColumns: assert f"{column} (CHF)" in shown.columns, column
+            elif column in QuoteColumns: assert f"{column} (USD)" in shown.columns, column
+            elif column in BaseColumns: assert f"{column} (EUR)" in shown.columns, column
+            else: assert column in shown.columns, column
+    assert denominate(pl.DataFrame(schema=TradeView)).columns == list(TradeView)
+    assert "NetPnL (CHF)" in denominate(pl.DataFrame(schema=TradeView), "CHF").columns
+
+def test_the_net_report_names_the_unit_of_every_metric_beside_its_label():
+    empty = pl.DataFrame()
+    report = unitize(generate_net_report(empty, empty, SimpleNamespace(Balance=100.0), date(2021, 1, 1), date(2022, 1, 1), _curves_([100.0, 110.0])), "CHF")
+    assert report.columns[:2] == [STATISTICS_METRICS_LABEL, UNIT_LABEL] and report.columns[-1] == NET_TOTAL_AGGREGATED
+    units = dict(zip(report[STATISTICS_METRICS_LABEL].to_list(), report[UNIT_LABEL].to_list()))
+    assert MONEY_METRICS - {MAXUSEDMARGIN, MINFREEMARGIN} <= set(Metrics) and all(units[label] == "CHF" for label in MONEY_METRICS - {MAXUSEDMARGIN, MINFREEMARGIN})
+    assert units[NETRETURNPERC] == "%" and units[MAXHOLDINGTIME] == "Days" and units[TOTALTRADESVALUE] == "Count"
+    for label in Metrics:
+        if metric_unit(label, "CHF") == "Ratio": assert "Ratio" in label or "Factor" in label, label
+
+def test_the_margin_report_names_the_unit_of_every_figure():
+    report = unitize(generate_margin_report(SimpleNamespace(UsedMarginPeak=900.0, FreeMarginTrough=-630.0, MarginLevelTrough=29.99, MarginCalls=2, StopOuts=1)), "EUR")
+    assert report.columns == [STATISTICS_METRICS_LABEL, UNIT_LABEL, MARGIN_LABEL]
+    assert dict(zip(report[STATISTICS_METRICS_LABEL].to_list(), report[UNIT_LABEL].to_list())) == {MAXUSEDMARGIN: "EUR", MINFREEMARGIN: "EUR", MINMARGINLEVEL: "%", MARGINCALLS: "Count", STOPOUTCLOSES: "Count"}
+    assert report[MARGIN_LABEL].to_list() == [900.0, -630.0, 29.99, 2.0, 1.0]
+    assert unitize(generate_margin_report(SimpleNamespace(UsedMarginPeak=0.0, FreeMarginTrough=None, MarginLevelTrough=None, MarginCalls=0, StopOuts=0)))[MARGIN_LABEL].to_list() == [0.0, None, None, 0.0, 0.0]

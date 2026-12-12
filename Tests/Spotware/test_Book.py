@@ -2,7 +2,7 @@ import pytest
 from datetime import datetime, timezone
 
 import Library.Market
-import Library.Portfolio
+import Library.Book
 from Library.Spotware.Messages import (
     ProtoOACashFlowHistoryListRes,
     ProtoOADealListRes,
@@ -20,7 +20,7 @@ def test_accounts_parses_response(spotware):
     a = res.ctidTraderAccount.add(); a.ctidTraderAccountId = 1001; a.isLive = False; a.traderLogin = 9001
     b = res.ctidTraderAccount.add(); b.ctidTraderAccountId = 1002; b.isLive = True; b.traderLogin = 9002
     spotware._responses_.append(res)
-    df = spotware.portfolio.accounts()
+    df = spotware.book.accounts()
     assert len(df) == 2
     assert df["AccountID"].to_list() == [1001, 1002]
     assert df["IsLive"].to_list() == [False, True]
@@ -49,7 +49,7 @@ def test_account_scales_balance_by_money_digits(spotware):
     t.isLimitedRisk = False
     t.moneyDigits = 2
     spotware._responses_.append(res)
-    df = spotware.portfolio.account()
+    df = spotware.book.account()
     assert len(df) == 1
     assert df["AccountID"][0] == 123
     assert df["Balance"][0] == pytest.approx(10000.0)
@@ -97,7 +97,7 @@ def test_position_filters_by_id(spotware):
     p2.utcLastUpdateTimestamp = 1577836800000
     p2.moneyDigits = 2
     spotware._responses_.append(res)
-    df = spotware.portfolio.position(id=222)
+    df = spotware.book.position(id=222)
     assert len(df) == 1
     assert df["PositionID"][0] == 222
     assert df["Symbol"][0] == 2
@@ -126,7 +126,7 @@ def test_positions_parses_reconcile(spotware):
     p.utcLastUpdateTimestamp = 1577836800000
     p.moneyDigits = 2
     spotware._responses_.append(res)
-    df = spotware.portfolio.positions()
+    df = spotware.book.positions()
     assert len(df) == 1
     assert df["PositionID"][0] == 555
     assert df["Symbol"][0] == 1
@@ -153,7 +153,7 @@ def test_order_fetches_single_by_id(spotware):
     o.closingOrder = False
     o.timeInForce = 1
     spotware._responses_.append(res)
-    df = spotware.portfolio.order(id=42)
+    df = spotware.book.order(id=42)
     assert len(df) == 1
     assert df["OrderID"][0] == 42
     assert df["Symbol"][0] == 3
@@ -179,7 +179,7 @@ def test_orders_pending_via_reconcile(spotware):
     o.closingOrder = False
     o.timeInForce = 1
     spotware._responses_.append(res)
-    df = spotware.portfolio.orders()
+    df = spotware.book.orders()
     assert len(df) == 1
     assert df["OrderID"][0] == 1
     assert df["Symbol"][0] == 5
@@ -204,7 +204,7 @@ def test_orders_historical_with_range(spotware):
     o.timeInForce = 1
     res.hasMore = False
     spotware._responses_.append(res)
-    df = spotware.portfolio.orders(
+    df = spotware.book.orders(
         start=datetime(2020, 1, 1, tzinfo=timezone.utc),
         stop=datetime(2020, 1, 2, tzinfo=timezone.utc)
     )
@@ -260,7 +260,7 @@ def test_trade_filters_single_closing_deal_by_id(spotware):
     dc.closedVolume = 1000
     res.hasMore = False
     spotware._responses_.append(res)
-    df = spotware.portfolio.trade(
+    df = spotware.book.trade(
         id=801,
         start=datetime(2020, 1, 1, tzinfo=timezone.utc),
         stop=datetime(2020, 1, 3, tzinfo=timezone.utc)
@@ -317,7 +317,7 @@ def test_trades_filters_to_closing_deals(spotware):
     close.balanceVersion = 2
     res.hasMore = False
     spotware._responses_.append(res)
-    df = spotware.portfolio.trades(
+    df = spotware.book.trades(
         start=datetime(2020, 1, 1, tzinfo=timezone.utc),
         stop=datetime(2020, 1, 2, tzinfo=timezone.utc)
     )
@@ -346,7 +346,7 @@ def test_pnl_scales_by_money_digits(spotware):
     p.grossUnrealizedPnL = 12500
     p.netUnrealizedPnL = 12300
     spotware._responses_.append(res)
-    df = spotware.portfolio.pnl()
+    df = spotware.book.pnl()
     assert len(df) == 1
     assert df["PositionID"][0] == 555
     assert df["GrossPnL"][0] == pytest.approx(125.0)
@@ -362,7 +362,7 @@ def test_cashflow_parses_entries(spotware):
     h.changeBalanceTimestamp = 1577836800000
     h.moneyDigits = 2
     spotware._responses_.append(res)
-    df = spotware.portfolio.cashflow(
+    df = spotware.book.cashflow(
         start=datetime(2020, 1, 1, tzinfo=timezone.utc),
         stop=datetime(2020, 1, 2, tzinfo=timezone.utc)
     )
@@ -387,30 +387,30 @@ def _page_(stamps, more):
     return res
 def test_trades_follow_has_more_backwards_through_a_newest_first_listing(spotware):
     spotware._responses_.extend([_page_([1577923203000, 1577923202000], True), _page_([1577923202000, 1577923201000], False)])
-    df = spotware.portfolio.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=2)
+    df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=2)
     assert sorted(df["TradeID"].to_list()) == [1577923201000, 1577923202000, 1577923203000]
     assert spotware._sent_[1].toTimestamp == 1577923202000 and spotware._sent_[1].fromTimestamp == spotware._sent_[0].fromTimestamp
 def test_trades_step_past_a_page_the_inclusive_bound_serves_again(spotware):
     spotware._responses_.extend([_page_([1577923203000], True), _page_([1577923203000], True), _page_([1577923202000], True), _page_([1577923202000], True), _page_([1577923201000], False)])
-    df = spotware.portfolio.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
+    df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert sorted(df["TradeID"].to_list()) == [1577923201000, 1577923202000, 1577923203000]
     assert [sent.toTimestamp for sent in spotware._sent_[1:4]] == [1577923203000, 1577923202999, 1577923202000]
 def test_trades_lower_the_bound_even_when_a_page_ignores_it(spotware):
     spotware._responses_.extend([_page_([1577923203000], True), _page_([1577923203000], True), _page_([1577923203000], True), _page_([], True)])
-    df = spotware.portfolio.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
+    df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert df["TradeID"].to_list() == [1577923203000]
     assert [sent.toTimestamp for sent in spotware._sent_[1:]] == [1577923203000, 1577923202999, 1577923202998]
 def test_trades_stop_on_an_empty_page(spotware):
     spotware._responses_.extend([_page_([1577923201000], True), _page_([], True)])
-    df = spotware.portfolio.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
+    df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert df["TradeID"].to_list() == [1577923201000] and len(spotware._sent_) == 2
 def test_trades_stop_once_the_bound_passes_the_start(spotware):
     spotware._responses_.extend([_page_([1577836800000], True), _page_([1577836800000], True)])
-    df = spotware.portfolio.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
+    df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert df["TradeID"].to_list() == [1577836800000] and len(spotware._sent_) == 2
 def test_trade_net_pnl_is_summed_in_money_units_before_it_is_decoded(spotware):
     res = _page_([1577923201000], False)
     res.deal[0].closePositionDetail.grossProfit, res.deal[0].closePositionDetail.commission = -2, -10
     spotware._responses_.append(res)
-    df = spotware.portfolio.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3))
+    df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3))
     assert df["NetPnL"][0] == -0.12 and -0.02 + -0.1 != -0.12

@@ -11,12 +11,12 @@ from Library.Market.Download import DownloadAPI
 from Library.Market.Price import Direction
 from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
-from Library.Portfolio.Account import AccountAPI
-from Library.Portfolio.Cashflow import CashflowAPI
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Portfolio import PortfolioAPI
-from Library.Portfolio.Position import PositionAPI, PositionType
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Account import AccountAPI
+from Library.Book.Cashflow import CashflowAPI
+from Library.Book.Order import OrderAPI
+from Library.Book.Book import BookAPI
+from Library.Book.Position import PositionAPI, PositionType
+from Library.Book.Trade import TradeAPI
 from Library.Statistic.Curve import CurveAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -63,37 +63,37 @@ class ReplayAPI:
         ask, bid, rate = self._quote_(datetime_to_epoch(moment))
         return (bid - ask) * volume * rate
 
-    def _open_(self, portfolio: PortfolioAPI, position: PositionAPI) -> None:
+    def _open_(self, book: BookAPI, position: PositionAPI) -> None:
         position.SpreadPnL = self._spread_(position.EntryTimestamp.DateTime, position.Volume)
-        portfolio.open_position(None, position)
+        book.open_position(None, position)
 
-    def _change_(self, portfolio: PortfolioAPI, moment: datetime, position: PositionAPI) -> None:
-        held = portfolio.position(position.UID)
-        if held is None: return self._open_(portfolio, position)
+    def _change_(self, book: BookAPI, moment: datetime, position: PositionAPI) -> None:
+        held = book.position(position.UID)
+        if held is None: return self._open_(book, position)
         added = position.Volume - held.Volume
         position.SpreadPnL = (held.SpreadPnL.PnL if held.SpreadPnL else 0.0) + self._spread_(moment, added)
         position.SwapPnL = held.SwapPnL.PnL if held.SwapPnL else 0.0
-        portfolio.modify_position(position)
+        book.modify_position(position)
 
     @staticmethod
     def _share_(value, volume: float, total: float) -> float:
         return (value.PnL if value else 0.0) * volume / total if total else 0.0
 
-    def _close_(self, portfolio: PortfolioAPI, trade: TradeAPI, remaining: Union[PositionAPI, None]) -> None:
-        held = portfolio.position(trade.Position.UID)
+    def _close_(self, book: BookAPI, trade: TradeAPI, remaining: Union[PositionAPI, None]) -> None:
+        held = book.position(trade.Position.UID)
         trade.SpreadPnL = self._share_(held.SpreadPnL, trade.Volume, held.Volume)
         if remaining is not None:
             for name in ("CommissionPnL", "SpreadPnL", "SwapPnL"): setattr(remaining, name, self._share_(getattr(held, name), remaining.Volume, held.Volume))
-        portfolio.close_position(trade.Position.UID, remaining, trade)
+        book.close_position(trade.Position.UID, remaining, trade)
 
-    def _roll_(self, portfolio: PortfolioAPI, moment: int, days: int) -> None:
+    def _roll_(self, book: BookAPI, moment: int, days: int) -> None:
         contract = self._security_.Contract
         if contract is None: return
         _, bid, rate = self._quote_(moment)
         skip = int(contract.SwapSkip or 0)
-        for position in portfolio.BuyPositions + portfolio.SellPositions:
+        for position in book.BuyPositions + book.SellPositions:
             if skip and len(contract.rolls(position.EntryTimestamp.DateTime, epoch_to_datetime(moment))) < skip: continue
-            if datetime_to_epoch(position.EntryTimestamp.DateTime) < moment: portfolio.charge(position, swap=contract.swap(position.IsLong, position.Volume, bid, days) * rate)
+            if datetime_to_epoch(position.EntryTimestamp.DateTime) < moment: book.charge(position, swap=contract.swap(position.IsLong, position.Volume, bid, days) * rate)
 
     @staticmethod
     def facts(db: PostgresDatabaseAPI, account: int) -> list[tuple[datetime, float, float]]:
@@ -210,35 +210,35 @@ class ReplayAPI:
         charges = [(datetime_to_epoch(moment), 3, 0, days, None) for moment, days in rolls]
         return sorted(opens + shuts + moves + charges, key=lambda event: event[:3])
 
-    def replay(self, account: AccountAPI, positions: list[PositionAPI], closes: list[tuple[TradeAPI, Union[PositionAPI, None]]], balance, start: datetime, stop: datetime, marks: Union[list, None] = None, changes: list = ()) -> PortfolioAPI:
-        portfolio = PortfolioAPI()
-        portfolio.Security = self._security_
-        portfolio.init_data(account)
+    def replay(self, account: AccountAPI, positions: list[PositionAPI], closes: list[tuple[TradeAPI, Union[PositionAPI, None]]], balance, start: datetime, stop: datetime, marks: Union[list, None] = None, changes: list = ()) -> BookAPI:
+        book = BookAPI()
+        book.Security = self._security_
+        book.init_data(account)
         bars, spans = self._load_(start, stop)
         rolls = self._security_.Contract.rolls(start, stop) if self._security_.Contract is not None else []
         events, cursor = self._events_(positions, closes, changes, rolls), 0
         stamps = self._tape_.Stamps if self._tape_ is not None else np.empty(0, dtype=np.int64)
         for index, bar in enumerate(bars):
             first, last = spans[index][0], spans[index][1] + 1
-            if cursor >= len(events) or events[cursor][0] > int(stamps[last - 1]): portfolio.update_data(bar)
+            if cursor >= len(events) or events[cursor][0] > int(stamps[last - 1]): book.update_data(bar)
             else:
                 position = first
                 while cursor < len(events) and events[cursor][0] <= int(stamps[last - 1]):
                     moment, kind, _, item, extra = events[cursor]
                     cursor += 1
                     cut = int(np.searchsorted(stamps, moment, side="right" if kind == 1 else "left"))
-                    for tick in self._ticks_(position, max(position, cut)): portfolio.update_data(tick)
+                    for tick in self._ticks_(position, max(position, cut)): book.update_data(tick)
                     position = max(position, cut)
                     known = balance(epoch_to_datetime(moment))
                     if known is not None: account.Balance = known
-                    if kind == 0: self._open_(portfolio, item)
+                    if kind == 0: self._open_(book, item)
                     elif kind == 1:
-                        if item.Position is not None and portfolio.position(item.Position.UID) is not None: self._close_(portfolio, item, extra)
-                    elif kind == 2: self._change_(portfolio, extra, item)
-                    else: self._roll_(portfolio, moment, item)
-                for tick in self._ticks_(position, last): portfolio.update_data(tick)
-            if marks is not None: marks.append((bar.Timestamp.DateTime, epoch_to_datetime(int(stamps[last - 1])), portfolio.UnrealizedPnL))
-        return portfolio
+                        if item.Position is not None and book.position(item.Position.UID) is not None: self._close_(book, item, extra)
+                    elif kind == 2: self._change_(book, extra, item)
+                    else: self._roll_(book, moment, item)
+                for tick in self._ticks_(position, last): book.update_data(tick)
+            if marks is not None: marks.append((bar.Timestamp.DateTime, epoch_to_datetime(int(stamps[last - 1])), book.UnrealizedPnL))
+        return book
 
     @staticmethod
     def derived(item: Union[PositionAPI, TradeAPI]) -> dict:

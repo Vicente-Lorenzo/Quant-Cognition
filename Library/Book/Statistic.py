@@ -6,9 +6,9 @@ from typing import Union, TYPE_CHECKING
 
 from Library.Database.Dataframe import pl
 from Library.Market.Price import Direction
-from Library.Portfolio.Order import OrderAPI
-from Library.Portfolio.Position import PositionAPI
-from Library.Portfolio.Trade import TradeAPI
+from Library.Book.Order import OrderAPI
+from Library.Book.Position import PositionAPI
+from Library.Book.Trade import TradeAPI
 from Library.Statistic.Curve import CurveAPI
 from Library.Statistic.Label import *
 from Library.Statistic.Metric import (
@@ -17,7 +17,6 @@ from Library.Statistic.Metric import (
     calculate_annualized_volatility,
     calculate_average,
     calculate_duration_seconds,
-    calculate_expected,
     calculate_profit_factor,
     calculate_rate_perc,
     calculate_risk_to_reward,
@@ -29,104 +28,106 @@ from Library.Statistic.Metric import (
 from Library.Utility.Datetime import parse_datetime
 from Library.Utility.Typing import MISSING
 
-Metrics = [
-    TOTALTRADESVALUE,
-    TOTALPOINTSVALUE,
-    TOTALPIPSVALUE,
-
-    WINNINGTRADESVALUE,
-    WINNINGPOINTSVALUE,
-    WINNINGPIPSVALUE,
-    WINNINGRATEPERC,
-    MAXWINNINGTRADE,
-    AVERAGEWINNINGTRADE,
-    MINWINNINGTRADE,
-    MAXWINNINGPOINTS,
-    AVERAGEWINNINGPOINTS,
-    MINWINNINGPOINTS,
-    MAXWINNINGPIPS,
-    AVERAGEWINNINGPIPS,
-    MINWINNINGPIPS,
-    MAXWINNINGSTREAK,
-    EXPECTEDWINNINGRETURNPERC,
-    WINNINGRETURNPERC,
-    WINNINGRETURNANNPERC,
-    WINNINGVOLATILITYPERC,
-    WINNINGVOLATILITYANNPERC,
-
-    LOSINGTRADESVALUE,
-    LOSINGPOINTSVALUE,
-    LOSINGPIPSVALUE,
-    LOSINGRATEPERC,
-    MAXLOSINGTRADE,
-    AVERAGELOSINGTRADE,
-    MINLOSINGTRADE,
-    MAXLOSINGPOINTS,
-    AVERAGELOSINGPOINTS,
-    MINLOSINGPOINTS,
-    MAXLOSINGPIPS,
-    AVERAGELOSINGPIPS,
-    MINLOSINGPIPS,
-    MAXLOSINGSTREAK,
-    EXPECTEDLOSINGRETURNPERC,
-    LOSINGRETURNPERC,
-    LOSINGRETURNANNPERC,
-    LOSINGVOLATILITYPERC,
-    LOSINGVOLATILITYANNPERC,
-
-    AVERAGETRADE,
-    AVERAGEPOINTS,
-    AVERAGEPIPS,
-    EXPECTEDTRADE,
-    EXPECTEDPOINTS,
-    EXPECTEDPIPS,
-
-    GROSSPNLVALUE,
-    SPREADSPNLVALUE,
-    COMMISSIONSPNLVALUE,
-    SWAPSPNLVALUE,
-    NETPNLVALUE,
-    EXPECTEDNETRETURNPERC,
-    NETRETURNPERC,
-    NETRETURNANNPERC,
-    UPSIDEVOLATILITYPERC,
-    UPSIDEVOLATILITYANNPERC,
-    DOWNSIDEVOLATILITYPERC,
-    DOWNSIDEVOLATILITYANNPERC,
-    NETVOLATILITYPERC,
-    NETVOLATILITYANNPERC,
-
-    PROFITFACTOR,
-    RISKTOREWARDRATIO,
-    MAXBALANCEDRAWDOWNVALUE,
-    MAXBALANCEDRAWDOWNPERC,
-    MEANBALANCEDRAWDOWNVALUE,
-    MEANBALANCEDRAWDOWNPERC,
-    MAXBALANCERUNUPVALUE,
-    MAXBALANCERUNUPPERC,
-    MEANBALANCERUNUPVALUE,
-    MEANBALANCERUNUPPERC,
-    MAXEQUITYDRAWDOWNVALUE,
-    MAXEQUITYDRAWDOWNPERC,
-    MEANEQUITYDRAWDOWNVALUE,
-    MEANEQUITYDRAWDOWNPERC,
-    MAXEQUITYRUNUPVALUE,
-    MAXEQUITYRUNUPPERC,
-    MEANEQUITYRUNUPVALUE,
-    MEANEQUITYRUNUPPERC,
-    MAXHOLDINGTIME,
-    AVERAGEHOLDINGTIME,
-    MINHOLDINGTIME,
-    RISKFREERATEPERC,
-    SHARPERATIO,
-    SHARPERATIOANN,
-    SORTINORATIO,
-    SORTINORATIOANN,
-    CALMARRATIO,
-    CALMARRATIOANN,
-    STERLINGRATIO,
-    STERLINGRATIOANN
+MetricGroups = [
+    [
+        TOTALTRADESVALUE,
+        WINNINGTRADESVALUE,
+        LOSINGTRADESVALUE,
+        MAXWINNINGSTREAK,
+        MAXLOSINGSTREAK
+    ],
+    [
+        WINNINGRATEPERC,
+        MAXWINNINGTRADE,
+        AVERAGEWINNINGTRADE,
+        MINWINNINGTRADE,
+        WINNINGPOINTSVALUE,
+        MAXWINNINGPOINTS,
+        AVERAGEWINNINGPOINTS,
+        MINWINNINGPOINTS,
+        EXPECTEDWINNINGRETURNPERC,
+        WINNINGRETURNPERC,
+        WINNINGRETURNANNPERC,
+        WINNINGVOLATILITYPERC,
+        WINNINGVOLATILITYANNPERC
+    ],
+    [
+        LOSINGRATEPERC,
+        MAXLOSINGTRADE,
+        AVERAGELOSINGTRADE,
+        MINLOSINGTRADE,
+        LOSINGPOINTSVALUE,
+        MAXLOSINGPOINTS,
+        AVERAGELOSINGPOINTS,
+        MINLOSINGPOINTS,
+        EXPECTEDLOSINGRETURNPERC,
+        LOSINGRETURNPERC,
+        LOSINGRETURNANNPERC,
+        LOSINGVOLATILITYPERC,
+        LOSINGVOLATILITYANNPERC
+    ],
+    [
+        GROSSPNLVALUE,
+        SPREADSPNLVALUE,
+        COMMISSIONSPNLVALUE,
+        SWAPSPNLVALUE,
+        NETPNLVALUE,
+        TOTALPOINTSVALUE,
+        AVERAGETRADE,
+        AVERAGEPOINTS
+    ],
+    [
+        EXPECTEDNETRETURNPERC,
+        NETRETURNPERC,
+        NETRETURNANNPERC,
+        NETVOLATILITYPERC,
+        NETVOLATILITYANNPERC,
+        UPSIDEVOLATILITYPERC,
+        UPSIDEVOLATILITYANNPERC,
+        DOWNSIDEVOLATILITYPERC,
+        DOWNSIDEVOLATILITYANNPERC,
+        RISKFREERATEPERC
+    ],
+    [
+        MAXBALANCERUNUPVALUE,
+        MAXBALANCERUNUPPERC,
+        MEANBALANCERUNUPVALUE,
+        MEANBALANCERUNUPPERC,
+        MAXEQUITYRUNUPVALUE,
+        MAXEQUITYRUNUPPERC,
+        MEANEQUITYRUNUPVALUE,
+        MEANEQUITYRUNUPPERC
+    ],
+    [
+        MAXBALANCEDRAWDOWNVALUE,
+        MAXBALANCEDRAWDOWNPERC,
+        MEANBALANCEDRAWDOWNVALUE,
+        MEANBALANCEDRAWDOWNPERC,
+        MAXEQUITYDRAWDOWNVALUE,
+        MAXEQUITYDRAWDOWNPERC,
+        MEANEQUITYDRAWDOWNVALUE,
+        MEANEQUITYDRAWDOWNPERC
+    ],
+    [
+        MAXHOLDINGTIME,
+        AVERAGEHOLDINGTIME,
+        MINHOLDINGTIME
+    ],
+    [
+        PROFITFACTOR,
+        RISKTOREWARDRATIO,
+        SHARPERATIO,
+        SHARPERATIOANN,
+        SORTINORATIO,
+        SORTINORATIOANN,
+        CALMARRATIO,
+        CALMARRATIOANN,
+        STERLINGRATIO,
+        STERLINGRATIOANN
+    ]
 ]
+
+Metrics = [label for group in MetricGroups for label in group]
 
 OrderView = {
     str(OrderAPI.ID.UID): pl.Int64(),
@@ -221,8 +222,66 @@ DealView = {
     str(TradeAPI.ID.NetPnL): pl.Float64()
 }
 
+AccountColumns = frozenset({
+    str(TradeAPI.ID.EntryBalance),
+    str(TradeAPI.ID.MidBalance),
+    str(TradeAPI.ID.ExitBalance),
+    str(TradeAPI.ID.GrossPnL),
+    str(TradeAPI.ID.SpreadPnL),
+    str(TradeAPI.ID.CommissionPnL),
+    str(TradeAPI.ID.SwapPnL),
+    str(TradeAPI.ID.NetPnL),
+    "Equity",
+    "Used Margin",
+    "Free Margin"
+})
+
+QuoteColumns = frozenset({
+    str(TradeAPI.ID.EntryPrice),
+    str(TradeAPI.ID.ExitPrice),
+    str(OrderAPI.ID.ExecutionPrice),
+    str(OrderAPI.ID.LimitPrice),
+    str(OrderAPI.ID.StopPrice),
+    str(OrderAPI.ID.StopLossPrice),
+    str(OrderAPI.ID.TakeProfitPrice),
+    "Open",
+    "High",
+    "Low",
+    "Close"
+})
+
+BaseColumns = frozenset({
+    str(TradeAPI.ID.Volume),
+    str(OrderAPI.ID.ExecutedVolume),
+    "Exposure",
+    "Order"
+})
+
 if TYPE_CHECKING:
-    from Library.Portfolio.Account import AccountAPI
+    from Library.Book.Account import AccountAPI
+    from Library.Book.Book import BookAPI
+
+def denominate(df: pl.DataFrame, account: Union[str, None] = None, base: Union[str, None] = None, quote: Union[str, None] = None) -> pl.DataFrame:
+    units = {**dict.fromkeys(BaseColumns, base), **dict.fromkeys(QuoteColumns, quote), **dict.fromkeys(AccountColumns, account)}
+    renames = {column: f"{column} ({units[column]})" for column in df.columns if units.get(column)}
+    return df.rename(renames) if renames else df
+
+def metric_unit(label: str, currency: Union[str, None] = None) -> str:
+    if label in MONEY_METRICS: return currency or ""
+    if label in POINT_METRICS: return "Points"
+    if label in COUNT_METRICS: return "Count"
+    if label in PERCENT_METRICS: return "%"
+    if label in DAY_METRICS: return "Days"
+    return "Ratio"
+
+def metric_breaks(labels: list) -> list[int]:
+    groups = {label: index for index, group in enumerate(MetricGroups) for label in group}
+    return [row for row, (label, following) in enumerate(zip(labels, labels[1:])) if groups.get(label) != groups.get(following)]
+
+def unitize(report: pl.DataFrame, currency: Union[str, None] = None) -> pl.DataFrame:
+    if report.is_empty() or STATISTICS_METRICS_LABEL not in report.columns: return report
+    units = pl.DataFrame({UNIT_LABEL: [metric_unit(label, currency) for label in report[STATISTICS_METRICS_LABEL]]})
+    return pl.concat([report.select(STATISTICS_METRICS_LABEL), units, report.drop(STATISTICS_METRICS_LABEL)], how="horizontal_extend")
 
 def reporting_view(df: pl.DataFrame, schema: dict) -> pl.DataFrame:
     if df.is_empty(): return pl.DataFrame(schema=schema)
@@ -365,7 +424,6 @@ def calculate_holding_times(df: pl.DataFrame, stop: date) -> tuple[float, float,
 
 def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.DataFrame) -> dict:
     points = str(PositionAPI.ID.Points)
-    pips = str(PositionAPI.ID.Pips)
     net_pnl = str(PositionAPI.ID.NetPnL)
     gross_pnl_col = str(PositionAPI.ID.GrossPnL)
     spread_pnl_col = str(PositionAPI.ID.SpreadPnL)
@@ -375,15 +433,12 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
     win_df, loss_df = split_winning_losing(df)
     total_n = calculate_total(df)
     total_points = calculate_sum(df, points)
-    total_pips = calculate_sum(df, pips)
 
     win_n = calculate_total(win_df)
     win_points = calculate_sum(win_df, points)
-    win_pips = calculate_sum(win_df, pips)
 
     loss_n = calculate_total(loss_df)
     loss_points = calculate_sum(loss_df, points)
-    loss_pips = calculate_sum(loss_df, pips)
 
     win_rate_pct = calculate_rate_perc(win_n, total_n)
     loss_rate_pct = calculate_rate_perc(loss_n, total_n)
@@ -392,8 +447,6 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
     loss_min_trade, loss_avg_trade, loss_max_trade = calculate_min_avg_max(loss_n, loss_df, net_pnl)
     win_max_pts, win_avg_pts, win_min_pts = calculate_min_avg_max(win_n, win_df, points)
     loss_min_pts, loss_avg_pts, loss_max_pts = calculate_min_avg_max(loss_n, loss_df, points)
-    win_max_pips, win_avg_pips, win_min_pips = calculate_min_avg_max(win_n, win_df, pips)
-    loss_min_pips, loss_avg_pips, loss_max_pips = calculate_min_avg_max(loss_n, loss_df, pips)
 
     gross_pnl = calculate_sum(df, gross_pnl_col)
     spread_pnl = calculate_sum(df, spread_pnl_col)
@@ -420,11 +473,7 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
 
     avg_trade = calculate_average(total_pnl, total_n)
     avg_points = calculate_average(total_points, total_n)
-    avg_pips = calculate_average(total_pips, total_n)
 
-    exp_trade = calculate_expected(win_rate_pct, win_avg_trade, loss_rate_pct, loss_avg_trade)
-    exp_points = calculate_expected(win_rate_pct, win_avg_pts, loss_rate_pct, loss_avg_pts)
-    exp_pips = calculate_expected(win_rate_pct, win_avg_pips, loss_rate_pct, loss_avg_pips)
 
     rr_ratio = calculate_risk_to_reward(win_avg_trade, loss_avg_trade)
     profit_factor = calculate_profit_factor(win_pnl, loss_pnl)
@@ -437,11 +486,9 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
     return {
         TOTALTRADESVALUE: total_n,
         TOTALPOINTSVALUE: total_points,
-        TOTALPIPSVALUE: total_pips,
 
         WINNINGTRADESVALUE: win_n,
         WINNINGPOINTSVALUE: win_points,
-        WINNINGPIPSVALUE: win_pips,
         WINNINGRATEPERC: win_rate_pct,
         MAXWINNINGTRADE: win_max_trade,
         AVERAGEWINNINGTRADE: win_avg_trade,
@@ -449,9 +496,6 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
         MAXWINNINGPOINTS: win_max_pts,
         AVERAGEWINNINGPOINTS: win_avg_pts,
         MINWINNINGPOINTS: win_min_pts,
-        MAXWINNINGPIPS: win_max_pips,
-        AVERAGEWINNINGPIPS: win_avg_pips,
-        MINWINNINGPIPS: win_min_pips,
         EXPECTEDWINNINGRETURNPERC: exp_win_ret_pct,
         WINNINGRETURNPERC: win_ret_pct,
         WINNINGRETURNANNPERC: win_ret_annualized_pct,
@@ -460,7 +504,6 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
 
         LOSINGTRADESVALUE: loss_n,
         LOSINGPOINTSVALUE: loss_points,
-        LOSINGPIPSVALUE: loss_pips,
         LOSINGRATEPERC: loss_rate_pct,
         MAXLOSINGTRADE: loss_max_trade,
         AVERAGELOSINGTRADE: loss_avg_trade,
@@ -468,9 +511,6 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
         MAXLOSINGPOINTS: loss_max_pts,
         AVERAGELOSINGPOINTS: loss_avg_pts,
         MINLOSINGPOINTS: loss_min_pts,
-        MAXLOSINGPIPS: loss_max_pips,
-        AVERAGELOSINGPIPS: loss_avg_pips,
-        MINLOSINGPIPS: loss_min_pips,
         EXPECTEDLOSINGRETURNPERC: exp_loss_ret_pct,
         LOSINGRETURNPERC: loss_ret_pct,
         LOSINGRETURNANNPERC: loss_ret_annualized_pct,
@@ -479,10 +519,6 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
 
         AVERAGETRADE: avg_trade,
         AVERAGEPOINTS: avg_points,
-        AVERAGEPIPS: avg_pips,
-        EXPECTEDTRADE: exp_trade,
-        EXPECTEDPOINTS: exp_points,
-        EXPECTEDPIPS: exp_pips,
 
         GROSSPNLVALUE: gross_pnl,
         SPREADSPNLVALUE: spread_pnl,
@@ -611,6 +647,9 @@ def _aligned_positions_(positions: pl.DataFrame, trades: pl.DataFrame) -> pl.Dat
     if exit_timestamp in trades.columns and exit_timestamp not in positions.columns:
         positions = positions.with_columns(pl.lit(None).cast(trades.schema[exit_timestamp]).alias(exit_timestamp))
     return positions
+
+def generate_margin_report(book: BookAPI) -> pl.DataFrame:
+    return pl.DataFrame({STATISTICS_METRICS_LABEL: [MAXUSEDMARGIN, MINFREEMARGIN, MINMARGINLEVEL, MARGINCALLS, STOPOUTCLOSES], MARGIN_LABEL: [book.UsedMarginPeak, book.FreeMarginTrough, book.MarginLevelTrough, float(book.MarginCalls), float(book.StopOuts)]}, schema={STATISTICS_METRICS_LABEL: pl.String, MARGIN_LABEL: pl.Float64})
 
 def generate_net_report(positions_df: pl.DataFrame, trades_df: pl.DataFrame, account: Union[AccountAPI, None], start: date, stop: date, curves: tuple = MISSING) -> pl.DataFrame:
     initial_balance = _balance_(account, curves)
