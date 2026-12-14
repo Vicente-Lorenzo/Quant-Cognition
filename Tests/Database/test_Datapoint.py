@@ -1,3 +1,4 @@
+"""Tests of `DatapointAPI` on a live Postgres: migration, saving, loading and autosave."""
 from typing import Union
 import pytest
 from dataclasses import dataclass
@@ -7,6 +8,7 @@ from Library.Database.Datapoint import DatapointAPI
 
 @dataclass
 class MockDatapoint(DatapointAPI):
+    """A stored record with a primary key and two values."""
 
     Schema = "TestSchema"
     Table = "MockDatapoint"
@@ -16,6 +18,7 @@ class MockDatapoint(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns."""
         return {
             self.ID.TestID: PrimaryKey(pl.Int64),
             self.ID.Value: pl.String(),
@@ -24,10 +27,12 @@ class MockDatapoint(DatapointAPI):
         }
 
     def __post_init__(self, db, migrate, autoload, autooverload, autosave):
+        """Passes the construction arguments on unchanged."""
         super().__post_init__(db=db, migrate=migrate, autoload=autoload, autooverload=autooverload, autosave=autosave)
 
 @pytest.fixture
 def test_db(db):
+    """Yields the shared database with an empty test schema, and drops the schema afterwards."""
     from Library.Database.Query import QueryAPI
     db.executeone(QueryAPI(f'CREATE SCHEMA IF NOT EXISTS "{MockDatapoint.Schema}"'))
     db.commit()
@@ -37,10 +42,12 @@ def test_db(db):
     db.commit()
 
 def test_datapoint_migration(test_db):
+    """Constructing with `migrate=True` creates the table."""
     obj = MockDatapoint(db=test_db, migrate=True)
     assert test_db.exists(schema=MockDatapoint.Schema, table=MockDatapoint.Table)
 
 def test_datapoint_save_and_load(test_db):
+    """A saved record loads back by its key, with the name of who saved it."""
     obj = MockDatapoint(TestID=1, Value="Test", Other=3.14, db=test_db, migrate=True)
     obj.save(by="Tester")
     loaded_obj = MockDatapoint(TestID=1, db=test_db)
@@ -50,6 +57,7 @@ def test_datapoint_save_and_load(test_db):
     assert loaded_obj.UpdatedBy == "Tester"
 
 def test_datapoint_overload(test_db):
+    """`overload` replaces a value already set with the stored one."""
     obj = MockDatapoint(TestID=2, Value="Test2", Other=1.0, db=test_db, migrate=True)
     obj.save()
     overload_obj = MockDatapoint(TestID=2, Value="NewValue", db=test_db)
@@ -58,6 +66,7 @@ def test_datapoint_overload(test_db):
     assert overload_obj.Other == 1.0
 
 def test_assigning_a_field_never_writes_to_the_database(test_db):
+    """Without autosave an assignment changes the record only, never the row."""
     obj = MockDatapoint(TestID=3, Value="Initial", db=test_db, migrate=True)
     obj.save()
     obj.Value = "Assigned"
@@ -67,25 +76,29 @@ def test_assigning_a_field_never_writes_to_the_database(test_db):
 
 @dataclass
 class QuietDatapoint(MockDatapoint):
+    """A subclass on its own table that never asks for autosave."""
 
     Table = "QuietDatapoint"
 
 def test_autosave_writes_every_public_assignment(test_db):
+    """With autosave an assignment updates the row at once, stamped as Autosave."""
     obj = MockDatapoint(TestID=7, Value="First", db=test_db, migrate=True, autosave=True)
     obj.Value = "Second"
     loaded = MockDatapoint(TestID=7, db=test_db, autoload=True)
     assert loaded.Value == "Second" and loaded.UpdatedBy == "Autosave"
 
 def test_autosave_is_armed_only_on_the_class_that_asks(test_db):
-    from Library.Market.Tick import TickAPI
+    """Arming one class, and so its subclasses, leaves the base and every other record on the plain `__setattr__`."""
     MockDatapoint(TestID=8, db=test_db, migrate=True, autosave=True)
     assert MockDatapoint.__setattr__ is DatapointAPI._autosaving_
     assert QuietDatapoint.__setattr__ is DatapointAPI._autosaving_
-    assert TickAPI.__setattr__ is object.__setattr__ and DatapointAPI.__setattr__ is object.__setattr__
+    assert IdentityDatapoint.__setattr__ is object.__setattr__ and DatapointAPI.__setattr__ is object.__setattr__
 
 def test_an_armed_class_saves_only_the_instances_that_asked(test_db, monkeypatch):
+    """On an armed class only the instances built with autosave write."""
     MockDatapoint(TestID=9, db=test_db, migrate=True, autosave=True)
     writes = []
+    # Counts the writes instead of running them
     monkeypatch.setattr(MockDatapoint, "_execute_", lambda self, by: writes.append(self.TestID))
     silent = MockDatapoint(TestID=10, db=test_db)
     silent.Value = "Unsaved"
@@ -95,14 +108,17 @@ def test_an_armed_class_saves_only_the_instances_that_asked(test_db, monkeypatch
     assert writes == [11, 11]
 
 def test_loading_an_armed_instance_writes_nothing(test_db, monkeypatch):
+    """Filling an autosaving record from its row does not save it back."""
     MockDatapoint(TestID=12, Value="Stored", db=test_db, migrate=True).save(by="Tester")
     writes = []
+    # Counts the writes instead of running them
     monkeypatch.setattr(MockDatapoint, "_execute_", lambda self, by: writes.append(self.TestID))
     loaded = MockDatapoint(TestID=12, db=test_db, autoload=True, autosave=True)
     assert loaded.Value == "Stored" and writes == []
 
 @dataclass
 class IdentityDatapoint(DatapointAPI):
+    """A record whose primary key the database generates."""
 
     Schema = "TestSchema"
     Table = "IdentityDatapoint"
@@ -110,6 +126,7 @@ class IdentityDatapoint(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns."""
         return {
             self.ID.UID: IdentityKey(pl.Int64, primary=True),
             self.ID.Value: pl.String(),
@@ -117,6 +134,7 @@ class IdentityDatapoint(DatapointAPI):
         }
 
 def test_a_primary_identity_is_read_back_and_saved_once(test_db):
+    """The first save reads the generated UID back and the second updates that row instead of adding one."""
     obj = IdentityDatapoint(Value="First", db=test_db, migrate=True)
     obj.save(by="Tester")
     assert isinstance(obj.UID, int)

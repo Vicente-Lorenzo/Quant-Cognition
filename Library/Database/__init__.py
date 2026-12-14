@@ -1,3 +1,4 @@
+"""Database access: `DatabaseAPI` with its Oracle, Postgres and SQL Server dialects, `QueryAPI` and the structure markers."""
 from Library.Database.Query import QueryAPI
 from Library.Database.Database import (
     DatabaseAPI,

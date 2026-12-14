@@ -1,3 +1,8 @@
+"""The base of every stored record: `DatapointAPI`, a dataclass that knows its table and can create, load and save itself.
+
+A subclass names its `Schema` and `Table` and returns its columns from `Structure`. An instance given a database
+handle can then migrate the table, fill itself from the stored row and write itself back, stamped with who and when.
+"""
 from __future__ import annotations
 
 from threading import local
@@ -13,11 +18,25 @@ from Library.Utility.Typing import MISSING
 
 @dataclass
 class DatapointAPI(DataclassAPI):
+    """
+    A record bound to one table row. Without a database handle it is a plain dataclass, and loading or saving does nothing.
+
+    Args:
+        UpdatedAt: When the row was last saved, in UTC; set by `save`.
+        UpdatedBy: Who saved it last; set by `save`.
+        db: The database handle.
+        migrate: If True, creates or migrates the table at construction.
+        autoload: If True, fills the empty fields from the stored row at construction.
+        autooverload: If True, replaces the fields with the stored row's at construction; wins over `autoload`.
+        autosave: If True, saves the record on every assignment to a capitalized attribute; meant for interactive use.
+    """
 
     Schema: ClassVar[str]
     Table: ClassVar[str]
+    # Attribute name to EnumerationAPI class: those attributes are read as members at construction
     Enums: ClassVar[dict] = {}
 
+    # The rows each thread is loading, so two records that refer to each other do not load in circles
     _LOADING_: ClassVar[local] = local()
 
     UpdatedAt: Union[datetime, None] = field(default=None, kw_only=True)
@@ -37,6 +56,7 @@ class DatapointAPI(DataclassAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types; a subclass lists its own and ends with `**super().Structure`."""
         return {
             self.ID.UpdatedAt: pl.Datetime(),
             self.ID.UpdatedBy: pl.String()
@@ -48,6 +68,7 @@ class DatapointAPI(DataclassAPI):
                       autoload: bool,
                       autooverload: bool,
                       autosave: bool) -> None:
+        """Reads the declared enums, binds the database and runs the steps asked for; see the class for the arguments."""
         if self.Enums:
             for name, enumeration in self.Enums.items(): setattr(self, name, enumeration.parse(getattr(self, name)))
         self._db_, self._migrate_, self._autoload_, self._autooverload_ = db, migrate, autoload, autooverload
@@ -58,9 +79,20 @@ class DatapointAPI(DataclassAPI):
         if autosave: self._arm_()
 
     def _autosaving_(self, name: str, value: Any) -> None:
+        """
+        The `__setattr__` of an armed class: sets the attribute, then saves the record if this instance asked for it.
+
+        Only a capitalized name is a column, so private state never triggers a write. A failed save is logged as a warning
+        and never raised from the assignment.
+
+        Args:
+            name: The attribute.
+            value: Its new value.
+        """
         object.__setattr__(self, name, value)
         state = self.__dict__
         if not name[0].isupper() or not state.get("_autosave_"): return
+        # Off during the save, whose own assignments would otherwise save again
         state["_autosave_"] = False
         try: self.save()
         except Exception as error:
@@ -68,34 +100,72 @@ class DatapointAPI(DataclassAPI):
         finally: state["_autosave_"] = True
 
     def _arm_(self) -> None:
+        """
+        Turns autosave on for this instance, installing the hook on its class the first time one asks.
+
+        The hook goes on the class that needs it rather than on every record, because a Python `__setattr__` makes each
+        assignment a call and hot records are built by the million. An armed class stays armed; its other instances pay for
+        a flag check.
+        """
         kind = type(self)
         if kind.__setattr__ is not DatapointAPI._autosaving_: kind.__setattr__ = DatapointAPI._autosaving_
         self.__dict__["_autosave_"] = True
 
     @staticmethod
     def _relate_(value: Any, kind: type, normalize: Callable = MISSING, **kwargs) -> Any:
+        """
+        Turns a constructor argument into the related record it stands for.
+
+        Args:
+            value: The record itself, its UID, or None or MISSING for none.
+            kind: The related record's class.
+            normalize: Applied to a UID before the record is built.
+            **kwargs: Further arguments of the related record, such as `db` and `autoload`.
+
+        Returns:
+            The related record, or None.
+        """
         if isinstance(value, kind): return value
         if value is MISSING or value is None: return None
         return kind(UID=normalize(value) if normalize else value, **kwargs)
 
     @classmethod
     def reference(cls, clause: str = MISSING) -> str:
+        """
+        Renders this table's UID column as the target of a foreign key.
+
+        Args:
+            clause: A clause to append, such as `ON DELETE CASCADE`.
+
+        Returns:
+            The text `ForeignKey` takes as its reference.
+        """
         target = f'"{cls.Schema}"."{cls.Table}"("{cls.ID.UID}")'
         return f"{target} {clause}" if clause else target
 
     def primary_keys(self) -> list[str]:
+        """Returns the columns of the primary key."""
         return [str(n) for n, d in self.Structure.items() if DatabaseAPI.primary(d)]
 
     def foreign_keys(self) -> list[str]:
+        """Returns the columns that reference another table."""
         return [str(n) for n, d in self.Structure.items() if isinstance(d, ForeignKey)]
 
     def identity_keys(self) -> list[str]:
+        """Returns the generated identity columns that are not part of the primary key."""
         return [str(n) for n, d in self.Structure.items() if isinstance(d, IdentityKey) and not getattr(d, "primary", False)]
 
     def natural_keys(self) -> list[str]:
+        """Returns the columns that identify a record before the database numbers it; the primary key unless overridden."""
         return self.primary_keys()
 
     def identifier(self) -> dict[str, Any]:
+        """
+        Finds the values that select this record's row.
+
+        Returns:
+            The generated identity when it is set, else the complete natural key, else nothing.
+        """
         data_dict = self.dict(include_fields=True, include_initvar_fields=False, include_override_fields=True, include_properties=False)
         id_keys = self.identity_keys()
         if id_keys and all(data_dict.get(k) not in (None, MISSING) for k in id_keys):
@@ -106,10 +176,12 @@ class DatapointAPI(DataclassAPI):
         return {}
 
     def _stamp_(self, by: str, at: Union[datetime, None] = None) -> None:
+        """Records who saves the record and when, now in UTC unless a time is given."""
         self.UpdatedBy = by
         self.UpdatedAt = at or utc_now()
 
     def _push_(self, by: str) -> None:
+        """Writes the record with autosave paused, so the stamp and the values read back do not save it again."""
         if self._db_ is None: return
         state = self.__dict__
         armed, state["_autosave_"] = state.get("_autosave_", False), False
@@ -170,14 +242,32 @@ class DatapointAPI(DataclassAPI):
             self._db_.upsert(schema=self.Schema, table=self.Table, data=data, key=fallback_key)
 
     def save(self, by: str = "Autosave") -> None:
+        """
+        Writes the record to its table, reading back any identity the database generated; does nothing without a database.
+
+        Args:
+            by: The name stamped into UpdatedBy.
+        """
         self._push_(by=by)
 
     def _loading_(self) -> set:
+        """Returns the set of row selections this thread is loading, creating it on first use."""
         keys = getattr(self._LOADING_, "keys", None)
         if keys is None: keys = self._LOADING_.keys = set()
         return keys
 
     def _fetch_(self, condition: str, parameters: dict, overload: bool) -> Union[dict, None]:
+        """
+        Fills the record from the first row a condition selects, with autosave paused.
+
+        Args:
+            condition: The WHERE condition.
+            parameters: Its parameters.
+            overload: If True, a stored value replaces the record's; otherwise it only fills a None or MISSING one.
+
+        Returns:
+            The stored row, or None without a database, without a match, or while this thread is already loading that row.
+        """
         if self._db_ is None: return None
         loading = self._loading_()
         key = (self.Schema, self.Table, condition, tuple(sorted((str(k), str(v)) for k, v in (parameters or {}).items())))
@@ -187,6 +277,7 @@ class DatapointAPI(DataclassAPI):
             row = self._db_.first(schema=self.Schema, table=self.Table, condition=condition, parameters=parameters)
             if row is None: return None
             state = self.__dict__
+            # Filling the record is not a change to it, so it must not autosave
             armed, state["_autosave_"] = state.get("_autosave_", False), False
             try:
                 for k, v in row.items():
@@ -198,6 +289,15 @@ class DatapointAPI(DataclassAPI):
         finally: loading.discard(key)
 
     def _pull_(self, overload: bool) -> Union[dict, None]:
+        """
+        Fills the record from the row its identifier selects.
+
+        Args:
+            overload: If True, stored values replace the record's; otherwise they only fill empty ones.
+
+        Returns:
+            The stored row, or None when the record holds no complete key or no row matches.
+        """
         if self._db_ is None: return None
         ident = self.identifier()
         if not ident: return None
@@ -205,7 +305,9 @@ class DatapointAPI(DataclassAPI):
         return self._fetch_(condition=condition, parameters=parameters, overload=overload)
 
     def overload(self) -> Union[dict, None]:
+        """Replaces the record's values with the stored row's; returns that row, or None when there is none."""
         return self._pull_(overload=True)
 
     def load(self) -> Union[dict, None]:
+        """Fills the record's empty values from the stored row; returns that row, or None when there is none."""
         return self._pull_(overload=False)

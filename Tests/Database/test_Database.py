@@ -1,3 +1,7 @@
+"""Tests of `DatabaseAPI` on a live Postgres: structures, rows, migrations, searches and change tokens.
+
+Each test creates its own database through the `db` fixture. The last one needs no server.
+"""
 import pytest
 import oracledb
 from datetime import datetime
@@ -7,6 +11,7 @@ from Library.Database.Microsoft import MicrosoftDatabaseAPI
 from Library.Database.Oracle import OracleDatabaseAPI
 from Library.Database.Postgres import PostgresDatabaseAPI
 from Library.Database import QueryAPI, IdentityKey, PrimaryKey, ForeignKey, Text
+# Every database name these tests create: only these are ever dropped, so no other database of the server is touched
 _DATABASES_ = (
     "test_database",
     "test_database_renamed",
@@ -19,44 +24,42 @@ _DATABASES_ = (
 )
 
 @pytest.fixture
-def db():
-    def _drop_(names):
+def db(server):
+    """Yields the Postgres class, between two cleanups of the databases the tests create: leftovers of an earlier run, then this one's."""
+    def _drop_():
+        """Ends the sessions of each database the tests name and drops it, skipping one that is not there."""
         admin = PostgresDatabaseAPI(admin=True)
         try:
             admin.connect()
-            for name in names:
+            for name in _DATABASES_:
                 try: admin.kill(database=name); admin.delete(database=name)
                 except Exception: pass
         finally: admin.disconnect()
-    def _snapshot_():
-        admin = PostgresDatabaseAPI(admin=True)
-        try:
-            admin.connect()
-            df = admin.list()
-            return set(df["Database"].to_list()) if "Database" in df.columns else set()
-        finally: admin.disconnect()
-    _drop_(_DATABASES_)
-    baseline = _snapshot_()
+    _drop_()
     yield PostgresDatabaseAPI
-    _drop_(_snapshot_() - baseline)
+    _drop_()
 
 def test_exists_only(db):
+    """`exists` tells a database that is there from one that is not."""
     api = db(admin=True)
     assert api.exists(database="postgres") is True
     assert api.exists(database="non_existent_db") is False
 
 def test_create_only(db):
+    """`create` makes a database."""
     api = db(admin=True)
     api.create(database="test_database")
     assert api.exists(database="test_database") is True
 
 def test_delete_only(db):
+    """`delete` drops a database."""
     api = db(admin=True)
     api.create(database="test_database")
     api.delete(database="test_database")
     assert api.exists(database="test_database") is False
 
 def test_list_only(db):
+    """`list` finds a new database by name."""
     api = db(admin=True)
     api.create(database="test_database")
     df = api.list(database="test_database")
@@ -64,6 +67,7 @@ def test_list_only(db):
     assert "test_database" in df["Database"].to_list()
 
 def test_iterable_structures(db):
+    """A tuple of databases or schemas creates and checks each one, and `list` shows them all without the system ones."""
     api = db(admin=True)
     api.create(database=("test_db_1", "test_db_2"))
     assert api.exists(database="test_db_1") is True
@@ -83,6 +87,7 @@ def test_iterable_structures(db):
     api.disconnect()
 
 def test_migration(db):
+    """Entering a handle with `migrate=True` creates its database, schema and table."""
     api = db(database="test_database", schema="test_schema", table="test_table", migrate=True)
     api._STRUCTURE_ = {"id": pl.Int64, "value": pl.String}
     with api:
@@ -90,6 +95,7 @@ def test_migration(db):
     api.disconnect()
 
 def test_mixed_operations(db):
+    """A batch insert reads back through `fetchall`, `fetchone` and `fetchmany`."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database")
@@ -116,6 +122,7 @@ def test_mixed_operations(db):
     admin.disconnect()
 
 def test_structure_mismatch(db):
+    """`create` refuses a table that differs and holds rows, keeping them, and rebuilds it once it is empty."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database")
@@ -134,6 +141,7 @@ def test_structure_mismatch(db):
     admin.disconnect()
 
 def test_create_never_drops_a_table_for_column_order_alone(db):
+    """A different column order alone also stops `create` on a filled table; `migrate` reorders it and keeps the rows."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -149,6 +157,7 @@ def test_create_never_drops_a_table_for_column_order_alone(db):
     admin.disconnect()
 
 def test_create_runs_the_statement_ddl_builds_on_a_live_server(db):
+    """The table `ddl` describes is the one `create` makes: run by hand, its statement shows no difference."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -162,6 +171,7 @@ def test_create_runs_the_statement_ddl_builds_on_a_live_server(db):
     admin.disconnect()
 
 def test_text_holds_more_than_a_bounded_string_and_reads_back_as_one(db):
+    """A `Text` column holds ten thousand characters, reads as a string and differs from a plain string column."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -176,6 +186,7 @@ def test_text_holds_more_than_a_bounded_string_and_reads_back_as_one(db):
     admin.disconnect()
 
 def test_insert_returning_reads_back_a_generated_identity(db):
+    """An insert returns the identities the database generated, for a batch and for one row."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -188,6 +199,7 @@ def test_insert_returning_reads_back_a_generated_identity(db):
     admin.disconnect()
 
 def test_refactor_database(db):
+    """`refactor` renames a database."""
     api = db(admin=True)
     api.create(database="test_database")
     api.refactor(database="test_database", name="test_database_renamed")
@@ -196,6 +208,7 @@ def test_refactor_database(db):
     api.disconnect()
 
 def test_refactor_schema(db):
+    """`refactor` renames a schema."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database")
@@ -207,6 +220,7 @@ def test_refactor_schema(db):
     admin.disconnect()
 
 def test_refactor_table(db):
+    """`refactor` renames a table and keeps its rows."""
     admin = db(admin=True)
     admin.create(database="test_database")
     setup = db(database="test_database")
@@ -225,6 +239,7 @@ def test_refactor_table(db):
     admin.disconnect()
 
 def test_refactor_lowest_level_default(db):
+    """Without a target, `refactor` renames the handle's table rather than its schema or database."""
     admin = db(admin=True)
     admin.create(database="test_database")
     setup = db(database="test_database")
@@ -239,6 +254,7 @@ def test_refactor_lowest_level_default(db):
     admin.disconnect()
 
 def test_refactor_iterable_databases(db):
+    """Two databases take two new names, each at its position."""
     api = db(admin=True)
     api.create(database=("refactor_a", "refactor_b"))
     api.refactor(database=("refactor_a", "refactor_b"), name=("refactor_x", "refactor_y"))
@@ -248,6 +264,7 @@ def test_refactor_iterable_databases(db):
     api.disconnect()
 
 def test_refactor_iterable_tables(db):
+    """Two tables take two new names, each at its position."""
     admin = db(admin=True)
     admin.create(database="test_database")
     setup = db(database="test_database")
@@ -263,6 +280,7 @@ def test_refactor_iterable_tables(db):
     admin.disconnect()
 
 def test_refactor_validation(db):
+    """`refactor` raises without a name, on an incomplete or unknown target, and when names and targets do not pair up."""
     api = db(admin=True)
     with pytest.raises(ValueError): api.refactor(database="x")
     with pytest.raises(ValueError): api.refactor(name="x")
@@ -274,6 +292,7 @@ def test_refactor_validation(db):
     api.disconnect()
 
 def test_rename_column(db):
+    """`rename` renames a column and keeps its values."""
     admin = db(admin=True)
     admin.create(database="test_database")
     setup = db(database="test_database")
@@ -291,6 +310,7 @@ def test_rename_column(db):
     admin.disconnect()
 
 def test_rename_iterable_columns(db):
+    """Several columns take several new names, each at its position."""
     admin = db(admin=True)
     admin.create(database="test_database")
     setup = db(database="test_database")
@@ -307,6 +327,7 @@ def test_rename_iterable_columns(db):
     admin.disconnect()
 
 def test_rename_validation(db):
+    """`rename` raises without a column or a name, with lists that do not match, and on an incomplete or unknown table."""
     admin = db(admin=True)
     admin.create(database="test_database")
     setup = db(database="test_database")
@@ -327,6 +348,7 @@ def test_rename_validation(db):
     admin.disconnect()
 
 def test_crud_operations(db):
+    """Rows are inserted, selected, updated by a condition on their own column, and removed."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -350,6 +372,7 @@ def test_crud_operations(db):
     admin.disconnect()
 
 def test_schema_operations(db):
+    """Columns are added, dropped and reordered, and the rows keep their values."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -374,6 +397,7 @@ def test_schema_operations(db):
     admin.disconnect()
 
 def test_crud_positional_operations(db):
+    """A tuple, a flat list and a list of tuples insert by position."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -396,6 +420,7 @@ def test_crud_positional_operations(db):
     admin.disconnect()
 
 def test_upsert_operations(db):
+    """`upsert` updates the rows whose key exists and inserts the others, for a batch and for one row."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -417,6 +442,7 @@ def test_upsert_operations(db):
     admin.disconnect()
 
 def test_upsert_returning_single_row(db):
+    """An upsert of one row returns the columns asked for."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -430,6 +456,7 @@ def test_upsert_returning_single_row(db):
     admin.disconnect()
 
 def test_upsert_returning_batch_all_inserts(db):
+    """An upsert of new rows returns one row each, in order."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -443,6 +470,7 @@ def test_upsert_returning_batch_all_inserts(db):
     admin.disconnect()
 
 def test_upsert_returning_batch_with_conflicts(db):
+    """An upsert returns updated and inserted rows alike, with their new values."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -460,6 +488,7 @@ def test_upsert_returning_batch_with_conflicts(db):
     admin.disconnect()
 
 def test_upsert_returning_identity_uid(db):
+    """An upsert returns the generated UID of a new row and the existing one of an updated row."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -477,6 +506,7 @@ def test_upsert_returning_identity_uid(db):
     admin.disconnect()
 
 def test_upsert_returning_empty_batch(db):
+    """An upsert of no rows returns the handle, even when asked for columns."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -488,6 +518,7 @@ def test_upsert_returning_empty_batch(db):
     admin.disconnect()
 
 def test_dataframe_input(db):
+    """A Polars frame can be inserted and can update rows by a condition on its own column."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -505,6 +536,7 @@ def test_dataframe_input(db):
     admin.disconnect()
 
 def test_select_columns(db):
+    """`select` reads only the columns asked for, and a limit restricts the rows."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -519,6 +551,7 @@ def test_select_columns(db):
     admin.disconnect()
 
 def test_migrate_add_column(db):
+    """Migrating to a wider structure keeps the rows and leaves the new column empty."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -535,6 +568,7 @@ def test_migrate_add_column(db):
     admin.disconnect()
 
 def test_migrate_remove_column(db):
+    """Migrating to a narrower structure keeps the rows without the removed column."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -550,6 +584,7 @@ def test_migrate_remove_column(db):
     admin.disconnect()
 
 def test_migrate_add_and_remove_column(db):
+    """One migration can drop some columns and add others, keeping the shared ones."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -565,6 +600,7 @@ def test_migrate_add_and_remove_column(db):
     admin.disconnect()
 
 def test_migrate_no_change(db):
+    """Migrating to the same structure leaves the rows alone."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -579,6 +615,7 @@ def test_migrate_no_change(db):
     admin.disconnect()
 
 def test_migrate_no_common_columns(db):
+    """Migrating to a structure that shares no column empties the table."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -592,6 +629,7 @@ def test_migrate_no_common_columns(db):
     admin.disconnect()
 
 def test_migration_nondestructive(db):
+    """Entering a handle whose structure gained a column keeps the rows already stored."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table", migrate=True)
@@ -611,6 +649,7 @@ def test_migration_nondestructive(db):
     admin.disconnect()
 
 def test_search_by_column(db):
+    """`search` finds the tables that hold a column of a given name."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema")
@@ -629,6 +668,7 @@ def test_search_by_column(db):
     admin.disconnect()
 
 def test_search_by_row(db):
+    """`search` finds the column that holds a value, with or without the column's name, and nothing for an absent one."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema")
@@ -650,6 +690,7 @@ def test_search_by_row(db):
     admin.disconnect()
 
 def test_search_by_row_numeric(db):
+    """`search` finds a number by its text."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema")
@@ -662,6 +703,7 @@ def test_search_by_row_numeric(db):
     admin.disconnect()
 
 def test_primary_key_and_foreign_key(db):
+    """Declared keys are enforced: a repeated primary key and a reference to no row both raise."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema")
@@ -677,6 +719,7 @@ def test_primary_key_and_foreign_key(db):
     admin.disconnect()
 
 def test_composite_primary_key(db):
+    """Several primary columns form one key, so only a repeated combination raises."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema")
@@ -689,6 +732,7 @@ def test_composite_primary_key(db):
     admin.disconnect()
 
 def test_upsert_implicit_key(db):
+    """`upsert` without a key uses the primary key of the handle's structure."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -703,6 +747,7 @@ def test_upsert_implicit_key(db):
     admin.disconnect()
 
 def test_diff_primary_key(db):
+    """`diff` reports a column that should be a primary key and is not."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -712,6 +757,7 @@ def test_diff_primary_key(db):
     admin.disconnect()
 
 def test_python_types_in_structure(db):
+    """A structure can be declared with Python's own types."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -726,6 +772,7 @@ def test_python_types_in_structure(db):
     admin.disconnect()
 
 def test_fingerprint_count_fallback(db):
+    """On a filtered target the fingerprint is the row count."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -744,6 +791,7 @@ def test_fingerprint_count_fallback(db):
     admin.disconnect()
 
 def test_fingerprint_column_fold(db):
+    """The fingerprint adds the maximum of the column asked for."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
@@ -759,12 +807,14 @@ def test_fingerprint_column_fold(db):
     admin.disconnect()
 
 def test_fingerprint_pg_stat_fast_path(db):
+    """On a whole table the fingerprint comes from the server's counters and moves with an insert."""
     admin = db(admin=True)
     admin.create(database="test_database")
     api = db(database="test_database", schema="test_schema", table="test_table")
     api.create(structure={"id": pl.Int64, "name": pl.String})
     api.insert(data=[{"id": 1, "name": "A"}])
     api.executeone(QueryAPI("SELECT pg_stat_force_next_flush()"))
+    # The flush before each reading publishes the counters now instead of a moment later
     fp1 = api.fingerprint(schema="test_schema", table="test_table")
     assert fp1 and fp1.isdigit()
     api.insert(data=[{"id": 2, "name": "B"}])
@@ -775,6 +825,7 @@ def test_fingerprint_pg_stat_fast_path(db):
     admin.disconnect()
 
 def test_binary_reads_a_blob_as_raw_bytes(db):
+    """`binary` reads a blob as bytes beside ordinary values, binds parameters and returns None without a row."""
     api = db(admin=True)
     api.connect()
     try:
@@ -784,26 +835,34 @@ def test_binary_reads_a_blob_as_raw_bytes(db):
     finally: api.disconnect()
 
 class _Cursor_:
+    """A cursor that keeps how it was opened and the handler set on it."""
 
     def __init__(self, binary: bool = False) -> None:
+        """Records whether the binary protocol was asked for."""
         self.binary = binary
         self.arraysize = 100
         self.outputtypehandler = None
 
     def var(self, kind, arraysize: int) -> tuple:
+        """Returns the variable an Oracle output handler asks for, as its type and size."""
         return kind, arraysize
 
 class _Connection_:
+    """A connection that opens such cursors for every driver."""
 
     def cursor(self, binary: bool = False) -> _Cursor_:
+        """Opens a cursor."""
         return _Cursor_(binary)
 
 class _Metadata_:
+    """The description of a fetched column, as an Oracle output handler receives it."""
 
     def __init__(self, type_code) -> None:
+        """Keeps the column's type code."""
         self.type_code = type_code
 
 def test_binary_asks_each_driver_for_its_own_raw_cursor():
+    """The raw cursor is binary on Postgres, reads a BLOB as raw bytes on Oracle and is a plain one on SQL Server."""
     postgres, oracle, microsoft = PostgresDatabaseAPI(database="Quant"), OracleDatabaseAPI(database="Quant"), MicrosoftDatabaseAPI(database="Quant")
     postgres._connection_ = oracle._connection_ = microsoft._connection_ = _Connection_()
     assert postgres._raw_().binary is True

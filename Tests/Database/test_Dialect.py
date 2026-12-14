@@ -1,3 +1,10 @@
+"""Tests of what differs between the dialects: type names, generated statements and how inserted rows come back.
+
+None connects to a server: the statements go to a recorder or are only built.
+"""
+import subprocess
+import sys
+
 import pytest
 import oracledb
 import pymssql
@@ -6,6 +13,7 @@ from types import SimpleNamespace
 
 from Library.Database.Dataframe import pl
 from Library.Database import QueryAPI, IdentityKey, PrimaryKey, Text
+from Library.Utility.Path import traceback_root
 from Library.Database.Oracle import OracleDatabaseAPI
 from Library.Database.Postgres import PostgresDatabaseAPI
 from Library.Database.Microsoft import MicrosoftDatabaseAPI
@@ -13,29 +21,36 @@ _DRIVERS_ = (PostgresDatabaseAPI, MicrosoftDatabaseAPI, OracleDatabaseAPI)
 _STRUCTURE_ = {"UID": IdentityKey(pl.Int64), "Name": PrimaryKey(pl.String), "Content": Text, "Value": pl.Float64}
 
 class _Recorder_:
+    """Stands in for `executeone`: records each statement and its values, and answers a fetch with one row."""
 
     def __init__(self, rowid: str = "AAAR") -> None:
+        """Starts empty, with the ROWID an Oracle cursor would report after an insert."""
         self.statements, self.bindings = [], []
         self._cursor_ = SimpleNamespace(lastrowid=rowid)
 
     def __call__(self, query, **kwargs):
+        """Records a statement and the values it binds, without the target, and returns itself as the executing handle."""
         self.statements.append(str(query))
         self.bindings.append({key: value for key, value in kwargs.items() if key not in ("database", "schema", "table", "admin")})
         return self
 
     def commit(self):
+        """Does nothing; lets a caller chain a commit."""
         return self
 
     def fetchall(self, legacy=False):
+        """Returns one row holding the number of statements so far, so each fetch is told apart."""
         return pl.DataFrame({"UID": [len(self.statements)]})
 
 def recorded(driver, **kwargs):
+    """Returns an unconnected handle of a dialect whose executions go to a recorder, and the recorder."""
     instance = driver(database="Tests", schema="Probe", table="Probe")
     recorder = _Recorder_(**kwargs)
     instance.executeone = recorder
     return instance, recorder
 
 def test_microsoft_reads_every_binary_described_type_as_its_value():
+    """A date that pymssql describes as BINARY reads as a date, and a real binary still reads as bytes."""
     db = MicrosoftDatabaseAPI()
     db._cursor_ = SimpleNamespace(description=[("Day", pymssql.BINARY, None, None, None, None, None), ("Blob", pymssql.BINARY, None, None, None, None, None)])
     frame = db._frame_([(date(2026, 1, 2), b"x")], legacy=False)
@@ -43,12 +58,14 @@ def test_microsoft_reads_every_binary_described_type_as_its_value():
 
 @pytest.mark.parametrize("driver, declared, checked", ((PostgresDatabaseAPI, "TEXT", "text"), (MicrosoftDatabaseAPI, "NVARCHAR(MAX)", "nvarchar"), (OracleDatabaseAPI, "CLOB", "CLOB")))
 def test_text_declares_each_dialects_unbounded_type(driver, declared, checked):
+    """`Text` creates and checks each dialect's unbounded type, and reads as a string."""
     assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, Text) == declared
     assert driver._mapped_(driver._CHECK_DATATYPE_MAPPING_, Text) == checked
     assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, pl.String) != "CLOB"
     assert driver._normalize_(Text) is pl.String
 
 def test_oracle_fetches_a_character_lob_as_a_string():
+    """Both Oracle fetch handlers read a character LOB as text and leave any other column to the driver."""
     cursor = SimpleNamespace(arraysize=100, var=lambda kind, arraysize: (kind, arraysize))
     for kind in (oracledb.DB_TYPE_CLOB, oracledb.DB_TYPE_NCLOB):
         assert OracleDatabaseAPI._text_(cursor, SimpleNamespace(type_code=kind)) == (oracledb.DB_TYPE_LONG, 100)
@@ -57,6 +74,7 @@ def test_oracle_fetches_a_character_lob_as_a_string():
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_ddl_builds_a_table_without_a_connection(driver):
+    """`ddl` renders the columns in order, the key clause and the named target, without connecting."""
     instance = driver(database="Tests", schema="Probe", table="Probe")
     statement = instance.ddl(structure=_STRUCTURE_)
     assert statement.startswith("CREATE TABLE") and instance._target_("Probe", "Probe") in statement
@@ -67,11 +85,13 @@ def test_ddl_builds_a_table_without_a_connection(driver):
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_ddl_needs_a_table_and_a_structure(driver):
+    """`ddl` raises without a table or without a structure."""
     with pytest.raises(ValueError): driver(database="Tests", schema="Probe").ddl(structure=_STRUCTURE_)
     with pytest.raises(ValueError): driver(database="Tests", schema="Probe", table="Probe").ddl()
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_create_runs_the_statement_ddl_builds(driver):
+    """Creating a missing table runs exactly the statement `ddl` returns."""
     instance, recorder = recorded(driver)
     instance._provision_ = lambda *args: None
     instance.exists = lambda **kwargs: False
@@ -80,6 +100,7 @@ def test_create_runs_the_statement_ddl_builds(driver):
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_create_rebuilds_an_empty_mismatched_table(driver):
+    """`create` drops and creates again a table that differs and holds no rows."""
     instance, recorder = recorded(driver)
     instance._provision_ = lambda *args: None
     instance.exists = lambda **kwargs: True
@@ -90,6 +111,7 @@ def test_create_rebuilds_an_empty_mismatched_table(driver):
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_create_refuses_to_drop_a_mismatched_table_holding_rows(driver):
+    """`create` raises, and runs nothing, on a table that differs and holds rows."""
     instance, recorder = recorded(driver)
     instance._provision_ = lambda *args: None
     instance.exists = lambda **kwargs: True
@@ -101,6 +123,7 @@ def test_create_refuses_to_drop_a_mismatched_table_holding_rows(driver):
 @pytest.mark.parametrize("driver", _DRIVERS_)
 @pytest.mark.parametrize("operator", ("=", "<>", "<", "<=", ">", ">=", "LIKE"))
 def test_compare_quotes_the_column_and_binds_the_value(driver, operator):
+    """`compare` quotes the column for the dialect and passes the value as a parameter, for every operator."""
     instance = driver(database="Tests")
     condition, parameters = instance.compare("StoppedAt", operator, 5)
     (name, value), = parameters.items()
@@ -108,6 +131,7 @@ def test_compare_quotes_the_column_and_binds_the_value(driver, operator):
     assert QueryAPI(condition)(driver._PARAMETER_TOKEN_, **parameters)[2] == (5,)
 
 def test_compare_never_collides_with_where():
+    """`compare` and `where` on one column can be joined, since their parameters have different names."""
     db = PostgresDatabaseAPI(database="Tests")
     condition, parameters = db.compare("StoppedAt", "<", 5)
     equal, bound = db.where(StoppedAt=3)
@@ -116,34 +140,42 @@ def test_compare_never_collides_with_where():
 
 @pytest.mark.parametrize("operator", ("!=", "IN", "; DROP", "like", ""))
 def test_compare_rejects_any_other_operator(operator):
+    """An operator outside the fixed set raises, so no SQL gets in through it."""
     with pytest.raises(ValueError): PostgresDatabaseAPI(database="Tests").compare("StoppedAt", operator, 5)
 
 def test_compare_rejects_null():
+    """Comparing with None raises and points to `where`."""
     with pytest.raises(ValueError, match="where"): PostgresDatabaseAPI(database="Tests").compare("StoppedAt", "=", None)
 
 def test_postgres_insert_returns_through_returning():
+    """On Postgres an insert returns columns with a RETURNING clause at its end."""
     db = PostgresDatabaseAPI(database="Tests")
     statement = db._returning_('"Probe"."Probe"', ["Name"], ["UID"], rows=2)
     assert statement == 'INSERT INTO "Probe"."Probe" ("Name") VALUES (:Name_0:), (:Name_1:) RETURNING "UID"'
 
 def test_microsoft_insert_returns_through_output_before_values():
+    """On SQL Server an insert returns columns with an OUTPUT clause before VALUES."""
     db = MicrosoftDatabaseAPI(database="Tests")
     statement = db._returning_("[Probe].[Probe]", ["Name"], ["UID"])
     assert statement == "INSERT INTO [Probe].[Probe] ([Name]) OUTPUT inserted.[UID] VALUES (:Name:);"
 
 @pytest.mark.parametrize("driver", (PostgresDatabaseAPI, MicrosoftDatabaseAPI))
 def test_insert_returning_reads_back_every_chunk(driver):
+    """A batch past the parameter limit runs as several statements, and the rows of each come back joined."""
     instance, recorder = recorded(driver)
+    # One parameter per statement, so each of the three rows is a chunk of its own
     instance._PARAMETER_LIMIT_ = 1
     frame = instance.insert(data=[{"Name": "A"}, {"Name": "B"}, {"Name": "C"}], returning="UID")
     assert len(recorder.statements) == 3 and frame["UID"].to_list() == [1, 2, 3]
     assert recorder.bindings[0] == {"Name": "A"}
 
 def test_insert_returning_needs_named_columns():
+    """An insert of positional rows cannot return columns."""
     instance, _ = recorded(PostgresDatabaseAPI)
     with pytest.raises(ValueError): instance.insert(data=[("A",)], returning="UID")
 
 def test_oracle_insert_reads_each_row_back_by_rowid():
+    """On Oracle each inserted row is read back by the ROWID its insert reported."""
     instance, recorder = recorded(OracleDatabaseAPI, rowid="AAAR1")
     frame = instance.insert(data=[{"Name": "A"}, {"Name": "B"}], returning=["UID"])
     assert [statement.split()[0] for statement in recorder.statements] == ["INSERT", "SELECT", "INSERT", "SELECT"]
@@ -152,6 +184,7 @@ def test_oracle_insert_reads_each_row_back_by_rowid():
     assert len(frame) == 2
 
 def test_oracle_upsert_selects_the_returning_columns_by_the_natural_key():
+    """On Oracle an upsert reads its rows back by key, with the bindings of the merge."""
     instance, recorder = recorded(OracleDatabaseAPI)
     frame = instance.upsert(data=[{"Name": "A", "Region": "X", "Value": 1.0}, {"Name": "B", "Region": "Y", "Value": 2.0}], key=["Name", "Region"], returning="UID")
     assert recorder.statements[0].startswith("MERGE INTO") and "RETURNING" not in recorder.statements[0]
@@ -159,8 +192,25 @@ def test_oracle_upsert_selects_the_returning_columns_by_the_natural_key():
     assert recorder.bindings[0] == recorder.bindings[1] and len(frame) == 1
 
 def test_oracle_keyed_select_binds_a_single_row_by_name():
+    """The Oracle read-back of a single row binds its key under the plain column name."""
     db = OracleDatabaseAPI(database="Tests")
     assert db._keyed_('"Probe"."Probe"', ["Name"], ["UID", "Name"]) == 'SELECT "UID", "Name" FROM "Probe"."Probe" WHERE ("Name" = :Name:)'
 
 def test_oracle_merge_statement_still_cannot_return():
+    """Asking the Oracle merge itself to return columns raises."""
     with pytest.raises(NotImplementedError): OracleDatabaseAPI(database="Tests")._upsert_('"Probe"."Probe"', ["Name"], ["Name"], returning=["UID"])
+
+def test_the_package_imports_and_builds_every_dialect_without_any_driver():
+    """A machine with one driver, or none, still imports the package; only connecting needs the dialect's own driver."""
+    # A None entry in sys.modules makes an import fail as if the driver were not installed; a fresh process starts clean
+    script = (
+        "import sys\n"
+        "for name in ('psycopg', 'oracledb', 'pymssql'): sys.modules[name] = None\n"
+        "from Library.Database import PostgresDatabaseAPI, OracleDatabaseAPI, MicrosoftDatabaseAPI\n"
+        "for dialect in (PostgresDatabaseAPI, OracleDatabaseAPI, MicrosoftDatabaseAPI):\n"
+        "    try: dialect()._driver_(admin=False)\n"
+        "    except ImportError: print('missing')\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split().count("missing") == 3

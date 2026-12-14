@@ -1,3 +1,10 @@
+"""Records as dataclasses: `DataclassAPI`, which exports itself as plain data, and `DatametaAPI`, its column names.
+
+`Record.ID.Field` gives the column a field is stored under and `Record.OID.Field.Inner` a dotted path into a nested
+record; both raise on a name the class does not have. `data`, `tuple`, `list`, `dict` and `json` export a record: a
+related record becomes its UID, an enum member its name, and a MISSING value is left out. `overridefield` marks a
+property that exports as a field would, and `coerce` clears the default such a property leaves on its InitVar.
+"""
 import re
 import json
 import typing
@@ -11,15 +18,38 @@ from typing_extensions import Self
 from Library.Utility.Typing import MISSING
 
 def overridefield(func):
+    """Marks a property getter so its value is exported along with the fields; goes under `@property`."""
     func._overridefield_ = True
     return func
 
 def coerce(value: Any) -> Any:
+    """
+    Turns the default of an InitVar that shares its name with a property into MISSING.
+
+    The property replaces the InitVar's class attribute, so dataclasses takes the property object itself as the default.
+
+    Args:
+        value: The constructor argument.
+
+    Returns:
+        MISSING when the caller gave nothing, else the value.
+    """
     return MISSING if isinstance(value, property) else value
 
 class DatametaAPI:
+    """
+    The column names of a dataclass, read as attributes and checked against its fields and properties.
+
+    It prints, compares and hashes as its own name, so it can stand wherever a column name is expected.
+    """
 
     def __init__(self, cls: type, name: Union[str, None] = None, full: bool = False):
+        """
+        Args:
+            cls: The dataclass described.
+            name: The column name carried so far, None at the root.
+            full: If True, nested names are dotted paths from the root; otherwise the outer field's name stands for them all.
+        """
         self._cls_ = cls
         self._name_ = name
         self._full_ = full
@@ -99,33 +129,56 @@ class DatametaAPI:
         return next((child for child in DatametaAPI._descendants_(DataclassAPI) if child.__name__ in names), None)
 
     def __getattr__(self, item: str) -> Any:
+        """Resolves an attribute of the dataclass; see `_resolve_`."""
         return self._resolve_(self._cls_, self._name_, self._full_, item)
 
     def __str__(self) -> str:
+        """Returns the column name, or the class name at the root."""
         return self._name_ if self._name_ else self._cls_.__name__
 
     def __repr__(self) -> str:
+        """Returns the quoted form of the column name, or of the class name at the root."""
         return repr(self._name_ if self._name_ else self._cls_.__name__)
 
     def __eq__(self, other: Any) -> bool:
+        """Compares by name, with plain strings too."""
         return str(self) == str(other)
 
     def __hash__(self) -> int:
+        """Hashes as the name, so a lookup by the plain string finds it."""
         return hash(str(self))
 
 @dataclass
 class DataclassAPI:
+    """
+    The base of every record: a keyword-only `UID`, column metadata on the class, and export to plain data.
+
+    Args:
+        UID: The identifier another record refers to this one by; MISSING until it is known.
+    """
 
     UID: Any = field(default=MISSING, kw_only=True)
 
+    # Nested records that flatten expands even when they carry a UID; a documented subclass seam
     _flatten_: ClassVar[tuple[str, ...]] = ()
 
     def __init_subclass__(cls, **kwargs):
+        """Gives every subclass its metadata: `ID` for column names, `OID` for dotted paths."""
         super(DataclassAPI, cls).__init_subclass__(**kwargs)
         cls.ID = DatametaAPI(cls, full=False)
         cls.OID = DatametaAPI(cls, full=True)
 
     def _parse_(self, name, flatten=False):
+        """
+        Reads one attribute in its exported form.
+
+        Args:
+            name: The attribute.
+            flatten: If True, a nested record listed in `_flatten_` is returned whole.
+
+        Returns:
+            An enum member's name, a related record's UID once it has one, else the value itself.
+        """
         f = getattr(self, name)
         if isinstance(f, Enum): return f.name
         if flatten and name in self._flatten_ and isinstance(f, DataclassAPI): return f
@@ -134,16 +187,29 @@ class DataclassAPI:
 
     @classmethod
     def initvars(cls) -> set[str]:
+        """Returns the names the constructor accepts, InitVar arguments included."""
+        # dataclasses keeps a ClassVar among the fields and tells it apart only by this private marker
         return {name for name, f in cls.__dataclass_fields__.items()
                 if f.init and getattr(f, "_field_type", None) != getattr(dataclasses, "_FIELD_CLASSVAR", None)}
 
     @classmethod
     def fields(cls) -> set[str]:
+        """Returns every field name, InitVar and private ones included."""
         return {name for name, f in cls.__dataclass_fields__.items()
                 if getattr(f, "_field_type", None) != getattr(dataclasses, "_FIELD_CLASSVAR", None)}
 
     @classmethod
     def parse(cls, data: Union[tuple, list, dict], **overrides) -> Self:
+        """
+        Builds a record from raw data.
+
+        Args:
+            data: A dictionary, whose unknown keys are ignored, or a row of positional arguments.
+            **overrides: Arguments that win over a dictionary's values.
+
+        Returns:
+            The record.
+        """
         if isinstance(data, dict):
             valid = cls.initvars()
             kwargs = {k: v for k, v in data.items() if k in valid}
@@ -152,6 +218,15 @@ class DataclassAPI:
         return cls(*data, **overrides)
 
     def update(self, **kwargs) -> Self:
+        """
+        Sets several attributes at once, ignoring the ones the record does not have.
+
+        Args:
+            **kwargs: The new values by name.
+
+        Returns:
+            Self reference.
+        """
         for k, v in kwargs.items():
             if hasattr(self, k):
                 setattr(self, k, v)
@@ -160,9 +235,20 @@ class DataclassAPI:
     @staticmethod
     @functools.cache
     def _plan_(cls):
+        """
+        Lists what a class can export.
+
+        Args:
+            cls: The dataclass.
+
+        Returns:
+            A (name, is an InitVar, is shown in repr) triple per field, and a (name, is an override field) pair per property,
+            base classes first. Cached per class.
+        """
         classvar = getattr(dataclasses, "_FIELD_CLASSVAR", None)
         initvar = getattr(dataclasses, "_FIELD_INITVAR", None)
         fields = []
+        # Read from the class's own dictionary, so a subclass without `@dataclass` exports no field, inherited ones included
         for f_name, f in cls.__dict__.get("__dataclass_fields__", {}).items():
             kind = getattr(f, "_field_type", None)
             if kind == classvar:
@@ -180,6 +266,12 @@ class DataclassAPI:
     @staticmethod
     @functools.cache
     def _names_(cls, include_fields, include_initvar_fields, include_hidden_fields, include_override_fields, include_properties) -> tuple:
+        """
+        Selects the names one combination of export flags keeps; see `data` for the flags.
+
+        Returns:
+            The names, fields before properties. Cached per class and flags, so exporting a record never inspects its class.
+        """
         fields, properties = DataclassAPI._plan_(cls)
         names = []
         if include_fields: names += [name for name, initvar, visible in fields if (include_initvar_fields if initvar else include_hidden_fields or visible)]
@@ -187,6 +279,21 @@ class DataclassAPI:
         return tuple(names)
 
     def data(self, include_fields=True, include_initvar_fields=False, include_hidden_fields=False, include_override_fields=True, include_properties=False, include_missing_fields=False, flatten=False):
+        """
+        Exports the record as (name, value) pairs: a related record as its UID once it has one, an enum member as its name.
+
+        Args:
+            include_fields: If True, includes the fields.
+            include_initvar_fields: If True, includes the InitVar fields too.
+            include_hidden_fields: If True, includes the fields left out of repr, the private ones.
+            include_override_fields: If True, includes the properties marked with `overridefield`.
+            include_properties: If True, includes every other property.
+            include_missing_fields: If True, keeps the values that are MISSING.
+            flatten: If True, expands a nested record that has no UID, or that `_flatten_` lists, into `Field.Inner` pairs.
+
+        Returns:
+            The pairs, fields before properties.
+        """
         result, nested = [], self._flatten_ if flatten else ()
         for name in self._names_(type(self), include_fields, include_initvar_fields, include_hidden_fields, include_override_fields, include_properties):
             value = getattr(self, name)
@@ -201,6 +308,7 @@ class DataclassAPI:
         return result
 
     def tuple(self, include_fields=True, include_initvar_fields=False, include_hidden_fields=False, include_override_fields=True, include_properties=False, include_missing_fields=False, flatten=False):
+        """Exports the values as a tuple; see `data` for the arguments."""
         return tuple(v for _, v in self.data(
             include_fields=include_fields,
             include_initvar_fields=include_initvar_fields,
@@ -212,6 +320,7 @@ class DataclassAPI:
         ))
 
     def list(self, include_fields=True, include_initvar_fields=False, include_hidden_fields=False, include_override_fields=True, include_properties=False, include_missing_fields=False, flatten=False):
+        """Exports the values as a list; see `data` for the arguments."""
         return [v for _, v in self.data(
             include_fields=include_fields,
             include_initvar_fields=include_initvar_fields,
@@ -223,6 +332,7 @@ class DataclassAPI:
         )]
 
     def dict(self, include_fields=True, include_initvar_fields=False, include_hidden_fields=False, include_override_fields=True, include_properties=False, include_missing_fields=False, flatten=False):
+        """Exports the record as a dictionary; see `data` for the arguments."""
         return dict(self.data(
             include_fields=include_fields,
             include_initvar_fields=include_initvar_fields,
@@ -234,6 +344,15 @@ class DataclassAPI:
         ))
 
     def json(self, include_fields=True, include_initvar_fields=False, include_hidden_fields=False, include_override_fields=True, include_properties=False, flatten=False, **extras) -> str:
+        """
+        Exports the record as a JSON object, without its None and missing values; see `data` for the flags.
+
+        Args:
+            **extras: Further entries, which win over the record's own.
+
+        Raises:
+            TypeError: If a value has no JSON form, a datetime for one.
+        """
         d = self.dict(include_fields=include_fields, include_initvar_fields=include_initvar_fields, include_hidden_fields=include_hidden_fields, include_override_fields=include_override_fields, include_properties=include_properties, flatten=flatten)
         d.update(extras)
         return json.dumps({k: v for k, v in d.items() if v is not None and v is not MISSING})

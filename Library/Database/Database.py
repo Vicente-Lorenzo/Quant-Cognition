@@ -1,3 +1,13 @@
+"""The dialect-independent database layer: `DatabaseAPI`, the base every dialect extends, and the column markers.
+
+A handle names a server, a database, a schema and a table, and connects only when it is entered or a statement needs
+it. A call may name another database, schema or table: it then runs on a pooled clone of the handle, which borrows the
+handle's connection when only the schema or the table differs. SQL is written once with `::name::`, `:name:` and `:?:`
+placeholders (see `QueryAPI`); each dialect supplies its quoting, type tables, upsert and the `.sql` templates in its folder.
+
+A table structure is a dictionary from column name to polars or Python type. `PrimaryKey`, `IdentityKey` and
+`ForeignKey` wrap the type of a key column, and `Text` declares an unbounded string.
+"""
 import time
 import uuid
 import datetime
@@ -22,7 +32,11 @@ from Library.Utility.Typing import MISSING, Missing
 @dataclass
 class IdentityKey:
     """
-    Represents an auto-generated identity column (surrogate key).
+    A column whose values the database generates (a surrogate key).
+
+    Args:
+        dtype: The column type, an integer one.
+        primary: If True the column is the primary key, or part of it; otherwise it is declared UNIQUE.
     """
     dtype: Union[type, pl.DataType]
     primary: bool = False
@@ -30,14 +44,23 @@ class IdentityKey:
 @dataclass
 class PrimaryKey:
     """
-    Represents a primary key in the database structure.
+    A primary key column; several in one structure form a composite key.
+
+    Args:
+        dtype: The column type.
     """
     dtype: Union[type, pl.DataType]
 
 @dataclass
 class ForeignKey:
     """
-    Represents a foreign key in the database structure.
+    A column referencing another table.
+
+    Args:
+        dtype: The column type.
+        reference: The referenced column as SQL, `"Schema"."Table"("Column")`, followed by any clause such as
+            `ON DELETE CASCADE`.
+        primary: If True the column is also part of the primary key.
     """
     dtype: Union[type, pl.DataType]
     reference: str
@@ -54,17 +77,30 @@ class Text:
 
 class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     """
-    Abstract base class for database integrations.
+    The base of every dialect: connection handling, schema changes, reads and writes against one server.
+
+    Every call takes its target as `database`, `schema` and `table`. An omitted one falls back to the handle's own, and a
+    list or tuple runs the call once per item. A dialect sets the type tables and the limits below and implements the
+    abstract hooks (`_driver_`, `_quote_`, `_cast_`, `_limit_`, `_upsert_`); every other hook defaults to standard SQL
+    and is overridden where an engine differs.
     """
 
+    # The column list of a select that names none
     _ALL_: str = "*"
+    # The database an administrative connection opens
     _ADMIN_: Union[str, None] = None
+    # Renders the driver's placeholder for the n-th parameter of a statement, counted from 1
     _PARAMETER_TOKEN_: Callable[[int], str] | None = None
+    # The most parameters one multi-row statement binds; `_chunks_` splits the rows by it
     _PARAMETER_LIMIT_: int = 1000
+    # Joins the expected columns in the structure check
     _CHECK_SEPARATOR_: str = ",\n    "
+    # The handles scope() bound, keyed by class and link; a context variable, so each thread and request has its own
     _SCOPES_: contextvars.ContextVar = contextvars.ContextVar("_SCOPES_", default=None)
+    # The result of a catalog search that finds nothing
     _CATALOG_: pl.DataFrame = pl.DataFrame({"Database": [], "Schema": [], "Table": [], "Column": []})
 
+    # The Python types a structure may declare a column with
     _PYTHON_DATATYPE_MAPPING_: dict = {
         bytes: pl.Binary,
         bool: pl.Boolean,
@@ -76,12 +112,18 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         Text: pl.String
     }
 
+    # Polars type to SQL type, set by each dialect: the name the catalog reports, then the name CREATE TABLE declares
     _CHECK_DATATYPE_MAPPING_: Union[dict, None] = None
     _CREATE_DATATYPE_MAPPING_: Union[dict, None] = None
-    _DESCRIPTION_DATATYPE_MAPPING_: Union[tuple, None] = None
+    # The structure a call uses when it is given none; a subclass or an instance may set it
     _STRUCTURE_: dict[str, type | type[pl.DataType] | pl.DataType | IdentityKey | PrimaryKey | ForeignKey] | None = None
 
     def __init_subclass__(cls, **kwargs) -> None:
+        """
+        Loads the `.sql` templates from the dialect's own folder.
+
+        Only a direct subclass, a dialect, carries templates; a class derived from a dialect inherits them.
+        """
         super().__init_subclass__(**kwargs)
         if DatabaseAPI not in cls.__bases__: return
         module: str = traceback_package(package=cls.__module__)
@@ -117,6 +159,20 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                  legacy: bool,
                  migrate: bool,
                  autocommit: bool) -> None:
+        """
+        Args:
+            host: The database host address.
+            port: The database port number.
+            user: The database username.
+            password: The database password.
+            admin: If True, connects to the dialect's administrative database instead of `database`.
+            database: The default database of every call, or None.
+            schema: The default schema of every call, or None.
+            table: The default table of every call, or None.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+            migrate: If True, entering the handle creates or migrates its database, schema and table first.
+            autocommit: If True, every statement commits on its own; otherwise `commit` ends the transaction.
+        """
         super().__init__(legacy=legacy)
 
         self._host_: str = host
@@ -134,8 +190,10 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         self._connection_ = None
         self._transaction_ = None
         self._cursor_ = None
+        # Set on a clone: the handle it came from, and whether it is using that handle's connection
         self._origin_ = None
         self._borrowed_ = False
+        # Clones by parameter hash, so repeated calls on another table reuse one handle; the lock guards the pool
         self._pool_ = {}
         self._lock_ = threading.RLock()
 
@@ -143,38 +201,91 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     @property
     @abstractmethod
-    def _quote_(self) -> tuple[str, str]: raise NotImplementedError
+    def _quote_(self) -> tuple[str, str]:
+        """Returns the characters that open and close a quoted identifier."""
+        raise NotImplementedError
 
     @abstractmethod
-    def _cast_(self, column: str) -> str: raise NotImplementedError
+    def _cast_(self, column: str) -> str:
+        """Returns the expression casting a column to text, so `search` can compare any type."""
+        raise NotImplementedError
 
     @abstractmethod
-    def _limit_(self, sql: str, limit: int) -> str: raise NotImplementedError
+    def _limit_(self, sql: str, limit: int) -> str:
+        """Returns a select restricted to its first `limit` rows."""
+        raise NotImplementedError
 
     @abstractmethod
-    def _upsert_(self, target: str, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str] = (), returning: Sequence[str] = (), rows: int = 1) -> str: raise NotImplementedError
+    def _upsert_(self, target: str, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str] = (), returning: Sequence[str] = (), rows: int = 1) -> str:
+        """
+        Builds the statement that inserts rows, or updates the ones whose key already exists.
+
+        Args:
+            target: The quoted table.
+            columns: The columns each row carries.
+            keys: The conflict key.
+            exclude: Columns left alone when a row is updated.
+            returning: The columns to return; none by default.
+            rows: The number of rows the statement carries.
+
+        Returns:
+            The statement, its placeholders named as `_values_` names them.
+        """
+        raise NotImplementedError
 
     @abstractmethod
-    def _driver_(self, admin: bool) -> Any: raise NotImplementedError
+    def _driver_(self, admin: bool) -> Any:
+        """
+        Opens a connection with the dialect's driver.
+
+        Args:
+            admin: If True, connects to the administrative database.
+
+        Returns:
+            The driver's connection, its autocommit mode already set.
+        """
+        raise NotImplementedError
 
     def _borrow_(self, admin: bool) -> Any:
+        """
+        Finds the live connection this clone can share with the handle it was cloned from.
+
+        Sharing is refused for an administrative connection, for a transactional one (two handles would share one
+        transaction), for a disconnected origin and when `_link_` differs, as it does for another database.
+
+        Args:
+            admin: Whether an administrative connection is asked for.
+
+        Returns:
+            The origin's connection, or None when this handle must open its own.
+        """
         origin = self._origin_
         if admin or origin is None or not self.autocommited() or not origin.connected(): return None
         return origin._connection_ if origin._link_ == self._link_ else None
 
     def _raw_(self) -> Any:
+        """Returns a cursor that yields binary values as raw bytes; the driver's plain cursor by default."""
         return self._connection_.cursor()
 
     def _connect_(self, admin: bool = False) -> None:
+        """
+        Borrows the origin's connection or opens one, then opens this handle's own cursor on it.
+
+        Args:
+            admin: If True, connects to the administrative database.
+        """
         shared = self._borrow_(admin)
         self._borrowed_ = shared is not None
         self._connection_ = shared if self._borrowed_ else self._driver_(admin=admin or self._admin_)
         self._transaction_ = False
         self._cursor_ = self._connection_.cursor()
 
-    def __enter__(self) -> Self: return self.migration() if self._migrate_ else self.connect()
+    def __enter__(self) -> Self:
+        """Connects, running the full migration first when the handle was built with `migrate=True`."""
+        return self.migration() if self._migrate_ else self.connect()
 
     def _disconnect_(self) -> None:
+        """Closes the cursor, and the connection too unless it is borrowed: its origin closes that one."""
         if self._cursor_ is not None:
             self._cursor_.close()
             self._cursor_ = None
@@ -184,49 +295,79 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             self._borrowed_ = False
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+        """Commits when the block succeeded, rolls back when it raised, then disconnects; see `ServiceAPI.__exit__`."""
         if exc_type or exc_val or exc_tb: self.rollback()
         else: self.commit()
         return super().__exit__(exc_type, exc_val, exc_tb)
 
     @staticmethod
     def _select_(target: str, columns: str) -> str:
+        """Returns a SELECT of a column list that is already rendered."""
         return f"SELECT {columns} FROM {target}"
 
     @staticmethod
     def _condition_(sql: str, condition: Union[str, None]) -> str:
+        """Returns the statement with a WHERE clause, or unchanged without a condition."""
         return f"{sql} WHERE {condition}" if condition else sql
 
     @staticmethod
     def _order_(sql: str, order: Union[str, None]) -> str:
+        """Returns the statement with an ORDER BY clause, or unchanged without an order."""
         return f"{sql} ORDER BY {order}" if order else sql
 
     @staticmethod
     def _insert_(target: str, columns: str, values: str) -> str:
+        """Returns an INSERT of one row; an empty column list inserts by position."""
         return f"INSERT INTO {target} ({columns}) VALUES ({values})" if columns else f"INSERT INTO {target} VALUES ({values})"
 
     @staticmethod
     def _update_(target: str, set_string: str) -> str:
+        """Returns an UPDATE with the given assignments and no condition."""
         return f"UPDATE {target} SET {set_string}"
 
     @staticmethod
     def _delete_(target: str) -> str:
+        """Returns a DELETE with no condition."""
         return f"DELETE FROM {target}"
 
     @staticmethod
     def _add_(target: str, column: str, datatype: str) -> str:
+        """Returns the ALTER TABLE that adds a column."""
         return f"ALTER TABLE {target} ADD {column} {datatype}"
 
     @staticmethod
     def _drop_(target: str, column: str) -> str:
+        """Returns the ALTER TABLE that drops a column."""
         return f"ALTER TABLE {target} DROP COLUMN {column}"
 
     @staticmethod
     def _concat_(frames: Sequence) -> pl.DataFrame:
+        """
+        Joins frames by row.
+
+        Args:
+            frames: The frames, all Polars or all Pandas.
+
+        Returns:
+            One frame, Polars column types widened to fit every part; an empty Polars frame when there are none.
+        """
         if not frames: return pl.DataFrame()
         return pl.concat(frames, how="vertical_relaxed") if isinstance(frames[0], pl.DataFrame) else pd.concat(frames)
 
     @classmethod
     def _normalize_(cls, dtype) -> type:
+        """
+        Reduces a structure dtype to the polars type class the type tables are keyed by.
+
+        Args:
+            dtype: A polars type or instance, a Python type, `Text` or a key wrapper.
+
+        Returns:
+            The polars type class.
+
+        Raises:
+            TypeError: If the dtype is none of those.
+        """
         if isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)): dtype = dtype.dtype
         dtype = cls._PYTHON_DATATYPE_MAPPING_.get(dtype, dtype)
         if isinstance(dtype, type) and issubclass(dtype, pl.DataType): return dtype
@@ -244,53 +385,112 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
         Returns:
             The dialect's type name.
+
+        Raises:
+            KeyError: If the table lacks the type: of the aware datetimes it holds `pl.Datetime(time_zone="UTC")` alone, in
+                microseconds.
+            TypeError: If the dtype is not a type a structure accepts.
         """
         inner = dtype.dtype if isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)) else dtype
         # Text and an aware Datetime have their own entries; normalizing first would fold them into String and naive Datetime.
         return mapping[inner] if inner is Text or isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
 
     def _target_(self, schema: str, table: str) -> str:
+        """Returns the quoted `schema.table` name every statement is written against."""
         ql, qr = self._quote_
         return f"{ql}{schema}{qr}.{ql}{table}{qr}"
 
     def _quoted_(self, *columns: str, prefix: str = "") -> str:
+        """Returns the quoted columns joined with commas, each behind an optional prefix such as `source.`."""
         ql, qr = self._quote_
         return ", ".join(f"{prefix}{ql}{c}{qr}" for c in columns)
 
     def _pairs_(self, columns: Sequence[str], left: str, right: str, separator: str = ", ") -> str:
+        """
+        Builds `left.column = right.column` for each column.
+
+        Args:
+            columns: The column names.
+            left: The prefix of the left side.
+            right: The prefix of the right side.
+            separator: The text between pairs: a comma for assignments, ` AND ` for a join condition.
+
+        Returns:
+            The joined pairs.
+        """
         return separator.join(f"{self._quoted_(column, prefix=left)} = {self._quoted_(column, prefix=right)}" for column in columns)
 
     @staticmethod
     def _updatable_(columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str]) -> list:
+        """Returns the columns an upsert may overwrite: neither keys nor excluded ones."""
         return [column for column in columns if column not in keys and column not in exclude]
 
     def _matched_(self, columns: Sequence[str], keys: Sequence[str], exclude: Sequence[str]) -> str:
+        """
+        Builds the WHEN clauses of a MERGE between `target` and `source`.
+
+        Args:
+            columns: The columns each row carries.
+            keys: The conflict key.
+            exclude: Columns left alone when a row is updated.
+
+        Returns:
+            The clauses; a matched row is left alone when no column may be updated.
+        """
         updates = self._pairs_(self._updatable_(columns, keys, exclude), "target.", "source.")
         matched = f" WHEN MATCHED THEN UPDATE SET {updates}" if updates else ""
         return f"{matched} WHEN NOT MATCHED THEN INSERT ({self._quoted_(*columns)}) VALUES ({self._quoted_(*columns, prefix='source.')})"
 
     @staticmethod
     def _binding_(column: str, index: int = MISSING) -> str:
+        """Returns the parameter name of a column, numbered by row when a statement carries several rows."""
         return column if index is MISSING else f"{column}_{index}"
 
     def _values_(self, columns: Sequence[str], rows: int = 1) -> str:
+        """
+        Builds the placeholders of a VALUES list.
+
+        Args:
+            columns: The columns each row binds.
+            rows: The number of rows; a single row binds plain column names, several bind numbered ones.
+
+        Returns:
+            One parenthesized group per row, comma separated.
+        """
         return ", ".join("(" + ", ".join(QueryAPI.named(self._binding_(column, MISSING if rows == 1 else index)) for column in columns) + ")" for index in range(rows))
 
     @staticmethod
     def _records_(frame: Union[pd.DataFrame, pl.DataFrame]) -> list:
+        """Returns a frame's rows as dictionaries, whether it is Polars or Pandas."""
         return frame.to_dicts() if hasattr(frame, "to_dicts") else frame.to_dict("records")
 
     @classmethod
     def _scalar_(cls, frame: Union[pd.DataFrame, pl.DataFrame]) -> Any:
+        """Returns the first value of the first row, or None for an empty frame."""
         records = cls._records_(frame)
         return next(iter(records[0].values())) if records else None
 
     @classmethod
     def _column_(cls, frame: Union[pd.DataFrame, pl.DataFrame]) -> list:
+        """Returns the first column of a frame as a list."""
         return [next(iter(row.values())) for row in cls._records_(frame)]
 
     @staticmethod
     def _hierarchy_(database: Any, schema: Any, table: Any) -> dict:
+        """
+        Checks that a target names every level above it, and returns the levels given.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            The non-empty levels by name, ready to fill a template.
+
+        Raises:
+            ValueError: If no level is given, a table lacks its schema or database, or a schema lacks its database.
+        """
         if table and (not database or not schema): raise ValueError("Schema and Database must be provided to operate on a Table")
         if schema and not database: raise ValueError("Database must be provided to operate on a Schema")
         if not database and not schema and not table: raise ValueError("At least one structure must be specified")
@@ -298,22 +498,47 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     @staticmethod
     def _require_(database: Any, schema: Any, table: Any, action: str) -> None:
+        """
+        Checks that a call on a table's rows or columns has a full target.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            action: What the caller is doing, for the error message.
+
+        Raises:
+            ValueError: If any of the three is missing.
+        """
         if not database or not schema or not table: raise ValueError(f"Database, Schema and Table must be provided to {action}")
 
     @property
     def _params_(self) -> dict:
+        """Returns the constructor arguments that rebuild this handle, used to clone it and to key the clone pool."""
         keys = ["_host_", "_port_", "_user_", "_password_", "_admin_", "_database_", "_schema_", "_table_", "_legacy_", "_migrate_", "_autocommit_"]
         return {k.strip("_"): v for k, v in self.__dict__.items() if k in keys}
 
     @property
     def _link_(self) -> tuple:
+        """Returns what identifies a physical connection: every parameter except schema, table, legacy and migrate."""
         return self._host_, self._port_, self._user_, self._password_, self._admin_, self._database_, self._autocommit_
 
     @property
     def _hash_(self) -> int:
+        """Returns the clone pool key of this handle's own parameters."""
         return hash(tuple(sorted(self._params_.items())))
 
     def _query_(self, query: QueryAPI, **kwargs) -> tuple[str, list[Union[int, str]], dict]:
+        """
+        Compiles a query with the handle's database, schema and table as default template values.
+
+        Args:
+            query: The query.
+            **kwargs: Template and parameter values, which override the defaults.
+
+        Returns:
+            The SQL text, the order its parameters bind in, and the values merged with the defaults.
+        """
         defaults = {}
         if self.database is not None: defaults["database"] = self.database
         if self.schema is not None: defaults["schema"] = self.schema
@@ -322,36 +547,98 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         sql, configuration = query.compile(self._PARAMETER_TOKEN_, **kwargs)
         return sql, configuration, kwargs
 
+    def _described_(self) -> tuple:
+        """
+        Maps the driver's cursor-description type codes to polars types, for columns outside the structure.
+
+        Returns:
+            (type code, polars type) pairs; empty here, so every unmapped column is inferred by polars.
+        """
+        return ()
+
     def _frame_(self, result, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """
+        Builds a frame from fetched rows, typed by the structure first and the driver's description second.
+
+        Args:
+            result: What a fetch returned: None, one row or a list of rows.
+            legacy: If True, returns a Pandas DataFrame; the handle's setting when omitted.
+
+        Returns:
+            The frame, its columns in cursor order.
+        """
         if result is None: rows = []
         elif isinstance(result, list): rows = result
         elif isinstance(result, tuple): rows = [result]
         else: rows = list(result)
         schema = {}
+        described = self._described_()
         for col_name, type_code, *_ in self._cursor_.description or []:
+            # The declared type wins: a driver's code cannot tell every type apart
             if self._STRUCTURE_ and col_name in self._STRUCTURE_:
                 schema[col_name] = self._normalize_(self._STRUCTURE_[col_name])
-            elif self._DESCRIPTION_DATATYPE_MAPPING_:
-                schema[col_name] = next((p for d, p in self._DESCRIPTION_DATATYPE_MAPPING_ if type_code == d), None)
             else:
-                schema[col_name] = None
+                schema[col_name] = next((p for d, p in described if type_code == d), None)
         return self.frame(data=rows, schema=schema, legacy=legacy)
 
     @staticmethod
     def _row_(name: str, datatype: str, is_pk: int, is_fk: int) -> str:
+        """
+        Renders one declared column as a row of the structure check's expected side.
+
+        Args:
+            name: The column name.
+            datatype: The type name the engine's catalog reports.
+            is_pk: 1 for a primary key column, else 0.
+            is_fk: 1 for a foreign key column, else 0.
+
+        Returns:
+            The row as SQL, a VALUES tuple here.
+        """
         return f"('{name}', '{datatype}', {is_pk}, {is_fk})"
 
     def _check_(self, structure: Union[dict, None] = None) -> str:
+        """
+        Renders a structure as the expected side of the structure check.
+
+        Args:
+            structure: The table structure definition, defaulting to the handle's.
+
+        Returns:
+            One `_row_` per column, joined with `_CHECK_SEPARATOR_`.
+        """
         structure = structure if structure is not None else self._STRUCTURE_
         return self._CHECK_SEPARATOR_.join(self._row_(name, self._mapped_(self._CHECK_DATATYPE_MAPPING_, dtype), int(self.primary(dtype)), int(isinstance(dtype, ForeignKey))) for name, dtype in structure.items())
 
     def _datatype_(self, dtype, *, indexed: bool = False) -> str:
+        """
+        Names the type a column is created with.
+
+        Args:
+            dtype: A structure dtype, key wrapper or plain type.
+            indexed: Whether the column is a key, for a dialect whose unbounded string cannot be indexed.
+
+        Returns:
+            The dialect's type name.
+        """
         return self._mapped_(self._CREATE_DATATYPE_MAPPING_, dtype)
 
     def _identity_(self) -> str:
+        """Returns the clause that makes a column a generated identity."""
         return " GENERATED ALWAYS AS IDENTITY"
 
     def _declare_(self, dtype, inline: bool = False) -> str:
+        """
+        Renders a column's type with its identity, uniqueness and reference clauses.
+
+        Args:
+            dtype: A structure dtype, key wrapper or plain type.
+            inline: If True, a primary key is declared on the column itself, for an ALTER TABLE, which has no
+                table-level clause.
+
+        Returns:
+            The declaration that follows the column name.
+        """
         datatype = self._datatype_(dtype, indexed=isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)))
         if inline and self.primary(dtype): datatype += " PRIMARY KEY"
         if isinstance(dtype, IdentityKey): return f"{datatype}{'' if dtype.primary else ' UNIQUE'}{self._identity_()}"
@@ -359,6 +646,15 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return datatype
 
     def _create_(self, structure: Union[dict, None] = None) -> str:
+        """
+        Renders a structure as the body of a CREATE TABLE.
+
+        Args:
+            structure: The table structure definition, defaulting to the handle's.
+
+        Returns:
+            The column declarations, then one PRIMARY KEY clause over every primary column.
+        """
         structure = structure if structure is not None else self._STRUCTURE_
         definitions = [f"{self._quoted_(name)} {self._declare_(dtype)}" for name, dtype in structure.items()]
         keys = [name for name, dtype in structure.items() if self.primary(dtype)]
@@ -369,20 +665,56 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def primary(dtype: Any) -> bool:
         """
         Checks whether a structure dtype takes part in the primary key.
-        :param dtype: A structure dtype, key wrapper or plain type.
-        :return: True for a primary key, or an identity or foreign key declared primary.
+
+        Args:
+            dtype: A structure dtype, key wrapper or plain type.
+
+        Returns:
+            True for a primary key, or an identity or foreign key declared primary.
         """
         return isinstance(dtype, PrimaryKey) or (isinstance(dtype, (IdentityKey, ForeignKey)) and dtype.primary)
 
     def _structure_keys_(self) -> list:
+        """Returns the primary key columns of the handle's own structure, empty without one."""
         if not self._STRUCTURE_: return []
         return [name for name, dtype in self._STRUCTURE_.items() if self.primary(dtype)]
 
     def _route_(self, method: str, database: Any, schema: Any, table: Any, args: tuple = (), **kwargs) -> Union[tuple[str | None, str | None, str | None], list]:
+        """
+        Resolves a call's target against the handle's defaults, running the call once per item when a level is a list.
+
+        Args:
+            method: The name of the public method being routed.
+            database: Target database(s); MISSING takes the handle's.
+            schema: Target schema(s); MISSING takes the handle's.
+            table: Target table(s); MISSING takes the handle's.
+            args: Positional arguments passed on to each repeated call.
+            **kwargs: Keyword arguments passed on to each repeated call.
+
+        Returns:
+            The resolved (database, schema, table), or the list of results when the call was repeated; the caller tells
+            the two apart by type.
+
+        Raises:
+            ValueError: If `refactor` is given several targets and a list of names of another length.
+        """
         db = database if database is not MISSING else self._database_
         sc = schema if schema is not MISSING else self._schema_
         tb = table if table is not MISSING else self._table_
         def resolve_refactor(items, field_name):
+            """
+            Renames each item to the name at the same position; a plain repeat would give every item the whole list of names.
+
+            Args:
+                items: The structures to rename.
+                field_name: The level they belong to: Database, Schema or Table.
+
+            Returns:
+                The handle in a list, marking the call as repeated.
+
+            Raises:
+                ValueError: If the names and the items differ in length.
+            """
             names = kwargs.get("name")
             if not isinstance(names, (list, tuple)) or len(names) != len(items):
                 raise ValueError(f"Name must be a list/tuple of the same length as {field_name}")
@@ -392,6 +724,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 kw.update({field_name.lower(): item, "name": n})
                 getattr(self, method)(*args, **kw)
             return [self]
+        # The parts of a repeated read stay Polars so they can be joined; the caller converts the whole once
         if isinstance(db, (list, tuple)):
             if method == "refactor" and isinstance(kwargs.get("name"), (list, tuple)): return resolve_refactor(db, "Database")
             return [getattr(self, method)(*args, database=d, schema=sc, table=tb, **{**kwargs, "legacy": False} if "legacy" in kwargs else kwargs) for d in db]
@@ -404,6 +737,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return db, sc, tb
 
     def _clone_(self, method: str, args: tuple, database: Any, schema: Any, table: Any, admin: Any, **kwargs) -> Union[Self, None]:
+        """
+        Runs a method on the clone that owns a target, when that target is not this handle's own.
+
+        Args:
+            method: The name of the method to run.
+            args: Its positional arguments.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            admin: Whether the call needs the administrative connection; MISSING takes the handle's setting.
+            **kwargs: Its keyword arguments.
+
+        Returns:
+            What the method returned on the connected clone, or None when this handle is the right one to run it.
+        """
         target_admin = admin if admin is not MISSING else self._admin_
         db = self.clone(database=database, schema=schema, table=table, admin=target_admin)
         if db is not self:
@@ -412,6 +760,23 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return None
 
     def _forward_(self, method: str, query: QueryAPI, args: tuple, database: Any, schema: Any, table: Any, admin: Any, kwargs: dict) -> tuple[Union[Self, None], dict]:
+        """
+        Sends an execution to the handle that owns its target.
+
+        Args:
+            method: The name of the executing method.
+            query: The query.
+            args: Its positional parameters.
+            database: Target database(s).
+            schema: Target schema(s).
+            table: Target table(s).
+            admin: Whether the call needs the administrative connection.
+            kwargs: Its named parameters.
+
+        Returns:
+            The handle the execution ran on, or None when the caller must run it itself, and the named parameters with the
+            target added. A fetch must follow on the returned handle, whose cursor holds the result.
+        """
         routed = self._route_(method, database, schema, table, args=(query, *args), admin=admin, **kwargs)
         if isinstance(routed, list): return self, kwargs
         database, schema, table = routed
@@ -420,6 +785,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return None, {**kwargs, **{key: value for key, value in {"database": database, "schema": schema, "table": table}.items() if value is not MISSING}}
 
     def _expand_(self, query: QueryAPI, frame: pl.DataFrame, database: Any, **kwargs) -> pl.DataFrame:
+        """
+        Repeats a catalog query inside each database it listed, since a catalog shows the tables of the connected one only.
+
+        Args:
+            query: The catalog query.
+            frame: Its result on the administrative connection.
+            database: The database pattern asked for; `%` means every one.
+            **kwargs: The remaining values of the query.
+
+        Returns:
+            The joined results, keeping the first result's rows for a database that returned none. The frame comes back
+            unchanged when a database was asked for and the only one listed is this handle's own.
+        """
         databases = frame["Database"].unique().to_list()
         if database != "%" and all(d == self.database for d in databases): return frame
         frames = []
@@ -429,6 +807,16 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return self._concat_(frames) if frames else frame
 
     def _close_(self, label: str, action: Callable) -> Self:
+        """
+        Ends the open transaction, if there is one.
+
+        Args:
+            label: The operation name the log lines carry.
+            action: The driver's commit or rollback.
+
+        Returns:
+            Self reference; nothing runs when disconnected, in autocommit mode or with no transaction open.
+        """
         if not self.connected(): self._log_.debug(lambda: f"{label} Operation: Skipped (Not Connected)")
         elif self.autocommited(): self._log_.debug(lambda: f"{label} Operation: Skipped (Autocommit Enabled)")
         elif not self.transitioned(): self._log_.debug(lambda: f"{label} Operation: Skipped (No Open Transaction)")
@@ -441,17 +829,44 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return self
 
     def _rows_(self, label: str, fetch: Callable, legacy: Union[bool, Missing]) -> Union[pd.DataFrame, pl.DataFrame]:
+        """
+        Fetches from the cursor into a frame, timed and logged, rolling back on failure.
+
+        Args:
+            label: The operation name the log lines carry.
+            fetch: The cursor call.
+            legacy: If True, returns a Pandas DataFrame; the handle's setting when omitted.
+
+        Returns:
+            The frame.
+        """
         timer, df = self._fetch_(callback=lambda: self._frame_(fetch(), legacy=legacy), abort=self.rollback)
         self._log_.debug(lambda: f"{label} Operation: Fetched {len(df)} Data Points ({timer.result()})")
         return df
 
     def _timed_(self, label: str, *callbacks: Callable) -> None:
+        """
+        Runs the steps of one migration stage in order and logs the time they took.
+
+        Args:
+            label: The stage the log line names.
+            *callbacks: The steps.
+        """
         timer = Timer().start()
         for callback in callbacks: callback()
         timer.stop()
         self._log_.info(lambda: f"Migration Operation: Migrated {label} ({timer.result()})")
 
     def _provision_(self, operation: str, database: Any, schema: Any, kwargs: dict) -> None:
+        """
+        Creates the database and the schema a table is about to live in, when they are missing.
+
+        Args:
+            operation: The operation name the log lines carry.
+            database: Target database; an empty one is skipped.
+            schema: Target schema; an empty one is skipped.
+            kwargs: The values the creation templates are filled with.
+        """
         if database and not self.exists(database=database, schema=None, table=None):
             self._log_.warning(lambda: f"{operation} Operation: Missing {database} Database")
             self.executeone(self._CREATE_DATABASE_QUERY_, **kwargs, admin=True).commit()
@@ -480,6 +895,16 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         self._log_.alert(lambda: f"{operation} Operation: {'Recreated' if recreate else 'Created'} {table} Table")
 
     def _repoint_(self, owner: str, name: str, clause: str, database: Any, table: Any) -> None:
+        """
+        Replaces one foreign key with the same key referencing another table.
+
+        Args:
+            owner: The table holding the key, already quoted.
+            name: The constraint name.
+            clause: The new constraint definition.
+            database: The database holding both tables.
+            table: The table the key now references, for the log line.
+        """
         constraint = self._quoted_(name)
         self.executeone(QueryAPI(f"ALTER TABLE {owner} DROP CONSTRAINT {constraint}"), database=database, admin=False)
         self.executeone(QueryAPI(f"ALTER TABLE {owner} ADD CONSTRAINT {constraint} {clause}"), database=database, admin=False)
@@ -487,7 +912,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     @property
     def database(self) -> Union[str, None]:
-        """Returns the current database name."""
+        """Returns the database this handle connects to, the administrative one for an admin handle or when none was given."""
         if self._admin_ or not self._database_: return self._ADMIN_
         return self._database_
 
@@ -507,7 +932,13 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return self._cursor_.rowcount if self._cursor_ is not None else 0
 
     def connected(self) -> bool:
-        """Checks if the database connection is active, dropping one the server has closed so the next connect opens a fresh one."""
+        """
+        Checks whether the connection is live, dropping one the server has closed so the next connect opens a fresh one.
+
+        Returns:
+            True with a live connection, and also with one lost inside an open transaction: replacing it would silently
+            lose the transaction's work, so its next statement or commit raises instead.
+        """
         if self._connection_ is None or self._cursor_ is None: return False
         if (self._transaction_ is True and not self.autocommited()) or not self._lost_(): return True
         self._log_.warning(lambda: "Connect Operation: Lost · The server closed the connection · Reconnecting")
@@ -515,6 +946,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return False
 
     def _lost_(self) -> bool:
+        """Returns whether the server closed the connection; False for a driver that does not report it."""
         return False
 
     def disconnected(self) -> bool:
@@ -550,18 +982,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def scope(cls, **params) -> Any:
         """
         Binds one connection to the enclosing block, for every attach() nested inside it to reuse.
-        :param params: Connection parameters, as passed to the constructor.
-        :return: A context manager yielding the bound instance.
 
-        A caller that makes several calls in a row otherwise pays a fresh connection for each, and a
-        connection is the expensive part by an order of magnitude — the server builds a backend
-        process for it. Scoping one to the unit of work spends that once. The binding lives in a
-        context variable, so concurrent requests never see each other's connection, and it is
-        released when the block exits — a connection is never reused across scopes, which is what
-        keeps the count bounded by work in flight rather than by uptime.
+        A caller that makes several calls in a row otherwise pays a fresh connection for each, and a connection is the
+        expensive part by an order of magnitude: the server builds a backend process for it. Scoping one to the unit of work
+        spends that once. The binding lives in a context variable, so concurrent requests never see each other's connection,
+        and it is released when the block exits. A connection is never reused across scopes, which is what keeps the count
+        bounded by work in flight rather than by uptime.
 
-        The binding is lazy: the connection opens on the first attach() that needs it, so wrapping a
-        unit of work that turns out to touch nothing costs nothing.
+        The binding is lazy: the connection opens on the first attach() that needs it, so wrapping a unit of work that turns
+        out to touch nothing costs nothing.
+
+        Args:
+            **params: Connection parameters, as passed to the constructor.
+
+        Returns:
+            A context manager yielding the bound instance.
         """
         db = cls(**params)
         scopes = {**(cls._SCOPES_.get() or {}), (cls, db._link_): db}
@@ -576,8 +1011,12 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def attach(cls, **params) -> Any:
         """
         Yields the connection an enclosing scope() bound, or opens one for this block when there is none.
-        :param params: Connection parameters, as passed to the constructor.
-        :return: A context manager yielding a connected instance.
+
+        Args:
+            **params: Connection parameters, as passed to the constructor.
+
+        Returns:
+            A context manager yielding a connected instance.
         """
         db = cls(**params)
         scoped = (cls._SCOPES_.get() or {}).get((cls, db._link_))
@@ -590,15 +1029,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def sibling(self) -> Self:
         """
         Creates an unconnected instance with the same parameters, for work that needs a connection of its own.
-        :return: A new DatabaseAPI instance.
+
+        Returns:
+            A new DatabaseAPI instance.
         """
         return self.__class__(**self._params_)
 
     def clone(self, **kwargs) -> Self:
         """
-        Creates and returns a clone of the database instance with updated parameters.
-        :param kwargs: Updated connection or structural parameters.
-        :return: A cloned instance of the DatabaseAPI.
+        Returns a handle with some parameters changed, reusing the one already cloned for the same parameters.
+
+        Args:
+            **kwargs: The connection or structural parameters to change; a MISSING one keeps this handle's value.
+
+        Returns:
+            The pooled clone, unconnected when new, or this handle itself when nothing differs.
         """
         params = self._params_
         for k, v in kwargs.items():
@@ -619,10 +1064,13 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     def disconnect(self) -> bool:
         """
-        Closes the database connection and clears the connection pool.
-        :return: Boolean indicating successful disconnection.
+        Closes the database connection, after every pooled clone's, and clears the clone pool.
+
+        Returns:
+            Self reference.
         """
         with self._lock_:
+            # Clones close first: they may hold cursors on this handle's connection
             for db in self._pool_.values():
                 db.disconnect()
             self._pool_.clear()
@@ -630,59 +1078,87 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     def commit(self) -> Self:
         """
-        Commits the current transaction.
-        :return: Self reference.
+        Commits this handle's open transaction; nothing to do in autocommit mode.
+
+        A call on another database, schema or table ran on a clone, whose transaction is its own and is not committed here.
+
+        Returns:
+            Self reference.
         """
         return self._close_("Commit", lambda: self._connection_.commit())
 
     def rollback(self) -> Self:
         """
-        Rolls back the current transaction.
-        :return: Self reference.
+        Rolls back this handle's open transaction, not its clones'; nothing to do in autocommit mode.
+
+        Returns:
+            Self reference.
         """
         return self._close_("Rollback", lambda: self._connection_.rollback())
 
     def fetchone(self, *, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
         Fetches the next row of a query result set.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the fetched row.
+
+        Args:
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame containing the fetched row.
         """
         return self._rows_("Fetch One", lambda: self._cursor_.fetchone(), legacy)
 
     def fetchmany(self, *, n: int, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
         Fetches the next set of rows of a query result.
-        :param n: The number of rows to fetch.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the fetched rows.
+
+        Args:
+            n: The number of rows to fetch.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame containing the fetched rows.
         """
         return self._rows_("Fetch Many", lambda: self._cursor_.fetchmany(n), legacy)
 
     def fetchall(self, *, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
         Fetches all remaining rows of a query result.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the fetched rows.
+
+        Args:
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame containing the fetched rows.
         """
         return self._rows_("Fetch All", lambda: self._cursor_.fetchall(), legacy)
 
     def executeone(self, query: QueryAPI, *args, database: Union[str, Sequence, None, Missing] = MISSING, schema: Union[str, Sequence, None, Missing] = MISSING, table: Union[str, Sequence, None, Missing] = MISSING, admin: Union[bool, Missing] = MISSING, **kwargs) -> Self:
         """
         Executes a query with a single set of parameters.
-        :param query: The QueryAPI instance to execute.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param admin: If True, executes with administrative privileges.
-        :param kwargs: Additional query parameters.
-        :return: Self reference.
+
+        Args:
+            query: The QueryAPI instance to execute.
+            *args: Values of the positional placeholders, in order.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            admin: If True, executes with administrative privileges.
+            **kwargs: Additional query parameters.
+
+        Returns:
+            The handle the query ran on, a clone when the target is not this handle's own: fetch from it.
+
+        Raises:
+            KeyError: If the query names a parameter that was not given.
+            ValueError: If there are fewer positional values than placeholders.
         """
         forwarded, kwargs = self._forward_("executeone", query, args, database, schema, table, admin, kwargs)
         if forwarded is not None: return forwarded
         sql, configuration, kwargs = self._query_(query, **kwargs)
         parameters = query.bind(configuration, *args, **kwargs) if configuration else None
         def _execute_():
+            """Runs the statement; with no parameters the driver is given none, so it leaves a `%` in the SQL alone."""
             if parameters is not None: self._cursor_.execute(sql, parameters)
             else: self._cursor_.execute(sql)
             self._transaction_ = True
@@ -693,13 +1169,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def executemany(self, query: QueryAPI, *args, database: Union[str, Sequence, None, Missing] = MISSING, schema: Union[str, Sequence, None, Missing] = MISSING, table: Union[str, Sequence, None, Missing] = MISSING, admin: Union[bool, Missing] = MISSING, **kwargs) -> Self:
         """
         Executes a query repeatedly with a batch of parameters.
-        :param query: The QueryAPI instance to execute.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param admin: If True, executes with administrative privileges.
-        :param kwargs: Additional query parameters.
-        :return: Self reference.
+
+        Args:
+            query: The QueryAPI instance to execute.
+            *args: The rows, or one collection of rows: all tuples, all lists or all dictionaries.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            admin: If True, executes with administrative privileges.
+            **kwargs: Additional query parameters, shared by every row.
+
+        Returns:
+            The handle the query ran on, a clone when the target is not this handle's own.
+
+        Raises:
+            ValueError: If the batch is empty, holds anything but rows or mixes row types.
         """
         forwarded, kwargs = self._forward_("executemany", query, args, database, schema, table, admin, kwargs)
         if forwarded is not None: return forwarded
@@ -714,10 +1198,12 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             raise e
         sql, configuration, kwargs = self._query_(query, **kwargs)
         parameters = []
+        # A row's own values override the ones shared by the batch
         for row in batch:
             if isinstance(row, dict): parameters.append(query.bind(configuration, **{**kwargs, **row}))
             else: parameters.append(query.bind(configuration, *row, **kwargs))
         def _execute_():
+            """Runs the statement once per row."""
             self._cursor_.executemany(sql, parameters)
             self._transaction_ = True
         timer = self._execute_(callback=_execute_, abort=self.rollback)
@@ -727,13 +1213,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def execute(self, query: QueryAPI, *args, database: Union[str, Sequence, None, Missing] = MISSING, schema: Union[str, Sequence, None, Missing] = MISSING, table: Union[str, Sequence, None, Missing] = MISSING, admin: Union[bool, Missing] = MISSING, **kwargs) -> Self:
         """
         Executes a query, handling either single or multiple parameter sets automatically.
-        :param query: The QueryAPI instance to execute.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param admin: If True, executes with administrative privileges.
-        :param kwargs: Additional query parameters.
-        :return: Self reference.
+
+        Args:
+            query: The QueryAPI instance to execute.
+            *args: The parameters: one row, a collection of rows, a dataclass or a DataFrame; none runs the query once.
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            admin: If True, executes with administrative privileges.
+            **kwargs: Additional query parameters.
+
+        Returns:
+            Without positional arguments, the handle the query ran on. With them, self reference: use `executeone` to fetch
+            from a target that is not this handle's own.
         """
         if not args:
             return self.executeone(query, database=database, schema=schema, table=table, admin=admin, **kwargs)
@@ -752,13 +1244,18 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         """
         Executes a query and reads its first row with every binary value as raw bytes, on a cursor each driver
         prepares for it, so a large blob arrives without a text encoding in between.
-        :param query: The QueryAPI instance to execute.
-        :param kwargs: Query parameters.
-        :return: The first row, or None when the query returns none.
+
+        Args:
+            query: The QueryAPI instance to execute.
+            **kwargs: Query parameters.
+
+        Returns:
+            The first row, or None when the query returns none.
         """
         sql, configuration, kwargs = self._query_(query, **kwargs)
         parameters = query.bind(configuration, **kwargs) if configuration else None
         def _read_():
+            """Runs the query on the raw cursor and returns its first row, closing the cursor on every path."""
             cursor = self._raw_()
             try:
                 if parameters is not None: cursor.execute(sql, parameters)
@@ -777,12 +1274,16 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
         Lists available databases, schemas, and tables.
-        :param database: Target database(s).
-        :param schema: Target schema(s).
-        :param table: Target table(s).
-        :param system: If True, includes system tables.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the catalog structure.
+
+        Args:
+            database: Target database(s), each a LIKE pattern.
+            schema: Target schema(s), each a LIKE pattern.
+            table: Target table(s), each a LIKE pattern.
+            system: If True, includes system tables.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame of Database, Schema and Table; a database listed without tables has None in the last two.
         """
         routed = self._route_("list", database, schema, table, system=system, legacy=legacy)
         if isinstance(routed, list): return self.frame(self._concat_(routed), legacy=legacy)
@@ -805,14 +1306,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                row: Union[int, float, str, None] = None,
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
-        Searches for specific values within the catalog.
-        :param database: Target database(s).
-        :param schema: Target schema(s).
-        :param table: Target table(s).
-        :param column: Target column(s) to search in.
-        :param row: The value to search for.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the search results.
+        Searches the catalog for columns by name, and those columns for a value.
+
+        Args:
+            database: Target database(s), each a LIKE pattern.
+            schema: Target schema(s), each a LIKE pattern.
+            table: Target table(s), each a LIKE pattern.
+            column: Target column(s) to search in, each a LIKE pattern; every column when omitted.
+            row: The value to search for, compared with each column's text; None matches on the column name alone.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame of Database, Schema, Table and Column, one row per matching column.
+
+        Raises:
+            ValueError: If neither a column nor a row is given.
         """
         if column is None and row is None:
             raise ValueError("Column or Row must be provided to search")
@@ -826,6 +1334,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         table = table or "%"
         column = column or "%"
         self._log_.debug(lambda: "Search Operation: Searching catalog")
+        # The column catalog covers the connected database only, so each database is searched on a connection of its own
         databases = self.executeone(self._LIST_CATALOG_QUERY_, database=database, schema="%", table="%", system=0, admin=True).fetchall(legacy=False)
         if databases.is_empty() or "Database" not in databases.columns:
             return self.frame(self._CATALOG_, legacy=legacy)
@@ -847,6 +1356,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 df = self.executeone(QueryAPI(sql), value, database=db_name, schema=s_name, table=t_name, admin=False).fetchall(legacy=False)
                 if not df.is_empty():
                     frames.append(pl.DataFrame({"Database": [db_name], "Schema": [s_name], "Table": [t_name], "Column": [c_name]}))
+            # A column that cannot be read or cast to text is skipped, so one of them never ends the search
             except Exception:
                 pass
         return self.frame(self._concat_(frames) if frames else self._CATALOG_, legacy=legacy)
@@ -857,10 +1367,17 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                table: Union[str, Sequence, None, Missing] = MISSING) -> bool:
         """
         Checks if a database, schema, or table exists.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :return: True if the structure exists, False otherwise.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            True if every level given exists, for every item of a list; False otherwise.
+
+        Raises:
+            ValueError: If a level is given without the ones above it.
         """
         routed = self._route_("exists", database, schema, table)
         if isinstance(routed, list): return all(routed)
@@ -890,15 +1407,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                structure: Union[dict, None, Missing] = MISSING) -> bool:
         """
         Checks for differences between the expected structure and the actual table structure.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param structure: The expected table structure.
-        :return: True if differences exist, False otherwise.
 
-        Column order counts as a difference. A declaration states the order its columns should be
-        read in, so a table whose physical order has drifted from it is out of date even when every
-        column is present with the right type.
+        Column order counts as a difference. A declaration states the order its columns should be read in, so a table whose
+        physical order has drifted from it is out of date even when every column is present with the right type.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            structure: The expected table structure, defaulting to the handle's.
+
+        Returns:
+            True if differences exist in columns, types, keys or order, False otherwise.
+
+        Raises:
+            ValueError: If there is no structure, or the target is incomplete.
         """
         routed = self._route_("diff", database, schema, table, structure=structure)
         if isinstance(routed, list): return any(routed)
@@ -921,14 +1444,16 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                    structure: Union[dict, None, Missing] = MISSING) -> bool:
         """
         Checks whether the physical column order has drifted from the declared order.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param structure: The expected table structure.
-        :return: True when the table lists its columns in a different order than the structure declares.
 
-        Reads the standard information schema, which every driver exposing one orders by the same
-        ordinal. A driver without one overrides this with its own catalog.
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            structure: The expected table structure, defaulting to the handle's.
+
+        Returns:
+            True when the table lists its columns in a different order than the structure declares; False also without a
+            structure, without a table name and for a table that does not exist.
         """
         structure = structure if structure is not MISSING else self._STRUCTURE_
         if not structure or not table: return False
@@ -940,7 +1465,20 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                    database: Union[str, None, Missing] = MISSING,
                    schema: Union[str, None, Missing] = MISSING,
                    table: Union[str, None, Missing] = MISSING) -> list:
-        """Lists the columns of a table in the physical order the driver stores them in."""
+        """
+        Lists the columns of a table in the physical order the driver stores them in.
+
+        Reads the standard information schema, which every driver exposing one orders by the same ordinal. A driver without
+        one overrides this with its own catalog.
+
+        Args:
+            database: Target database.
+            schema: The schema holding the table.
+            table: The table.
+
+        Returns:
+            The column names, empty for a table that does not exist.
+        """
         frame = self.select(
             database=database,
             schema="information_schema",
@@ -955,10 +1493,14 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                database: Union[str, Sequence, None, Missing] = MISSING,
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
-        Retrieves active database sessions.
-        :param database: Target database.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the active sessions.
+        Retrieves active database sessions, leaving out the administrative connection that reads them.
+
+        Args:
+            database: Target database(s), each a LIKE pattern.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame of Id, Database, User, State and Query, one row per session.
         """
         database = database if database is not MISSING else self.database
         if isinstance(database, (list, tuple)):
@@ -973,11 +1515,17 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
         Retrieves the storage consumption of databases, schemas, and tables.
-        :param database: Target database(s).
-        :param schema: Target schema(s).
-        :param table: Target table(s).
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing storage usage details.
+
+        The catalog query runs on the administrative connection first, then inside each database that result lists.
+
+        Args:
+            database: Target database(s).
+            schema: Target schema(s), each a LIKE pattern.
+            table: Target table(s), each a LIKE pattern.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame of Database, Schema, Table, Size in bytes and Formatted, the size as readable text.
         """
         routed = self._route_("size", database, schema, table, legacy=legacy)
         if isinstance(routed, list): return self.frame(self._concat_(routed), legacy=legacy)
@@ -1000,17 +1548,24 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                table: Union[str, Sequence, None, Missing] = MISSING,
                structure: Union[dict, None, Missing] = MISSING) -> Self:
         """
-        Creates a database, schema, or table if it does not exist.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param structure: The table structure definition.
-        :return: Self reference.
-        :raises RuntimeError: If the table exists, differs from the structure and holds rows.
+        Creates a database, schema, or table if it does not exist, along with the levels above it.
 
-        An existing table that differs from the structure, column order included, is rebuilt only while it
-        is empty. The rebuild drops it with every inbound foreign key, so a table holding rows is refused:
-        `migrate()` changes it without losing them, copying the rows and checking their count.
+        An existing table that differs from the structure, column order included, is rebuilt only while it is empty. The
+        rebuild drops it with every inbound foreign key, so a table holding rows is refused: `migrate()` changes it without
+        losing them, copying the rows and checking their count.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            structure: The table structure definition, defaulting to the handle's.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            RuntimeError: If the table exists, differs from the structure and holds rows.
+            ValueError: If a table has no structure, or the target is incomplete.
         """
         routed = self._route_("create", database, schema, table, structure=structure)
         if isinstance(routed, list): return self
@@ -1065,11 +1620,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                schema: Union[str, Sequence, None, Missing] = MISSING,
                table: Union[str, Sequence, None, Missing] = MISSING) -> Self:
         """
-        Deletes a database, schema, or table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :return: Self reference.
+        Deletes a database, schema, or table: the lowest level given, and only if it exists.
+
+        A dropped table takes its inbound foreign keys with it where the dialect's drop cascades (Postgres, Oracle). An
+        omitted level falls back to the handle's, so a handle that names a table needs `table=None` to delete the schema.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If the target is incomplete.
         """
         routed = self._route_("delete", database, schema, table)
         if isinstance(routed, list): return self
@@ -1085,6 +1650,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 self._log_.alert(lambda: f"Delete Operation: Deleted {schema} Schema")
         elif database:
             if self.exists(database=database, schema=None, table=None):
+                # An engine refuses to drop a database that has connections, this handle's own included
                 self.disconnect()
                 self.executeone(self._DELETE_DATABASE_QUERY_, **kwargs, admin=True).commit()
                 self._log_.alert(lambda: f"Delete Operation: Deleted {database} Database")
@@ -1096,12 +1662,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                table: Union[str, Sequence, None, Missing] = MISSING,
                name: Union[str, Sequence, None] = None) -> Self:
         """
-        Renames a database, schema, or table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param name: The new name for the structure.
-        :return: Self reference.
+        Renames a database, schema, or table: the lowest level given. The handle follows when it named the old one.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            name: The new name for the structure; several targets take a list of names of the same length.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If the name is missing, or the target is incomplete or does not exist.
         """
         if name is None:
             raise ValueError("Name must be provided to refactor a structure")
@@ -1127,6 +1700,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         elif database:
             if not self.exists(database=database, schema=None, table=None):
                 raise ValueError(f"Database {database} does not exist")
+            # An engine refuses to rename a database that has connections, this handle's own included
             self.disconnect()
             self.executeone(self._REFACTOR_DATABASE_QUERY_, database=database, name=name, admin=True).commit()
             if self._database_ == database: self._database_ = name
@@ -1140,12 +1714,25 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                table: Union[str, Sequence, None, Missing] = MISSING,
                structure: Union[dict, None, Missing] = MISSING) -> Self:
         """
-        Migrates the structure of a database, schema, or table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param structure: The updated table structure definition.
-        :return: Self reference.
+        Brings a table to its declared structure, keeping its rows, and creates whatever does not exist yet.
+
+        A table that already matches is left alone. One that differs is renamed aside, created again as declared and filled
+        with the columns both versions share. The original is dropped only once the row counts agree and the inbound foreign
+        keys point at the new table; any failure before that restores it. A table that shares no column with the structure is
+        dropped and created empty.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            structure: The updated table structure definition, defaulting to the handle's.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            RuntimeError: If the new table holds a different number of rows than the original.
+            ValueError: If a table has no structure, or the target is incomplete.
         """
         routed = self._route_("migrate", database, schema, table, structure=structure)
         if isinstance(routed, list): return self
@@ -1162,6 +1749,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 self._log_.warning(lambda: f"Migrate Operation: Structure mismatch for {table} Table")
                 definitions = self._check_(structure=structure_val)
                 diff_df = self.executeone(self._CHECK_STRUCTURE_QUERY_, definitions=definitions, **kwargs, admin=False).fetchall(legacy=False)
+                # A column listed on both sides changed type or key and still has values to copy; one only expected is new
                 new_only = set(diff_df["expected_column_name"].drop_nulls().to_list())
                 actual = set(diff_df["actual_column_name"].drop_nulls().to_list())
                 new_only -= actual
@@ -1172,6 +1760,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                     temp_table = f"{table}_{uuid.uuid4().hex[:8]}"
                     original_table = self._table_
                     self.refactor(database=database, schema=schema, table=table, name=temp_table)
+                    # The rename moved the handle to the temporary name; the handle keeps naming the declared table
                     if original_table == table: self._table_ = original_table
                     try:
                         self.create(database=database, schema=schema, table=table, structure=structure_val)
@@ -1179,6 +1768,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                         cols_str = self._quoted_(*common)
                         carry = self._carry_(database=database, schema=schema, table=table, columns=cols_str, source=target_temp)
                         self.executeone(QueryAPI(carry), database=database, schema=schema, table=table, admin=False)
+                        # Nothing is dropped until the new table holds every row and the foreign keys point at it
                         moved = self.count(database=database, schema=schema, table=table)
                         kept = self.count(database=database, schema=schema, table=temp_table)
                         if moved != kept:
@@ -1199,9 +1789,18 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         """
         Re-points foreign keys that followed a table through a rebuild.
 
-        Renaming a table carries its dependents with it, so every inbound key ends up referencing the
-        temporary copy the rebuild is about to drop. Left alone the drop fails, or worse succeeds and
-        takes referential integrity with it. Each driver reads its own catalog to find those keys.
+        Renaming a table carries its dependents with it, so every inbound key ends up referencing the temporary copy the
+        rebuild is about to drop. Left alone the drop fails, or worse succeeds and takes referential integrity with it. Each
+        driver reads its own catalog to find those keys; this default re-points none.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: The rebuilt table, which the keys must reference.
+            source: The temporary copy they reference now; without one there is nothing to do.
+
+        Returns:
+            Self reference.
         """
         return self
 
@@ -1211,15 +1810,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                 table: Union[str, None, Missing] = MISSING) -> Self:
         """
         Drops a table without cascading, so anything still depending on it refuses the drop.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :return: Self reference.
 
-        `delete()` cascades, which is right when the intent is to remove a table and everything tied
-        to it. A rebuild has the opposite intent: the temporary copy must go, and a foreign key still
-        pointing at it means realign() missed one. Cascading there destroys that key silently and
-        leaves the database referentially poorer than it started; refusing says so instead.
+        `delete()` cascades where the dialect can, which is right when the intent is to remove a table and everything tied to
+        it. A rebuild has the opposite intent: the temporary copy must go, and a foreign key still pointing at it means
+        realign() missed one. Cascading there destroys that key silently and leaves the database referentially poorer than it
+        started; refusing says so instead.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            Self reference.
         """
         self.executeone(QueryAPI(f"DROP TABLE {self._target_(schema, table)}"), database=database, schema=schema, table=table, admin=False)
         self._log_.alert(lambda: f"Discard Operation: Dropped {table} Table")
@@ -1232,15 +1835,20 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                source: Union[str, None] = None) -> Self:
         """
         Puts a failed rebuild back the way it was, restoring the original table under its own name.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param source: The temporary copy holding the original rows.
-        :return: Self reference.
 
-        Without this a failure leaves the rows stranded in a temporary table nobody will look for and
-        the declared name owned by a half-filled copy. Foreign keys track a table by identity rather
-        than by name, so renaming the original back also restores every key that followed it.
+        Without this a failure leaves the rows stranded in a temporary table nobody will look for and the declared name owned
+        by a half-filled copy. Foreign keys track a table by identity rather than by name, so renaming the original back also
+        restores every key that followed it. A failure here is logged with the name of the temporary table and never raised,
+        so the rebuild's own error reaches the caller.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            source: The temporary copy holding the original rows.
+
+        Returns:
+            Self reference.
         """
         if not source or not table: return self
         try:
@@ -1262,10 +1870,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         """
         Builds the statement a rebuild copies rows across with.
 
-        A generated identity column rejects an explicit value, and each driver lifts that differently:
-        one takes a clause inside the insert, another a session switch around it. Returning the whole
-        statement keeps whatever a driver needs in a single execution, so a switch cannot be stranded
-        on a connection the insert never sees.
+        A generated identity column rejects an explicit value, and each driver lifts that differently: one takes a clause
+        inside the insert, another a session switch around it. Returning the whole statement keeps whatever a driver needs in
+        a single execution, so a switch cannot be stranded on a connection the insert never sees.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: The new table.
+            columns: The shared columns, quoted and comma separated.
+            source: The temporary copy holding the rows, quoted.
+
+        Returns:
+            The statement, which must hold no placeholder token.
         """
         return f"INSERT INTO {self._target_(schema, table)} ({columns}) SELECT {columns} FROM {source}"
 
@@ -1273,7 +1890,17 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
               database: Union[str, None, Missing] = MISSING,
               schema: Union[str, None, Missing] = MISSING,
               table: Union[str, None, Missing] = MISSING) -> int:
-        """Counts the rows a table currently holds."""
+        """
+        Counts the rows a table currently holds.
+
+        Args:
+            database: Target database.
+            schema: Target schema; unlike other calls, it must be given.
+            table: Target table; unlike other calls, it must be given.
+
+        Returns:
+            The row count.
+        """
         frame = self.executeone(QueryAPI(f"SELECT COUNT(*) FROM {self._target_(schema, table)}"), database=database, schema=schema, table=table, admin=False).fetchall(legacy=False)
         return int(self._scalar_(frame) or 0)
 
@@ -1284,11 +1911,18 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                structure: Union[dict, None] = None) -> Self:
         """
         Adds new columns to an existing table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param structure: A dictionary mapping column names to their data types.
-        :return: Self reference.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            structure: A dictionary mapping column names to their data types.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If there is no structure, or the target is incomplete.
         """
         if not structure:
             raise ValueError("Structure must be provided to add a Column")
@@ -1310,11 +1944,18 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                column: Union[str, Sequence, None] = None) -> Self:
         """
         Drops a column from an existing table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param column: The name of the column to drop.
-        :return: Self reference.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            column: The name of the column to drop, or a list of names.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If the column is missing, or the target is incomplete.
         """
         if column is None:
             raise ValueError("Column must be provided to drop a Column")
@@ -1339,12 +1980,20 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                name: Union[str, Sequence, None] = None) -> Self:
         """
         Renames a column in an existing table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param column: The current column name.
-        :param name: The new column name.
-        :return: Self reference.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            column: The current column name, or a list of names.
+            name: The new column name, or a list of the same length.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If the column or the name is missing, the two lists differ in length, the target is incomplete or the
+                table does not exist.
         """
         if column is None or name is None:
             raise ValueError("Column and Name must be provided to rename a Column")
@@ -1370,13 +2019,22 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                columns: Union[Sequence[str], None] = None,
                structure: Union[dict, None] = None) -> Self:
         """
-        Reorders the columns in an existing table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param columns: The new order of column names.
-        :param structure: The table structure definition.
-        :return: Self reference.
+        Reorders the columns in an existing table, migrating it to the same structure in the new order.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            columns: The new order of column names. Name every column: the migration drops one that is left out.
+            structure: The table structure definition, defaulting to the handle's; without either, the types are inferred
+                from one row, which carries no keys.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If no columns are given, the structure lacks one of them or cannot be inferred, or the target is
+                incomplete.
         """
         if not columns:
             raise ValueError("Columns must be provided to reorder a Table")
@@ -1391,6 +2049,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             if not isinstance(df, pl.DataFrame):
                 raise ValueError("Structure must be provided to reorder a Table without Polars DataFrames")
             source = {k: v for k, v in df.schema.items()}
+            # An empty table or an all-null column reads back as Null, which no column type matches
             if any(v == pl.Null for v in source.values()):
                 raise ValueError("Cannot infer structure from empty table or null columns. Structure must be provided explicitly.")
         missing = [c for c in columns if c not in source]
@@ -1413,16 +2072,23 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
         """
         Selects data from a table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param columns: Columns to retrieve.
-        :param condition: The WHERE condition.
-        :param order: The ORDER BY clause.
-        :param limit: The maximum number of rows to retrieve.
-        :param parameters: Parameters for the query.
-        :param legacy: If True, returns Pandas DataFrames instead of Polars.
-        :return: A DataFrame containing the selected data.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            columns: Columns to retrieve: a list is quoted, a string goes into the SQL as it is; every column when omitted.
+            condition: The WHERE condition, as SQL with `:name:` placeholders.
+            order: The ORDER BY clause, as SQL.
+            limit: The maximum number of rows to retrieve.
+            parameters: Parameters for the query.
+            legacy: If True, returns Pandas DataFrames instead of Polars.
+
+        Returns:
+            A DataFrame containing the selected data.
+
+        Raises:
+            ValueError: If the target is incomplete.
         """
         routed = self._route_("select", database, schema, table, columns=columns, condition=condition, order=order, limit=limit, parameters=parameters, legacy=legacy)
         if isinstance(routed, list): return self.frame(self._concat_(routed), legacy=legacy)
@@ -1440,16 +2106,24 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def records(self, **select) -> list:
         """
         Selects rows from a table as dictionaries.
-        :param select: The arguments select() accepts; the result is always read through Polars.
-        :return: One dictionary per selected row.
+
+        Args:
+            **select: The arguments select() accepts; the result is always read through Polars.
+
+        Returns:
+            One dictionary per selected row.
         """
         return self._records_(self.select(**{**select, "legacy": False}))
 
     def first(self, **select) -> Union[dict, None]:
         """
         Selects the first row of a table as a dictionary.
-        :param select: The arguments select() accepts; the limit is forced to one row.
-        :return: The row, or None when nothing matches.
+
+        Args:
+            **select: The arguments select() accepts; the limit is forced to one row.
+
+        Returns:
+            The row, or None when nothing matches.
         """
         rows = self.records(**{**select, "limit": 1})
         return rows[0] if rows else None
@@ -1457,8 +2131,12 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
     def where(self, **columns) -> tuple[Union[str, None], Union[dict, None]]:
         """
         Builds an equality condition over columns, joined with AND.
-        :param columns: Column values; MISSING skips the column and None matches NULL.
-        :return: The condition and its parameters, each None when nothing constrains the rows.
+
+        Args:
+            **columns: Column values; MISSING skips the column and None matches NULL.
+
+        Returns:
+            The condition and its parameters, each None when nothing constrains the rows.
         """
         conditions, parameters = [], {}
         for name, value in columns.items():
@@ -1501,21 +2179,27 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                     parameters: Union[dict, None] = None,
                     column: Union[str, None] = None) -> str:
         """
-        Computes a lightweight change token for a relation without pulling its rows, cheap
-        enough to poll: the token only changes when the target rows change. Drivers may expose
-        an O(1) statistics-based token via the ``_fingerprint_`` hook; otherwise (or for a
-        filtered or non-concrete target) the portable fallback counts the rows and optionally
-        folds in the maximum of a stamp column.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param condition: Optional WHERE condition to fingerprint a filtered subset.
-        :param parameters: Parameters for the condition.
-        :param column: Optional column whose maximum is folded into the token (e.g. an UpdatedAt stamp).
-        :return: A stable string token that changes whenever the target rows change.
+        Computes a lightweight change token for a relation without pulling its rows, cheap enough to poll: the token only
+        changes when the target rows change.
+
+        Drivers may expose an O(1) statistics-based token via the `_fingerprint_` hook. Otherwise, or for a filtered target
+        or one whose schema and table are not both named by the call, the portable fallback counts the rows and optionally
+        folds in the maximum of a stamp column; it misses a change that moves neither.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            condition: Optional WHERE condition to fingerprint a filtered subset.
+            parameters: Parameters for the condition.
+            column: Optional column whose maximum is folded into the token (e.g. an UpdatedAt stamp).
+
+        Returns:
+            A stable string token to compare with an earlier one.
         """
         if condition is None and isinstance(schema, str) and isinstance(table, str):
             try: token = self._fingerprint_(database=database, schema=schema, table=table)
+            # The statistics may be out of this user's reach; the fallback needs only the table
             except Exception: token = None
             if token is not None: return token
         expression = "COUNT(*)" if column is None else f"COUNT(*), MAX({self._quoted_(column)})"
@@ -1528,36 +2212,56 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                       database: Union[str, Sequence, None, Missing] = MISSING,
                       schema: Union[str, Sequence, None, Missing] = MISSING,
                       table: Union[str, Sequence, None, Missing] = MISSING) -> Union[str, None]:
+        """
+        Reads a change token from the engine's own table statistics, in constant time.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            The token, or None when the engine offers none, which selects the counting fallback.
+        """
         return None
 
     def listen(self, *, channel: str) -> bool:
         """
-        Subscribes this connection to a named notification channel so that subsequent
-        ``wait`` calls return as soon as a ``notify`` on that channel arrives. Drivers
-        without native push support keep the portable default and report False, in which
-        case ``wait`` degrades to plain sleeping.
-        :param channel: The notification channel name.
-        :return: True when the subscription is active, False when unsupported.
+        Subscribes this connection to a named notification channel so that subsequent `wait` calls return as soon as a
+        `notify` on that channel arrives. Drivers without native push support keep the portable default and report False, in
+        which case `wait` degrades to plain sleeping.
+
+        Args:
+            channel: The notification channel name.
+
+        Returns:
+            True when the subscription is active, False when unsupported.
         """
         return False
 
     def notify(self, *, channel: str) -> bool:
         """
-        Publishes a notification on a named channel, waking every connection currently
-        listening on it. Drivers without native push support keep the portable default
-        and report False.
-        :param channel: The notification channel name.
-        :return: True when the notification was published, False when unsupported.
+        Publishes a notification on a named channel, waking every connection currently listening on it. Drivers without
+        native push support keep the portable default and report False.
+
+        Args:
+            channel: The notification channel name.
+
+        Returns:
+            True when the notification was published, False when unsupported.
         """
         return False
 
     def wait(self, *, timeout: float) -> bool:
         """
-        Blocks until a notification arrives on a channel this connection listens to, or
-        until the timeout elapses. The portable default simply sleeps for the timeout so
-        that callers can poll uniformly regardless of driver capability.
-        :param timeout: The maximum number of seconds to block.
-        :return: True when a notification arrived, False on timeout or when unsupported.
+        Blocks until a notification arrives on a channel this connection listens to, or until the timeout elapses. The
+        portable default simply sleeps for the timeout so that callers can poll uniformly regardless of driver capability.
+
+        Args:
+            timeout: The maximum number of seconds to block.
+
+        Returns:
+            True when a notification arrived, False on timeout or when unsupported.
         """
         time.sleep(timeout)
         return False
@@ -1652,13 +2356,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                returning: Union[str, Sequence[str], None] = None) -> Union[Self, pd.DataFrame, pl.DataFrame]:
         """
         Inserts data into a table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param data: The data to insert.
-        :param returning: Columns to return from the inserted rows (e.g. a generated identity). When set, returns a DataFrame instead of self.
-        :return: Self reference, or a DataFrame of returned columns when ``returning`` is set.
-        :raises ValueError: If ``returning`` is set with several targets or with positional rows.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            data: The data to insert: a dictionary, a dataclass, a positional row, a list of any of them, or a DataFrame.
+            returning: Columns to return from the inserted rows (e.g. a generated identity). When set, returns a DataFrame
+                instead of self.
+
+        Returns:
+            Self reference, or a DataFrame of returned columns when `returning` is set and there are rows to insert.
+
+        Raises:
+            ValueError: If there is no data, the target is incomplete, or `returning` is set with several targets or with
+                positional rows.
         """
         if data is None: raise ValueError("Data must be provided to insert rows")
         routed = self._route_("insert", database, schema, table, data=data, returning=returning)
@@ -1670,6 +2382,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         columns, records, multiple = self.parse(data)
         if not records: return self
         target = self._target_(schema, table)
+        # One statement per chunk, read back as it runs: a driver's executemany keeps no returned rows
         if returning:
             if not columns: raise ValueError("Dictionary or DataFrame structure required for inserts that return columns")
             returning_cols = [returning] if isinstance(returning, str) else list(returning)
@@ -1695,15 +2408,23 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                condition: Union[str, None] = None,
                parameters: dict = MISSING) -> Self:
         """
-        Updates data in a table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param data: The data to update.
-        :param condition: The WHERE condition.
-        :param parameters: Parameters for the condition, bound beneath each row's values.
-        :return: Self reference.
-        :raises ValueError: If a condition parameter shares a name with an updated column.
+        Updates data in a table, running the statement once per row of data.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            data: The data to update, as rows with named columns.
+            condition: The WHERE condition, which may use a column of the row, as in `id = :id:`; without one every row of
+                the table is updated.
+            parameters: Parameters for the condition, bound beneath each row's values.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If a condition parameter shares a name with an updated column, there is no data, its rows are
+                positional or the target is incomplete.
         """
         if data is None: raise ValueError("Data must be provided to update rows")
         routed = self._route_("update", database, schema, table, data=data, condition=condition, parameters=parameters)
@@ -1733,14 +2454,24 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                returning: Union[str, Sequence[str], None] = None) -> Union[Self, pd.DataFrame, pl.DataFrame]:
         """
         Upserts (inserts or updates) data in a table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param data: The data to upsert.
-        :param key: The primary key or constraint for conflict resolution.
-        :param exclude: Columns to exclude from the update on conflict.
-        :param returning: Columns to return from the upserted rows (e.g. auto-generated UID). When set, returns a DataFrame instead of self.
-        :return: Self reference, or a DataFrame of returned columns when ``returning`` is set.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            data: The data to upsert, as rows with named columns.
+            key: The primary key or constraint for conflict resolution, defaulting to the primary key of the handle's
+                structure.
+            exclude: Columns to exclude from the update on conflict.
+            returning: Columns to return from the upserted rows (e.g. auto-generated UID). When set, returns a DataFrame
+                instead of self.
+
+        Returns:
+            Self reference, or a DataFrame of returned columns when `returning` is set and there are rows to upsert.
+
+        Raises:
+            ValueError: If there is no key, the rows are positional, the target is incomplete, or `returning` is set with
+                several targets.
         """
         if not key:
             key = self._structure_keys_()
@@ -1773,6 +2504,22 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
              table: Union[str, Sequence, None, Missing] = MISSING,
              data: Any = None,
              columns: Union[Sequence[str], None] = None) -> Self:
+        """
+        Appends rows through the engine's bulk loader; only a dialect that has one implements it.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            data: The rows to load.
+            columns: The columns to load, in order; every column of the data when omitted.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            NotImplementedError: If the dialect has no bulk loader.
+        """
         raise NotImplementedError(f"{self.__class__.__name__}.copy() is not implemented")
 
     def merge(self, *,
@@ -1782,6 +2529,23 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
               data: Any = None,
               key: Union[str, Sequence[str], None] = None,
               exclude: Union[Sequence[str], None] = None) -> Self:
+        """
+        Upserts a large batch; a plain `upsert` here, overridden by a dialect with a bulk loader.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            data: The rows to merge.
+            key: The conflict key, defaulting to the primary key of the handle's structure.
+            exclude: Columns to exclude from the update on conflict.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If there is no key, or the target is incomplete.
+        """
         return self.upsert(database=database, schema=schema, table=table, data=data, key=key, exclude=exclude)
 
     def remove(self, *,
@@ -1792,12 +2556,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                parameters: Union[dict, None] = None) -> Self:
         """
         Removes rows from a table.
-        :param database: Target database.
-        :param schema: Target schema.
-        :param table: Target table.
-        :param condition: The WHERE condition.
-        :param parameters: Parameters for the query.
-        :return: Self reference.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+            condition: The WHERE condition; without one every row is removed.
+            parameters: Parameters for the query.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            ValueError: If the target is incomplete.
         """
         routed = self._route_("remove", database, schema, table, condition=condition, parameters=parameters)
         if isinstance(routed, list): return self
@@ -1812,11 +2583,17 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
     def migration(self) -> Self:
         """
-        Performs a full migration of the database, schema, and table structures.
-        :return: Self reference.
+        Performs a full migration of the database, schema, and table structures, leaving the handle connected.
+
+        Returns:
+            Self reference.
+
+        Raises:
+            Exception: Whatever a stage raises, after a rollback.
         """
         try:
             timer = Timer().start()
+            # A missing database cannot be connected to, so it is created from an administrative connection first
             if self.databased(): self._timed_("Database", self.disconnect, lambda: self.connect(admin=True), lambda: self.create(database=self._database_, schema=None, table=None))
             self.disconnect()
             self.connect()
@@ -1834,16 +2611,21 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
                id: Union[int, str, Sequence, None, Missing] = MISSING,
                database: Union[str, Sequence, None, Missing] = MISSING) -> Self:
         """
-        Terminates active database sessions.
-        :param id: The session ID(s) to kill.
-        :param database: Target database.
-        :return: Self reference.
+        Terminates active database sessions. A session that cannot be ended is logged, never raised.
+
+        Args:
+            id: The session ID(s) to kill; every session `sessions()` lists when omitted, this handle's own among them.
+            database: Target database, the handle's when omitted; the handle's clones on it disconnect first.
+
+        Returns:
+            Self reference.
         """
         database = database if database is not MISSING else self.database
         if isinstance(database, (list, tuple)):
             for d in database: self.kill(id=id, database=d)
             return self
         with self._lock_:
+            # These sessions are among the ones about to end, so their clones close cleanly first
             for clone_db in list(self._pool_.values()):
                 if clone_db._database_ == database:
                     clone_db.disconnect()
