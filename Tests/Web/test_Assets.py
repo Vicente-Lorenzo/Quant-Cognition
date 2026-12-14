@@ -4,6 +4,7 @@ from pathlib import Path
 
 import Library.App.V2 as V2
 import Library.Web as Web
+from Library.Platform.Brand import ASSETS
 from Library.Utility.Path import inspect_module
 
 _LIBRARY_ = inspect_module(V2.__file__) / "Assets"
@@ -58,3 +59,8 @@ def test_library_assets_carry_no_scheduler_vocabulary():
         offenders += [f"{path.name}:{word}" for word in _VOCABULARY_ if re.search(rf"\b{re.escape(word)}", body)]
     assert scanned >= 30, f"only {scanned} library scripts were scanned"
     assert not offenders, f"Quant Cognition vocabulary leaked into the generic App module: {offenders}"
+
+def test_the_brand_folder_holds_the_files_the_app_replaces():
+    """The wiring names real files; a typo there would fall back to the neutral brand in silence."""
+    assert (ASSETS / "Images" / "logo.png").is_file()
+    assert (ASSETS / "favicon.ico").is_file()

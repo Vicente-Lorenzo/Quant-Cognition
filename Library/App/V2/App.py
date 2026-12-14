@@ -47,6 +47,7 @@ class AppAPI(ShellAPI, RouterAPI):
                  team: str = MISSING,
                  contact: str = MISSING,
                  motto: str | list = MISSING,
+                 assets: str | Path = MISSING,
                  auth: AuthAPI | None = None,
                  access: str | int | None = None,
                  host: str = "127.0.0.1",
@@ -71,7 +72,10 @@ class AppAPI(ShellAPI, RouterAPI):
         self._pages_ = {}
         self._parametrics_ = {}
         self._assets_ = inspect_module(inspect.getfile(type(self)), resolve=True) / "Assets"
+        # A deployment's own brand (logo, favicon, stylesheets), consulted after the application's assets and before the library's
+        self._extra_ = inspect_file(assets, resolve=True) if assets else MISSING
         self.app = self._compose_()
+        self.app.index_string = self.app.index_string.replace("{%favicon%}", f'<link rel="icon" type="image/x-icon" href="{self.asset("favicon.ico")}">')
         if self._auth_ is not None: self._auth_.install(self.app.server, login=self.anchorize(path="/login", relative=True))
         self._log_.debug(lambda: f"Assets Operation: Resolved ({'Application' if self._assets_ != self.Assets else 'Library'})")
         self._injector_ = InjectorAPI(self)
@@ -143,27 +147,46 @@ class AppAPI(ShellAPI, RouterAPI):
         page._init_()
 
     @staticmethod
-    def _overlay_(path: str) -> str:
-        return f"/_application/{path}"
+    def _overlay_(path: str, layer: str = "application") -> str:
+        """Returns the URL of a file in one asset layer: `application`, the app's own folder, or `extra`, the deployment's."""
+        return f"/_{layer}/{path}"
 
-    def _serve_(self, app: dash.Dash) -> None:
-        assets = self._assets_
-        def _view_(filename): return flask.send_from_directory(assets, filename)
-        app.server.add_url_rule(self._overlay_("<path:filename>"), endpoint=f"application_{id(self)}", view_func=_view_)
+    def _serve_(self, app: dash.Dash, folder: Path, layer: str = "application") -> None:
+        """Serves one asset layer's folder at the layer's own URL prefix."""
+        def _view_(filename): return flask.send_from_directory(folder, filename)
+        app.server.add_url_rule(self._overlay_("<path:filename>", layer), endpoint=f"{layer}_{id(self)}", view_func=_view_)
+
+    def _sheets_(self, folder: Path, layer: str = "application") -> list:
+        """Lists the URLs of one asset layer's stylesheets, in path order."""
+        return [self._overlay_(sheet.relative_to(folder).as_posix(), layer) for sheet in sorted(folder.rglob("*.css"))]
 
     def _compose_(self) -> dash.Dash:
         overlay = self._assets_.exists() and self._assets_ != self.Assets
         if not overlay: self._assets_ = self.Assets
         external = list(self.Theme)
-        if overlay: external += [self._overlay_(sheet.relative_to(self._assets_).as_posix()) for sheet in sorted(self._assets_.rglob("*.css"))]
+        if self._extra_: external += self._sheets_(self._extra_, "extra")
+        if overlay: external += self._sheets_(self._assets_)
         meta = [{"name": "viewport", "content": "width=device-width, initial-scale=1, viewport-fit=cover"}, {"name": "color-scheme", "content": "light dark"}]
         app = dash.Dash(self.__class__.__name__, assets_folder=str(self.Assets), assets_path_ignore=["^Callbacks$"], external_stylesheets=external, suppress_callback_exceptions=True, title=self._title_, update_title=None, meta_tags=meta)
-        if overlay: self._serve_(app)
+        if self._extra_: self._serve_(app, self._extra_, "extra")
+        if overlay: self._serve_(app, self._assets_)
         return app
 
     def asset(self, path: str, url: bool = True) -> str:
+        """
+        Resolves an asset from the application's folder, then the deployment's, then the library's.
+
+        Args:
+            path: The asset path relative to an `Assets` folder.
+            url: Whether to return its URL; its content otherwise, images as data URIs.
+
+        Raises:
+            RuntimeError: When no layer holds the asset.
+        """
         if self._assets_ != self.Assets and (self._assets_ / path).exists():
             return self._overlay_(path) if url else self._read_(self._assets_ / path)
+        if self._extra_ and (self._extra_ / path).exists():
+            return self._overlay_(path, "extra") if url else self._read_(self._extra_ / path)
         if (self.Assets / path).exists():
             return self.app.get_asset_url(path) if url else self._read_(self.Assets / path)
         raise RuntimeError(f"Asset Operation: Failed · Due to Missing Asset ({path})")
