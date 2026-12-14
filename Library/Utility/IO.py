@@ -77,6 +77,23 @@ def _clear_(path: Path) -> None:
     # A dangling symlink reports exists() False, so it is tested separately
     if path.exists() or path.is_symlink(): remove(path, safe=True)
 
+def _guard_(dst: Path, src: Path) -> None:
+    """
+    Refuses a replacement that would delete its own source, since the destination is cleared before anything is written.
+
+    Args:
+        dst: The destination about to be cleared.
+        src: The source that must outlive it.
+
+    Raises:
+        shutil.SameFileError: `src` is `dst` itself or lies inside it, links followed.
+    """
+    import shutil
+    # Clearing a link removes the link alone, so its own location counts and not its target
+    location = dst.parent.resolve() / dst.name if dst.is_symlink() else dst.resolve()
+    if any(path.is_relative_to(location) for path in (src.resolve(), src.parent.resolve() / src.name)):
+        raise shutil.SameFileError(f"{src} would be deleted with {dst}")
+
 def remove(path: Path, *, safe: bool = True) -> bool:
     """
     Removes a file, a symlink (never its target) or a folder tree; a missing path counts as removed.
@@ -264,9 +281,15 @@ def write_yaml(path: Path, data: dict, *, safe: bool = True, encoding: str = "ut
         raise
 
 def symlink(dst: Path, src: Path, *, safe: bool = True) -> bool:
-    """Replaces `dst` with a symbolic link to `src`; Windows refuses it without developer mode or privilege."""
+    """
+    Replaces `dst` with a symbolic link to `src`; Windows refuses it without developer mode or privilege.
+
+    Raises:
+        shutil.SameFileError: `src` is `dst` or lies inside it, when `safe` is False; `dst` is left alone.
+    """
     import os
     try:
+        _guard_(dst, src)
         _clear_(dst)
         os.symlink(str(src), str(dst))
         return True
@@ -281,11 +304,15 @@ def hardlink(dst: Path, src: Path, *, safe: bool = True) -> bool:
 
     Raises:
         IsADirectoryError: `src` is a folder, which cannot be hard linked, when `safe` is False.
+        FileNotFoundError: `src` does not exist, when `safe` is False; `dst` is left alone.
+        shutil.SameFileError: `src` is `dst` or lies inside it, when `safe` is False; `dst` is left alone.
     """
     import os
     try:
         if src.is_dir():
             raise IsADirectoryError(str(src))
+        src.stat()
+        _guard_(dst, src)
         _clear_(dst)
         os.link(str(src), str(dst))
         return True
@@ -295,9 +322,21 @@ def hardlink(dst: Path, src: Path, *, safe: bool = True) -> bool:
         raise
 
 def copy(dst: Path, src: Path, *, safe: bool = True) -> bool:
-    """Replaces `dst` with a copy of the file `src`, metadata included."""
+    """
+    Replaces `dst` with a copy of the file `src`, metadata included.
+
+    Raises:
+        IsADirectoryError: `src` is a folder, when `safe` is False; `copy_tree` copies those.
+        FileNotFoundError: `src` does not exist, when `safe` is False; `dst` is left alone.
+        shutil.SameFileError: `src` is `dst` or lies inside it, when `safe` is False; `dst` is left alone.
+    """
     import shutil
     try:
+        if src.is_dir():
+            raise IsADirectoryError(str(src))
+        # A missing source raises here, before the destination is cleared
+        src.stat()
+        _guard_(dst, src)
         _clear_(dst)
         shutil.copy2(str(src), str(dst))
         return True
@@ -316,10 +355,20 @@ def copy_tree(dst: Path, src: Path, *, ignore: tuple = (), merge: bool = False, 
         ignore: Glob patterns of names left out, at every level.
         merge: Whether to copy over an existing `dst`, keeping its other files; otherwise `dst` is replaced.
         safe: Whether a failure returns False instead of raising.
+
+    Raises:
+        FileNotFoundError: `src` does not exist, when `safe` is False; `dst` is left alone.
+        NotADirectoryError: `src` is a file, when `safe` is False; `dst` is left alone.
+        shutil.SameFileError: `src` is `dst` or lies inside it and `dst` would be replaced, when `safe` is False.
     """
     import shutil
     try:
-        if not merge: _clear_(dst)
+        src.stat()
+        if not src.is_dir():
+            raise NotADirectoryError(str(src))
+        if not merge:
+            _guard_(dst, src)
+            _clear_(dst)
         shutil.copytree(str(src), str(dst), dirs_exist_ok=merge, ignore=shutil.ignore_patterns(*ignore) if ignore else None)
         return True
     except Exception:

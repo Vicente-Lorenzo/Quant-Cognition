@@ -1,9 +1,9 @@
-"""Tests for `Library.Utility.IO`: removing files and folders and reading the tail of a text file."""
+"""Tests for `Library.Utility.IO`: removing, copying and linking files and folders, and reading the tail of a text file."""
 import shutil
 
 import pytest
 
-from Library.Utility.IO import remove, tail_text
+from Library.Utility.IO import copy, copy_tree, hardlink, remove, smartlink, symlink, tail_text
 
 def test_remove_deletes_files_and_folders(tmp_path):
     """`remove` deletes a single file and a nested folder tree, returning True for each."""
@@ -39,3 +39,42 @@ def test_remove_reports_a_folder_that_survives(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="Failed to remove"):
         remove(folder, safe=False)
     assert folder.exists()
+
+@pytest.mark.parametrize("replace", (copy, hardlink, symlink, smartlink))
+def test_replacing_a_file_with_itself_keeps_it(tmp_path, replace):
+    """A file copied or linked onto itself is refused and keeps its content, however the path is spelled."""
+    path = tmp_path / "File.txt"
+    path.write_text("x", encoding="utf-8")
+    (tmp_path / "Folder").mkdir()
+    assert not replace(path, path)
+    assert not replace(path, tmp_path / "Folder" / ".." / "File.txt")
+    with pytest.raises((shutil.SameFileError, RuntimeError)): replace(path, path, safe=False)
+    assert path.read_text(encoding="utf-8") == "x"
+
+@pytest.mark.parametrize("replace", (copy, hardlink, copy_tree))
+def test_a_missing_source_leaves_the_destination_alone(tmp_path, replace):
+    """Nothing is cleared for a source that does not exist."""
+    path = tmp_path / "File.txt"
+    path.write_text("x", encoding="utf-8")
+    assert replace(path, tmp_path / "Absent") is False
+    assert path.read_text(encoding="utf-8") == "x"
+
+def test_a_tree_is_never_replaced_by_itself_or_its_own_content(tmp_path):
+    """Replacing a folder with itself or with a folder inside it is refused and keeps every file."""
+    nested = tmp_path / "Folder" / "Nested"
+    nested.mkdir(parents=True)
+    (nested / "File.txt").write_text("x", encoding="utf-8")
+    assert copy_tree(tmp_path / "Folder", tmp_path / "Folder") is False
+    assert copy_tree(tmp_path / "Folder", nested) is False
+    assert (nested / "File.txt").read_text(encoding="utf-8") == "x"
+
+def test_copies_replace_an_existing_destination(tmp_path):
+    """A copy replaces a different file, and a hard link to its source with an independent file."""
+    source, other, linked = tmp_path / "Source.txt", tmp_path / "Other.txt", tmp_path / "Linked.txt"
+    source.write_text("x", encoding="utf-8")
+    other.write_text("y", encoding="utf-8")
+    assert copy(other, source) is True and other.read_text(encoding="utf-8") == "x"
+    if not hardlink(linked, source): pytest.skip("The file system has no hard links")
+    assert copy(linked, source) is True
+    source.write_text("z", encoding="utf-8")
+    assert linked.read_text(encoding="utf-8") == "x"
