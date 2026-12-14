@@ -1,5 +1,7 @@
 import sys
 import time
+import threading
+from collections import deque
 from pathlib import Path
 from typing import Union
 from argparse import ArgumentParser
@@ -13,6 +15,7 @@ from Library.Database.Query import QueryAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Market.Download import DownloadAPI, DownloadStatus
 from Library.Market.Tape import TapeAPI
+from Library.Market.Tick import TickAPI
 from Library.Universe.Security import SecurityAPI, SecurityStatus
 from Library.Utility.Datetime import epoch_to_datetime, utc_now
 from Library.Utility.Typing import MISSING, Missing
@@ -21,13 +24,32 @@ from Script.Data.Service import DataServiceAPI, SupervisorAPI
 
 class MarketWorkerAPI(DataServiceAPI):
 
-    def __init__(self, *, security: int, horizon: datetime, database: str = "Quant", credential: str = "cTrader ID", vault: Union[str, Missing] = MISSING, poll: float = 1.0, overlap: float = 10.0, retry: float = 3_600.0) -> None:
+    def __init__(self, *, security: int, horizon: datetime, database: str = "Quant", credential: str = "cTrader ID", vault: Union[str, Missing] = MISSING, poll: float = 1.0, check: float = 30.0, overlap: float = 10.0, retry: float = 3_600.0) -> None:
+        """
+        Builds the worker that keeps one security's tape.
+
+        Args:
+            security: The security.
+            horizon: The earliest day to hold.
+            database: The database holding the tape.
+            credential: The broker sign-in's name in the vault.
+            vault: The database holding the vault; the tape's own when not given.
+            poll: Seconds between two writes of the ticks the stream delivered.
+            check: Seconds between two reads of the broker's history, which fill whatever the stream missed. The broker
+                allows about 1,000 tick requests a minute over every connection, and each check spends two.
+            overlap: Seconds each check reads again before the last tick it saw.
+            retry: Seconds between two attempts at the days that failed.
+        """
         super().__init__(database=database, credential=credential, vault=vault)
         self._security_ = security
         self._horizon_ = horizon
         self._poll_ = poll
+        self._check_ = check
         self._overlap_ = timedelta(seconds=overlap)
         self._retry_ = retry
+        self._stream_: deque = deque()
+        self._feed_: Union[threading.Thread, None] = None
+        self._quote_: Union[tuple, None] = None
         self._symbol_ = None
         self._label_ = str(security)
 
@@ -88,12 +110,52 @@ class MarketWorkerAPI(DataServiceAPI):
         if missing: self._log_.info(lambda: f"Market Backfill: Completed ({self._label_}) · {len(missing) - failed} Days · {failed} Failed · {time.monotonic() - clock:.0f}s")
         return failed
 
+    def _subscribe_(self, api) -> None:
+        """Keeps the broker's price stream open on its own thread, which only queues the ticks; a stream that ended is opened again."""
+        if self._feed_ is not None and self._feed_.is_alive(): return
+        def _receive_() -> None:
+            try: api.streaming.ticks(self._symbol_, self._stream_.append)
+            except Exception as error:
+                if not self.stopped(): self._log_.warning(lambda error=error: f"Market Stream: Failed ({self._label_}) · {error}")
+        self._feed_ = threading.Thread(target=_receive_, name=f"Market Stream {self._label_}", daemon=True)
+        self._feed_.start()
+
+    def _remember_(self, frame: pl.DataFrame) -> None:
+        """Keeps the newest state written as (stamp, ask, bid): a streamed tick carries only the side that moved."""
+        if frame.is_empty(): return
+        last = frame.row(frame.height - 1, named=True)
+        if self._quote_ is None or last["Stamp"] >= self._quote_[0]: self._quote_ = (last["Stamp"], last["Ask"], last["Bid"])
+
+    def _drain_(self, db: PostgresDatabaseAPI, day: datetime) -> int:
+        """
+        Writes the ticks the stream queued since the last call.
+
+        The history gives the same ticks to the millisecond, so a later check rewrites them unchanged.
+
+        Args:
+            db: The open connection.
+            day: The current day; a tick of an earlier one is left to the rewrite of the finished day.
+
+        Returns:
+            The number of rows written.
+        """
+        rows = [self._stream_.popleft() for _ in range(len(self._stream_))]
+        stamp, ask, bid = str(TickAPI.ID.Timestamp), str(TickAPI.ID.Ask), str(TickAPI.ID.Bid)
+        rows = [row for row in rows if row[stamp] is not None and row[stamp] >= day]
+        if not rows: return 0
+        sides = [pl.DataFrame([{stamp: row[stamp], side: row[side]} for row in rows if row[side] is not None], schema={stamp: pl.Datetime("ms"), side: pl.Float64}) for side in (ask, bid)]
+        frame = TapeAPI.merge(*sides, self._quote_[1:] if self._quote_ is not None else None)
+        written = TapeAPI.extend(db, self._security_, frame, day, self.by())
+        self._remember_(frame)
+        return written
+
     def _poll_window_(self, api, db: PostgresDatabaseAPI, day: datetime, frontier: datetime) -> datetime:
         now = utc_now()
         start = max(day, frontier - self._overlap_)
         asks, bids = self._fetch_(api, self._symbol_, start, now)
         frame = TapeAPI.merge(asks, bids, TapeAPI.previous(db, self._security_, start))
         if TapeAPI.extend(db, self._security_, frame, start, self.by()): frontier = epoch_to_datetime(int(frame["Stamp"].max()))
+        self._remember_(frame)
         self._record_(db, day, None, DownloadStatus.Live, now - self._overlap_)
         return frontier
 
@@ -103,14 +165,27 @@ class MarketWorkerAPI(DataServiceAPI):
         except Exception as error: self._log_.warning(lambda error=error: f"Market Compress: Failed ({self._label_}) · {error}")
 
     def _live_(self, api, db: PostgresDatabaseAPI, frontier: datetime) -> None:
+        """
+        Saves the live ticks until the service stops: the stream's every second, checked against the history every so often.
+
+        Args:
+            api: The connected broker client.
+            db: The open connection.
+            frontier: The newest tick the history gave.
+        """
         day = self._midnight_(utc_now())
-        retried = time.monotonic()
+        retried = checked = time.monotonic()
         while not self.stopped(self._poll_):
             today = self._midnight_(utc_now())
             if today > day:
                 self._roll_(api, db, day, today)
                 day, frontier = today, today
-            try: frontier = self._poll_window_(api, db, day, frontier)
+            self._subscribe_(api)
+            try:
+                self._drain_(db, day)
+                if time.monotonic() - checked >= self._check_:
+                    checked = time.monotonic()
+                    frontier = self._poll_window_(api, db, day, frontier)
             except Exception as error:
                 if self.stopped(): break
                 self._log_.warning(lambda error=error: f"Market Poll: Failed ({self._label_}) · {error}")

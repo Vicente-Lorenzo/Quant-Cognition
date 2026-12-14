@@ -257,6 +257,11 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
     def _transient_(code: str, description: str) -> bool:
         return code == "BLOCKED_PAYLOAD_TYPE" or (code == "UNKNOWN_ERROR" and description == "Can't request tickdata")
 
+    @staticmethod
+    def _spent_(code: str, description: str) -> bool:
+        """Tells whether the server refused because this clock minute's allowance is used up; it starts afresh with the next one."""
+        return code == "REQUEST_FREQUENCY_EXCEEDED" and "per minute" in description
+
     def _send_(self, request, timeout: Union[int, Missing] = MISSING):
         for delay in (1, 2, 4, 8, None):
             response = blockingCallFromThread(reactor, self._connection_.send, request, timeout=self._timeout_ if timeout is MISSING else timeout)
@@ -264,7 +269,10 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
             payload = ClientAPI.payload(response)
             if response.payloadType not in (PROTO_OA_ERROR_RES, ERROR_RES): return payload
             description = getattr(payload, "description", "")
-            if not self._transient_(payload.errorCode, description) or delay is None: raise RuntimeError(f"{payload.errorCode} · {description}" if description else payload.errorCode)
+            spent = self._spent_(payload.errorCode, description)
+            if not (spent or self._transient_(payload.errorCode, description)) or delay is None: raise RuntimeError(f"{payload.errorCode} · {description}" if description else payload.errorCode)
+            # One second past the minute, so a server clock slightly behind this one has turned it too
+            if spent: delay = 61 - int(time.time() % 60)
             self._log_.warning(lambda delay=delay, code=payload.errorCode: f"Request Operation: Throttled ({type(request).__name__}) · {code} · Retrying in {delay}s")
             time.sleep(delay)
 

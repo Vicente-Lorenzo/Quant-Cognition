@@ -191,3 +191,12 @@ def test_a_historical_request_waits_longer_than_the_rest(monkeypatch):
     api._request_("ProtoOAGetTickDataReq", symbolId=1, type=1, fromTimestamp=0, toTimestamp=1)
     api._request_("ProtoOAVersionReq")
     assert seen == [90, MISSING]
+def test_send_waits_for_the_next_minute_once_the_minutes_allowance_is_spent(monkeypatch):
+    authed = ProtoOAApplicationAuthRes()
+    api, slept = _throttled_(monkeypatch, [None, ProtoMessage(payloadType=authed.payloadType, payload=authed.SerializeToString())], code="REQUEST_FREQUENCY_EXCEEDED", description="Too many tick data requests per minute")
+    monkeypatch.setattr("Library.Spotware.Spotware.time.time", lambda: 1_200_017.4)
+    assert type(api._send_(object())).__name__ == "ProtoOAApplicationAuthRes" and slept == [44]
+    api, slept = _throttled_(monkeypatch, [None], code="REQUEST_FREQUENCY_EXCEEDED", description="Too many requests")
+    with pytest.raises(RuntimeError, match="REQUEST_FREQUENCY_EXCEEDED"):
+        api._send_(object())
+    assert slept == []

@@ -111,8 +111,14 @@ class SupervisorAPI(DataServiceAPI):
         self._backoff_ = backoff
         self._workers_: dict = {}
         self._crashes_: dict = {}
+        self._spawned_: dict = {}
         self._ready_workers_: set = set()
         self._lock_ = threading.Lock()
+
+    @staticmethod
+    def _longest_() -> float:
+        """Returns the longest wait in seconds before a crashed worker starts again."""
+        return 900.0
 
     def tracked(self) -> dict:
         raise NotImplementedError
@@ -144,6 +150,7 @@ class SupervisorAPI(DataServiceAPI):
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **windowless())
         threading.Thread(target=self._forward_, args=(key, process), name=f"{self._name_} {label}", daemon=True).start()
         self._workers_[key] = process
+        self._spawned_[key] = time.monotonic()
         self._log_.info(lambda: f"{self._name_} Worker: Spawned ({label}) · {key}")
 
     def _halt_(self, key: int) -> None:
@@ -162,10 +169,12 @@ class SupervisorAPI(DataServiceAPI):
                 if process.poll() is None: continue
                 self._workers_.pop(key)
                 with self._lock_: self._ready_workers_.discard(key)
-                self._crashes_[key] = (self._crashes_.get(key, (0, 0.0))[0] + 1, clock)
+                # Only crashes in a row lengthen the wait: a worker that outlived the longest wait starts the count again
+                steady = clock - self._spawned_.get(key, clock) >= self._longest_()
+                self._crashes_[key] = (1 if steady else self._crashes_.get(key, (0, 0.0))[0] + 1, clock)
                 self._log_.warning(lambda label=label, code=process.returncode: f"{self._name_} Worker: Exited ({label}) · Exit {code} · Restarting")
             crashes, last = self._crashes_.get(key, (0, 0.0))
-            if crashes and clock - last < min(self._backoff_ * crashes, 900.0): continue
+            if crashes and clock - last < min(self._backoff_ * crashes, self._longest_()): continue
             self._spawn_(key, label)
         required = self.required(tracked)
         if self.live(required) == len(required): self.ready(f"{len(required)} Workers Caught Up")

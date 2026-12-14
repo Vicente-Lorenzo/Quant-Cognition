@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 from datetime import datetime, timedelta
 
 from Library.Database.Dataframe import pl
@@ -227,3 +228,52 @@ def test_the_successor_skips_empty_days_and_stops_at_an_unsettled_one(tape):
     assert DownloadAPI.successor(db, security, DAY, DAY + timedelta(days=5)) == DAY + timedelta(days=2)
     assert DownloadAPI.successor(db, security, DAY, DAY + timedelta(days=2)) is None
     assert DownloadAPI.successor(db, security, DAY + timedelta(days=2), DAY + timedelta(days=5)) is None
+
+def _spot_(stamp: datetime, ask: float = None, bid: float = None) -> dict:
+    return {"Symbol": 1, "Timestamp": stamp, "Ask": ask, "Bid": bid}
+
+def test_streamed_ticks_are_the_ones_the_history_gives(tape):
+    db, security = tape
+    worker(security)._day_(ClientAPI(feed()), db, DAY)
+    expected = TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).frame().rows()
+    TapeAPI.write(db, security, TapeAPI.merge(*[pl.DataFrame(schema={"Timestamp": pl.Datetime("ms"), side: pl.Float64}) for side in ("Ask", "Bid")]), DAY, DAY + timedelta(days=1), "Tester")
+    service = worker(security)
+    # The same day as the stream sends it: one side at a time, and one millisecond split between two writes
+    for batch in ([_spot_(at(0), 1.10002, 1.10000), _spot_(at(1), 1.10004)], [_spot_(at(1), 1.10006), _spot_(at(2), bid=1.10001), _spot_(at(3), 1.10010)], [_spot_(at(3), bid=1.10005)]):
+        service._stream_.extend(batch)
+        service._drain_(db, DAY)
+    assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).frame().rows() == expected and not service._stream_
+
+def test_a_streamed_tick_takes_its_other_side_from_the_last_check(tape):
+    db, security = tape
+    service, today = worker(security), utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
+    recent = utc_now() - timedelta(seconds=2)
+    service._poll_window_(ClientAPI(FeedAPI([(recent, 1.2)], [(recent, 1.1)])), db, today, today)
+    service._stream_.extend([_spot_(recent + timedelta(seconds=1), bid=1.15), _spot_(today - timedelta(seconds=1), 9.0, 9.0), _spot_(None, 9.0, 9.0)])
+    assert service._drain_(db, today) == 1 and service._drain_(db, today) == 0
+    read = TapeAPI.read(db, security, today, utc_now())
+    assert [round(value * 100_000) for value in read.Asks] == [120_000, 120_000] and [round(value * 100_000) for value in read.Bids] == [110_000, 115_000]
+
+def test_the_live_loop_saves_the_stream_reopens_it_and_checks_the_history_only_now_and_then(tape, monkeypatch):
+    db, security = tape
+    service, opened, checks, rounds = worker(security), [], [], []
+    stamp = utc_now()
+    def ticks(symbol, callback):
+        opened.append(symbol)
+        callback(_spot_(stamp + timedelta(milliseconds=len(opened)), 1.2, 1.1))
+    def stopped(timeout=None):
+        if timeout is None: return False
+        if service._feed_ is not None: service._feed_.join(5)
+        rounds.append(timeout)
+        return len(rounds) > 4
+    monkeypatch.setattr(service, "stopped", stopped)
+    monkeypatch.setattr(service, "_poll_window_", lambda api, db, day, frontier: checks.append(frontier) or frontier)
+    service._live_(SimpleNamespace(streaming=SimpleNamespace(ticks=ticks)), db, stamp)
+    assert opened == [1] * 4 and checks == []
+    service._feed_.join(5)
+    service._drain_(db, stamp.replace(hour=0, minute=0, second=0, microsecond=0))
+    assert TapeAPI.read(db, security, stamp - timedelta(seconds=1), stamp + timedelta(seconds=5)).Stamps.size == 4
+    service._check_ = 0.0
+    rounds.clear()
+    service._live_(SimpleNamespace(streaming=SimpleNamespace(ticks=ticks)), db, stamp)
+    assert len(checks) == 4

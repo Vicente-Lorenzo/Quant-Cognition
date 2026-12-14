@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from Script.Data.Service import DataServiceAPI, SupervisorAPI
 from Library.Utility.Progress import Phase, ProgressAPI
@@ -41,6 +42,7 @@ def test_a_service_reports_running_once_and_terminating_on_exit(capfd):
 def test_a_failing_service_exits_one_and_still_reports_terminating(capfd):
     assert BrokenAPI(database="Tests", vault="Tests").serve() == 1
     assert phases(capfd.readouterr().out) == [f'{{"phase":"{Phase.Terminating.name}"}}']
+
 class IdleAPI(SupervisorAPI):
 
     def __init__(self) -> None:
@@ -68,3 +70,27 @@ def test_a_refused_token_is_rotated_once_however_many_workers_ask(monkeypatch):
     monkeypatch.setattr(other, "_values_", lambda: {"AccessToken": stored[-1]})
     other._token_ = "old"
     assert other._renew_() == "new" and rotations == ["probe-renew"]
+
+def test_only_crashes_in_a_row_lengthen_a_workers_wait(monkeypatch):
+    class CrashingAPI(IdleAPI):
+
+        def tracked(self) -> dict:
+            return {1: "One"}
+
+        def _spawn_(self, key: int, label: str) -> None:
+            self._workers_[key] = SimpleNamespace(poll=lambda: 1, returncode=1)
+            self._spawned_[key] = clock[0]
+
+    clock, service = [0.0], CrashingAPI()
+    monkeypatch.setattr("Script.Data.Service.time.monotonic", lambda: clock[0])
+    service._supervise_()
+    for expected in (1, 2, 3):
+        clock[0] += 1.0
+        service._supervise_()
+        assert service._crashes_[1][0] == expected and not service._workers_
+        clock[0] += 60.0 * expected
+        service._supervise_()
+        assert service._workers_
+    clock[0] += 1_000.0
+    service._supervise_()
+    assert service._crashes_[1][0] == 1
