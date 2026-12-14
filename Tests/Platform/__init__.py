@@ -1,0 +1,1 @@
+"""Tests of this environment's own wiring, and of the rules the shared modules keep so they run in another one."""
