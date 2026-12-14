@@ -1,3 +1,4 @@
+"""The framework severity scale: `VerboseLevel`, ordered by verbosity and mapped to the standard library levels."""
 import logging
 
 from Library.Utility.Enumeration import EnumerationAPI
@@ -17,6 +18,7 @@ class VerboseLevel(EnumerationAPI):
     rebuilding the Connector.
     """
 
+    # Each member is (framework value, standard library severity)
     Silent = 0, 60
     Exception = 1, 50
     Error = 2, 40
@@ -26,6 +28,16 @@ class VerboseLevel(EnumerationAPI):
     Debug = 6, 10
 
     def __new__(cls, value: int, standard: int) -> "VerboseLevel":
+        """
+        Builds a member from its (value, standard) pair, so the member's value stays the framework integer alone.
+
+        Args:
+            value: The framework value, larger meaning more verbose.
+            standard: The equivalent standard library severity.
+
+        Returns:
+            The new member.
+        """
         member = object.__new__(cls)
         member._value_ = value
         member._standard_ = standard
@@ -46,8 +58,12 @@ class VerboseLevel(EnumerationAPI):
     def standard(cls, value: int) -> "VerboseLevel":
         """
         Converts a standard library severity into the nearest framework level at or below it.
-        :param value: A standard library severity such as logging.WARNING.
-        :return: The matching framework level, falling back to Debug for anything below Info.
+
+        Args:
+            value: A standard library severity such as logging.WARNING.
+
+        Returns:
+            The matching framework level, falling back to Debug for anything below Info.
         """
         if value >= 60: return cls.Silent
         if value >= 50: return cls.Exception
@@ -61,13 +77,20 @@ class VerboseLevel(EnumerationAPI):
     def resolve(cls, level: "str | int | VerboseLevel") -> "VerboseLevel":
         """
         Normalizes any accepted spelling of a level into the enumeration member.
-        :param level: A member, a member name such as "Warning", or a standard library severity.
-        :return: The matching enumeration member.
-        :raises KeyError: If a name is given that is not a member.
-        :raises TypeError: If the value is neither a member, a name, nor an integer.
+
+        Args:
+            level: A member, a member name such as "Warning", or a standard library severity.
+
+        Returns:
+            The matching enumeration member.
+
+        Raises:
+            KeyError: A name is given that is not a member.
+            TypeError: The value is neither a member, a name, nor an integer (a bool is refused).
         """
         if isinstance(level, cls): return level
         if isinstance(level, str): return cls[level]
+        # bool subclasses int: refuse it before the integer branch reads True as severity 1
         if isinstance(level, bool): raise TypeError("VerboseLevel Resolve: Failed · Due to unsupported type bool")
         if isinstance(level, int): return cls.standard(level)
         raise TypeError(f"VerboseLevel Resolve: Failed · Due to unsupported type {type(level).__name__}")

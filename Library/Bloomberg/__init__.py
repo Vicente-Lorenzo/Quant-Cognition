@@ -1,3 +1,4 @@
+"""The Bloomberg package: `BloombergAPI` and the sub-APIs it groups (reference, historical, intraday, query, streaming)."""
 from Library.Bloomberg.Query import QueryAPI
 from Library.Bloomberg.Historical import HistoricalAPI
 from Library.Bloomberg.Streaming import StreamingAPI

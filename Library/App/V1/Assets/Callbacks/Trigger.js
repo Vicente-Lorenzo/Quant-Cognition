@@ -1,4 +1,7 @@
 /**
+ * Guard of the enter, reenter, route and leave injections on a page: copies the global trigger, one step further, into the
+ * page's own trigger store, and cancels the callback while the event has never fired.
+ *
  * @param {Object} payload
  * @param {Array} payload.injected_inputs
  * @param {Array} payload.injected_states

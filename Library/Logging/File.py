@@ -113,7 +113,7 @@ class FileAPI(LoggerAPI):
 
     @property
     def Size(self) -> int:
-        """Returns the characters written to the current file since it was opened or rotated."""
+        """Returns the size counted toward rotation: what the file held when opened, plus the characters written since."""
         return self._written_
 
     @staticmethod
@@ -221,7 +221,9 @@ class FileAPI(LoggerAPI):
     def set_name(self, name: str | None) -> None:
         """
         Sets the base filename, sanitized of characters no filesystem accepts.
-        :param name: The base name, or None to derive it from the entry point.
+
+        Args:
+            name: The base name, or None to derive it from the entry point.
         """
         if self._locked_: return
         self._name_ = self._sanitize_(name) if name else None
@@ -247,8 +249,10 @@ class FileAPI(LoggerAPI):
     def set_rotation(self, size: int = None, count: int = None) -> None:
         """
         Sets the rotation budget.
-        :param size: Maximum characters before rotating; zero disables rotation entirely.
-        :param count: Number of backups to retain; zero truncates instead of rotating.
+
+        Args:
+            size: Maximum characters before rotating; zero disables rotation entirely.
+            count: Number of backups to retain; zero truncates instead of rotating.
         """
         if self._locked_: return
         if size is not None: self._size_ = max(0, size)
@@ -257,7 +261,9 @@ class FileAPI(LoggerAPI):
     def set_retention(self, days: int) -> None:
         """
         Sets how long log files survive in the destination folder.
-        :param days: Age in days beyond which files are removed on open; zero disables pruning.
+
+        Args:
+            days: Age in days beyond which files are removed on open; zero disables pruning.
         """
         if self._locked_: return
         self._days_ = max(0, days)

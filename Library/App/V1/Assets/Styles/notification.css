@@ -1,3 +1,6 @@
+/* The toasts (NotificationAPI) and the new-version notice drawn by Version.js */
+
+/* A stack in the bottom right corner, above the footer; the stack lets clicks through and only its toasts take them */
 .notifications {
     position: fixed;
     z-index: 1050;
@@ -41,6 +44,7 @@
     padding: 10px 15px 10px 15px;
 }
 
+/* The text can be selected, so an error can be copied, and a long path or id wraps instead of being cut */
 .notification .toast-body {
     font-weight: 500;
     color: var(--bs-dark);
@@ -48,10 +52,12 @@
     overflow-wrap: anywhere;
 }
 
+/* Turns Bootstrap's black close icon white; the levels with black header text below set it back */
 .notification .btn-close {
     filter: invert(1) grayscale(100%) brightness(200%);
 }
 
+/* One block per verbose level: the level's color on the header and a pale tint of it on the toast */
 .notification.level-debug { background-color: #D9FFD9; }
 .notification.level-debug .toast-header { background-color: #00FF00; color: black; }
 .notification.level-debug .btn-close { filter: none; }
@@ -79,6 +85,7 @@
 .notification.level-exception .toast-header { background-color: #FF005F; color: white; }
 .notification.level-exception .toast-body { background-color: transparent; }
 
+/* Centered at the top of the window; its z-index is above Bootstrap's modal, so it can always be clicked */
 .version-notice {
     position: fixed;
     top: 12px;

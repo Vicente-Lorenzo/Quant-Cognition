@@ -1,3 +1,6 @@
+/* Components with a style of their own: the paginator (PaginatorAPI) and the loading overlay (LoadingAPI) */
+
+/* The new-tab button shows only while the pointer is over its paginator, and cannot be clicked while it is hidden */
 .container.paginator .external {
     opacity: 0;
     transition: opacity 0.25s ease;
@@ -9,6 +12,7 @@
     pointer-events: auto;
 }
 
+/* Covers the sidebar or the content and takes every click while a callback runs; Wheel.js keeps the wheel working under it */
 .component.loading {
     position: absolute;
     top: 0;

@@ -24,9 +24,11 @@ class TestHoloviews:
     """AC3 · AC4: `config` travels exactly once and reaches the graph."""
 
     def test_holoviews_build_carries_the_config(self, holoviews):
+        """A `HoloviewsAPI` chart builds a Plotly graph with the given config."""
         [graph] = HoloviewsAPI(figure=object(), config={"displaylogo": False}).build()
         assert isinstance(graph, dcc.Graph) and graph.config == {"displaylogo": False}
 
     def test_chart_forwards_the_config_to_holoviews(self, holoviews):
+        """A `ChartAPI` given a holoviews figure keeps the config through the dispatch."""
         [graph] = ChartAPI(figure=FigureAPI(), config={"displaylogo": False}).build()
         assert isinstance(graph, dcc.Graph) and graph.config == {"displaylogo": False}

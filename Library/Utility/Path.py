@@ -1,6 +1,19 @@
 """Path helpers: the three persistence tiers under one derived application root, path inspection, and the caller's file through the stack (`traceback_*`).
 
-A pure-function module plus `PathAPI`, a path anchored on the calling module's folder.
+A pure-function module plus `PathAPI`, a path anchored on a module's folder.
+
+The `traceback_*` functions come in families. The bare name finds a file: `working` (the working folder), `depth` (a
+frame by position), `origin` (the outermost frame), `current` (the code calling in), `calling` (the file that called
+that code), `regex` (the nearest frame whose file matches a pattern) and `package` (an imported package). Each family
+then has four variants that differ only in what they return (`working`, already a folder, has the last two):
+
+- `_file`: the file, as a path (`inspect_file`)
+- `_file_path`: the file, as text (`inspect_file_path`)
+- `_module`: the folder holding the file, as a path (`inspect_module`)
+- `_module_path`: the folder holding the file, as text (`inspect_module_path`)
+
+All of them share the same options, documented once on `inspect_file` (`header`, `resolve`, `builder`) and
+`inspect_path` (`footer`).
 """
 import sys
 from os import environ, getcwd
@@ -32,6 +45,17 @@ def inspect_application() -> str:
     return (inspect_file(entry, resolve=True).parent if entry else Path(traceback_working())).name
 
 def inspect_local(*folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the platform's per-user application data folder, shared by every vendor, or a path under it.
+
+    `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` elsewhere.
+
+    Args:
+        *folders: Folder names appended in order.
+        builder: The path type built.
+
+    Returns:
+        The folder, not created.
+    """
     if is_windows(): home = builder(environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     elif is_mac(): home = builder(Path.home() / "Library" / "Application Support")
     else: home = builder(Path.home() / ".local" / "share")
@@ -68,23 +92,49 @@ def inspect_root(builder: type[PurePath] = Path) -> Union[PurePath, Path]:
     return builder(gettempdir()) / inspect_application()
 
 def inspect_temporary(*folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns a path in the temporary tier, `<root>/Temp`, for output that cleanup removes by age; not created."""
     return inspect_root(builder).joinpath("Temp", *folders)
 
 def inspect_persistent(*folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns a path in the persistent tier, `<root>/Data`, for files that cleanup never removes; not created."""
     return inspect_root(builder).joinpath("Data", *folders)
 
 def inspect_cached(*folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns a path in the cache tier, `<root>/Cache`, for files that can be rebuilt; not created."""
     return inspect_root(builder).joinpath("Cache", *folders)
 
 def inspect_destination(value, *folders: str, builder: type[PurePath] = Path) -> Union[PurePath, Path, None]:
+    """Turns an optional-path flag into a destination.
+
+    Args:
+        value: `None` or `False` (off), `True` (on, default place) or a path.
+        *folders: Folders under the temporary tier that make the default place; ignored for an explicit path.
+        builder: The path type built.
+
+    Returns:
+        `None` when off, the default place for `True`, else the given path.
+    """
     if value is None or value is False: return None
     if value is True: return inspect_temporary(*folders, builder=builder)
     return builder(str(value))
 
 def inspect_separator(*, builder: type[PurePath] = Path) -> str:
+    """Returns the separator a path type renders with: a backslash for Windows paths, a slash otherwise."""
+    # Rendered rather than looked up, so a pure type of the other platform gives its own separator
     return str(builder("a", "b"))[1]
 
 def inspect_file(file: Union[PurePath, str, None], *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Builds a path from text, controlling its leading separator.
+
+    Args:
+        file: The path; `None` or empty text gives `.`.
+        header: True to lead with a separator, False to strip leading separators, `None` to leave the path as given.
+        resolve: Whether to make the path absolute and follow links; ignored for a pure path type.
+        builder: The path type built, such as `PurePosixPath` for a URL.
+
+    Returns:
+        The path.
+    """
     sep: str = inspect_separator(builder=builder)
     file: str = str(file) if file else ""
     if header is True:
@@ -96,9 +146,19 @@ def inspect_file(file: Union[PurePath, str, None], *, header: bool = None, resol
     return file.resolve() if (isinstance(file, Path) and resolve) else file
 
 def inspect_path(file: PurePath, *, footer: bool = None) -> str:
+    """Renders a path as text, controlling its trailing separator.
+
+    Args:
+        file: The path; its type decides the separator.
+        footer: True to end with a separator, False to strip trailing separators, `None` to leave the text as rendered.
+
+    Returns:
+        The text.
+    """
     sep: str = inspect_separator(builder=type(file))
     file: str = str(file)
     if footer is True:
+        # A root made only of separators already ends with one
         return file + sep if set(file) != set(sep) else file
     elif footer is False:
         return file.rstrip(sep)
@@ -106,25 +166,35 @@ def inspect_path(file: PurePath, *, footer: bool = None) -> str:
         return file
 
 def inspect_file_path(file: Union[PurePath, str, None], *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns a path as text: `inspect_file`, then `inspect_path`, with their options."""
     path: PurePath = inspect_file(file=file, header=header, resolve=resolve, builder=builder)
     return inspect_path(file=path, footer=footer)
 
 def inspect_module(file: Union[PurePath, str, None], *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the folder of a path: its parent when the name has an extension, else the path itself.
+
+    Judged by the name alone, so it also works for pure paths; a folder with a dot in its name reads as a file.
+    Options as in `inspect_file`.
+    """
     path: PurePath = inspect_file(file=file, header=header, resolve=resolve, builder=builder)
     return path.parent if path.suffix else path
 
 def inspect_module_path(file: Union[str, None], *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the folder of a path as text: `inspect_module`, then `inspect_path`, with their options."""
     module: PurePath = inspect_module(file=file, header=header, resolve=resolve, builder=builder)
     return inspect_path(file=module, footer=footer)
 
 def traceback_working() -> str:
+    """Returns the working folder."""
     return getcwd()
 
 def traceback_working_module(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the working folder as a path; options as in `inspect_file`."""
     traceback: str = traceback_working()
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_working_module_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the working folder as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_working()
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
@@ -136,10 +206,13 @@ def traceback_depth(*, depth: int = 1) -> Union[str, None]:
     so `PathAPI` and every `traceback_*` helper keep working in a kernel that injects no session.
 
     Args:
-        depth: How many frames up to look.
+        depth: How many frames up to look; 0 is this function's own frame, 1 its caller.
 
     Returns:
         The file path.
+
+    Raises:
+        ValueError: The stack is not that deep.
     """
     f: str = _getframe(depth).f_code.co_filename
     if f.startswith("<") and f.endswith(">"):
@@ -149,23 +222,29 @@ def traceback_depth(*, depth: int = 1) -> Union[str, None]:
     return f
 
 def traceback_depth_file(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path, depth: int = 2) -> Union[PurePath, Path]:
+    """Returns a frame's file as a path; options as in `inspect_file`, and the default `depth` of 2 is the caller, 3 its caller."""
     traceback: str = traceback_depth(depth=depth)
     return inspect_file(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_depth_file_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path, depth: int = 2) -> str:
+    """Returns a frame's file as text; `depth` as in `traceback_depth_file`, options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_depth(depth=depth)
     return inspect_file_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_depth_module(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path, depth: int = 2) -> Union[PurePath, Path]:
+    """Returns the folder of a frame's file as a path; `depth` as in `traceback_depth_file`, options as in `inspect_file`."""
     traceback: str = traceback_depth(depth=depth)
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_depth_module_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path, depth: int = 2) -> str:
+    """Returns the folder of a frame's file as text; `depth` as in `traceback_depth_file`, options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_depth(depth=depth)
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_origin() -> str:
+    """Returns the file of the outermost frame: the script that was run, or the thread machinery inside a thread."""
     depth: int = 0
+    # The stack's depth is unknown, so the walk goes up until a frame is missing and then steps back one
     try:
         while origin := traceback_depth(depth=depth):
             depth += 1
@@ -175,22 +254,27 @@ def traceback_origin() -> str:
     return origin
 
 def traceback_origin_file(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the outermost frame's file as a path; options as in `inspect_file`."""
     traceback: str = traceback_origin()
     return inspect_file(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_origin_file_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the outermost frame's file as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_origin()
     return inspect_file_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_origin_module(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the folder of the outermost frame's file as a path; options as in `inspect_file`."""
     traceback: str = traceback_origin()
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_origin_module_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the folder of the outermost frame's file as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_origin()
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_current():
+    """Returns the file of the code calling into this module: the nearest frame outside it."""
     depth: int = 0
     while current := traceback_depth(depth=depth):
         if current != __file__: break
@@ -198,22 +282,31 @@ def traceback_current():
     return current
 
 def traceback_current_file(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the caller's own file as a path; options as in `inspect_file`."""
     traceback: str = traceback_current()
     return inspect_file(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_current_file_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the caller's own file as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_current()
     return inspect_file_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_current_module(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the folder of the caller's own file as a path; options as in `inspect_file`."""
     traceback: str = traceback_current()
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_current_module_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the folder of the caller's own file as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_current()
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_calling() -> str:
+    """Returns the file that called the current one: the nearest frame outside both this module and the caller's own file.
+
+    Raises:
+        ValueError: No other file is on the stack; the caller's file is the one that was run.
+    """
     depth: int = 0
     current: str = traceback_current()
     while calling := traceback_depth(depth=depth):
@@ -222,22 +315,39 @@ def traceback_calling() -> str:
     return calling
 
 def traceback_calling_file(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the file that called the current one as a path; options as in `inspect_file`."""
     traceback: str = traceback_calling()
     return inspect_file(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_calling_file_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the file that called the current one as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_calling()
     return inspect_file_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_calling_module(*, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the folder of the file that called the current one as a path; options as in `inspect_file`."""
     traceback: str = traceback_calling()
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_calling_module_path(*, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the folder of the file that called the current one as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_calling()
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_regex(*, pattern: str) -> str:
+    """Returns the file of the nearest frame whose path matches a pattern.
+
+    The walk starts at this module's own frames, so a pattern that matches this file's path finds this file.
+
+    Args:
+        pattern: The regular expression, searched anywhere in the path.
+
+    Returns:
+        The file path.
+
+    Raises:
+        ValueError: No frame's file matches.
+    """
     depth: int = 0
     pattern: Pattern = compile(pattern)
     while not search(pattern, expression := traceback_depth(depth=depth)):
@@ -245,37 +355,53 @@ def traceback_regex(*, pattern: str) -> str:
     return expression
 
 def traceback_regex_file(pattern: str, *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the nearest file on the stack matching a pattern as a path; options as in `inspect_file`."""
     traceback: str = traceback_regex(pattern=pattern)
     return inspect_file(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_regex_file_path(pattern: str, *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the nearest file on the stack matching a pattern as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_regex(pattern=pattern)
     return inspect_file_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_regex_module(pattern: str, *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns the folder of the nearest file on the stack matching a pattern as a path; options as in `inspect_file`."""
     traceback: str = traceback_regex(pattern=pattern)
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_regex_module_path(pattern: str, *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns the folder of the nearest file on the stack matching a pattern as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_regex(pattern=pattern)
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_package(*, package: str) -> str:
+    """Returns the file an imported package or module was loaded from, a package's being its `__init__.py`.
+
+    Args:
+        package: The import name, dotted for a subpackage.
+
+    Raises:
+        KeyError: The package is not imported.
+    """
     return sys.modules[package].__file__
 
 def traceback_package_file(package: str, *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns an imported package's file as a path; options as in `inspect_file`."""
     traceback: str = traceback_package(package=package)
     return inspect_file(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_package_file_path(package: str, *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns an imported package's file as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_package(package=package)
     return inspect_file_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
 def traceback_package_module(package: str, *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
+    """Returns an imported package's folder as a path; options as in `inspect_file`."""
     traceback: str = traceback_package(package=package)
     return inspect_module(file=traceback, header=header, resolve=resolve, builder=builder)
 
 def traceback_package_module_path(package: str, *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
+    """Returns an imported package's folder as text; options as in `inspect_file` and `inspect_path`."""
     traceback: str = traceback_package(package=package)
     return inspect_module_path(file=traceback, header=header, footer=footer, resolve=resolve, builder=builder)
 
@@ -290,6 +416,12 @@ def traceback_root(*, package: str | Missing = MISSING) -> Path:
 
 @dataclass(kw_only=True)
 class PathAPI:
+    """A path anchored on a module's folder, so a package finds its own files whatever the working folder is.
+
+    Pass `module` to anchor on a package's folder. Omitted, the anchor is the working folder, or the notebook's folder
+    in a kernel that names its notebook: the nearest frame outside this module is the generated dataclass `__init__`,
+    which belongs to no file and reads as a cell.
+    """
 
     path: InitVar[Union[str, Path]] = field(init=True, repr=True)
     module: InitVar[Union[str, Path]] = field(default=None, init=True, repr=True)
@@ -298,6 +430,12 @@ class PathAPI:
     _module_: Path = field(default=None, init=False, repr=False)
 
     def __post_init__(self, path: Union[str, Path], module: Union[str, Path] = None):
+        """Reads the path and settles its anchor.
+
+        Args:
+            path: The path relative to the anchor; an absolute one ignores the anchor.
+            module: The anchor: a folder or a file in it as text, or a `Path` folder used as given.
+        """
         if isinstance(path, str):
             self._path_ = inspect_file(path)
         else:
@@ -311,11 +449,14 @@ class PathAPI:
 
     @property
     def file(self) -> Path:
+        """Returns the full path: the anchor joined with the path."""
         return self._module_ / self._path_
 
     @property
     def exists(self) -> bool:
+        """Returns whether the full path exists."""
         return self.file.exists()
 
     def __repr__(self) -> str:
+        """Returns the full path as quoted text."""
         return repr(inspect_path(self.file))

@@ -1,4 +1,11 @@
-"""Callback declarations for the V1 app: component placeholders, triggers, lifecycle injection wrappers and the callback decorators."""
+"""Callback declarations for the V1 app: component placeholders, triggers, lifecycle injection wrappers and the callback decorators.
+
+`ComponentID` is a class-body placeholder for a component id that pages and apps resolve at registration; `Output`,
+`Input` and `State` wrap Dash dependencies whose component is resolved against a page or app (`Trigger.build`).
+`clientside_callback` and `serverside_callback` mark methods as callbacks; the app later merges each callback's own
+arguments with those of the lifecycle injections it asked for (`InjectionType`) through `inject_serverside_callback` and
+`inject_clientside_callback`, which split the merged Dash arguments back into the original and injected halves.
+"""
 from __future__ import annotations
 
 import dash
@@ -13,13 +20,27 @@ from Library.App.V1.Component import Component
 from Library.Utility.Typing import MISSING, hasattribute, getattribute
 
 class ComponentID:
+    """A class-body placeholder for a component id, named after the attribute it is assigned to and resolved at registration."""
     def __set_name__(self, owner, name):
+        """Records the attribute name, which is the key the trigger later resolves on the page or app.
+
+        Args:
+            owner: The class the placeholder is declared on.
+            name: The attribute name it is bound to.
+        """
         self.name = name
     def __repr__(self) -> str:
+        """Returns the placeholder with its attribute name, or `Unbound` before it is assigned to a class."""
         return f"<{self.__class__.__name__}: {getattr(self, 'name', 'Unbound')}>"
 
 class Trigger(ABC):
+    """A Dash dependency whose component is given as an id, a dict id or a `ComponentID`, resolved per page or app."""
     def __init__(self, component: Union[str, dict, ComponentID], property: str):
+        """
+        Args:
+            component: A literal id, a dict of id fields for the context to identify, or a `ComponentID` placeholder.
+            property: The component property the dependency reads or writes.
+        """
         self.component: Union[str, dict, ComponentID] = component
         self.property: str = property
 
@@ -63,30 +84,60 @@ class Trigger(ABC):
         return cid, self.property
 
 class Output(Trigger):
+    """A callback output; duplicates are allowed by default because injections and pages write the same stores."""
     def __init__(self, component: Union[str, dict], property: str, allow_duplicate: bool = True):
+        """
+        Args:
+            component: The component to write, as accepted by `Trigger`.
+            property: The property to write.
+            allow_duplicate: Whether other callbacks may also write this output.
+        """
         super().__init__(component=component, property=property)
         self.allow_duplicate: bool = allow_duplicate
     def build(self, context: Union[AppAPI, PageAPI]) -> dash.Output:
+        """Returns the resolved `dash.Output` for the page or app context."""
         component, property = super().build(context=context)
         return dash.Output(component_id=component, component_property=property, allow_duplicate=self.allow_duplicate)
 
 class Input(Trigger):
+    """A callback input; optional by default so a component absent from the current layout does not break the callback."""
     def __init__(self, component: Union[str, dict], property: str, allow_optional: bool = True):
+        """
+        Args:
+            component: The component to read, as accepted by `Trigger`.
+            property: The property whose change fires the callback.
+            allow_optional: Whether the component may be missing from the layout.
+        """
         super().__init__(component=component, property=property)
         self.allow_optional: bool = allow_optional
     def build(self, context: Union[AppAPI, PageAPI]) -> dash.Input:
+        """Returns the resolved `dash.Input` for the page or app context."""
         component, property = super().build(context=context)
         return dash.Input(component_id=component, component_property=property, allow_optional=self.allow_optional)
 
 class State(Trigger):
+    """A callback state: read when the callback fires, never a trigger; optional by default like `Input`."""
     def __init__(self, component: Union[str, dict], property: str, allow_optional: bool = True):
+        """
+        Args:
+            component: The component to read, as accepted by `Trigger`.
+            property: The property passed to the callback.
+            allow_optional: Whether the component may be missing from the layout.
+        """
         super().__init__(component=component, property=property)
         self.allow_optional: bool = allow_optional
     def build(self, context: Union[AppAPI, PageAPI]) -> dash.State:
+        """Returns the resolved `dash.State` for the page or app context."""
         component, property = super().build(context=context)
         return dash.State(component_id=component, component_property=property, allow_optional=self.allow_optional)
 
 def flatten(*args) -> list:
+    """
+    Flattens one level of tuples and lists into a single list, keeping every other argument as is.
+
+    Returns:
+        The arguments with each tuple or list expanded in place.
+    """
     flat = []
     for arg in args:
         if isinstance(arg, (tuple, list)):
@@ -96,6 +147,14 @@ def flatten(*args) -> list:
     return flat
 
 def sort(*args):
+    """
+    Splits callback arguments into outputs, inputs, states and the rest, keeping their order within each group.
+
+    Dash requires outputs before inputs before states; both the wrappers here and the raw Dash dependencies are accepted.
+
+    Returns:
+        The four lists: outputs, inputs, states and others.
+    """
     outputs, inputs, states, others = [], [], [], []
     for arg in flatten(*args):
         if isinstance(arg, (Output, dash.dependencies.Output)): outputs.append(arg)
@@ -105,6 +164,12 @@ def sort(*args):
     return outputs, inputs, states, others
 
 class InjectionType(Enum):
+    """
+    How a lifecycle injection joins a callback: not at all, or with its dependencies placed around the callback's own.
+
+    `Prepend` puts them first and `Append` last; `Hidden`, the default of most injections, is placed like `Append`. In
+    every mode the callback receives only its own inputs and states.
+    """
     Disabled = 0
     Hidden = 1
     Prepend = 2
@@ -127,6 +192,20 @@ class InjectionType(Enum):
         return cls.Disabled
 
 def inject_callback_args(mode: InjectionType, injected_args: Union[list, tuple], original_args: Union[list, tuple]):
+    """
+    Merges injected and original callback arguments in Dash order and records where each half lands.
+
+    Injected arguments go first for `Prepend` and last otherwise, within each of the outputs, inputs and states groups.
+
+    Args:
+        mode: The injection mode.
+        injected_args: The injection's dependencies.
+        original_args: The callback's own dependencies.
+
+    Returns:
+        The merged argument list and a schema of slices into the positional values Dash passes back (`s_o_in`,
+        `s_i_in`, `s_o_st`, `s_i_st`) plus the output counts (`n_o_out`, `n_i_out`, `n_all_out`).
+    """
     i_out, i_in, i_st, i_oth = sort(injected_args)
     o_out, o_in, o_st, o_oth = sort(original_args)
     n_i_in, n_o_in = len(i_in), len(o_in)
@@ -166,9 +245,31 @@ def inject_serverside_callback(
         injected_args: Union[tuple, list],
         original_func: Callable,
         original_args: Union[tuple, list]):
+    """
+    Wraps a Python callback so an injection runs first and both halves of the outputs return as one Dash result.
+
+    Args:
+        mode: The injection mode; `Disabled` keeps the injected outputs at `no_update`.
+        injected_func: The injection, called with a payload of injected and original inputs and states; None for none.
+        injected_args: The injection's dependencies.
+        original_func: The callback, called with only its own inputs and states.
+        original_args: The callback's own dependencies.
+
+    Returns:
+        The wrapper and the merged dependency list to register it with.
+    """
     all_args, schema = inject_callback_args(mode, injected_args, original_args)
     @wraps(original_func)
     def wrapped(*args, **kwargs):
+        """
+        Splits Dash's positional values, runs the injection then the callback, and joins their outputs.
+
+        Returns:
+            None, one value or a tuple, following the merged output count.
+
+        Raises:
+            ValueError: A multi-output callback or injection returns something that is not a sequence.
+        """
         original_inputs = args[schema["s_o_in"]]
         original_states = args[schema["s_o_st"]]
         injected_inputs = args[schema["s_i_in"]]
@@ -210,6 +311,21 @@ def inject_clientside_callback(
         injected_args: Union[tuple, list],
         original_js: str,
         original_args: Union[tuple, list]):
+    """
+    Wraps a JavaScript callback source so an injection runs first and both halves of the outputs return as one result.
+
+    An injection that returns `no_update` cancels the whole callback, which is how client-side gates stop it.
+
+    Args:
+        mode: The injection mode; `Disabled` drops the injected handler.
+        injected_func: The injection's JavaScript function source; None for none.
+        injected_args: The injection's dependencies.
+        original_js: The callback's JavaScript function source.
+        original_args: The callback's own dependencies.
+
+    Returns:
+        The wrapper's JavaScript source and the merged dependency list to register it with.
+    """
     all_args, schema = inject_callback_args(mode, injected_args, original_args)
     handler_src = "null" if (injected_func is None or mode == InjectionType.Disabled) else f"({injected_func})"
     no_update = "window.dash_clientside.no_update"
@@ -288,6 +404,7 @@ def callback(
         InjectionType.coerce(on_leave) is InjectionType.Disabled
     )
     def decorator(func):
+        """Stores the callback's declaration as attributes on the function, which the app reads at registration, and returns it unchanged."""
         func.callback = True
         func.js = js
         func.kwargs = kwargs
@@ -336,6 +453,15 @@ def clientside_callback(
         interval: int = None,
         progress_default: Any = None,
         **kwargs):
+    """
+    Marks a method as a client-side callback: the method returns the JavaScript function source to run in the browser.
+
+    Each lifecycle flag (`on_*`, `loading*`, `email`) takes `True` or an `InjectionType`; extra keyword arguments reach
+    `dash.clientside_callback`.
+
+    Returns:
+        The decorator.
+    """
     return callback(
         *args,
         js=True,
@@ -386,6 +512,15 @@ def serverside_callback(
         interval: int = None,
         progress_default: Any = None,
         **kwargs):
+    """
+    Marks a method as a server-side callback, run in Python on each trigger.
+
+    Each lifecycle flag (`on_*`, `loading*`, `email`) takes `True` or an `InjectionType`; `background`, `memoize`,
+    `manager` and extra keyword arguments travel in the declaration's keyword arguments to registration.
+
+    Returns:
+        The decorator.
+    """
     return callback(
         *args,
         js=False,

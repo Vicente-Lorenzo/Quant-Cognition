@@ -12,6 +12,7 @@
         for (const wrapper of wrappers) {
             const box = wrapper.getBoundingClientRect();
             if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) continue;
+            // A wheel delta is in pixels, lines (mode 1, about 33 pixels each) or pages (mode 2), depending on the device
             const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? window.innerHeight : 1;
             wrapper.scrollBy(event.deltaX * scale, event.deltaY * scale);
             event.preventDefault();

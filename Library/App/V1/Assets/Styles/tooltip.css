@@ -1,9 +1,17 @@
+/*
+ * The help tooltip (TooltipAPI): a "?" icon whose card shows on hover or focus, with no script.
+ *
+ * Every rule is under .content because .tooltip and .tooltip-inner are also Bootstrap classes: the longer selector wins
+ * over Bootstrap's and leaves its own tooltips elsewhere alone.
+ */
 .content .tooltip-wrap { position: relative; display: inline-flex; align-items: center; }
+/* The round icon */
 .content .tooltip {
     position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
     width: 16px; height: 16px; border: 1px solid #94a3b8; border-radius: 50%;
     font-size: 11px; line-height: 1; color: #64748b; background: #f8fafc; cursor: help; user-select: none;
 }
+/* The card, centered under the icon; it ignores the pointer, so clicks reach whatever it covers */
 .content .tooltip-card {
     display: none; position: absolute; top: calc(100% + 7px); left: 50%; transform: translateX(-50%);
     width: max-content; max-width: min(360px, 88vw); background: #ffffff; color: #1f2937;
@@ -11,13 +19,16 @@
     box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
     font-size: 0.85rem; line-height: 1.45; text-align: left; z-index: 1100; pointer-events: none;
 }
+/* A markdown label right before a tooltip loses its paragraph margins, so the icon lines up with the text */
 .content .markdown:has(+ .tooltip-wrap) p { margin-top: 0; margin-bottom: 0; }
+/* The arrow: a small square turned by 45 degrees, half of it above the card's top edge */
 .content .tooltip-card::before {
     content: ""; position: absolute; top: -6px; right: calc(50% - 6px); width: 12px; height: 12px;
     background: #ffffff; border-left: 1px solid #d7dee8; border-top: 1px solid #d7dee8; transform: rotate(45deg);
 }
 .content .tooltip-wrap:hover .tooltip-card,
 .content .tooltip-wrap:focus-within .tooltip-card { display: block; animation: tooltipIn 120ms ease-out; }
+/* Both steps repeat the card's centering transform, because an animated transform replaces the whole property */
 @keyframes tooltipIn {
     from { opacity: 0; transform: translateX(-50%) translateY(4px); }
     to   { opacity: 1; transform: translateX(-50%) translateY(0); }

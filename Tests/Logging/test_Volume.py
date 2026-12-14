@@ -1,3 +1,8 @@
+"""Tests for the file sink's destinations: `VolumeAPI`, the local file, and `MirrorAPI`, the local file plus an uploaded copy.
+
+The `handle` fixture is an in-memory store. Mirrors made by `mirror` upload every 30 seconds unless a test says otherwise,
+so an upload within a test comes from the flush, rotation or stop under test and not from the timer.
+"""
 import os
 import re
 import time
@@ -21,21 +26,36 @@ def counted(handle):
     """A connect callable that records the name of the thread calling it."""
     calls = []
     def connect():
+        """Records the calling thread's name and returns the store."""
         calls.append(threading.current_thread().name)
         return handle
     connect.calls = calls
     return connect
 
 def _uploaded_(handle, volume, eventually, needle: str) -> bool:
+    """
+    Waits until the store holds the needle under the volume's current key.
+
+    Args:
+        handle: The store.
+        volume: The mirror whose key is read.
+        eventually: The polling fixture, which bounds the wait.
+        needle: The text expected in the uploaded object.
+
+    Returns:
+        Whether the text arrived in time.
+    """
     return eventually(lambda: volume.Key in handle.objects and needle in handle.text(volume.Key))
 
 def test_local_defaults_to_the_temporary_tier():
+    """A volume without a folder writes to the temporary tier and shares nothing off the host."""
     volume = VolumeAPI()
     assert volume.Directory == VolumeAPI.folder()
     assert volume.Temporary is True
     assert volume.Shared is False
 
 def test_local_writes_appends_and_reports_the_size(tmp_path):
+    """Reopening a file reports the size already there and appends to it."""
     volume = VolumeAPI(tmp_path)
     assert volume.start("Test.log") == 0
     volume.write("first\n")
@@ -47,6 +67,8 @@ def test_local_writes_appends_and_reports_the_size(tmp_path):
     assert volume.Location == str(tmp_path / "Test.log")
 
 def test_local_redirects_a_read_only_folder_once(tmp_path, monkeypatch, diagnostics):
+    """A folder that cannot be created moves the log to the temporary tier, reported once however often it reopens."""
+    # A regular file where a parent folder should be: no platform can create a folder under it
     blocker = tmp_path / "file.txt"
     blocker.write_text("not a folder", encoding="utf-8")
     monkeypatch.setattr(VolumeAPI, "folder", classmethod(lambda cls: tmp_path / "Fallback"))
@@ -60,6 +82,8 @@ def test_local_redirects_a_read_only_folder_once(tmp_path, monkeypatch, diagnost
     assert len(diagnostics.matching("File Open: Redirected")) == 1
 
 def test_local_raises_when_the_fallback_fails_too(tmp_path, monkeypatch):
+    """With neither the folder nor the temporary tier writable, `start` raises."""
+    # Both the folder and the fallback sit under a regular file, so neither can be created
     blocker = tmp_path / "file.txt"
     blocker.write_text("not a folder", encoding="utf-8")
     monkeypatch.setattr(VolumeAPI, "folder", classmethod(lambda cls: blocker / "Fallback"))
@@ -67,10 +91,12 @@ def test_local_raises_when_the_fallback_fails_too(tmp_path, monkeypatch):
         VolumeAPI(blocker / "Logs").start("Test.log")
 
 def test_local_prune_spares_the_open_file(tmp_path):
+    """Pruning deletes old backups but never the open file, however old it looks."""
     volume = VolumeAPI(tmp_path)
     (tmp_path / "Test.log").write_text("old\n", encoding="utf-8")
     backup = tmp_path / "Test.log.1"
     backup.write_text("older\n", encoding="utf-8")
+    # Age is read from the modification time, so both files are backdated past the 30-day horizon
     ancient = time.time() - 40 * 86400
     os.utime(tmp_path / "Test.log", (ancient, ancient))
     os.utime(backup, (ancient, ancient))
@@ -81,6 +107,7 @@ def test_local_prune_spares_the_open_file(tmp_path):
     assert not backup.exists()
 
 def test_local_upload_and_fork_hooks_do_nothing(tmp_path):
+    """On a local volume `upload` and `forked` leave the file as it is."""
     volume = VolumeAPI(tmp_path)
     volume.start("Test.log")
     volume.write("kept\n")
@@ -90,9 +117,12 @@ def test_local_upload_and_fork_hooks_do_nothing(tmp_path):
     assert (tmp_path / "Test.log").read_text(encoding="utf-8") == "kept\n"
 
 def test_a_custom_destination_subclasses_the_local_volume(tmp_path, lines):
+    """A subclass that overrides `write` changes what reaches the file."""
     class TaggedVolumeAPI(VolumeAPI):
+        """A local volume that marks every line."""
 
         def write(self, text):
+            """Writes the text behind a fixed mark."""
             super().write(f"[Tagged] {text}")
     LoggingAPI.file.set_volume(TaggedVolumeAPI(tmp_path))
     LoggingAPI.file.set_level(VerboseLevel.Debug)
@@ -100,12 +130,14 @@ def test_a_custom_destination_subclasses_the_local_volume(tmp_path, lines):
     assert any(line.startswith("[Tagged] ") and "Custom Volume: Written" in line for line in lines())
 
 def test_mirror_writes_the_local_file_first(handle, tmp_path, lines):
+    """A mirrored record is in the local file whatever the store does."""
     mirror(handle, tmp_path)
     LoggingAPI("Mirror").info(lambda: "Local First")
     assert any("Local First" in line for line in lines())
     assert (tmp_path / LoggingAPI.file.Filename).exists()
 
 def test_mirror_is_a_local_volume_shared_under_its_prefix(handle):
+    """A mirror is a local volume that reports itself shared, strips slashes around its prefix and has its documented defaults."""
     volume = MirrorAPI(lambda: handle, "/Logs/App/")
     assert isinstance(volume, VolumeAPI)
     assert volume.Shared is True
@@ -113,6 +145,7 @@ def test_mirror_is_a_local_volume_shared_under_its_prefix(handle):
     assert (volume.Interval, volume.Timeout) == (60.0, 10.0)
 
 def test_mirror_connects_lazily_once_from_the_upload_thread(handle, tmp_path, counted, eventually):
+    """The store is connected at the first upload, on the upload thread, and that connection is kept after the sink closes."""
     volume = mirror(handle, tmp_path, connect=counted)
     log = LoggingAPI("Mirror")
     log.info(lambda: "First")
@@ -126,6 +159,7 @@ def test_mirror_connects_lazily_once_from_the_upload_thread(handle, tmp_path, co
     assert volume.Connected is True
 
 def test_mirror_reconnects_after_a_failed_call(handle, tmp_path, counted, eventually, diagnostics):
+    """A failed call drops the connection, and the next upload connects again and sends what was logged meanwhile."""
     volume = mirror(handle, tmp_path, connect=counted)
     handle.failing = True
     LoggingAPI("Mirror").info(lambda: "During Outage")
@@ -138,11 +172,15 @@ def test_mirror_reconnects_after_a_failed_call(handle, tmp_path, counted, eventu
     assert len(counted.calls) >= 2
 
 def test_mirror_reports_a_failing_connect_once_and_never_raises(tmp_path, diagnostics, eventually, lines):
-    def connect(): raise ConnectionError("No route to store")
+    """A store that cannot be reached is reported once over several attempts, and the local log keeps working."""
+    def connect():
+        """Raises in place of connecting."""
+        raise ConnectionError("No route to store")
     volume = mirror(None, tmp_path, connect=connect, interval=0.02)
     LoggingAPI("Mirror").info(lambda: "Stays Local")
     LoggingAPI.file.flush()
     assert eventually(lambda: volume.Failing)
+    # Time for further attempts, which must stay silent
     time.sleep(0.2)
     assert len(diagnostics.matching("File Upload: Failed")) == 1
     assert LoggingAPI.file.Failed is False
@@ -150,28 +188,34 @@ def test_mirror_reports_a_failing_connect_once_and_never_raises(tmp_path, diagno
     assert volume.Uploads == 0
 
 def test_mirror_uploads_periodically(handle, tmp_path, eventually):
+    """The timer alone uploads the file, under a key naming the host, process, start time and index."""
     volume = mirror(handle, tmp_path, interval=0.05)
     LoggingAPI("Mirror").info(lambda: "Periodic")
+    # The private flush only empties the buffer to the disk; the public one would also request an upload
     LoggingAPI.file._flush_()
     assert _uploaded_(handle, volume, eventually, "Periodic")
     assert re.fullmatch(rf"Logs/App/Test\.{re.escape(find_host())}\.{os.getpid()}\.\d{{8}}T\d{{6}}\.\d+\.log", volume.Key)
     assert LoggingAPI.file.Location == volume.Key
 
 def test_mirror_uploads_only_when_the_file_changed(handle, tmp_path, eventually):
+    """Later cycles do not send an unchanged file again."""
     volume = mirror(handle, tmp_path, interval=0.02)
     LoggingAPI("Mirror").info(lambda: "Once")
     LoggingAPI.file._flush_()
     assert _uploaded_(handle, volume, eventually, "Once")
+    # Several more cycles at this interval, none of which may write
     time.sleep(0.2)
     assert handle.writes[volume.Key] == 1
 
 def test_mirror_flush_requests_an_upload(handle, tmp_path, eventually):
+    """`flush` uploads at once instead of waiting for the timer."""
     volume = mirror(handle, tmp_path)
     LoggingAPI("Mirror").info(lambda: "Flushed")
     LoggingAPI.file.flush()
     assert _uploaded_(handle, volume, eventually, "Flushed")
 
 def test_mirror_uploads_this_run_only(handle, tmp_path, eventually):
+    """Lines a previous run left in the local file are not uploaded."""
     (tmp_path / "Test.log").write_text("Previous Run\n", encoding="utf-8")
     volume = mirror(handle, tmp_path)
     LoggingAPI("Mirror").info(lambda: "This Run")
@@ -180,6 +224,7 @@ def test_mirror_uploads_this_run_only(handle, tmp_path, eventually):
     assert "Previous Run" not in handle.text(volume.Key)
 
 def test_mirror_final_upload_at_stop(handle, tmp_path):
+    """Closing the sink uploads everything not sent yet, in one write."""
     volume = mirror(handle, tmp_path)
     log = LoggingAPI("Mirror")
     for index in range(20): log.info(lambda index=index: f"Record {index}")
@@ -189,6 +234,8 @@ def test_mirror_final_upload_at_stop(handle, tmp_path):
     assert handle.text(key).count("Record ") == 20
 
 def test_mirror_stop_is_bounded_by_the_timeout(handle, tmp_path, diagnostics):
+    """Closing never waits for a slow store longer than the timeout, and reports giving up."""
+    # Every call to the store takes far longer than the timeout
     handle.delay = 2.0
     mirror(handle, tmp_path, timeout=0.2)
     LoggingAPI("Mirror").info(lambda: "Slow Store")
@@ -198,18 +245,22 @@ def test_mirror_stop_is_bounded_by_the_timeout(handle, tmp_path, diagnostics):
     assert diagnostics.matching("File Upload: Failed · Timeout · 0.2s")
 
 def test_mirror_rotation_uploads_each_sealed_file_once(handle, tmp_path):
+    """Each rotated file is uploaded once under its own key, and the objects in order equal the local files in order."""
     volume = mirror(handle, tmp_path, pending=50)
     LoggingAPI.file.set_rotation(size=512, count=50)
     log = LoggingAPI("Mirror")
     for index in range(60): log.info(lambda index=index: f"Rotation Line {index}: {'x' * 40}")
     LoggingAPI.file.close()
     assert len(handle.writes) > 1 and set(handle.writes.values()) == {1}
+    # The index is the part of the key before the extension; it grows at every rotation
     indexes = [int(key.rsplit(".", 2)[-2]) for key in handle.writes]
     assert len(set(indexes)) == len(indexes)
+    # Oldest first: the highest backup number down to the live file, which has none
     local = sorted(tmp_path.glob("Test.log*"), key=lambda path: -int(path.suffix[1:]) if path.suffix[1:].isdigit() else 0)
     assert b"".join(handle.objects[key] for key in sorted(handle.writes, key=lambda key: int(key.rsplit(".", 2)[-2]))) == b"".join(path.read_bytes() for path in local)
 
 def test_mirror_keys_are_distinct_per_host_process_and_start(handle, monkeypatch):
+    """Two hosts whose processes share an id, as containers do, still get different keys."""
     monkeypatch.setattr(os, "getpid", lambda: 1)
     keys = set()
     for host in ("pod-a", "pod-b"):
@@ -220,6 +271,7 @@ def test_mirror_keys_are_distinct_per_host_process_and_start(handle, monkeypatch
     assert len(keys) == 2 and all(".1." in key for key in keys)
 
 def test_mirror_reports_an_outage_once_and_recovers(handle, tmp_path, diagnostics, eventually):
+    """A store that fails for a while is reported once, and its recovery once."""
     volume = mirror(handle, tmp_path, interval=0.02)
     handle.failing = True
     log = LoggingAPI("Mirror")
@@ -233,6 +285,7 @@ def test_mirror_reports_an_outage_once_and_recovers(handle, tmp_path, diagnostic
     assert len(diagnostics.matching("File Upload: Recovered")) == 1
 
 def test_mirror_writes_never_wait_on_the_store(handle, tmp_path):
+    """Logging stays fast while the store is slow."""
     handle.delay = 3.0
     mirror(handle, tmp_path, interval=0.01, timeout=0.0)
     log = LoggingAPI("Mirror")
@@ -241,6 +294,7 @@ def test_mirror_writes_never_wait_on_the_store(handle, tmp_path):
     assert time.perf_counter() - start < 1.5
 
 def test_mirror_never_raises_while_the_store_is_down(handle, tmp_path, lines):
+    """Logging, rotating and flushing never raise while the store is down."""
     handle.failing = True
     mirror(handle, tmp_path, interval=0.01)
     LoggingAPI.file.set_rotation(size=256, count=2)
@@ -250,6 +304,7 @@ def test_mirror_never_raises_while_the_store_is_down(handle, tmp_path, lines):
     assert lines()
 
 def test_mirror_bounds_the_sealed_files_held_in_an_outage(handle, tmp_path):
+    """During an outage only the newest rotated files are held for upload, and the rest are counted as dropped."""
     handle.failing = True
     volume = mirror(handle, tmp_path, pending=2)
     LoggingAPI.file.set_rotation(size=256, count=10)
@@ -259,6 +314,8 @@ def test_mirror_bounds_the_sealed_files_held_in_an_outage(handle, tmp_path):
     assert volume.Dropped > 0
 
 def test_mirror_prune_removes_only_keys_past_the_horizon(handle, tmp_path):
+    """Retention deletes old log objects of any program and keeps recent ones and foreign files."""
+    # Keys carry their start time, which is what the horizon is compared with
     old = MirrorAPI._moment_(time.time() - 40 * 86400)
     recent = MirrorAPI._moment_(time.time() - 86400)
     for key in (f"Logs/App/Alpha.host.7.{old}.1.log", f"Logs/App/Beta.host.8.{old}.3.log", f"Logs/App/Gamma.host.9.{recent}.1.log", "Logs/App/notes.txt"):
@@ -271,6 +328,7 @@ def test_mirror_prune_removes_only_keys_past_the_horizon(handle, tmp_path):
     assert f"Logs/App/Gamma.host.9.{recent}.1.log" in handle.objects and "Logs/App/notes.txt" in handle.objects
 
 def test_mirror_creates_the_prefix_once(handle, tmp_path, eventually):
+    """The folder in the store is checked and created once per connection, not at every upload."""
     volume = mirror(handle, tmp_path)
     log = LoggingAPI("Mirror")
     for index in range(3):
@@ -281,6 +339,7 @@ def test_mirror_creates_the_prefix_once(handle, tmp_path, eventually):
     assert handle.exists_calls == 1
 
 def test_mirror_fork_hook_starts_a_new_key(handle, tmp_path):
+    """After the fork hook the volume has a new key, no upload thread and a zeroed counter."""
     volume = mirror(handle, tmp_path)
     LoggingAPI("Mirror").info(lambda: "Parent")
     before = volume.Key
@@ -289,11 +348,13 @@ def test_mirror_fork_hook_starts_a_new_key(handle, tmp_path):
     assert volume._thread_ is None and volume.Uploads == 0
 
 def test_mirror_fork_hook_drops_the_connection(handle, tmp_path, counted, eventually):
+    """After the fork hook the next upload connects again and holds only records logged since."""
     volume = mirror(handle, tmp_path, connect=counted)
     log = LoggingAPI("Mirror")
     log.info(lambda: "Parent Record")
     LoggingAPI.file.flush()
     assert _uploaded_(handle, volume, eventually, "Parent Record")
+    # The sequence a real fork runs, without forking, so it is also tested where the platform cannot fork
     LoggingAPI.file._suspend_()
     LoggingAPI.file._resume_()
     LoggingAPI.file._forked_()

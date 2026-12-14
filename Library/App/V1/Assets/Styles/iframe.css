@@ -1,3 +1,4 @@
+/* An embedded document: fills its container, with no browser border */
 .iframe {
     flex: 1 1 auto;
     width: 100%;

@@ -1,3 +1,7 @@
+/*
+ * The header: the logo, the titles and the description on the left, the page navigation and the location buttons on the
+ * right. Its z-index keeps it above the body.
+ */
 .header {
     display: flex;
     flex-direction: row;

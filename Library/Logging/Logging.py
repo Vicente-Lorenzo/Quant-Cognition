@@ -20,6 +20,7 @@ from Library.Logging.Storage import StorageAPI
 from Library.Utility.Runtime import find_caller_frame, find_frame_class, find_frame_module, find_frame_package, find_ipython
 from Library.Utility.Typing import MISSING
 
+# Foreign standard library handlers render the framework level names (Alert, Exception) instead of "Level 25"
 VerboseLevel.register()
 
 class LoggingAPI(logging.Logger):
@@ -68,6 +69,14 @@ class LoggingAPI(logging.Logger):
     _depth_: int = 0
 
     def __init__(self, *tags, identify: bool = True) -> None:
+        """
+        Resolves the caller's identity from the calling frame and sets the instance tags.
+
+        Args:
+            tags: Tags rendered after the level; given tags replace the derived subsystem, never the owner.
+            identify: Whether to derive the owner and subsystem tags from the calling frame.
+        """
+        # Frames inside this package are skipped, so the identity is the module that built the logger
         frame = find_caller_frame(skip=self._PACKAGE_)
         values = self._tags_(tags)
         owner = find_frame_class(frame) if identify else None
@@ -76,6 +85,7 @@ class LoggingAPI(logging.Logger):
             if subsystem: values = [subsystem]
         if owner: values.insert(0, owner)
         super().__init__(name=owner or find_frame_module(frame) or "Python", level=logging.NOTSET)
+        # Records go to the shared sinks only, never up to standard library handlers
         self.propagate = False
         self._instance_tags_: tuple = ()
         self._instance_tail_: str = ""
@@ -117,14 +127,17 @@ class LoggingAPI(logging.Logger):
 
     @staticmethod
     def _tags_(values) -> list:
+        """Returns the given tags without None, MISSING and empty values, in order."""
         return [value for value in values if value is not None and value is not MISSING and str(value) != ""]
 
     @staticmethod
     def _trace_(kind, value, trace) -> str:
+        """Returns the formatted traceback of an exception, without its final newline."""
         return "".join(traceback.format_exception(kind, value, trace))[:-1]
 
     @classmethod
     def _join_(cls, values) -> str:
+        """Returns the tags rendered once, each followed by the separator; empty when there are none."""
         rendered = [str(value) for value in cls._tags_(values)]
         return cls._SEPARATOR_.join(rendered) + cls._SEPARATOR_ if rendered else ""
 
@@ -134,7 +147,9 @@ class LoggingAPI(logging.Logger):
         Sets the tags shared by every logger in the process, typically the run identity.
 
         An empty call is ignored so a caller cannot clear them by accident; use clear_shared_tags.
-        :param tags: The tags rendered before the level, in order.
+
+        Args:
+            tags: The tags rendered before the level, in order.
         """
         values = tuple(cls._tags_(tags))
         if not values: return
@@ -152,7 +167,9 @@ class LoggingAPI(logging.Logger):
         Replaces the tags identifying this particular logger with exactly the ones given.
 
         Nothing is derived here; the automatic identity is resolved once at construction.
-        :param tags: The tags rendered after the level, in order.
+
+        Args:
+            tags: The tags rendered after the level, in order.
         """
         values = self._tags_(tags)
         self._instance_tags_ = tuple(values)
@@ -192,6 +209,16 @@ class LoggingAPI(logging.Logger):
         LoggerAPI.Terminated = True
 
     def _emit_(self, level: VerboseLevel, value: int, content, args: tuple = ()) -> None:
+        """
+        Renders one record once and writes it to every sink accepting its level; never raises.
+
+        Args:
+            level: The record's level.
+            value: The level's integer value, the index into the dispatch table.
+            content: A callable returning the message, or the message itself.
+            args: Optional standard library percent formatting arguments.
+        """
+        # A failing message callable or sink is reported on the fallback channel, never raised into the caller
         try:
             message = content() if callable(content) else content
             if args: message = str(message) % args
@@ -272,9 +299,15 @@ class LoggingAPI(logging.Logger):
     def log(self, level, content, *args) -> None:
         """
         Logs at a level chosen at runtime.
-        :param level: A member, a member name, or a standard library severity; Silent is dropped.
-        :param content: A callable returning the message, or the message itself.
-        :param args: Optional standard library percent formatting arguments.
+
+        Args:
+            level: A member, a member name, or a standard library severity; Silent is dropped.
+            content: A callable returning the message, or the message itself.
+            args: Optional standard library percent formatting arguments.
+
+        Raises:
+            KeyError: The level is a name that is not a member.
+            TypeError: The level is neither a member, a name, nor an integer.
         """
         level = VerboseLevel.resolve(level)
         if LoggerAPI.Gate < level.value or level is VerboseLevel.Silent: return
@@ -288,26 +321,35 @@ class LoggingAPI(logging.Logger):
         Third party libraries log through the standard library, and uncaught exceptions go straight
         to standard error, so neither appears in the framework's own output by default. This routes
         both in. Existing hooks are chained rather than replaced, so tracebacks still print normally.
-        :param logger: The logger receiving captured output; one is created when omitted.
-        :param stdlib: Whether to attach the bridge to the standard library root logger.
-        :param hooks: Whether to install the interpreter and thread exception hooks.
-        :param level: The minimum severity captured from the standard library.
-        :return: The logger receiving captured output.
+
+        Args:
+            logger: The logger receiving captured output; one is created when omitted.
+            stdlib: Whether to attach the bridge to the standard library root logger.
+            hooks: Whether to install the interpreter, thread and notebook cell exception hooks.
+            level: The minimum severity captured from the standard library.
+
+        Returns:
+            The logger receiving captured output.
         """
         logger = logger if logger is not None else cls("Runtime", "Capture", identify=False)
+        # A failing standard library handler must not print its own traceback to standard error
         logging.raiseExceptions = False
         if stdlib:
             root = logging.getLogger()
+            # Removing earlier bridges makes a repeated install idempotent instead of doubling every record
             for handler in [handler for handler in root.handlers if isinstance(handler, BridgeAPI)]: root.removeHandler(handler)
             root.addHandler(BridgeAPI(logger, level))
+            # Lower the root level only when it would filter out records the bridge asked for
             if root.level == logging.NOTSET or root.level > level.Standard: root.setLevel(level.Standard)
         if hooks:
             origin, beginning = sys.excepthook, threading.excepthook
             def _excepthook_(kind, value, trace) -> None:
+                """Logs an uncaught exception with its traceback, flushes, then delegates to the previous hook."""
                 logger.exception(lambda: f"Runtime Exception: Uncaught · {kind.__name__}\n{cls._trace_(kind, value, trace)}")
                 logger.flush()
                 origin(kind, value, trace)
             def _threadhook_(arguments) -> None:
+                """Logs an exception uncaught in a thread with its traceback, flushes, then delegates to the previous hook."""
                 logger.exception(lambda: f"Thread Exception: Uncaught · {arguments.thread.name if arguments.thread else 'Unknown'} · {arguments.exc_type.__name__}\n{cls._trace_(arguments.exc_type, arguments.exc_value, arguments.exc_traceback)}")
                 logger.flush()
                 beginning(arguments)
@@ -316,6 +358,7 @@ class LoggingAPI(logging.Logger):
             shell = cls._shell_()
             if shell is not None:
                 def _cellhook_(owner, kind, value, trace, tb_offset=None):
+                    """Logs an exception raised in a notebook cell, flushes, then lets the shell show its traceback as usual."""
                     logger.exception(lambda: f"Cell Exception: Uncaught · {kind.__name__}\n{cls._trace_(kind, value, trace)}")
                     logger.flush()
                     owner.showtraceback((kind, value, trace), tb_offset=tb_offset)
@@ -374,6 +417,7 @@ class LoggingAPI(logging.Logger):
         """
         @wraps(func)
         def wrapper(*args, **kwargs):
+            """Runs the wrapped function inside the logging context, logging its start, failure and end."""
             # Entered before the try, so the finally always balances exactly one enter
             self.__enter__()
             try:
@@ -399,6 +443,11 @@ class BridgeAPI(logging.Handler):
     """
 
     def __init__(self, logger: LoggingAPI, level: VerboseLevel = VerboseLevel.Warning) -> None:
+        """
+        Args:
+            logger: The framework logger receiving the forwarded records.
+            level: The minimum severity forwarded, applied as the handler's standard library level.
+        """
         super().__init__(level=level.Standard)
         self._logger_: LoggingAPI = logger
 
@@ -408,6 +457,12 @@ class BridgeAPI(logging.Handler):
         return self._logger_
 
     def emit(self, record: logging.LogRecord) -> None:
+        """
+        Forwards one standard library record into the framework sinks, prefixed with its logger name; never raises.
+
+        Args:
+            record: The standard library record, its traceback appended when it carries one.
+        """
         try:
             level = VerboseLevel.standard(record.levelno)
             message = record.getMessage()
@@ -417,6 +472,7 @@ class BridgeAPI(logging.Handler):
             LoggerAPI._fallback_(error, "Emit")
 
     def handleError(self, record: logging.LogRecord) -> None:
+        """Ignores handler errors: emit() already reports its own failures on the fallback channel."""
         pass
 
 # Logger.py cannot import the façade, so the façade installs its rebinder once and applies the current Gate

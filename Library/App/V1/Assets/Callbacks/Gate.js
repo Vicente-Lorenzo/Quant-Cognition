@@ -10,9 +10,11 @@
     const noUpdate = window.dash_clientside.no_update;
     const cookie = LOGIN_COOKIE;
     const login = LOGIN_ANCHOR.replace(/\/+$/, "");
+    // Every path is compared without its trailing slash; the app's own prefix comes from the config Dash embeds in the page
     const config = JSON.parse(document.getElementById("_dash-config").textContent);
     const base = (config.requests_pathname_prefix || "/").replace(/\/+$/, "");
     const path = (pathname || "/").replace(/\/+$/, "");
+    // Read before the session's token is written below, so it tells only of a cookie that was already there
     const stored = document.cookie.split("; ").some(function(part) { return part.startsWith(cookie + "="); });
     const clear = function() { document.cookie = cookie + "=; path=/; max-age=0; SameSite=Lax"; };
     session = session || {};
@@ -30,6 +32,7 @@
     }
     if (session["Auth Verified"] || stored) return noUpdate;
     clear();
+    // The app's root is no useful intent: without one the sign-in goes to its default page
     window.location.replace(path === base ? login + "/" : login + "/?intent=" + encodeURIComponent(pathname));
     return noUpdate;
 })

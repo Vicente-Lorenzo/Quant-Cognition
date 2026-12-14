@@ -12,26 +12,46 @@ from Library.Utility.Datetime import datetime_to_string, seconds_to_string, utc_
 
 @dataclass(kw_only=True)
 class Timer:
+    """
+    A wall-clock stopwatch over `perf_counter`: `start()`, `stop()`, then read `delta()` or `result()`.
+
+    Both marks are None until set, so `delta()` raises a TypeError before both `start()` and `stop()` ran.
+    """
 
     _start_: float = field(default=None, init=True, repr=False)
     _stop_: float = field(default=None, init=True, repr=False)
 
     def start(self):
+        """Marks the start and returns the timer, so `Timer().start()` builds and starts in one expression."""
         self._start_ = perf_counter()
         return self
 
     def stop(self):
+        """Marks the stop; calling it again moves the mark."""
         self._stop_ = perf_counter()
 
     def delta(self):
+        """Returns the seconds between the start and stop marks."""
         return self._stop_ - self._start_
 
     def result(self):
+        """Returns the elapsed time rendered by `seconds_to_string`, for log lines."""
         return seconds_to_string(self.delta())
 
 def timer(func: Callable):
+    """
+    Wraps a function so each call logs its duration at Debug.
+
+    Args:
+        func: The function to time.
+
+    Returns:
+        The wrapper; it returns the function's result and lets its exceptions through untimed.
+    """
     @wraps(func)
     def wrapper(*args, **kwargs):
+        """Runs the wrapped function between two timer marks and logs the elapsed time."""
+        # Imported per call: Logging imports this package, so a module-level import would be circular
         from Library.Logging import LoggingAPI
         log = LoggingAPI()
         t = Timer()
@@ -42,6 +62,7 @@ def timer(func: Callable):
         return result
     return wrapper
 
+# The snapshot folder under the destination, and the snapshot file extension
 PROFILES: str = "Profiles"
 PROFILE: str = ".pstats"
 
@@ -60,19 +81,24 @@ def profiler(func: Callable, destination=True):
     """
     @wraps(func)
     def wrapper(*args, **kwargs):
+        """Runs the wrapped function under `cProfile`, saves the snapshot and returns the function's result."""
+        # Imported per call: Logging imports this package, so a module-level import would be circular; IO and Path serve only the snapshot
         from Library.Logging import LoggingAPI
         from Library.Utility.IO import mkdir
         from Library.Utility.Path import inspect_destination
         log = LoggingAPI()
+        # The stamp is taken before the call, so it names when the profiled call started
         timestamp = datetime_to_string(utc_now(), "%Y%m%d-%H%M%S")
         with cProfile.Profile() as pr:
             result = func(*args, **kwargs)
+        # A private stream keeps pstats from printing to stdout; only the dump is wanted
         stats = pstats.Stats(pr, stream=io.StringIO())
         folder = inspect_destination(destination, PROFILES)
         snapshot = folder / f"Profile-{timestamp}{PROFILE}"
         try:
             mkdir(folder, safe=False)
             stats.dump_stats(str(snapshot))
+            # Warning level, so the snapshot path shows in a default console
             log.warning(lambda: f"Profile @ {func.__name__}: Snapshot {snapshot}")
         except OSError as error:
             log.warning(lambda error=error: f"Profile Snapshot: Failed · {error}")

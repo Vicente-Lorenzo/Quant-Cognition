@@ -1,3 +1,9 @@
+"""Fork tests for the logging sinks, run only where the platform can fork (Linux, macOS).
+
+A forked child inherits the parent's open file, locks and upload state but none of its threads. These tests prove the
+child rebuilds that state: it uploads under its own key and never deadlocks on a lock held at the fork. Every child
+leaves through `os._exit` with a code the parent checks, so it never runs the rest of the test session.
+"""
 import os
 import time
 import threading
@@ -13,24 +19,33 @@ class DiskHandleAPI:
     """A filesystem-like handle on a local folder, which a forked child shares with its parent."""
 
     def __init__(self, root: Path):
+        """
+        Args:
+            root: The folder standing for the store; every path is relative to it.
+        """
         self.root = root
 
     def exists(self, path):
+        """Returns whether the path exists in the store."""
         return (self.root / path).exists()
 
     def makedirs(self, path):
+        """Creates the folder, parents included."""
         (self.root / path).mkdir(parents=True, exist_ok=True)
 
     def open(self, path, mode):
+        """Opens a file of the store in the given mode, creating its folder first."""
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         return target.open(mode)
 
     def listdir(self, path):
+        """Returns the paths directly under a folder, or an empty list when the folder does not exist."""
         folder = self.root / path
         return [f"{path}/{entry.name}" for entry in folder.iterdir()] if folder.exists() else []
 
     def remove(self, path):
+        """Deletes a file, if present."""
         (self.root / path).unlink(missing_ok=True)
 
 def _wait_(pid: int, timeout: float = 30.0) -> int:
@@ -45,6 +60,7 @@ def _wait_(pid: int, timeout: float = 30.0) -> int:
     pytest.fail("Forked child did not exit in time")
 
 def test_a_forked_child_uploads_under_its_own_key(tmp_path):
+    """The child's records go to a new key holding only what it logged, and the parent's key keeps the parent's records."""
     store = DiskHandleAPI(tmp_path / "Store")
     volume = MirrorAPI(lambda: store, "Logs", directory=tmp_path / "Local", interval=30.0, timeout=5.0)
     LoggingAPI.file.set_volume(volume)
@@ -59,6 +75,7 @@ def test_a_forked_child_uploads_under_its_own_key(tmp_path):
             log.info(lambda: "Child Record")
             child = volume.Key
             LoggingAPI.file.close()
+            # 0 is success, 2 a wrong key or content, 1 an exception before this line
             code = 0 if child != parent and "Child Record" in (store.root / child).read_text(encoding="utf-8") and "Before Fork" not in (store.root / child).read_text(encoding="utf-8") else 2
         finally: os._exit(code)
     assert _wait_(pid) == 0
@@ -68,11 +85,13 @@ def test_a_forked_child_uploads_under_its_own_key(tmp_path):
     assert "Before Fork" in content and "After Fork" in content
 
 def test_a_fork_during_writes_never_deadlocks_the_child(tmp_path):
+    """A child forked while another thread is writing can still log and flush."""
     LoggingAPI.file.set_path(tmp_path)
     LoggingAPI.file.set_level(VerboseLevel.Debug)
     log = LoggingAPI("Writer")
     halt = threading.Event()
     def write():
+        """Logs without pause until told to stop, so the fork very likely lands during a write."""
         while not halt.is_set(): log.info(lambda: "Busy Writer")
     writer = threading.Thread(target=write, daemon=True)
     writer.start()
@@ -86,6 +105,7 @@ def test_a_fork_during_writes_never_deadlocks_the_child(tmp_path):
                 LoggingAPI.file.flush()
                 code = 0
             finally: os._exit(code)
+        # A deadlocked child never exits: _wait_ kills it and fails the test
         assert _wait_(pid) == 0
     finally:
         halt.set()

@@ -1,3 +1,4 @@
+"""Typed payloads of the browser stores: the base `StorageAPI`, then navigation requests, triggers, history and email drafts."""
 from Library.App.V1.Session.Storage import StorageAPI
 from Library.App.V1.Session.Routing import RoutingAPI
 from Library.App.V1.Session.Trigger import TriggerAPI

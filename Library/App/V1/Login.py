@@ -60,6 +60,7 @@ class LoginAPI(PageAPI[AppType]):
         logo: Whether to show the `Images/logo.png` asset above the title, when one resolves.
     """
 
+    # Placeholders the decorators below name at class-body time; each instance shadows them with real ids in ids()
     USER_INPUT_ID: dict | ComponentID = ComponentID()
     PASSWORD_INPUT_ID: dict | ComponentID = ComponentID()
     LOGIN_BUTTON_ID: dict | ComponentID = ComponentID()
@@ -80,6 +81,7 @@ class LoginAPI(PageAPI[AppType]):
                  password_placeholder: str = "Password",
                  cookie: str = "auth",
                  logo: bool = True) -> None:
+        """Keeps the sign-in callables and the card's texts; the class docstring lists the arguments."""
         super().__init__(app=app, path=path, button=title, description=title)
         self._authenticate_: Callable[[str, str], dict | None] = authenticate
         self._sign_: Callable[[str], str] = sign

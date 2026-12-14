@@ -1,3 +1,10 @@
+/*
+ * The charts, one block per plotting library, each filling its container.
+ *
+ * The libraries render three ways: Plotly as a live component, Matplotlib and Seaborn as a static image that keeps its
+ * proportions, and Bokeh, Altair and Panel as an embedded document with no border. min-width and min-height at 0 let a
+ * chart be smaller than its natural size.
+ */
 .plotly {
     min-width: 0;
     min-height: 0;

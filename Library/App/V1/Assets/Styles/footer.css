@@ -1,3 +1,8 @@
+/*
+ * The footer: a left and a right group of buttons, with panels that open upward over the body.
+ *
+ * It is positioned so that the panels are placed from it, and its z-index keeps them above the body.
+ */
 .footer {
     display: flex;
     flex-direction: row;
@@ -10,6 +15,7 @@
     z-index: 10;
 }
 
+/* bottom: 100% puts a panel right above the footer; .collapsing is Bootstrap's class while the panel opens or closes */
 .footer .left .collapse,
 .footer .left .collapsing {
     position: absolute;

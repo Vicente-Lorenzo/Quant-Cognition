@@ -8,6 +8,7 @@ from Library.Utility.Typing import MISSING, Missing
 class HistoricalAPI(ServiceAPI):
     """Bloomberg Historical Data interface (xbbg BDH end-of-day time series)."""
 
+    # Bloomberg's periodicity codes, sent as the BDH `Per` option
     _PERIODICITY_ = {"DAILY": "D", "WEEKLY": "W", "MONTHLY": "M", "QUARTERLY": "Q", "YEARLY": "Y"}
 
     def fetch(self,
@@ -20,14 +21,21 @@ class HistoricalAPI(ServiceAPI):
               legacy: bool | Missing = MISSING) -> pd.DataFrame | pl.DataFrame:
         """
         Fetches historical time series (BDH) for one security/field or lists of them.
-        :param securities: Security ticker or list of tickers.
-        :param fields: Field mnemonic or list of fields.
-        :param start: Start date/datetime (or 'YYYY-MM-DD' string).
-        :param stop: End date/datetime (defaults to xbbg's today).
-        :param timeframe: Periodicity - DAILY, WEEKLY, MONTHLY, QUARTERLY or YEARLY.
-        :param overrides: Optional {fieldId: value} override mapping.
-        :param legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
-        :returns: Long-format frame with columns "ticker", "date", "field" and "value" (one row per security, date and field).
+
+        Args:
+            securities: Security ticker or list of tickers.
+            fields: Field mnemonic or list of fields.
+            start: Start date/datetime (or 'YYYY-MM-DD' string).
+            stop: End date/datetime (defaults to xbbg's today).
+            timeframe: Periodicity - DAILY, WEEKLY, MONTHLY, QUARTERLY or YEARLY.
+            overrides: Optional {fieldId: value} override mapping.
+            legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
+
+        Returns:
+            Long-format frame with columns "ticker", "date", "field" and "value" (one row per security, date and field).
+
+        Raises:
+            KeyError: The timeframe is not one of the five names; case does not matter.
         """
         period = self._PERIODICITY_[timeframe.upper()]
         return self._api_._engine_(self, "Fetch Operation: Fetched", "Data Points", "bdh", securities, fields, start, "today" if stop is MISSING else stop, Per=period, legacy=legacy, overrides=overrides)

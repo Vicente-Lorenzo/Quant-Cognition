@@ -1,3 +1,4 @@
+/* An image: fits inside its container and keeps its proportions */
 .image {
     width: 100%;
     height: 100%;

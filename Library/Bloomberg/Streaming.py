@@ -21,11 +21,13 @@ class StreamingAPI(ServiceAPI):
         loop keeps the public interface callback-based like the rest of the module. In remote mode
         the server publishes the updates over a dedicated per-stream socket and stops automatically
         when the client unsubscribes (limit reached · Ctrl+C · disconnect).
-        :param securities: Security ticker or list of tickers.
-        :param fields: Field mnemonic or list of fields.
-        :param callback: Function receiving each update batch as a DataFrame.
-        :param limit: Optional number of updates to receive before stopping (endless when omitted).
-        :param legacy: If True, updates are Pandas DataFrames; if False, Polars. Defaults to the API setting.
+
+        Args:
+            securities: Security ticker or list of tickers.
+            fields: Field mnemonic or list of fields.
+            callback: Function receiving each update batch as a DataFrame.
+            limit: Optional number of updates to receive before stopping (endless when omitted).
+            legacy: If True, updates are Pandas DataFrames; if False, Polars. Defaults to the API setting.
         """
         try:
             self.connect()

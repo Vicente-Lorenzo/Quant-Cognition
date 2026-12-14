@@ -1,3 +1,9 @@
+/*
+ * The global modal.
+ *
+ * The class is on both the app's wrapper and Bootstrap's full-screen dialog container, and neither takes the pointer;
+ * Bootstrap gives the dialog itself (.modal-content) its pointer events back.
+ */
 .modal {
     pointer-events: none;
 }

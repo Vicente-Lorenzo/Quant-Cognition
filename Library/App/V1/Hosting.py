@@ -18,6 +18,7 @@ class HostingAPI:
     """
 
     def __init__(self, stripped: bool = False) -> None:
+        """Keeps the stripping mode; the class docstring describes the argument."""
         self._stripped_: bool = stripped
 
     @property
@@ -61,10 +62,12 @@ class HubAPI(HostingAPI):
     """
 
     def __init__(self, protocol: str | Missing = MISSING, domain: str | Missing = MISSING, requester: Callable[[], str] | Missing = MISSING, stripped: bool | Missing = MISSING) -> None:
+        """Keeps the hub settings; the hub mode itself is detected later, in `resolve`. The class docstring lists the arguments."""
         super().__init__(stripped=stripped if stripped is not MISSING else False)
         self._protocol_: str | Missing = protocol
         self._domain_: str | Missing = domain
         self._requester_: Callable[[], str] | Missing = requester
+        # An explicit stripping is never overridden by the one the detected hub mode implies
         self._explicit_: bool = stripped is not MISSING
 
     def requester(self) -> str:

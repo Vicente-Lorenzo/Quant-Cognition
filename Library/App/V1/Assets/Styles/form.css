@@ -1,3 +1,9 @@
+/*
+ * The form page (FormAPI): the step header, the wrapper that holds the content and the row of controls.
+ *
+ * Only the wrapper scrolls, so the header and the controls stay in view on a long form. The sidebar uses the same form and
+ * wrapper, aligned to the top left instead of centered.
+ */
 .form {
     flex: 1 1 auto;
     display: flex;
@@ -15,6 +21,10 @@
     max-width: 100%;
 }
 
+/*
+ * "safe center" centers content that fits and starts content that does not at the top, since a plain center would push the
+ * top out of the scroll's reach. The line before it is for browsers that do not know "safe".
+ */
 .content .form .wrapper {
     justify-content: flex-start;
     justify-content: safe center;

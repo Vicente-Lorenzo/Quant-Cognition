@@ -1,4 +1,10 @@
-"""The V1 app shell: `AppAPI` builds the Dash app, its layout, pages, navigation, callbacks and notifications, and serves it."""
+"""The V1 app shell: `AppAPI` builds the Dash app, its layout, pages, navigation, callbacks and notifications, and serves it.
+
+Building runs once, in a fixed order, in the constructor: addresses from the hosting, the Dash app with its ids and
+asset routes, the layout, the pages, the navigation derived from the page tree, then every decorated callback of the app
+and its pages. Navigation is server-side: the location callback swaps the page content and fires the enter, reenter,
+route and leave stores that the lifecycle injections listen to.
+"""
 import time
 import uuid
 import base64
@@ -58,6 +64,7 @@ class AppAPI:
         slow_callback: Seconds at or above which a server callback is logged at Info as slow.
     """
 
+    # Placeholders the decorators below name at class-body time; each instance shadows them with real ids in __init_ids__
     GLOBAL_LOCATION_ID: Union[ComponentID, dict] = ComponentID()
     GLOBAL_LOCATION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
     GLOBAL_DESCRIPTION_ID: Union[ComponentID, dict] = ComponentID()
@@ -120,6 +127,7 @@ class AppAPI:
     GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
     GLOBAL_LOW_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
 
+    # Full-page placeholder layouts, built once the asset URLs are known
     GLOBAL_NOT_FOUND_LAYOUT: Component
     GLOBAL_LOADING_LAYOUT: Component
     GLOBAL_MAINTENANCE_LAYOUT: Component
@@ -150,6 +158,7 @@ class AppAPI:
                  medium_frequency_interval: int = 60 * 1000,
                  low_frequency_interval: int = 60 * 60 * 1000,
                  slow_callback: float = 1.0) -> None:
+        """Resolves the settings, addresses and asset folders, then builds the whole app; the class docstring lists the arguments."""
 
         self._log_ = LoggingAPI()
 
@@ -196,12 +205,14 @@ class AppAPI:
         self._proxy_: str = proxy or f"{self._host_url_}::{self._domain_url_}"
         self._log_.debug(lambda: f"Defined Proxy = {self._proxy_}")
 
+        # The same path twice: the anchor has no trailing slash and prefixes pages, the endpoint has one and prefixes routes
         anchor: str = anchor or "/"
         self._anchor_: PurePath = inspect_file(anchor, header=True, builder=PurePosixPath)
         self._log_.debug(lambda: f"Defined Anchor = {self._anchor_}")
         self._endpoint_: str = inspect_file_path(anchor, header=True, footer=True, builder=PurePosixPath)
         self._log_.debug(lambda: f"Defined Endpoint = {self._endpoint_}")
 
+        # The library folder is this module's; the application folder is that of the first other file on the call stack
         self._library_: Path = traceback_current_module(resolve=True)
         self._log_.debug(lambda: f"Defined Library = {self._library_}")
         self._library_assets_: Path = self._library_ / "Assets"
@@ -261,6 +272,7 @@ class AppAPI:
         self._log_.info(lambda: "Initialized Notifications")
 
     def __init_ids__(self) -> None:
+        """Registers every global component id over its class placeholder, then the subclass's own through `ids()`."""
         self._ids_: set = set()
         self.GLOBAL_LOCATION_ID: dict = self.register(type="location", name="location")
         self.GLOBAL_LOCATION_STORAGE_ID: dict = self.register(type="storage", name="location")
@@ -327,6 +339,14 @@ class AppAPI:
         self.ids()
 
     def __init_stylesheets__(self) -> list[str]:
+        """
+        Lists the external stylesheets: Bootstrap, its icons, then the application's own.
+
+        The library's stylesheets are absent because Dash serves its assets folder, the library's, by itself.
+
+        Returns:
+            The URLs, the application's sorted by path.
+        """
         stylesheets = [dbc.themes.BOOTSTRAP, dbc.icons.BOOTSTRAP]
         if self._application_assets_.exists():
             for css_file in sorted(self._application_assets_.rglob("*.css")):
@@ -336,6 +356,7 @@ class AppAPI:
         return stylesheets
 
     def __init_scripts__(self) -> list[str]:
+        """Returns the URLs of the application's own scripts, sorted by path; Dash serves the library's by itself."""
         scripts = []
         if self._application_assets_.exists():
             for js_file in sorted(self._application_assets_.rglob("*.js")):
@@ -372,7 +393,9 @@ class AppAPI:
         Every route sits under the routes prefix the hosting decides: `/` behind a stripping proxy, the endpoint otherwise.
         """
         prefix = self.app.config.routes_pathname_prefix
+        # Flask endpoint names must be unique, so each one carries the instance id
         def serve_application(filename: str):
+            """Serves a file of the application's `Assets` folder."""
             return flask.send_from_directory(self._application_assets_, filename)
         self.app.server.add_url_rule(
             rule=f"{prefix}{self._application_assets_url_}/<path:filename>",
@@ -381,6 +404,7 @@ class AppAPI:
         )
         if self._extra_assets_:
             def serve_extra(filename: str):
+                """Serves a file of the extra asset folder."""
                 return flask.send_from_directory(self._extra_assets_, filename)
             self.app.server.add_url_rule(
                 rule=f"{prefix}{self._extra_assets_url_}/<path:filename>",
@@ -389,10 +413,12 @@ class AppAPI:
             )
         # The deploy token as plain text, never cached, so an open tab can tell that the server changed under it
         def serve_version():
+            """Serves the current deploy token, empty until the callbacks are registered."""
             return flask.Response(self._version_.get("token", ""), mimetype="text/plain", headers={"Cache-Control": "no-store"})
         self.app.server.add_url_rule(rule=f"{prefix}_version_", endpoint=f"_version_{id(self)}", view_func=serve_version)
         # A tab opened before a redeploy calls outputs this server no longer has; Dash would answer each poll with a 500
         def skip_stale():
+            """Answers a callback request for an unknown output with an empty 204; None lets every other request through."""
             if flask.request.method != "POST" or not flask.request.path.endswith("_dash-update-component"):
                 return None
             body = flask.request.get_json(silent=True)
@@ -404,6 +430,7 @@ class AppAPI:
         self.app.server.before_request(skip_stale)
         # One random id per browser, so the notifier queues each browser's toasts apart
         def mark_client(response: flask.Response) -> flask.Response:
+            """Sets the notifier's client cookie on a browser that has none yet."""
             if NotifierAPI.cookie() not in flask.request.cookies:
                 response.set_cookie(NotifierAPI.cookie(), uuid.uuid4().hex, httponly=True, samesite="Lax", path="/")
             return response
@@ -442,6 +469,7 @@ class AppAPI:
         self._log_.debug(lambda: "Init App: Loaded Index")
 
     def __init_default_layout__(self):
+        """Builds the full-page placeholder layouts: not found, loading, maintenance, development and not indexed."""
         self.GLOBAL_NOT_FOUND_LAYOUT = DefaultLayoutAPI(
             image=self.asset(path="Images/404.png", url=True),
             title="Resource Not Found",
@@ -479,6 +507,7 @@ class AppAPI:
         ).build()
 
     def __init_header_layout__(self) -> Component:
+        """Returns the header: logo, app name, team and description, then the page navigation and the location buttons."""
         return html.Div(children=[
             html.Div(children=[
                 html.Div(children=[html.Img(src=self.asset(path="Images/logo.png", url=True), className="image")], className="logo"),
@@ -499,6 +528,7 @@ class AppAPI:
         ], className="header")
 
     def __init_body_layout__(self) -> Component:
+        """Returns the body: the collapsible sidebar and the content, each with its own loading overlay over the page part."""
         return html.Div(children=[
                 dbc.Collapse(children=[
                     html.Div(children=[
@@ -517,6 +547,7 @@ class AppAPI:
         ], className="body")
 
     def __init_footer_layout__(self) -> Component:
+        """Returns the footer: sidebar, contacts and snapshot buttons on the left, the store cleaning buttons on the right."""
         return html.Div(children=[
             html.Div(children=[
                 *ButtonAPI(id=self.GLOBAL_SIDEBAR_BUTTON_ID, background="primary", label=[IconAPI(icon="bi bi-layout-sidebar-inset")]).build(),
@@ -561,12 +592,14 @@ class AppAPI:
         ], className="footer")
 
     def __init_notification_layout__(self) -> Component:
+        """Returns the empty container the notification poll fills with toasts."""
         return html.Div(
             id=self.GLOBAL_NOTIFICATION_ID,
             className="notifications"
         )
 
     def __init_hidden_layout__(self) -> Component:
+        """Returns the invisible components: the location, the global stores and the polling intervals."""
         hidden: list = [dcc.Location(id=self.GLOBAL_LOCATION_ID, refresh=False)]
         hidden.extend(StorageAPI(id=self.GLOBAL_LOCATION_STORAGE_ID, persistence="session").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_ENTER_ASYNC_ID, persistence="memory").build())
@@ -585,6 +618,7 @@ class AppAPI:
         return html.Div(children=hidden, className="hidden")
 
     def __init_modal_layout__(self) -> Component:
+        """Returns the closed global modal, whose header, body and footer are empty containers that callbacks fill by id."""
         return html.Div(children=ModalAPI(
             id=self.GLOBAL_MODAL_ID,
             size="lg",
@@ -606,6 +640,7 @@ class AppAPI:
         ).build(), className="modal")
 
     def _init_layout_(self) -> None:
+        """Builds the shared components and the placeholder layouts first, then assembles every part into the Dash layout."""
         self.components()
         self._log_.debug(lambda: "Init Layout: Loaded Components")
         self.__init_default_layout__()
@@ -627,11 +662,19 @@ class AppAPI:
         self._log_.debug(lambda: "Init Layout: Loaded App Layout")
 
     def _init_pages_(self) -> None:
+        """Creates the page index by endpoint and fills it through the subclass's `pages()`."""
         self._pages_: dict[str, PageAPI] = {}
         self.pages()
         self._log_.debug(lambda: "Init Pages: Loaded Custom Pages")
 
     def _init_navigation_(self) -> None:
+        """
+        Builds each page's header navigation from its place in the page tree.
+
+        A page that brings its own navigation keeps it, a page with no relatives has none and a leaf shares its parent's.
+        Every other page shows back buttons to its `backwards()`, then one button per `currents()` page with a dropdown of
+        that page's `forwards()`.
+        """
         for endpoint, page in self._pages_.items():
             if page._navigation_ or getattr(page.navigation, "__func__", None) is not PageAPI.navigation:
                 self._log_.debug(lambda: f"Init Navigation: Preserving Custom Navigation for {endpoint}")
@@ -703,6 +746,7 @@ class AppAPI:
         """
         @wraps(func)
         def timed(*args, **kwargs):
+            """Runs the callback and logs its outcome and duration, whatever way it ends."""
             start = time.perf_counter()
             outcome = "Completed"
             try:
@@ -739,9 +783,11 @@ class AppAPI:
         kwargs = dict(getattr(func, "kwargs", {}))
         # A page's outputs are mounted only while it is shown, and its callbacks watch global stores
         if is_page: kwargs["optional"] = True
+        # A client-side method returns its JavaScript source, so it is called here; a server-side one is the callback itself
         target = getattr(context, name)() if is_client else getattr(context, name)
         running_extras = []
         cancel_extras = []
+        # Each injection wraps the result of the previous one, so they nest in the injector's order
         for injection in self._injector_.match(func):
             mode = getattr(func, injection.flag, False)
             mode = InjectionType.coerce(mode, injection.default)
@@ -768,6 +814,7 @@ class AppAPI:
                         original_func=target,
                         original_args=args
                     )
+        # The Dash options that may name components: their triggers are resolved like the callback's own arguments
         for attr in ["running", "cancel", "progress", "interval", "progress_default"]:
             val = getattr(func, attr, None)
             if attr == "running" and running_extras:
@@ -798,8 +845,10 @@ class AppAPI:
             self._log_.info(lambda: f"Init Callbacks: Loaded Server-Side Callback: {name}")
 
     def __register_callbacks__(self):
+        """Registers every decorated method of the app and of each indexed page, walking each class hierarchy."""
         for context in [self] + list(self._pages_.values()):
             is_page = isinstance(context, PageAPI)
+            # The first definition along the MRO wins, so an overridden callback is registered once
             processed = set()
             for cls in getmro(context):
                 if cls is object: continue
@@ -821,6 +870,7 @@ class AppAPI:
         self._log_.info(lambda: f"Init Callbacks: Version {self._version_['token']}")
 
     def _init_notifications_(self) -> None:
+        """Creates the notifier callbacks use to raise toasts, `self.notify`."""
         self.notify = NotifierAPI(
             duration=self._notification_duration_,
             dismissable=self._notification_dismissable_,
@@ -843,6 +893,7 @@ class AppAPI:
             RuntimeError: No folder holds the asset.
         """
         def read_content(file_path: Path) -> str:
+            """Returns an image as a base64 data URI and any other file as its text."""
             if file_path.suffix.lower() in [".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp"]:
                 suffix = file_path.suffix.lower().strip(".")
                 if suffix == "jpg": suffix = "jpeg"
@@ -912,6 +963,17 @@ class AppAPI:
         raise RuntimeError(f"Duplicate Dash ID detected: {cid}")
 
     def resolve(self, *, path: Union[PurePath, str], relative: bool, footer: bool = None) -> str:
+        """
+        Normalizes a path into an absolute URL path.
+
+        Args:
+            path: The path, with or without a leading slash.
+            relative: Whether the path is relative to the app anchor, which is then prefixed.
+            footer: True adds a trailing slash, False strips it, None leaves the path as it is.
+
+        Returns:
+            The path with a leading slash; a root path stripped of its trailing slash is the empty string.
+        """
         path = inspect_file(path, header=False, builder=PurePosixPath)
         self._log_.debug(lambda: f"Resolve Path: Received = {path}")
         path = self._anchor_ / path if relative else path
@@ -920,11 +982,13 @@ class AppAPI:
         return resolve
 
     def anchorize(self, *, path: Union[PurePath, str], relative: bool = True) -> str:
+        """Resolves a path to its anchor form, without a trailing slash: the address shown in the browser."""
         anchor = self.resolve(path=path, relative=relative, footer=False)
         self._log_.debug(lambda: f"Anchorize Path: Resolved = {anchor}")
         return anchor
 
     def endpointize(self, *, path: Union[PurePath, str], relative: bool = True) -> str:
+        """Resolves a path to its endpoint form, with a trailing slash: the key pages are indexed under."""
         endpoint = self.resolve(path=path, relative=relative, footer=True)
         self._log_.debug(lambda: f"Endpointize Path: Resolved = {endpoint}")
         return endpoint
@@ -949,11 +1013,21 @@ class AppAPI:
         return relative
 
     def locate(self, *, endpoint: str) -> tuple[str, PageAPI | None]:
+        """Returns the endpoint with the page indexed under it, or None when there is none."""
         page = self._pages_.get(endpoint, None)
         self._log_.debug(lambda: f"Locate Page: {'Found' if page else 'Not Found'} = {endpoint}")
         return endpoint, page
 
     def redirect(self, *, endpoint: str) -> tuple[str, PageAPI | None]:
+        """
+        Follows the page redirects from an endpoint until a page that points to itself.
+
+        Args:
+            endpoint: The endpoint to start from.
+
+        Returns:
+            The final endpoint and its page, or None when the endpoint or a redirect target is not indexed.
+        """
         endpoint, page = self.locate(endpoint=endpoint)
         while page and page.endpoint != page.redirect:
             self._log_.debug(lambda: f"Redirect Page: Redirect = {page.endpoint} -> {page.redirect}")
@@ -961,10 +1035,20 @@ class AppAPI:
         return endpoint, page
 
     def index(self, *, endpoint: str, page: PageAPI) -> None:
+        """Indexes a page under an endpoint, replacing any page already there."""
         self._pages_[endpoint] = page
         self._log_.debug(lambda: f"Index Page: Indexed = {endpoint}")
 
     def link(self, page: PageAPI) -> None:
+        """
+        Adds a page to the app: resolves its address, attaches it to its parent and initializes it.
+
+        Every missing level between the root and the page gets a "not indexed" placeholder page, so the page tree has no
+        gaps; a page linked over an existing one merges with it, taking over its parent and children.
+
+        Args:
+            page: The page to link, usually from `pages()`.
+        """
         relative_path = inspect_file(page.path, header=True, builder=PurePosixPath)
         self._log_.debug(lambda: f"Page Linking: Relative Path = {relative_path}")
         relative_anchor = self.anchorize(path=relative_path, relative=True)
@@ -973,6 +1057,7 @@ class AppAPI:
         self._log_.debug(lambda: f"Page Linking: Relative Endpoint = {relative_endpoint}")
         intermediate_alias = inspect_file("/", builder=PurePosixPath)
         _, intermediate_parent = self.locate(endpoint=self.endpointize(path=intermediate_alias, relative=True))
+        # The parts between the leading slash and the page's own name, walked from the root down
         for part in relative_path.parts[1:-1]:
             intermediate_path = inspect_file(part, header=True, builder=PurePosixPath)
             intermediate_alias /= intermediate_path.name
@@ -1018,6 +1103,7 @@ class AppAPI:
         Input(GLOBAL_ROUTING_STORAGE_ID, "data")
     )
     def _global_async_routing_location_callback_(self):
+        """Opens the address a callback wrote to the routing store: in the app, by a reload or in a new tab."""
         return self.asset(path="Callbacks/Routing.js", url=False)
 
     @serverside_callback(
@@ -1040,6 +1126,24 @@ class AppAPI:
         on_init=InjectionType.Hidden
     )
     def _global_async_update_location_callback_(self, path: str, location: dict, enter: dict, reenter: dict, route: dict, leave: dict):
+        """
+        Shows the page at a new browser path, records it in the history and fires the lifecycle stores.
+
+        Staying on the current page fires reenter; a move to the previous, the next or a new page fires enter and leave;
+        route fires in every case.
+
+        Args:
+            path: The browser pathname.
+            location: The stored `LocationAPI` history.
+            enter: The enter trigger.
+            reenter: The reenter trigger.
+            route: The route trigger.
+            leave: The leave trigger.
+
+        Returns:
+            The redirected pathname, the history, the description, navigation, sidebar and content, then the four
+            triggers; an endpoint with no page shows the not-found layout.
+        """
         self._log_.debug(lambda: f"Update Location Callback: Received Path = {path}")
         anchor = self.anchorize(path=path, relative=False)
         self._log_.debug(lambda: f"Update Location Callback: Parsed Anchor = {anchor}")
@@ -1109,6 +1213,7 @@ class AppAPI:
         on_click=InjectionType.Hidden
     )
     def _global_async_backward_location_callback_(self, _, location: dict):
+        """Steps the history back one page and goes there; does nothing at the start of the history."""
         location = LocationAPI(**location)
         path = location.backward(step=True)
         if not path:
@@ -1122,6 +1227,7 @@ class AppAPI:
         Input(GLOBAL_REFRESH_ASYNC_ID, "data")
     )
     def _global_async_refresh_location_callback_(self):
+        """Reloads the browser page, on the refresh button or on the refresh store that a clean and reset writes."""
         return self.asset(path="Callbacks/Refresh.js", url=False)
 
     @serverside_callback(
@@ -1132,6 +1238,7 @@ class AppAPI:
         on_click=InjectionType.Hidden
     )
     def _global_async_forward_location_callback_(self, _, location: dict):
+        """Steps the history forward one page and goes there; does nothing at the end of the history."""
         location = LocationAPI(**location)
         path = location.forward(step=True)
         if not path:
@@ -1147,6 +1254,7 @@ class AppAPI:
         on_click=InjectionType.Hidden
     )
     def _global_async_sidebar_button_callback_(self):
+        """Opens or closes the sidebar."""
         return self.asset(path="Callbacks/Collapse.js", url=False)
 
     @clientside_callback(
@@ -1158,12 +1266,14 @@ class AppAPI:
         on_click=InjectionType.Hidden
     )
     def _global_async_contacts_button_callback_(self):
+        """Opens or closes the contacts panel and turns its arrow."""
         return self.asset(path="Callbacks/Collapse.js", url=False)
 
     @clientside_callback(
         Input(GLOBAL_EMAIL_STORAGE_ID, "data")
     )
     def _global_async_email_client_callback_(self):
+        """Opens the user's mail client on the draft written to the email store."""
         return self.asset(path="Callbacks/Email.js", url=False)
 
     @clientside_callback(
@@ -1171,6 +1281,7 @@ class AppAPI:
         State(GLOBAL_IMPORT_UPLOAD_ID, "filename")
     )
     def _global_async_import_snapshot_callback_(self):
+        """Restores the component values of an uploaded snapshot file."""
         return self.asset(path="Callbacks/Import.js", url=False)
 
     @clientside_callback(
@@ -1191,6 +1302,7 @@ class AppAPI:
         State({"app": dash.ALL, "page": dash.ALL, "type": dash.ALL, "name": dash.ALL, "portable": "active_tab"}, "active_tab")
     )
     def _global_async_export_snapshot_callback_(self):
+        """Downloads the portable components' values as a JSON snapshot; an id's `portable` field names the property to save."""
         return self.asset(path="Callbacks/Export.js", url=False)
 
     @clientside_callback(
@@ -1198,6 +1310,7 @@ class AppAPI:
         on_clean_memory=InjectionType.Hidden
     )
     def _global_async_clean_memory_callback_(self):
+        """Empties the global memory store."""
         return self.asset(path="Callbacks/Clear.js", url=False)
 
     @clientside_callback(
@@ -1205,6 +1318,7 @@ class AppAPI:
         on_clean_session=InjectionType.Hidden
     )
     def _global_async_clean_session_callback_(self):
+        """Empties the global session store."""
         return self.asset(path="Callbacks/Clear.js", url=False)
 
     @clientside_callback(
@@ -1212,6 +1326,7 @@ class AppAPI:
         on_clean_local=InjectionType.Hidden
     )
     def _global_async_clean_local_callback_(self):
+        """Empties the global local store."""
         return self.asset(path="Callbacks/Clear.js", url=False)
 
     @clientside_callback(
@@ -1224,6 +1339,7 @@ class AppAPI:
         on_clean_reset=InjectionType.Hidden
     )
     def _global_async_clean_reset_callback_(self):
+        """Fires the three clean triggers at once, so every store empties on a clean and reset."""
         return self.asset(path="Callbacks/Reset.js", url=False)
 
     @serverside_callback(
@@ -1233,6 +1349,16 @@ class AppAPI:
         on_clean_reset=InjectionType.Hidden
     )
     def _global_sync_clean_reset_callback_(self, refresh: dict, pathname: str):
+        """
+        Waits until the emptied stores of the app and the current page have reported back, then fires the reload.
+
+        Args:
+            refresh: The refresh trigger.
+            pathname: The browser pathname, naming the page whose stores are awaited.
+
+        Returns:
+            The fired refresh trigger.
+        """
         self._injector_.on_clean_memory.reset()
         self._injector_.on_clean_session.reset()
         self._injector_.on_clean_local.reset()
@@ -1241,6 +1367,7 @@ class AppAPI:
         target_memory = self._injector_.on_clean_memory.count(page=endpoint)
         target_session = self._injector_.on_clean_session.count(page=endpoint)
         target_local = self._injector_.on_clean_local.count(page=endpoint)
+        # A reload before the stores are empty would bring their old values back; the wait is bounded to about ten seconds
         attempts = 0
         while attempts < 1000:
             if (self._injector_.on_clean_memory.index >= target_memory and
@@ -1282,6 +1409,20 @@ class AppAPI:
 
     @staticmethod
     def _global_async_stream_callback_(logs: list[Component], elements: list[Component], limit: int):
+        """
+        Appends new elements to a displayed list, dropping the oldest beyond a limit.
+
+        Args:
+            logs: The new elements.
+            elements: The elements on screen.
+            limit: The most elements kept.
+
+        Returns:
+            The last new elements when nothing is on screen, otherwise a patch, so the browser keeps what it shows.
+
+        Raises:
+            PreventUpdate: There is nothing new.
+        """
         if not logs: raise PreventUpdate
         if not elements: return logs[-limit:]
         patch = dash.Patch()
@@ -1305,6 +1446,7 @@ class AppAPI:
         Input(GLOBAL_MODAL_BUTTON_ID, "n_clicks")
     )
     def _global_async_dismiss_modal_callback_(self):
+        """Closes the global modal on its close button."""
         return self.asset(path="Callbacks/Dismiss.js", url=False)
 
     @serverside_callback(
@@ -1313,6 +1455,7 @@ class AppAPI:
         State(GLOBAL_NOTIFICATION_ID, "children")
     )
     def _global_async_notification_stream_callback_(self, _, notifications: list[Component]):
+        """Shows the toasts queued for this browser since the last high-frequency tick."""
         return self._global_async_stream_callback_(logs=self.notify.stream(), elements=notifications, limit=self._notification_limit_)
 
     def ids(self) -> None:
@@ -1347,6 +1490,7 @@ class AppAPI:
         pass
 
     def run(self):
+        """Serves the app with Dash's own server and blocks until it stops; in a notebook it opens in an external tab."""
         self._log_.info(lambda: f"Starting Server at {self._host_url_}")
         return self.app.run(
             host=self._host_,
@@ -1375,4 +1519,5 @@ class AppAPI:
         return app
 
     def __repr__(self) -> str:
+        """Returns the app class name with its host URL."""
         return repr(f"{self.__class__.__name__} @ {self._host_url_}")

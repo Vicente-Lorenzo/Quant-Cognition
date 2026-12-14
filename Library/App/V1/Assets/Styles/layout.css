@@ -1,3 +1,4 @@
+/* The placeholder pages (DefaultLayoutAPI): a centered image over a title, a description and a line of details */
 .layout {
     display: flex;
     flex-direction: column;
@@ -34,6 +35,7 @@
     margin: 10px 0 0 0;
 }
 
+/* The title's color tells the state; "empty" is both the not-found and the not-indexed page */
 .layout.empty .title { color: #c0392b; }
 .layout.loading .title { color: #2980b9; }
 .layout.maintenance .title { color: #f39c12; }

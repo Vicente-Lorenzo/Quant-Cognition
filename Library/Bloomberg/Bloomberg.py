@@ -50,13 +50,15 @@ class BloombergAPI(RemoteAPI, DataframeAPI):
                  legacy: bool = False) -> None:
         """
         Initializes the Bloomberg interface and its sub-APIs.
-        :param host: Remote server host - if given (together with port), remote mode is assumed.
-        :param port: Remote server port.
-        :param token: Optional shared secret expected by the remote server.
-        :param timeout: Optional remote receive timeout in seconds (waits forever when omitted) -
-            server availability is verified with a short handshake ping at connect time either way,
-            raising ConnectionError immediately when the server is down.
-        :param legacy: If True, sub-APIs default to Pandas DataFrames instead of Polars.
+
+        Args:
+            host: Remote server host - if given (together with port), remote mode is assumed.
+            port: Remote server port.
+            token: Optional shared secret expected by the remote server.
+            timeout: Optional remote receive timeout in seconds (waits forever when omitted) -
+                server availability is verified with a short handshake ping at connect time either way,
+                raising ConnectionError immediately when the server is down.
+            legacy: If True, sub-APIs default to Pandas DataFrames instead of Polars.
         """
         super().__init__(host=host, port=port, token=token, timeout=timeout, legacy=legacy)
         self.reference = ReferenceAPI(self)
@@ -74,19 +76,39 @@ class BloombergAPI(RemoteAPI, DataframeAPI):
         Dispatches one engine call by name - straight into xbbg locally or through RemoteAPI's JSON
         envelope with an Arrow IPC reply when remote - so the wire protocol mirrors the xbbg layout.
         Remote replies always travel as Polars Arrow IPC; the legacy conversion happens client-side.
-        :param name: xbbg function name (bdp, bds, bdh, bdib, bdtick, bql).
-        :param args: Positional arguments forwarded to the xbbg function.
-        :param legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
-        :param kwargs: Keyword arguments forwarded to the xbbg function.
-        :returns: The frame produced by the xbbg function in the requested backend.
+
+        Args:
+            name: xbbg function name (bdp, bds, bdh, bdib, bdtick, bql).
+            args: Positional arguments forwarded to the xbbg function.
+            legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
+            kwargs: Keyword arguments forwarded to the xbbg function.
+
+        Returns:
+            The frame produced by the xbbg function in the requested backend.
         """
+        # An omitted option is not sent at all, so xbbg applies its own default
         kwargs = {key: value for key, value in kwargs.items() if value is not MISSING}
         if not self.remote():
+            # Imported only here: a remote client has neither xbbg nor the Bloomberg runtime
             from xbbg import blp
             return getattr(blp, name)(*args, backend=self._backend_(legacy), **kwargs)
         return self.deserialize(self._request_(name, *args, **kwargs), legacy=legacy)
 
     def _engine_(self, service: ServiceAPI, label: str, noun: str, name: str, *args, **kwargs) -> pd.DataFrame | pl.DataFrame:
+        """
+        Runs one engine call for a sub-API, timing it and logging the row count under the sub-API's own logger.
+
+        Args:
+            service: The sub-API making the call, which supplies the timer and the logger.
+            label: The log message's category, operation and outcome.
+            noun: What the rows are called in the log message.
+            name: The xbbg function name.
+            args: Positional arguments forwarded to the xbbg function.
+            kwargs: Keyword arguments forwarded to _call_, `legacy` included.
+
+        Returns:
+            The frame in the requested backend.
+        """
         timer, df = service._fetch_(callback=lambda: self._call_(name, *args, **kwargs))
         service._log_.info(lambda: f"{label} {len(df)} {noun} ({timer.result()})")
         return df
@@ -94,8 +116,10 @@ class BloombergAPI(RemoteAPI, DataframeAPI):
     def _dispatch_(self, name: str, args: list, kwargs: dict) -> bytes:
         """
         Serves one remote envelope by running the local engine call and encoding the frame as Arrow IPC.
-        :raises PermissionError: The name is not an allowed engine call (Call); the match is exact, so case
-            variants, padded names and non-strings are refused. Local calls through _call_ stay unrestricted.
+
+        Raises:
+            PermissionError: The name is not an allowed engine call (Call); the match is exact, so case
+                variants, padded names and non-strings are refused. Local calls through _call_ stay unrestricted.
         """
         if name not in Call.names(): raise PermissionError(f"Call Not Allowed · {name}")
         return self.serialize(self._call_(name, *args, legacy=False, **kwargs))

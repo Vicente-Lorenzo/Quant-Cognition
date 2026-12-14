@@ -70,6 +70,7 @@ def htmlize(node) -> str:
     Raises:
         TypeError: The node is none of the supported types.
     """
+    # Dash is imported on use, so the module loads where Dash is not installed
     from dash.development.base_component import Component
     # bool is an int, so it is matched before the numbers
     if node is None or isinstance(node, bool):
@@ -112,7 +113,13 @@ class HtmlAPI(FileAPI):
     """
 
     def __init__(self, data: Union[str, Path, PathAPI], **kwargs):
-        """Reads the file and renders it once; `kwargs` are the properties of every line's `Div`."""
+        """Reads the file and renders it once; `kwargs` are the properties of every line's `Div`.
+
+        Args:
+            data: The template text, or a file (a `Path` or a `PathAPI`) to read it from.
+            **kwargs: The properties of every line's `Div`.
+        """
+        # Dash's `html` shadows the standard module only inside this method
         from dash import html
         super().__init__(data)
         self._html_ = htmlize([html.Br() if not line else html.Div(children=line, **kwargs) for line in self._data_.split("\n")])

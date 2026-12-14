@@ -1,4 +1,10 @@
-"""Declarative V1 components: dataclass wrappers that build Dash and Bootstrap components (text, stores, buttons, containers, navigation, tooltips, notifications and modals)."""
+"""Declarative V1 components: dataclass wrappers that build Dash and Bootstrap components (text, stores, buttons, containers, navigation, tooltips, notifications and modals).
+
+`ComponentAPI` is the base: it holds the id, the CSS class parts, the style arguments and the Dash class to build
+(`builder`). A subclass adds fields and turns them into that class's keyword arguments in `arguments()`; `build()` returns
+a list, because one wrapper may yield several Dash components: the visible one, then stores and downloads that have no
+place inside it.
+"""
 from abc import ABC
 from typing import Union, Any
 from dataclasses import dataclass, field
@@ -12,9 +18,22 @@ from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Typing import MISSING, Missing
 
 def parse_id(id: dict = None) -> dict:
+    """Returns the id, or an empty dict when there is none."""
     return id or {}
 
 def parse_classname(basename: str = None, classname: str = None, typename: str = None, stylename: str = None) -> str:
+    """
+    Joins the parts of a CSS class attribute, from the most general to the most specific.
+
+    Args:
+        basename: The family, such as `component` or `container`.
+        classname: The component's own class.
+        typename: The variant of the component.
+        stylename: Presentation classes, such as a Bootstrap icon.
+
+    Returns:
+        The space-separated classes, the missing parts left empty.
+    """
     basename: str = basename or ""
     classname: str = classname or ""
     typename: str = typename or ""
@@ -22,10 +41,17 @@ def parse_classname(basename: str = None, classname: str = None, typename: str =
     return f"{basename} {classname} {typename} {stylename}".strip()
 
 def parse_style(basestyle: dict = None, classstyle: dict = None) -> dict:
+    """Returns a new style dict merging both, `classstyle` winning key by key."""
     return {**(basestyle or {}), **(classstyle or {})}
 
 @dataclass(kw_only=True)
 class ComponentAPI(Component, ABC):
+    """
+    The base of every component: an id, a CSS class in four parts, inline style arguments, a child and a Dash class.
+
+    An argument left at None is not passed on, so Dash's own default applies. `background` and `size` have no effect here:
+    each subclass passes them to its Dash class where they mean something.
+    """
 
     id: Union[dict, None] = field(default_factory=dict)
     basename: Union[str, None] = field(default="component")
@@ -62,6 +88,7 @@ class ComponentAPI(Component, ABC):
     builder: type[Component] = field(default=html.Div)
 
     def __post_init__(self):
+        """Normalizes the id, joins the CSS class parts into `classname` and copies the style."""
         self.id = parse_id(id=self.id)
         self.classname = parse_classname(
             basename=self.basename,
@@ -72,6 +99,12 @@ class ComponentAPI(Component, ABC):
         self.style = parse_style(basestyle=self.style)
 
     def arguments(self) -> dict:
+        """
+        Builds the keyword arguments of the Dash component; subclasses extend the result with their own.
+
+        Returns:
+            The id, class and style, each only when set; the style arguments win over the given `style`.
+        """
         kwargs = {}
         if self.id: kwargs.update(id=self.id)
         if self.classname: kwargs.update(className=self.classname)
@@ -99,6 +132,16 @@ class ComponentAPI(Component, ABC):
 
     @staticmethod
     def display(hidden: bool, style: dict = None) -> dict:
+        """
+        Sets a style's `display`: `none` when hidden, `flex` when shown.
+
+        Args:
+            hidden: Whether the component is hidden.
+            style: The style to update in place; a new one when not given.
+
+        Returns:
+            The updated style.
+        """
         style = style or {}
         if hidden: style.update(display="none")
         else: style.update(display="flex")
@@ -106,6 +149,12 @@ class ComponentAPI(Component, ABC):
 
     @staticmethod
     def flatten(element: Union[Component, list]) -> list[Component]:
+        """
+        Builds every wrapper in an element or a list of elements, keeping plain Dash components and text as they are.
+
+        Returns:
+            One flat list, a wrapper contributing everything its `build()` returns.
+        """
         element = [element] if not isinstance(element, (tuple, list)) else element
         elements = []
         for e in element:
@@ -117,6 +166,15 @@ class ComponentAPI(Component, ABC):
 
     @staticmethod
     def organize(elements: list[Component]) -> tuple[list[Component], list[Component]]:
+        """
+        Splits built components into the visible ones and the stores and downloads.
+
+        The latter render nothing, so they are lifted out of their parent and placed beside it, where they cannot disturb a
+        group's layout.
+
+        Returns:
+            The visible components and the hidden ones.
+        """
         listing = (dcc.Store, dcc.Download)
         hidden = [c for c in elements if isinstance(c, listing)]
         other = [c for c in elements if not isinstance(c, listing)]
@@ -124,21 +182,31 @@ class ComponentAPI(Component, ABC):
 
     @staticmethod
     def serialize(elements: list[Component] = None, hidden: list[Component] = None) -> list[Component]:
+        """Returns the visible components followed by the hidden ones in a single list."""
         elements = elements or []
         hidden = hidden or []
         return [*elements, *hidden]
 
     def build(self) -> list[Component]:
+        """
+        Builds the Dash component around its child element.
+
+        Returns:
+            The component, followed by the stores and downloads lifted out of the child.
+        """
         elements = self.flatten(element=self.element if self.element is not None else [])
         elements, hidden = self.organize(elements=elements)
+        # Without a child no positional argument is passed, as some Dash classes take none
         component = self.builder(elements, **self.arguments()) if elements else self.builder(**self.arguments())
         return self.serialize(elements=[component], hidden=hidden)
 
     def __repr__(self) -> str:
+        """Returns the representation of the built components."""
         return repr(self.build())
 
 @dataclass(kw_only=True)
 class IconAPI(ComponentAPI):
+    """A Bootstrap icon, named by its CSS classes (`bi bi-upload`)."""
 
     classname: Union[str, None] = field(default="icon")
     builder: type[Component] = field(default=html.I)
@@ -146,11 +214,13 @@ class IconAPI(ComponentAPI):
     icon: str = field(default=None)
 
     def __post_init__(self):
+        """Uses the icon classes as the style part of the CSS class."""
         if self.icon is not None: self.stylename = self.icon
         super().__post_init__()
 
 @dataclass(kw_only=True)
 class TextAPI(ComponentAPI):
+    """A span of text with optional font weight, color, size and family."""
 
     classname: Union[str, None] = field(default="text")
     builder: type[Component] = field(default=html.Span)
@@ -163,10 +233,12 @@ class TextAPI(ComponentAPI):
     font_family: str = field(default=None)
 
     def __post_init__(self):
+        """Makes the text the child element, replacing any given one."""
         if self.text is not None: self.element = self.text
         super().__post_init__()
 
     def arguments(self) -> dict:
+        """Returns the base arguments with the font settings merged into the style."""
         kwargs = super().arguments()
         textstyle = {}
         if self.font_weight is not None: textstyle.update(fontWeight=self.font_weight)
@@ -179,12 +251,14 @@ class TextAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class LabelAPI(TextAPI):
+    """A small form label."""
 
     classname: Union[str, None] = field(default="label")
     builder: type[Component] = field(default=dbc.FormText)
 
 @dataclass(kw_only=True)
 class MarkdownAPI(TextAPI):
+    """A markdown text; `allow_html` renders raw HTML in it, so it must never be set on text a user typed."""
 
     classname: Union[str, None] = field(default="markdown")
     builder: type[Component] = field(default=dcc.Markdown)
@@ -193,6 +267,7 @@ class MarkdownAPI(TextAPI):
     dedent: bool = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the text arguments plus the HTML and dedent switches, each only when set."""
         kwargs = super().arguments()
         if self.allow_html is not None: kwargs.update(dangerously_allow_html=self.allow_html)
         if self.dedent is not None: kwargs.update(dedent=self.dedent)
@@ -200,6 +275,7 @@ class MarkdownAPI(TextAPI):
 
 @dataclass(kw_only=True)
 class IntervalAPI(ComponentAPI):
+    """A timer whose tick count fires callbacks every `interval` milliseconds."""
 
     classname: Union[str, None] = field(default="interval")
     builder: type[Component] = field(default=dcc.Interval)
@@ -209,10 +285,12 @@ class IntervalAPI(ComponentAPI):
     disabled: bool = field(default=None)
 
     def __post_init__(self):
+        """Drops the CSS class, which `dcc.Interval` does not accept."""
         super().__post_init__()
         self.classname = None
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the period, the tick count and the disabled switch, each only when set."""
         kwargs = super().arguments()
         if self.interval is not None: kwargs.update(interval=self.interval)
         if self.intervals is not None: kwargs.update(n_intervals=self.intervals)
@@ -221,6 +299,7 @@ class IntervalAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class StorageAPI(ComponentAPI):
+    """A browser-side store; `persistence` picks its lifetime: `memory` (the page load), `session` (the tab) or `local`."""
 
     classname: Union[str, None] = field(default="store")
     builder: type[Component] = field(default=dcc.Store)
@@ -230,10 +309,12 @@ class StorageAPI(ComponentAPI):
     persistence: str = field(default=None)
 
     def __post_init__(self):
+        """Drops the CSS class, which `dcc.Store` does not accept."""
         super().__post_init__()
         self.classname = None
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the initial data, the clear switch and the storage type, each only when set."""
         kwargs = super().arguments()
         if self.data is not None: kwargs.update(data=self.data)
         if self.autoclear is not None: kwargs.update(clear_data=self.autoclear)
@@ -260,16 +341,19 @@ class StorageAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class DownloadAPI(ComponentAPI):
+    """An invisible component that downloads a file when a callback writes its `data`."""
 
     classname: Union[str, None] = field(default="download")
     builder: type[Component] = field(default=dcc.Download)
 
     def __post_init__(self):
+        """Drops the CSS class, which `dcc.Download` does not accept."""
         super().__post_init__()
         self.classname = None
 
 @dataclass(kw_only=True)
 class UploadAPI(ComponentAPI):
+    """A file upload area around its child element, with optional type, count and size limits."""
 
     classname: Union[str, None] = field(default="upload")
     builder: type[Component] = field(default=dcc.Upload)
@@ -281,6 +365,7 @@ class UploadAPI(ComponentAPI):
     maxsize: int = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the upload limits, each only when set."""
         kwargs = super().arguments()
         if self.accept is not None: kwargs.update(accept=self.accept)
         if self.multiple is not None: kwargs.update(multiple=self.multiple)
@@ -297,6 +382,13 @@ class Tone(EnumerationAPI):
 
 @dataclass(kw_only=True)
 class ButtonAPI(ComponentAPI):
+    """
+    A button, or a link with `href`, optionally with the hidden components its callbacks need.
+
+    `asyncer` and `syncer` add trigger stores other callbacks write to fire the button's action without a click, `download`
+    adds a download and `upload` wraps the button in an upload area. Each takes an id for a default component, or a
+    component of its own.
+    """
 
     classname: Union[str, None] = field(default="button")
 
@@ -324,6 +416,7 @@ class ButtonAPI(ComponentAPI):
         super().__post_init__()
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the button's own, each only when set; the background is the Bootstrap color."""
         kwargs = super().arguments()
         if self.title is not None: kwargs.update(title=self.title)
         if self.clicks is not None: kwargs.update(n_clicks=self.clicks)
@@ -337,8 +430,15 @@ class ButtonAPI(ComponentAPI):
         return kwargs
 
     def build(self) -> list[Component]:
+        """
+        Builds the button, inside its upload area when it has one.
+
+        Returns:
+            The button or the upload area, followed by the trigger stores and the download.
+        """
         label = self.flatten(element=self.label)
         button = dbc.Button(label, **self.arguments())
+        # Each add-on given as a dict is an id, for which a default component is created
         addons = []
         if self.asyncer:
             if isinstance(self.asyncer, dict):
@@ -369,6 +469,7 @@ class ButtonAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ImageAPI(ComponentAPI):
+    """An image with its source, a URL or a data URI, and its alt text."""
 
     classname: Union[str, None] = field(default="image")
     builder: type[Component] = field(default=html.Img)
@@ -377,6 +478,7 @@ class ImageAPI(ComponentAPI):
     alt: str = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the source and alt text, each only when set."""
         kwargs = super().arguments()
         if self.src is not None: kwargs.update(src=self.src)
         if self.alt is not None: kwargs.update(alt=self.alt)
@@ -384,6 +486,7 @@ class ImageAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class IframeAPI(ComponentAPI):
+    """An embedded page, from a URL (`src`) or from inline HTML (`srcdoc`)."""
 
     classname: Union[str, None] = field(default="iframe")
     builder: type[Component] = field(default=html.Iframe)
@@ -392,6 +495,7 @@ class IframeAPI(ComponentAPI):
     srcdoc: str = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the URL and the inline HTML, each only when set."""
         kwargs = super().arguments()
         if self.src is not None: kwargs.update(src=self.src)
         if self.srcdoc is not None: kwargs.update(srcDoc=self.srcdoc)
@@ -399,6 +503,7 @@ class IframeAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ContainerAPI(ComponentAPI):
+    """A group of components that hands its border, outline, background and size down to the children that set none."""
 
     basename: str = field(default="container")
 
@@ -409,10 +514,12 @@ class ContainerAPI(ComponentAPI):
     invert: bool = field(default=None)
 
     def __post_init__(self):
+        """Normalizes the elements, a list or one wrapper, reverses them with `invert`, then fills the children's unset style."""
         if isinstance(self.elements, list): self.elements = self.elements
         elif isinstance(self.elements, ComponentAPI): self.elements = [self.elements]
         else: self.elements = []
         self.elements = self.elements if not self.invert else list(reversed(self.elements))
+        # The colors default to transparent, not to the container's: the group draws the frame and a child only keeps its room
         for element in (e for e in self.elements if isinstance(e, ComponentAPI)):
             if element.border_color is None: element.border_color = "transparent"
             if element.border_style is None: element.border_style = self.border_style
@@ -427,11 +534,13 @@ class ContainerAPI(ComponentAPI):
         super().__post_init__()
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the fluid width switch when set."""
         kwargs = super().arguments()
         if self.fluid is not None: kwargs.update(fluid=self.fluid)
         return kwargs
 
     def build(self) -> list[Component]:
+        """Returns the container around its elements, followed by the stores and downloads lifted out of them."""
         elements = self.flatten(element=self.elements)
         elements, hidden = self.organize(elements=elements)
         group = self.builder(elements, **self.arguments())
@@ -439,6 +548,7 @@ class ContainerAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class RowContainerAPI(ContainerAPI):
+    """A Bootstrap row laying its elements out as a flex row, with optional alignment and justification."""
 
     classname: Union[str, None] = field(default="row")
 
@@ -463,6 +573,7 @@ class RowContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class ColContainerAPI(ContainerAPI):
+    """A Bootstrap column laying its elements out as a flex column, with an optional grid width."""
 
     classname: Union[str, None] = field(default="col")
 
@@ -487,6 +598,7 @@ class ColContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class ButtonContainerAPI(ContainerAPI):
+    """A Bootstrap button group, horizontal unless `vertical`."""
 
     classname: Union[str, None] = field(default="buttons")
 
@@ -495,6 +607,7 @@ class ButtonContainerAPI(ContainerAPI):
     vertical: bool = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the container arguments plus the direction and the size, each only when set."""
         kwargs = super().arguments()
         if self.vertical is not None: kwargs.update(vertical=self.vertical)
         if self.size is not None: kwargs.update(size=self.size)
@@ -502,6 +615,7 @@ class ButtonContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class DropdownAPI(ComponentAPI):
+    """One entry of a dropdown menu: an item, a header or a divider."""
 
     classname: Union[str, None] = field(default="dropdown")
     builder: type[Component] = field(default=dbc.DropdownMenuItem)
@@ -512,6 +626,7 @@ class DropdownAPI(ComponentAPI):
     disabled: bool = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the entry's switches, each only when set."""
         kwargs = super().arguments()
         if self.header is not None: kwargs.update(header=self.header)
         if self.divider is not None: kwargs.update(divider=self.divider)
@@ -521,6 +636,7 @@ class DropdownAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class DropdownContainerAPI(ContainerAPI):
+    """A dropdown menu over its `DropdownAPI` entries; the `in_*` switches fit it inside a navbar, a nav or a button group."""
 
     classname: Union[str, None] = field(default="dropdowns")
 
@@ -535,6 +651,7 @@ class DropdownContainerAPI(ContainerAPI):
     builder: type[Component] = field(default=dbc.DropdownMenu)
 
     def arguments(self) -> dict:
+        """Returns the container arguments plus the menu's own, each only when set; the background is the Bootstrap color."""
         kwargs = super().arguments()
         if self.direction is not None: kwargs.update(direction=self.direction)
         if self.disabled is not None: kwargs.update(disabled=self.disabled)
@@ -548,6 +665,12 @@ class DropdownContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class PaginatorAPI(ButtonContainerAPI):
+    """
+    A page link as a button group: the labeled link, a new-tab icon to the same address and an optional dropdown.
+
+    `iid` and `eid` are the ids of the labeled (internal) and the new-tab (external) button; any given `elements` are
+    replaced by these.
+    """
 
     classname: Union[str, None] = field(default="paginator")
 
@@ -561,6 +684,7 @@ class PaginatorAPI(ButtonContainerAPI):
     disabled: bool = field(default=None)
 
     def __post_init__(self):
+        """Builds the two buttons and groups them with the dropdown."""
         internal = ButtonAPI(
             id=self.iid,
             href=self.href,
@@ -584,12 +708,14 @@ class PaginatorAPI(ButtonContainerAPI):
 
 @dataclass(kw_only=True)
 class NavigatorAPI(ComponentAPI):
+    """One item of a navigation bar, around its child element."""
 
     classname: Union[str, None] = field(default="navigator")
     builder: type[Component] = field(default=dbc.NavItem)
 
 @dataclass(kw_only=True)
 class NavigatorContainerAPI(ContainerAPI):
+    """A navigation bar over its `NavigatorAPI` items; the `in_*` switches fit it inside a card or a navbar."""
 
     classname: Union[str, None] = field(default="navigator")
 
@@ -604,6 +730,7 @@ class NavigatorContainerAPI(ContainerAPI):
     in_navbar: bool = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the container arguments plus the bar's own, each only when set."""
         kwargs = super().arguments()
         if self.vertical is not None: kwargs.update(vertical=self.vertical)
         if self.horizontal is not None: kwargs.update(horizontal=self.horizontal)
@@ -642,6 +769,7 @@ class TooltipAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class LoadingAPI(ComponentAPI):
+    """A loading overlay: a Bootstrap spinner in a container that callbacks show and hide through its style."""
 
     classname: Union[str, None] = field(default="loading")
     builder: type[Component] = field(default=html.Div)
@@ -650,6 +778,7 @@ class LoadingAPI(ComponentAPI):
     type: str = field(default="border")
 
     def build(self) -> list[Component]:
+        """Returns the container with the spinner, followed by the stores and downloads lifted out of the child element."""
         elements = self.flatten(element=self.element if self.element is not None else [])
         elements, hidden = self.organize(elements=elements)
         spinner_kwargs: dict[str, Any] = {"spinner_class_name": "spinner"}
@@ -661,6 +790,7 @@ class LoadingAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class NotificationAPI(ComponentAPI):
+    """A toast with an icon and a title in its header; it closes after `duration` milliseconds, or never when None."""
 
     classname: Union[str, None] = field(default="notification")
     builder: type[Component] = field(default=dbc.Toast)
@@ -672,11 +802,13 @@ class NotificationAPI(ComponentAPI):
     persistence: Union[bool, str] = field(default=None)
 
     def __post_init__(self):
+        """Adds the background as a CSS class, which the notification stylesheet colors."""
         if self.background is not None:
             self.stylename = parse_classname(classname=self.background, stylename=self.stylename)
         super().__post_init__()
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the header and the toast settings; the duration is always passed, None included."""
         kwargs = super().arguments()
         header_elements = []
         if self.icon is not None:
@@ -692,6 +824,7 @@ class NotificationAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ModalAPI(ComponentAPI):
+    """A dialog over the page with a header, a body and a footer; a part set to None is left out."""
 
     classname: Union[str, None] = field(default="modal")
     builder: type[Component] = field(default=dbc.Modal)
@@ -710,6 +843,7 @@ class ModalAPI(ComponentAPI):
     fullscreen: Union[bool, str] = field(default=None)
 
     def arguments(self) -> dict:
+        """Returns the base arguments plus the dialog settings, each only when set."""
         kwargs = super().arguments()
         if self.size is not None: kwargs.update(size=self.size)
         if self.fade is not None: kwargs.update(fade=self.fade)
@@ -722,6 +856,7 @@ class ModalAPI(ComponentAPI):
         return kwargs
 
     def build(self) -> list[Component]:
+        """Returns the dialog with the parts that are set; a header given as text becomes a title."""
         elements = []
         if self.header is not None:
             header_elem = [dbc.ModalTitle(self.header)] if isinstance(self.header, str) else self.flatten(element=self.header)

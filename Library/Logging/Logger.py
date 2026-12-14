@@ -198,8 +198,12 @@ class LoggerAPI(ABC):
         is read from a precomputed table, which makes this several times cheaper than formatting
         through datetime on every record. The value is rounded to the nearest millisecond before
         being split so that a fraction such as .1230 cannot truncate down to .122.
-        :param now: Seconds since the epoch, as returned by time.time().
-        :return: The formatted timestamp.
+
+        Args:
+            now: Seconds since the epoch, as returned by time.time().
+
+        Returns:
+            The formatted timestamp.
         """
         second, millisecond = divmod(int(now * 1000 + 0.5), 1000)
         if second != LoggerAPI.Second:
@@ -243,17 +247,23 @@ class LoggerAPI(ABC):
     def accepts(self, level: VerboseLevel) -> bool:
         """
         Reports whether a record at the given level would reach this sink.
-        :param level: The level of the hypothetical record.
-        :return: True when the sink is enabled, not failed, and accepts that level.
+
+        Args:
+            level: The level of the hypothetical record.
+
+        Returns:
+            True when the sink is enabled, not failed, and accepts that level.
         """
         return self._enabled_ and not self._failed_ and self._level_.value >= level.value
 
     def set_level(self, level: str | int | VerboseLevel, default: bool = False, force: bool = False) -> None:
         """
         Sets the accepted level, skipping the work when the level is unchanged.
-        :param level: A member, a member name, or a standard library severity.
-        :param default: Whether this also becomes the level that reset_level() restores.
-        :param force: Whether to apply the change even while locked.
+
+        Args:
+            level: A member, a member name, or a standard library severity.
+            default: Whether this also becomes the level that reset_level() restores.
+            force: Whether to apply the change even while locked.
         """
         level = VerboseLevel.resolve(level)
         if self._locked_ and not force: return
@@ -278,7 +288,9 @@ class LoggerAPI(ABC):
 
         The previous level is restored, not the default, and restoration also happens when the block
         raises. The lock is bypassed on the assumption that a caller writing this explicitly means it.
-        :param level: The level to apply inside the block.
+
+        Args:
+            level: The level to apply inside the block.
         """
         previous = self._level_
         self.set_level(level, force=True)
@@ -342,11 +354,13 @@ class LoggerAPI(ABC):
 
         Any failure anywhere in that chain is swallowed and reported on the original standard error,
         so a broken destination degrades this sink alone and never propagates to the caller.
-        :param level: The severity of the record.
-        :param moment: The preformatted timestamp.
-        :param head: The shared tags, already separator terminated, or an empty string.
-        :param tail: The per instance tags, already separator terminated, or an empty string.
-        :param message: The rendered message body.
+
+        Args:
+            level: The severity of the record.
+            moment: The preformatted timestamp.
+            head: The shared tags, already separator terminated, or an empty string.
+            tail: The per instance tags, already separator terminated, or an empty string.
+            message: The rendered message body.
         """
         try:
             if not self._opened_:

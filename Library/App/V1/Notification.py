@@ -24,6 +24,7 @@ class NotifierAPI:
         persistence: Dash persistence for the toasts.
     """
 
+    # The CSS class that colors each level, defined in notification.css
     _COLORS_ = {
         VerboseLevel.Debug: "level-debug",
         VerboseLevel.Info: "level-info",
@@ -33,6 +34,7 @@ class NotifierAPI:
         VerboseLevel.Exception: "level-exception"
     }
 
+    # The Bootstrap icon of each level
     _ICONS_ = {
         VerboseLevel.Debug: "bi bi-gear-fill",
         VerboseLevel.Info: "bi bi-info-circle-fill",
@@ -43,6 +45,7 @@ class NotifierAPI:
     }
 
     def __init__(self, duration: int | dict[VerboseLevel, int | None] | None, dismissable: bool, persistence: bool | str) -> None:
+        """Creates the empty per-browser queues and expands a single duration to every level; the class docstring lists the arguments."""
         self._buffers_: dict[str | None, deque[Component]] = {}
         self._lock_: RLock = RLock()
         self._durations_: dict[VerboseLevel, int | None] = duration if isinstance(duration, dict) else dict.fromkeys(VerboseLevel, duration)
@@ -96,19 +99,25 @@ class NotifierAPI:
             return items
 
     def debug(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+        """Raises a Debug toast; `MISSING` settings take the notifier's defaults, here and in every method below."""
         self._push_(verbose=VerboseLevel.Debug, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
     def info(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+        """Raises an Info toast."""
         self._push_(verbose=VerboseLevel.Info, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
     def alert(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+        """Raises an Alert toast."""
         self._push_(verbose=VerboseLevel.Alert, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
     def warning(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+        """Raises a Warning toast."""
         self._push_(verbose=VerboseLevel.Warning, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
     def error(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+        """Raises an Error toast."""
         self._push_(verbose=VerboseLevel.Error, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
     def exception(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+        """Raises an Exception toast."""
         self._push_(verbose=VerboseLevel.Exception, message=message, duration=duration, dismissable=dismissable, persistence=persistence)

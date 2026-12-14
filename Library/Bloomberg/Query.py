@@ -11,8 +11,12 @@ class QueryAPI(ServiceAPI):
                 legacy: bool | Missing = MISSING) -> pd.DataFrame | pl.DataFrame:
         """
         Executes a BQL query and returns the result as a frame.
-        :param query: BQL query string (e.g. "get(px_last) for(['AAPL US Equity'])").
-        :param legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
-        :returns: A frame whose columns follow the BQL query's own output schema.
+
+        Args:
+            query: BQL query string (e.g. "get(px_last) for(['AAPL US Equity'])").
+            legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
+
+        Returns:
+            A frame whose columns follow the BQL query's own output schema.
         """
         return self._api_._engine_(self, "Execute Operation: Executed", "Rows", "bql", query, legacy=legacy)

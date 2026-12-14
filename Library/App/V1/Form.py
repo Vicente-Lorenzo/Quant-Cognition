@@ -1,3 +1,4 @@
+"""Form pages of the V1 app: `FormAPI`, a page with a step header, a scrollable body and back, action and next buttons."""
 from typing import Union
 from Library.App.V1 import AppType
 from Library.App.V1.Page import PageAPI
@@ -13,6 +14,7 @@ class FormAPI(PageAPI[AppType]):
     back and next labels.
     """
 
+    # Placeholders for callbacks to name at class-body time; each instance shadows them with real ids in __init_ids__
     FORM_BACK_PAGINATOR_ID: Union[ComponentID, dict] = ComponentID()
     FORM_BACK_INTERNAL_ID: Union[ComponentID, dict] = ComponentID()
     FORM_BACK_EXTERNAL_ID: Union[ComponentID, dict] = ComponentID()
@@ -45,6 +47,18 @@ class FormAPI(PageAPI[AppType]):
                  add_next_button: Union[bool, str] = False,
                  back_button_label: str = "Back",
                  next_button_label: str = "Next") -> None:
+        """
+        Args:
+            add_step_label: The bold title of the step header.
+            add_step_description: The line under the title.
+            add_back_button: The back button's target path, True for a button with no target, or False for none.
+            add_action_button: The action button's label; no button when not given.
+            add_next_button: The next button's target path, True for a button with no target, or False for none.
+            back_button_label: The back button's label.
+            next_button_label: The next button's label.
+
+        Every other argument is passed to `PageAPI` unchanged.
+        """
 
         super().__init__(
             app=app,
@@ -74,6 +88,7 @@ class FormAPI(PageAPI[AppType]):
         self._next_button_label_: str = next_button_label
 
     def __init_ids__(self) -> None:
+        """Registers the form button ids, then the page's own."""
         self.FORM_ACTION_BUTTON_ID: dict = self.register(type="button", name="action")
         self.FORM_BACK_PAGINATOR_ID: dict = self.register(type="paginator", name="back")
         self.FORM_BACK_INTERNAL_ID: dict = self.register(type="button", name="internal-back")
@@ -98,6 +113,12 @@ class FormAPI(PageAPI[AppType]):
         return self.normalize(steps)
 
     def __init_controls_layout__(self) -> list[Component]:
+        """
+        Builds the form buttons in reading order: back, action, next.
+
+        Returns:
+            The enabled buttons; the next button is inverted so its arrow and its new-tab icon mirror the back button's.
+        """
         buttons = []
         if self._add_back_button_:
             target: str = self.app.endpointize(path=self._add_back_button_, relative=True) if isinstance(self._add_back_button_, str) else None
@@ -142,6 +163,7 @@ class FormAPI(PageAPI[AppType]):
         return self.normalize([*buttons])
 
     def __init_content_layout__(self) -> list[Component]:
+        """Returns the form (step header, scrollable content wrapper, controls) followed by the page's hidden stores."""
         hidden = self.__init_hidden_layout__()
         self._log_.debug(lambda: f"Loaded Hidden Layout")
 
@@ -161,6 +183,7 @@ class FormAPI(PageAPI[AppType]):
         return self.normalize([*form, *hidden])
 
     def __init_sidebar_layout__(self) -> list[Component]:
+        """Returns the sidebar inside the same form and wrapper containers as the content, so it scrolls the same way."""
         sidebar = self.normalize(self._sidebar_ or self.sidebar())
         wrapper = ContainerAPI(elements=[*sidebar], classname="wrapper").build()
         form = ContainerAPI(elements=[*wrapper], classname="form").build()

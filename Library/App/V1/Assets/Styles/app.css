@@ -1,3 +1,8 @@
+/*
+ * The app shell: the header, the body and the footer stacked over exactly one window height.
+ *
+ * The browser page itself never scrolls; each page scrolls inside the body instead, so the header and the footer stay put.
+ */
 html, body {
     height: 100%;
 }

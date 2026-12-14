@@ -1,4 +1,9 @@
-﻿import sys
+﻿"""Tests for the Bloomberg package: the sub-APIs' engine calls, the remote server and client, the allow-list and the launcher.
+
+No Terminal is needed: a mock replaces `xbbg.blp`, so the tests check what reaches the engine and what comes back. Remote
+tests run a real server on a daemon thread over loopback; each uses its own port, since a server keeps running after its test.
+"""
+import sys
 import types
 import threading
 import subprocess
@@ -7,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+# Where xbbg is not installed an empty module stands in, so the tests run without it
 try:
     import xbbg
 except ImportError:
@@ -23,6 +29,7 @@ from Library.Bloomberg import Main
 from Library.Bloomberg.Bloomberg import Call
 
 def test_wiring():
+    """The interface carries its five sub-APIs and starts in local mode."""
     bbg = BloombergAPI()
     assert isinstance(bbg.reference, ReferenceAPI)
     assert isinstance(bbg.historical, HistoricalAPI)
@@ -32,6 +39,7 @@ def test_wiring():
     assert not bbg.remote()
 
 def test_reference_fetch_single_args_and_polars_backend():
+    """A single security and field reach `bdp` as given, with Polars as the backend."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -42,6 +50,7 @@ def test_reference_fetch_single_args_and_polars_backend():
     assert len(df) == 1
 
 def test_reference_fetch_list_args_and_legacy_pandas_backend():
+    """Lists reach `bdp` as given, and the legacy setting asks for Pandas."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["A", "B"], "field": ["PX_LAST", "PX_LAST"], "value": [1.0, 2.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -51,6 +60,7 @@ def test_reference_fetch_list_args_and_legacy_pandas_backend():
     assert kwargs["backend"] == "pandas"
 
 def test_reference_bulk_calls_bds():
+    """A bulk request goes to `bds` with its security and field."""
     engine = MagicMock()
     engine.bds.return_value = pl.DataFrame({"ticker": ["SPX Index"], "field": ["INDX_MEMBERS"], "member": ["AAPL"]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -59,6 +69,7 @@ def test_reference_bulk_calls_bds():
     assert args == ("SPX Index", "INDX_MEMBERS")
 
 def test_historical_fetch_calls_bdh():
+    """A historical request goes to `bdh` with its date range, daily by default."""
     engine = MagicMock()
     engine.bdh.return_value = pl.DataFrame({"ticker": ["SPX Index"], "date": ["2024-01-02"], "field": ["PX_LAST"], "value": [1.1]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -68,6 +79,7 @@ def test_historical_fetch_calls_bdh():
     assert kwargs["Per"] == "D"
 
 def test_historical_fetch_defaults_stop_to_today_and_maps_timeframe():
+    """Without a stop date the range ends today, and the timeframe name becomes Bloomberg's code."""
     engine = MagicMock()
     engine.bdh.return_value = pl.DataFrame({"ticker": ["SPX Index"], "date": ["2024-01-05"], "field": ["PX_LAST"], "value": [1.1]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -77,6 +89,7 @@ def test_historical_fetch_defaults_stop_to_today_and_maps_timeframe():
     assert kwargs["Per"] == "W"
 
 def test_intraday_bars_calls_bdib():
+    """A bars request goes to `bdib` with its date and interval."""
     engine = MagicMock()
     engine.bdib.return_value = pl.DataFrame({"time": ["2024-01-15T10:00"], "close": [1.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -85,6 +98,7 @@ def test_intraday_bars_calls_bdib():
     assert kwargs["dt"] == "2024-01-15" and kwargs["interval"] == 5
 
 def test_intraday_ticks_calls_bdtick_over_range():
+    """A ticks request goes to `bdtick` with its time range, for trades by default."""
     engine = MagicMock()
     engine.bdtick.return_value = pl.DataFrame({"time": ["2024-01-15T10:00:00"], "value": [1.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -94,6 +108,7 @@ def test_intraday_ticks_calls_bdtick_over_range():
     assert kwargs["event_types"] == ["TRADE"]
 
 def test_intraday_ticks_wraps_string_event_types_in_list():
+    """A single event type is sent as a list, and a list is sent unchanged."""
     engine = MagicMock()
     engine.bdtick.return_value = pl.DataFrame({"time": ["2024-01-15T10:00:00"], "value": [1.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -104,6 +119,7 @@ def test_intraday_ticks_wraps_string_event_types_in_list():
     assert second.kwargs["event_types"] == ["BID", "ASK"]
 
 def test_streaming_subscribe_backend_and_limit():
+    """A local subscription uses the Polars backend and stops at its limit although the stream has more."""
     engine = MagicMock()
     engine.stream.return_value = iter([pl.DataFrame({"value": [1.0]}), pl.DataFrame({"value": [2.0]}), pl.DataFrame({"value": [3.0]})])
     received = []
@@ -115,6 +131,7 @@ def test_streaming_subscribe_backend_and_limit():
     assert len(received) == 2
 
 def test_query_execute_calls_bql():
+    """A BQL query goes to `bql` as written."""
     engine = MagicMock()
     engine.bql.return_value = pl.DataFrame({"ID": ["AAPL US Equity"], "px_last": [100.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -123,12 +140,25 @@ def test_query_execute_calls_bql():
     assert args == ("get(px_last) for(['AAPL US Equity'])",)
 
 def _serve_(engine, port, token):
+    """
+    Starts a server on a daemon thread, answering with the mock engine.
+
+    Args:
+        engine: The mock standing for `xbbg.blp`.
+        port: The loopback port.
+        token: The shared secret clients must send.
+
+    Returns:
+        The serving interface.
+    """
     server = BloombergAPI()
+    # This patch ends as soon as the thread starts; the caller keeps its own active while the server answers
     with patch.object(xbbg, "blp", engine, create=True):
         threading.Thread(target=lambda: server.serve(port=port, token=token), daemon=True).start()
     return server
 
 def test_remote_roundtrip_over_loopback():
+    """A remote client gets the engine's frame, in Polars or Pandas, and its dates reach the engine as text."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
     engine.bdh.return_value = pl.DataFrame({"ticker": ["SPX Index"], "date": ["2024-01-02"], "field": ["PX_LAST"], "value": [1.1]})
@@ -149,6 +179,7 @@ def test_remote_roundtrip_over_loopback():
     assert kwargs["Per"] == "D"
 
 def test_remote_rejects_invalid_token_and_relays_errors():
+    """A wrong token is refused before the engine is called, and the client raises the server's error."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -162,6 +193,7 @@ def test_remote_rejects_invalid_token_and_relays_errors():
     assert not engine.bdp.called
 
 def test_remote_whitelist_allows_and_blacklist_rejects():
+    """A listed address is served; a blacklisted address and one missing from the whitelist are refused."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -184,6 +216,7 @@ def test_remote_whitelist_allows_and_blacklist_rejects():
     assert isinstance(df, pl.DataFrame) and len(df) == 1
 
 def test_remote_streaming_roundtrip_over_pub_sub():
+    """A remote subscription delivers the engine's updates as Polars frames and stops at its limit."""
     engine = MagicMock()
     engine.stream.return_value = iter([pl.DataFrame({"value": [1.0]}), pl.DataFrame({"value": [2.0]}), pl.DataFrame({"value": [3.0]})])
     received = []
@@ -201,6 +234,7 @@ def test_remote_streaming_roundtrip_over_pub_sub():
     assert all(isinstance(update, pl.DataFrame) for update in received)
 
 def test_remote_endless_streaming_stops_on_unsubscribe():
+    """A subscriber that reaches its limit receives nothing more from a much longer stream."""
     engine = MagicMock()
     engine.stream.return_value = iter([pl.DataFrame({"value": [float(i)]}) for i in range(100)])
     received = []
@@ -214,6 +248,8 @@ def test_remote_endless_streaming_stops_on_unsubscribe():
     assert len(received) == 3
 
 def test_remote_connect_raises_when_server_is_down():
+    """A call to a server that is not there raises `ConnectionError` instead of waiting forever."""
+    # A one-second handshake instead of five, since nothing listens on this port
     with patch.object(BloombergAPI, "_PING_", 1):
         client = BloombergAPI(host="127.0.0.1", port=55599)
         try:
@@ -223,10 +259,12 @@ def test_remote_connect_raises_when_server_is_down():
             client.disconnect()
 
 def test_engine_call_lists_the_sub_api_functions():
+    """The allow-list holds exactly the six functions the sub-APIs call."""
     assert Call.names() == ["bdp", "bds", "bdh", "bdib", "bdtick", "bql"]
 
 @pytest.mark.parametrize("name", Call.names())
 def test_dispatch_serves_every_engine_call(name):
+    """The server runs every allowed call on the Polars backend and encodes its frame."""
     engine = MagicMock()
     getattr(engine, name).return_value = pl.DataFrame({"value": [1.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -237,6 +275,7 @@ def test_dispatch_serves_every_engine_call(name):
 
 @pytest.mark.parametrize("name", ["connect", "stream", "ping", "__class__", "BDP", "bdp ", "bd", ["bdp"]])
 def test_dispatch_refuses_names_outside_the_allow_list(name):
+    """The server refuses any other name, case and spacing variants included, without touching the engine."""
     engine = MagicMock()
     with patch.object(xbbg, "blp", engine, create=True):
         with pytest.raises(PermissionError, match="Call Not Allowed"):
@@ -244,12 +283,14 @@ def test_dispatch_refuses_names_outside_the_allow_list(name):
     assert not engine.method_calls
 
 def test_local_calls_stay_unrestricted():
+    """A local call may name any engine function; the allow-list only binds remote clients."""
     engine = MagicMock()
     with patch.object(xbbg, "blp", engine, create=True):
         BloombergAPI()._call_("connect")
     assert engine.connect.called
 
 def test_remote_refuses_calls_outside_the_allow_list():
+    """A refused remote call raises at the client, and the server goes on serving allowed ones."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
     with patch.object(xbbg, "blp", engine, create=True):
@@ -264,11 +305,21 @@ def test_remote_refuses_calls_outside_the_allow_list():
     assert not engine.connect.called
 
 def _launch_(arguments: list):
+    """
+    Runs the launcher with its server and logger replaced by mocks.
+
+    Args:
+        arguments: The command-line arguments.
+
+    Returns:
+        The exit code, the mocked `serve` method and the mocked logger.
+    """
     with patch.object(BloombergAPI, "serve", autospec=True) as serve, patch.object(Main, "LoggingAPI") as logging:
         code = Main.BloombergCommandAPI().main(arguments)
     return code, serve, logging.return_value
 
 def test_launcher_forwards_every_flag_to_serve():
+    """Every server flag reaches `serve`, the two level flags set the sinks, and serving runs inside the logging context."""
     code, serve, log = _launch_(["--port", "5555", "--token", "secret", "--bind", "0.0.0.0", "--whitelist", "10.0.0.7", "10.0.0.8",
                                  "--blacklist", "10.0.0.9", "--console", "Warning", "--file", "Info"])
     assert code == 0
@@ -279,6 +330,7 @@ def test_launcher_forwards_every_flag_to_serve():
     assert log.__enter__.called and log.__exit__.called
 
 def test_launcher_binds_to_loopback_without_filters_by_default():
+    """With only a port and a token the server listens on loopback, filters no address and logs at the default levels."""
     code, serve, log = _launch_(["--port", "5555", "--token", "secret"])
     assert code == 0
     kwargs = serve.call_args.kwargs
@@ -289,24 +341,29 @@ def test_launcher_binds_to_loopback_without_filters_by_default():
 @pytest.mark.parametrize("arguments", [["--token", "secret"], ["--port", "abc", "--token", "secret"], ["--port", "5555", "--token", "secret", "--whitelist"],
                                        ["--port", "5555", "--token", "secret", "--console", "Loud"]])
 def test_launcher_rejects_invalid_arguments(arguments):
+    """A missing port, a malformed value and an unknown level end in a usage error (exit code 2)."""
     with pytest.raises(SystemExit) as raised:
         _launch_(arguments)
     assert raised.value.code == 2
 
 @pytest.mark.parametrize("token", [[], ["--token", ""]])
 def test_launcher_refuses_to_serve_without_a_token(capsys, token):
+    """A missing or empty token is refused before anything starts, even with a whitelist."""
     code, serve, log = _launch_(["--port", "5555", *token, "--whitelist", "127.0.0.1"])
     assert code == 1
     assert not serve.called and not log.__enter__.called
     assert "Rejected · Unprotected Server · Pass --token" in capsys.readouterr().out
 
 def test_launcher_runs_as_a_module():
+    """`python -m Library.Bloomberg.Main` runs the launcher, shown here by its refusal to serve without a token."""
+    # No token is given, so the process refuses and exits instead of serving forever
     result = subprocess.run([sys.executable, "-m", "Library.Bloomberg.Main", "--port", "5555"], cwd=str(traceback_root()), capture_output=True,
                             text=True, encoding="utf-8", timeout=120)
     assert result.returncode == 1
     assert "Rejected · Unprotected Server · Pass --token" in result.stdout
 
 def test_launcher_serves_engine_calls_and_refuses_others_over_loopback():
+    """A server started by the launcher answers allowed calls and refuses the others."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
     with patch.object(xbbg, "blp", engine, create=True):

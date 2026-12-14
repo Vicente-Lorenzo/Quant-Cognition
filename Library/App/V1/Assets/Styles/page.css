@@ -1,3 +1,4 @@
+/* The slot a page is rendered in, one in the sidebar and one in the content: it fills its side and scrolls by itself */
 .page {
     flex: 1 1 auto;
     display: flex;

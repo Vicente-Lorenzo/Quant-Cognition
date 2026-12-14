@@ -1,3 +1,6 @@
+/* The login page (LoginAPI): the sign-in card in the content and the identity card in the sidebar */
+
+/* The sign-in card, centered in the content */
 .login {
     display: flex;
     flex-direction: column;
@@ -54,6 +57,7 @@
     width: 100%;
 }
 
+/* The identity card: the avatar with the user's initials and name, then one row per profile field */
 .identity {
     display: flex;
     flex-direction: column;
@@ -91,6 +95,7 @@
     color: #64748b;
 }
 
+/* The zero margin undoes the negative side margins Bootstrap gives its own .row */
 .identity .row {
     display: flex;
     gap: 8px;

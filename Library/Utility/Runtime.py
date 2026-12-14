@@ -13,32 +13,44 @@ from functools import lru_cache
 
 from Library.Utility.Typing import MISSING, Missing
 
+# One command-line token: a double- or single-quoted run, whose closing quote may be missing, or a run without blanks
 _ARGUMENT_ = re.compile(r"\"[^\"]*\"?|'[^']*'?|[^ \t\r\n]+")
 
 def find_user():
+    """Returns the login name of the current user, or `None` when neither `getpass` nor the environment names one."""
     import getpass
+    # The exception getpass raises for a nameless user (a container without a passwd entry) depends on the platform and version
     try:
         return getpass.getuser()
     except (OSError, KeyError, ImportError):
         return find_env_var("USER", case_sensitive=False) or find_env_var("USERNAME", case_sensitive=False)
 
 def is_windows():
+    """Tells whether the platform is Windows."""
     return sys.platform.startswith("win")
 
 def is_linux():
+    """Tells whether the platform is Linux."""
     return sys.platform.startswith("linux")
 
 def is_mac():
+    """Tells whether the platform is macOS."""
     return sys.platform.startswith("darwin")
 
 @lru_cache(maxsize=1)
 def find_ipython():
+    """Returns the running IPython shell, or `None` outside one; the first answer is cached.
+
+    Raises:
+        ImportError: IPython is not installed.
+    """
     from IPython import get_ipython
     ipython = get_ipython()
     return ipython
 
 @lru_cache(maxsize=1)
 def find_shell():
+    """Returns the class name of the running IPython shell, which tells the front ends apart, or `None` in plain Python; cached."""
     try:
         ipython = find_ipython()
         return type(ipython).__name__ if ipython else None
@@ -46,18 +58,23 @@ def find_shell():
         return None
 
 def is_python():
+    """Tells whether the process is plain Python, with no IPython shell."""
     return find_shell() is None
 
 def is_ipython():
+    """Tells whether the process runs in an IPython shell of any kind."""
     return find_shell() is not None
 
 def is_notebook():
+    """Tells whether the process is a Jupyter kernel: a notebook, or any other front end on one."""
     return find_shell() == "ZMQInteractiveShell"
 
 def is_terminal():
+    """Tells whether the process is IPython in a terminal."""
     return find_shell() == "TerminalInteractiveShell"
 
 def is_console():
+    """Tells whether the process is the IPython console of a PyDev-based editor (PyCharm)."""
     return find_shell() == "PyDevTerminalInteractiveShell"
 
 def _server_notebook_() -> Union[str, None]:
@@ -110,10 +127,20 @@ def find_notebook() -> Union[str, None]:
     return namespace.get("__session__") or namespace.get("__vsc_ipynb_file__") or find_env_var("JPY_SESSION_NAME") or _server_notebook_()
 
 def find_env_var(key: str, *, case_sensitive: bool = True) -> Union[str, None]:
+    """Returns an environment variable's value.
+
+    Args:
+        key: The variable's name.
+        case_sensitive: Whether only the exact name counts; otherwise the usual spellings are tried, then any case.
+
+    Returns:
+        The value, or `None` when the variable is not set.
+    """
     if key in os.environ:
         return os.environ[key]
     if case_sensitive:
         return None
+    # The usual spellings go first, so they win when names differing only in case are both set (possible on POSIX)
     for variant in (key.lower(), key.upper(), key.capitalize(), key.title()):
         if variant in os.environ:
             return os.environ[variant]
@@ -124,6 +151,15 @@ def find_env_var(key: str, *, case_sensitive: bool = True) -> Union[str, None]:
     return None
 
 def match_env_vars(*, keyword: str, case_sensitive: bool = True) -> dict[str, str]:
+    """Returns the environment variables that hold a keyword in both their name and their value.
+
+    Args:
+        keyword: The text searched for.
+        case_sensitive: Whether case must match.
+
+    Returns:
+        The matching variables, name to value.
+    """
     matches: dict[str, str] = {}
     keyword = keyword if case_sensitive else keyword.lower()
     for env_key, env_value in os.environ.items():
@@ -186,6 +222,14 @@ def find_host_port(*, host: str = "localhost", port_min: int = 1024, port_max: i
     raise RuntimeError(f"No free port found in range [{port_min}, {port_max}] on {host}")
 
 def find_frame_module(frame) -> Union[str, None]:
+    """Names the module a frame runs in, without its package.
+
+    Args:
+        frame: The frame, or `None`.
+
+    Returns:
+        The module name's last part; the file's stem for `__main__`; `None` without a frame or a file (an interactive session).
+    """
     if frame is None: return None
     module = frame.f_globals.get("__name__", "")
     if module and module != "__main__": return module.rsplit(".", 1)[-1]
@@ -193,14 +237,27 @@ def find_frame_module(frame) -> Union[str, None]:
     return Path(origin).stem if origin else None
 
 def find_frame_class(frame) -> Union[str, None]:
+    """Names the class a frame's code belongs to, or its module outside a class.
+
+    The class comes from the frame's `self` (the instance's own type, so a subclass names itself in an inherited
+    method), then its `cls`, then the code's qualified name, which also covers a static method.
+
+    Args:
+        frame: The frame, or `None`.
+
+    Returns:
+        The class name, else what `find_frame_module` gives.
+    """
     if frame is None: return None
     instance = frame.f_locals.get("self")
     if instance is not None: return type(instance).__name__
     owner = frame.f_locals.get("cls")
     if isinstance(owner, type): return owner.__name__
+    # Python before 3.11 has no co_qualname, so a static method falls back to its module there
     qualname = getattr(frame.f_code, "co_qualname", "")
     if "." in qualname:
         prefix = qualname.rsplit(".", 1)[0]
+        # `function.<locals>.inner` is a nested function, not a class member
         if not prefix.endswith("<locals>"): return prefix.rsplit(".", 1)[-1]
     return find_frame_module(frame)
 
@@ -234,33 +291,61 @@ def find_frame_package(frame, *, package: Union[str, tuple, Missing] = MISSING) 
     return Path(origin).resolve().parent.name or None
 
 def find_caller_frame(*, depth: int = 0, skip: Union[str, None] = None):
+    """Returns a frame of the calling stack.
+
+    Args:
+        depth: Frames above the function calling this one; 0 is that function's own frame.
+        skip: A module-name prefix; frames of matching modules are passed over, so a package finds who called into it.
+
+    Returns:
+        The frame, or `None` when every remaining frame is skipped.
+
+    Raises:
+        ValueError: The stack is not that deep.
+    """
     frame = sys._getframe(depth + 1)
     while frame is not None and skip and frame.f_globals.get("__name__", "").startswith(skip):
         frame = frame.f_back
     return frame
 
 def find_caller_module(*, depth: int = 0, skip: Union[str, None] = None) -> Union[str, None]:
+    """Names the calling module; `find_frame_module` of `find_caller_frame`, with the same arguments."""
+    # One level deeper, so this wrapper's own frame does not count; the two functions below do the same
     return find_frame_module(find_caller_frame(depth=depth + 1, skip=skip))
 
 def find_caller_class(*, depth: int = 0, skip: Union[str, None] = None) -> Union[str, None]:
+    """Names the calling class; `find_frame_class` of `find_caller_frame`, with the same arguments."""
     return find_frame_class(find_caller_frame(depth=depth + 1, skip=skip))
 
 def find_caller_package(*, depth: int = 0, skip: Union[str, None] = None, package: Union[str, tuple, Missing] = MISSING) -> Union[str, None]:
+    """Names the calling subsystem; `find_frame_package` of `find_caller_frame`, with the same arguments."""
     return find_frame_package(find_caller_frame(depth=depth + 1, skip=skip), package=package)
 
 def find_host() -> str:
+    """Returns this machine's host name, or `Unknown` when the system gives none."""
     import socket
     try: return socket.gethostname() or "Unknown"
     except OSError: return "Unknown"
 
 def find_revision(root: Union[str, Path]) -> dict:
+    """Describes the git revision a folder is checked out at.
+
+    Args:
+        root: A folder inside the repository.
+
+    Returns:
+        `Commit` (the full hash) and `Modified` (the sorted tracked files that differ from it, untracked ones left
+        out); empty when git is missing or times out, or the folder is in no repository.
+    """
     try:
         commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, **windowless()).stdout.strip()
         changes = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=60, **windowless()).stdout
     except (OSError, subprocess.SubprocessError): return {}
+    # A porcelain line is two status letters, a space and the path
     return {"Commit": commit, "Modified": sorted(line[3:].strip() for line in changes.splitlines() if line.strip())} if commit else {}
 
 def find_packages(*names: str) -> dict:
+    """Returns the Python version under `Python` and each named distribution's installed version, `None` when it is not installed."""
     import platform
     from importlib.metadata import PackageNotFoundError, version
     found = {"Python": platform.python_version()}
@@ -270,21 +355,50 @@ def find_packages(*names: str) -> dict:
     return found
 
 def split_arguments(arguments: Union[str, None]) -> list[str]:
+    """Splits a command line into arguments, as non-POSIX `shlex` does, then drops the quotes around each one.
+
+    A backslash is an ordinary character, so Windows paths survive. Only a quote that starts a token groups text:
+    `"a b"` is one argument, `x"a b"` is two.
+
+    Args:
+        arguments: The command line; `None` or empty text gives no arguments.
+
+    Returns:
+        The arguments; `""` gives an empty one.
+
+    Raises:
+        ValueError: A quote is never closed.
+    """
     tokens = _ARGUMENT_.findall(arguments) if arguments else []
+    # The pattern accepts a missing closing quote, so that case is found and refused here
     if any(token[0] in "\"'" and (len(token) == 1 or token[-1] != token[0]) for token in tokens): raise ValueError("No closing quotation")
     return [token[1:-1] if len(token) > 1 and token[0] == token[-1] and token[0] in "\"'" else token for token in tokens]
 
 def join_arguments(parts) -> str:
+    """Joins arguments into one command line, double-quoting those that are empty or hold a space; the inverse of `split_arguments`.
+
+    Nothing is escaped: an argument holding a double quote, or a tab or line break without a space, does not survive the round trip.
+
+    Args:
+        parts: The arguments, rendered with `str`.
+    """
     return " ".join(f'"{part}"' if not part or " " in part else part for part in (str(part) for part in parts))
 
 def windowless() -> dict:
+    """Returns the `subprocess` keyword arguments that keep a console child from opening a window; empty off Windows."""
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if is_windows() else {}
 
 def terminate(pid: Union[int, None]) -> None:
+    """Ends a process and all its descendants: asks first, then kills what is still alive after five seconds.
+
+    Args:
+        pid: The process id; `None` or a process already gone is ignored.
+    """
     import psutil
     if pid is None: return
     try: parent = psutil.Process(pid)
     except psutil.Error: return
+    # Listed before anything ends, children first: once the parent is gone its descendants can no longer be found
     processes = parent.children(recursive=True) + [parent]
     for process in processes:
         try: process.terminate()
@@ -294,24 +408,41 @@ def terminate(pid: Union[int, None]) -> None:
         except psutil.Error: pass
 
 def tether(process: subprocess.Popen) -> Union[int, None]:
+    """Ties a child process to this one, so the child dies even when this process is killed outright.
+
+    The child joins a Windows job object set to kill its members when its last handle closes. This process holds the
+    only handle, and the system closes it however the process ends. Processes the child starts afterwards join too.
+
+    Args:
+        process: The child, just started.
+
+    Returns:
+        The job handle to pass to `release`; `None` off Windows or when the child could not be tied.
+    """
     if not is_windows(): return None
     import ctypes
     from ctypes import wintypes
     class Basic(ctypes.Structure):
+        """The Win32 `JOBOBJECT_BASIC_LIMIT_INFORMATION` structure."""
         _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
                     ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
                     ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
     class Extended(ctypes.Structure):
+        """The Win32 `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` structure; `IoInfo` stands for its six I/O counters."""
         _fields_ = [("Basic", Basic), ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
                     ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # Declared, because ctypes would otherwise truncate a 64-bit handle to a C int
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.OpenProcess.restype = wintypes.HANDLE
     job = kernel32.CreateJobObjectW(None, None)
     if not job: return None
     limits = Extended()
+    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     limits.Basic.LimitFlags = 0x2000
+    # PROCESS_SET_QUOTA | PROCESS_TERMINATE, the rights joining a job requires
     handle = kernel32.OpenProcess(0x0101, False, process.pid)
+    # Information class 9 is JobObjectExtendedLimitInformation; the limit is set before the child joins
     bound = bool(handle) and kernel32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(limits), ctypes.sizeof(limits)) and kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle))
     if handle: kernel32.CloseHandle(wintypes.HANDLE(handle))
     if bound: return job
@@ -319,12 +450,18 @@ def tether(process: subprocess.Popen) -> Union[int, None]:
     return None
 
 def release(job: Union[int, None]) -> None:
+    """Closes a job handle from `tether`, which ends every process still in the job.
+
+    Args:
+        job: The handle; `None` is ignored, so the result of a failed `tether` can be passed as is.
+    """
     if job is None or not is_windows(): return
     import ctypes
     from ctypes import wintypes
     ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(wintypes.HANDLE(job))
 
 def open_browser(url) -> None:
+    """Opens an address in the default browser without waiting: through Explorer on Windows, else through `webbrowser`."""
     if is_windows() and shutil.which("explorer"):
         subprocess.Popen(["explorer.exe", str(url)])
         return
@@ -332,6 +469,13 @@ def open_browser(url) -> None:
     webbrowser.open(str(url))
 
 def tail_terminal(file) -> None:
+    """Opens a terminal window that shows a file's last 200 lines and follows it; Windows only.
+
+    Windows Terminal is used where installed, else PowerShell in a console of its own.
+
+    Args:
+        file: The file to follow.
+    """
     tail = f"Get-Content -LiteralPath '{file}' -Wait -Tail 200 -Encoding UTF8"
     if shutil.which("wt"): subprocess.Popen(["wt", "powershell", "-NoExit", "-Command", tail])
     else: subprocess.Popen(["powershell", "-NoExit", "-Command", tail], creationflags=subprocess.CREATE_NEW_CONSOLE)

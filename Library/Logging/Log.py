@@ -81,16 +81,20 @@ class LogAPI(DatapointAPI):
 
         The row lands immediately rather than at completion so that anything reading the database can
         resolve the log while the work is still in flight.
-        :param db: An open database connection owned by the caller.
-        :param source: A label identifying what produced the log.
-        :param level: The name of the most verbose level the log accepts.
-        :param user: The account the work runs under.
-        :param process: The identifier of the process producing the log.
-        :param path: Optional filesystem location of the same log, for live tailing.
-        :param started: When the log started; now when omitted.
-        :param by: The audit label stamped on the row.
-        :param migrate: Whether to create the table if it is absent.
-        :return: The freshly inserted log row.
+
+        Args:
+            db: An open database connection owned by the caller.
+            source: A label identifying what produced the log.
+            level: The name of the most verbose level the log accepts.
+            user: The account the work runs under.
+            process: The identifier of the process producing the log.
+            path: Optional filesystem location of the same log, for live tailing.
+            started: When the log started; now when omitted.
+            by: The audit label stamped on the row.
+            migrate: Whether to create the table if it is absent.
+
+        Returns:
+            The freshly inserted log row.
         """
         record = cls(
             UID=uuid.uuid4().hex,
@@ -114,12 +118,14 @@ class LogAPI(DatapointAPI):
     def stop(self, content: str, *, records: int, dropped: int, truncated: bool, by: str = "Autosave", stopped: Union[datetime, None, Missing] = MISSING) -> None:
         """
         Writes the accumulated content and counters back to the row.
-        :param content: The log content, already bounded by the caller.
-        :param records: The number of records the log received.
-        :param dropped: The number of records lost to a full queue.
-        :param truncated: Whether content was cut at the size limit.
-        :param by: The audit label stamped on the row.
-        :param stopped: When the log stopped; the row keeps its current value when omitted.
+
+        Args:
+            content: The log content, already bounded by the caller.
+            records: The number of records the log received.
+            dropped: The number of records lost to a full queue.
+            truncated: Whether content was cut at the size limit.
+            by: The audit label stamped on the row.
+            stopped: When the log stopped; the row keeps its current value when omitted.
         """
         self.Content, self.Records, self.Dropped, self.Truncated = content, records, dropped, truncated
         if stopped: self.StoppedAt = stopped

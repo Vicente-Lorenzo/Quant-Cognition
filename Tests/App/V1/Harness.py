@@ -7,6 +7,7 @@ class RecorderAPI:
     """Stands in for an app or page logger, keeping every message with its level name, rendered."""
 
     def __init__(self) -> None:
+        """Starts with no message kept."""
         self.records: list[tuple[str, str]] = []
 
     def _record_(self, level: str, content) -> None:
@@ -73,6 +74,7 @@ class EchoAppAPI(AppAPI):
     ECHO_ID = ComponentID()
 
     def __init__(self, **kwargs) -> None:
+        """Builds the app on a fixed port, so no test probes for a free one; keyword arguments override the app's."""
         kwargs.setdefault("port", 8197)
         super().__init__(name="Echo", title="Echo", team="Team", contact="team@echo.test", **kwargs)
 

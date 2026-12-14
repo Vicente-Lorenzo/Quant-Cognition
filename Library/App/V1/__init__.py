@@ -1,4 +1,10 @@
+"""The V1 web app framework on Dash: `AppAPI`, the app shell, its pages, components, callbacks, hosting and sign-in.
+
+An app subclasses `AppAPI` and links `PageAPI` pages (or `FormAPI` and `LoginAPI`, which extend it) in `pages()`. The
+import order matters: each module below may import only from those above it.
+"""
 from typing import TypeVar
+# Declared before the imports because the page modules import it from this package while it is still loading
 AppType = TypeVar("AppType", bound="AppAPI")
 from Library.App.V1 import Session
 from Library.App.V1.Session import *

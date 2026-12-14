@@ -17,13 +17,17 @@ class IntradayAPI(ServiceAPI):
              legacy: bool | Missing = MISSING) -> pd.DataFrame | pl.DataFrame:
         """
         Fetches intraday bars (BDIB) for a security on a single date (mirrors xbbg's bdib layout).
-        :param security: Security ticker.
-        :param dt: The date to fetch (date/datetime or 'YYYY-MM-DD' string).
-        :param interval: Bar interval in minutes.
-        :param session: Trading session - 'allday', 'day', 'am', 'pm', etc.
-        :param typ: Event type - TRADE, BID, ASK, etc.
-        :param legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
-        :returns: One row per bar with its timestamp and open, high, low, close and volume.
+
+        Args:
+            security: Security ticker.
+            dt: The date to fetch (date/datetime or 'YYYY-MM-DD' string).
+            interval: Bar interval in minutes.
+            session: Trading session - 'allday', 'day', 'am', 'pm', etc.
+            typ: Event type - TRADE, BID, ASK, etc.
+            legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
+
+        Returns:
+            One row per bar with its timestamp and open, high, low, close and volume.
         """
         return self._api_._engine_(self, "Bars Operation: Fetched", "bars", "bdib", security, dt=dt, interval=interval, session=session, typ=typ, legacy=legacy)
 
@@ -35,12 +39,16 @@ class IntradayAPI(ServiceAPI):
               legacy: bool | Missing = MISSING) -> pd.DataFrame | pl.DataFrame:
         """
         Fetches intraday ticks (BDTICK) for a security over a datetime range (mirrors xbbg's bdtick layout).
-        :param security: Security ticker.
-        :param start: Start datetime (datetime or 'YYYY-MM-DD HH:MM:SS' string).
-        :param stop: End datetime (datetime or 'YYYY-MM-DD HH:MM:SS' string).
-        :param event_types: Event type or list of event types - TRADE, BID, ASK, etc.
-        :param legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
-        :returns: One row per tick with its timestamp, value, size and event type.
+
+        Args:
+            security: Security ticker.
+            start: Start datetime (datetime or 'YYYY-MM-DD HH:MM:SS' string).
+            stop: End datetime (datetime or 'YYYY-MM-DD HH:MM:SS' string).
+            event_types: Event type or list of event types - TRADE, BID, ASK, etc.
+            legacy: If True, returns a Pandas DataFrame; if False, Polars. Defaults to the API setting.
+
+        Returns:
+            One row per tick with its timestamp, value, size and event type.
         """
         event_types = [event_types] if isinstance(event_types, str) else event_types
         return self._api_._engine_(self, "Ticks Operation: Fetched", "ticks", "bdtick", security, start, stop, event_types=event_types, legacy=legacy)
