@@ -50,7 +50,7 @@ Master (`cAlgo`, `Library`) and Office (`Workarea/tooling`, `Tooling`) share `Ut
 `CLAUDE.md` rule 2, module by module. **Done 2026-12-13:** the shared modules and their tests. **Left:** the rest of `Library` (`App/V2`, `System`, `Web`, `Book`, `Strategy`, `Protocol`, `Indicator`, `Scheduler`, `Market`, `Statistic`, `Spotware`, `Model`, `Universe`, then the small ones), `Script`, `Tests` and the C# `Sources` (XML doc comments), about 6,800 docstrings. Documentation only: compare each file's syntax tree without docstrings against its committed version, and run the suite after each module. **Closes when** every file complies.
 
 ### 0.5 Portability
-**Done 2026-12-13 on Windows:** the shared modules import under another root name with no database driver, their tests pass in a renamed copy holding nothing else, asset names match case for case, and every text read or write names its encoding. **Left:** the same tests on Linux (fork, unwritable roots), which this PC cannot run until the user enables WSL (a reboot); the Office's Linux pod runs them at the first sync. **Closes when** the shared tests pass on Linux.
+**Done 2026-12-13 on Windows:** the shared modules import under another root name with no database driver, their tests pass in a renamed copy holding nothing else, asset names match case for case, and every text read or write names its encoding. **Left:** the same tests on Linux (fork, unwritable roots), on this PC's WSL 2 (Ubuntu 26.04, installed 2026-12-14; its login is in the vault): its own environment, clone and Postgres, then the full suite and the goldens. **Closes when** they pass there.
 
 ### 0.6 Defects found while documenting the shared modules
 Found 2026-12-13 by reading, confirmed by running where marked ✓; none fixed. Each fix goes in with its own test.
@@ -62,7 +62,7 @@ Found 2026-12-13 by reading, confirmed by running where marked ✓; none fixed. 
 - **V1 app:** a parent page linked after its child is merged but never indexed · `email=True` always outputs `no_update` · back and forward give a reenter event · trigger stores start non-empty, so the `not trigger` guards never block · `on_clean_*` counters are shared by every browser · a page without navigation keeps the previous page's · `ButtonAPI` opens a new tab even when internal · `ContainerAPI` drops a tuple or a single component · session `StorageAPI.progress` divides by a `total` of 0 · the login strips spaces from passwords · the tooltip icon and the identity-card rows probably render wrong (not seen rendered).
 - **Dead or misleading:** `match_env_vars` needs the keyword in both name and value, no callers · `inspect_module` takes a dotted folder name for a file · `ComponentAPI.__repr__` never applies · `.seaborn` unused.
 - **Tests weaker than their names:** `test_colors_are_distinct_across_levels`, `test_mirror_keys_are_distinct_per_host_process_and_start`, `test_lock_blocks_destination_changes`, storage `test_lock_blocks_the_setters` · `Tests/Logging`'s `isolate` does not restore `_color_` or `logging.raiseExceptions`.
-- **The suite runs twice at once:** the tests share one `Tests` database, so a run during `Environment.Update`'s breaks both (2026-12-13: 37 false failures, `Quant.next` marked `Failed`). The suite should hold a machine-wide lock of its own.
+- **The suite runs twice at once:** the tests share one `Tests` database, so a run during `Python.Upgrade`'s breaks both (2026-12-13: 37 false failures, `Quant.next` marked `Failed`). The suite should hold a machine-wide lock of its own.
 
 ---
 
@@ -74,7 +74,7 @@ What remains, in order; 1.7 runs alongside.
 
 ### 1.1 Notifications, live
 
-The module and service run in the `Notification` workflow; the Scheduler's alerts write to it (`Failure` and `Halted` on `Data`, `Environment`, `Web` and `Trading`, for `Operations`). Nothing is sent until credentials and recipients exist. Store `Google · Notification` (a Gmail address and app password, kind `Password`), `Telegram · Notification` (a bot token from @BotFather, kind `Token`) and `Healthchecks · Notification` (the check's ping URL, kind `Token`) with `python -m Library.Credential.Main store … --secret`; add recipients with `python -m Library.Notification.Main add`; restart the service.
+The module and service run in the `Notification` workflow; the Scheduler's alerts write to it, for `Operations`. Nothing is sent until credentials and recipients exist, and a message nobody is to receive is marked `Sent`, which hides it: give it a status of its own. Store `Google · Notification` (a Gmail address and app password, kind `Password`), `Telegram · Notification` (a bot token from @BotFather, kind `Token`) and `Healthchecks · Notification` (the check's ping URL, kind `Token`) with `python -m Library.Credential.Main store … --secret`; add recipients with `python -m Library.Notification.Main add`; restart the service.
 
 - **Done when:** a test message reaches every channel and audience; one written with the internet off arrives once it is back; stopping the Scheduler raises the outside alert within five minutes.
 
@@ -191,7 +191,7 @@ Measured 2026-09-29, before several securities: offline 6.7-35× faster than cTr
 
 ### 3.3 The services
 
-The Market, Book and calendar services, the Scheduler daemon and the web app run all day beside the deployments. Measure each one's CPU, memory, database connections and wake-ups at rest and under load; cut what does not earn its cost. Same standard as the Market service's budget (1.7); start with its live poll, which rewrites each tick about ten times.
+The Market, Book and calendar services, the Scheduler daemon and the web app run all day beside the deployments. Measure each one's CPU, memory, database connections and wake-ups at rest and under load; cut what does not earn its cost. Same standard as the Market service's budget (1.7).
 
 ### 3.4 Dead surface
 
@@ -385,6 +385,15 @@ A run of several securities exports every lane's tables and series and the accou
 
 The form lacks `--chart`, `--parameters`, `--contract`, `--account-type`, `--account-margin-mode`, `--account-stop-out-level`, `--account-stop-out-mode`, `--account-margin-call` and `--account-digits`, and shows `--risk-free`, `--benchmark` and `--description` among the market fields. Give it every engine argument, grouped and ordered as `--help` lists them, so it can launch any run the command line can.
 
+### 5.10 The brand (asked 2026-12-14)
+
+- **A new app logo**, replacing the "No Nonsense Trading" one, and new tray icons for the Scheduler and the app (`_draw_` in each `Tray.py`), all from one design. Show the user several options before building any.
+- **The logo in 1Password and bookmarks.** The site declares one 15 KB `.ico`, and `/favicon.ico`, `/apple-touch-icon.png` and `/manifest.json` answer the HTML page with a 200 instead of an image, so nothing that looks for a site's logo finds one. Serve them as real files without a login (`.ico`, SVG, 180 px touch icon, 192 and 512 px in a web manifest) and declare them in the page head. **Closes when** 1Password shows the logo on the admin login.
+
+### 5.11 The web hard pass (asked 2026-12-14)
+
+Every page and component of `App/V2` and `Library/Web`: speed, payloads, code and design, by Phase 3's rules.
+
 ---
 
 ## Phase 6 — Live trading panel at `/trading`
@@ -534,13 +543,13 @@ Measured 2026-10-04, after the campaign data (129 GB) and the old model stores w
 
 Found 2026-09-26, the suite's one third-party warning: Starlette deprecated `starlette.middleware.wsgi`, which `fastapi.middleware.wsgi` re-exports and both `App/V1/App.py` and `App/V2/App.py` mount Dash through. Nothing is pinned, so the release removing it fails every web import — the updater's suite catches it on the candidate and keeps the live environment, but every later upgrade is blocked until the bridge moves to `a2wsgi`, the named replacement.
 
-**In progress, 2026-10-04:** `a2wsgi` is declared in `Quant.yml`, and `Environment.Update` (disabled for the campaign since 2026-09-29) is enabled again, so its next run builds and validates `Quant.next` with it. Once a logon has applied it, the two `App.py` imports switch to `from a2wsgi import WSGIMiddleware`; switching earlier breaks every web import on the live environment.
+**In progress, 2026-10-04:** `a2wsgi` is declared in `Quant.yml`, so the next `Python.Upgrade` builds and validates `Quant.next` with it. Once a logon has applied it, the two `App.py` imports switch to `from a2wsgi import WSGIMiddleware`; switching earlier breaks every web import on the live environment.
 
 ### 11.6 Data workflow follow-ups
 
 Each waited on a date or an event.
 
-- **The calendar's Sunday evening.** A Monday week reads both Forex Factory pages it spans since 2026-09-28; confirm on the first Sunday evening after (2026-10-04) that the NZD, AUD and JPY actuals land within a minute or two of release.
+- **The Economic Calendar is blocked (asked 2026-12-14).** Forex Factory answers every request with a Cloudflare bot challenge (403), so nothing has been stored since 2026-11-27. The challenge is not to be worked around: compare licensed and official sources that carry the actual, forecast and previous values with history, choose one with the user, move `CalendarAPI` to it, then refill the weeks since 2026-11-23. The first read in `CalendarServiceAPI.work` is unguarded, so one refused request ends the service. The task is off until then. **Closes when** the current week is stored and stays fresh for a week, Sunday evening's NZD, AUD and JPY actuals within two minutes of release.
 - **`SwapTime` at the clock changes** (2026-10-25 Europe, 2026-11-01 US). The engine reads it as fixed UTC all year (`ARCHITECTURE.md`, "Swap"; proven on the `Test` goldens' winter positions, 2026-09-29). Confirm the row does not move at either change; if it does, the Universe service records a dated row and `ContractAPI.rolls` follows it.
 - **A 24/7 security and the repeated hour.** `TapeAPI.bars` buckets on New York time, so the hour New York repeats when its clocks go back is one bucket and an H1 bar there holds two hours; the first weekend-trading security tracked (a crypto pair, an index CFD) must choose one long bar or two bars sharing a label.
 - **The mirror after a week offline.** With the PC off a week and demo trades placed meanwhile, the next logon backfills the tape, then the mirror with correct derived fields. Verified over a nine-hour outage (the crash of 2026-09-28 05:17 UTC): the tape resumed, every derived trade equals the tick truth.
@@ -570,7 +579,7 @@ Decided 2026-10-21 (Appendix B): this machine hosts everything for good, so its 
 - **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation.
 - **Windows Update:** restarts only in a set window outside market hours, announced to `Operations`.
 - **Internet:** the broker-side stops protect during a cut; a second line (a mobile router) shortens it.
-- **Backups:** the database copied off this disk every day. The tape can be refilled; deployments, snapshots, actions and the Book mirror cannot.
+- **Maintenance (agreed 2026-12-14, after the Linux run):** `Machine`: Disk Cleanup (conda packages, pip, npm, stale browser profiles: 36 GB that day), Startup Check (reports new entries, removes none), Health Check. `Database`: Database Backup (daily, 14 kept, encrypted into OneDrive without the ticks, restored once as proof; its password also in the user's 1Password, as the vault is inside it), finished runs and sent notifications over 90 days in Record Cleanup (never a kept run), Table Optimization.
 - **OneDrive:** a pinned deployment runs from its own code copy (1.2), so editing or syncing the repository never touches a running strategy.
 - **Done when:** pulling the plug with a deployment running brings everything back, recovered, with no hand on the keyboard.
 
@@ -635,7 +644,7 @@ In `ARCHITECTURE.md`, not repeated here: logging cost ("Logging performance"; 12
 | Retention as a nullable `KeptAt` on the Run row | null: eligible for the 30-day sweep; set: retained with its full series |
 | `UpdatedAt` and `UpdatedBy` stay on every datapoint | part of the `DatapointAPI` contract; removing them would have to be a `Library/Database` capability |
 | Conversions rebuilt from full tick streams, not H1 bars | accuracy over convenience; validated against the cBot's stored columns on 2026-09-24 (`ARCHITECTURE.md`, "Currency conversion") |
-| Market data from the Open API historical endpoint — bid and ask requested separately, merged on the millisecond, each side carried forward — fetched by one service | 2026-09-24: identical to the cBot's tape on thirteen windows, 2014-2025 (`ARCHITECTURE.md`, "Market data"). Live spots never enter the tape; they drive the live panel and the Open API transport |
+| Market data from the Open API historical endpoint — bid and ask requested separately, merged on the millisecond, each side carried forward — fetched by one service | 2026-09-24: identical to the cBot's tape on thirteen windows, 2014-2025 (`ARCHITECTURE.md`, "Market data"). Since 2026-12-14 the live ticks come from the stream, equal to the history tick for tick, and the history checks them |
 | A tick is time, bid and ask, in UTC, keyed `security << 42 \| epoch_ms`, with its source named | no conversion columns (rebuilt at run time), no `Mid` (derivable); `Volume` null unless a provider reports sizes, the reader counting the sides that moved; no millisecond is shared in either source, so the key holds |
 | Bars are labelled by their own open, in UTC, every timeframe on the 17:00 New York clock | the platform's convention, verified against its trendbars at the switch (2026-09-25); the old tape's one-bar-early London label went with it |
 | The Spotware allowance is found by measurement, not by asking | 2026-09-24: spaced sends, per-connection limits, a stop at the first refusal on demo (`ARCHITECTURE.md`, "`Library/Spotware`") |
