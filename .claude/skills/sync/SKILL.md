@@ -7,11 +7,12 @@ description: Keep the shared modules identical, apart from the root package name
 
 ## Model
 - **Master:** the `cAlgo` repo, package `Library`. It holds the most complete, generic and optimized form of every shared module: every improvement made anywhere ends up here.
-- **Mirror:** the Office `tooling` repo in `Workarea/tooling`, package `Tooling`. Its shared modules are byte-identical to the Master once `Library.` is renamed `Tooling.` in import lines. Nothing else differs.
-- **Shared modules** (the whole definition; keep it current): `Utility`, `Database`, `Logging`, `Bloomberg`, `App/V1`. `Scheduler` joins once its `Auth` and `Engine` dependencies are hooks or shared. `App/V2` and every other module stay in the Master only.
+- **Mirror:** the Office `tooling` repo in `Workarea/tooling`, package `Tooling`. Its shared modules are byte-identical to the Master once the root package is renamed, and nothing else differs. **The rename:** `Library` becomes `Tooling` wherever a dot and a capital letter follow it, in every `.py`, `.js`, `.css` and `.sql` file — imports, docstrings and strings alike (`\bLibrary(?=\.[A-Z])`); any other `Library` is an ordinary word and stays.
+- **Shared modules** (the whole definition; keep it current): `Utility`, `Database`, `Logging`, `Bloomberg`, `App/V1`. `Scheduler` is not shared yet (the Master's `PLAN.md` says what it needs). `App/V2` and every other module stay in the Master only.
 - **Wiring:** each side's `Platform` package (`Library/Platform`, `Tooling/Platform`) holds its environment: hosts, database names, buckets, credential lookups, URL conventions, cookie names, branding, and calls into environment-only packages. It plugs into the shared modules' hooks and never crosses, in either direction.
-- **Tests:** the tests of the shared modules mirror too (`Tests/<module>` on both sides, same rename); `Tests/Platform` never crosses.
+- **Tests:** the tests of the shared modules mirror too (`Tests/<module>` on both sides, same rename) and use no fixture or file from outside their own folder; `Tests/Platform` never crosses. The Master's `Tests/Platform/test_Shared.py` holds both rules: shared files import only shared modules, and import under another root name with no database driver installed.
 - **Assistant configuration:** `CLAUDE.md`, `settings.json` and `skills/` are byte-identical in `cAlgo/.claude` and `Workarea/.claude`. `ARCHITECTURE.md` and `PLAN.md` sit beside them and belong to their environment. `tooling` carries no assistant files.
+- **Settings, the same everywhere:** `settings.json` carries compaction (`auto`) and the update channel (`latest`), and leaves `model` and `effortLevel` out, which is how each stays at its default; never pin either in any settings file. Claude Code ignores three keys in a project file, so each machine's own `~/.claude/settings.json` sets them: `"permissions": {"defaultMode": "bypassPermissions"}`, `"skipDangerousModePermissionPrompt": true`, `"autoContinueAtUsageLimit": true`. Organization-managed settings override both files.
 - **Never compared or copied:** `Platform`, packaging (`pyproject.toml`), `README.md`, `Docs/`, `ARCHITECTURE.md`, `PLAN.md`, the tests of the wiring.
 
 ## Generic by construction
@@ -28,6 +29,8 @@ Recorded at the Office after every sync, outside every repo, in `Workarea/.tools
 - the Master snapshot applied: its folder, download date and commit id when the archive carries one; the extracted snapshot is kept as `Workarea/.tools/sync/base/`;
 - the `tooling` commit at which the last changelist was cut;
 - the ids of the items sent to the Master, each with its status (sent, implemented, declined).
+
+**First sync, with no state yet:** the base is the Master snapshot the first changelist was written against (ask the user for its folder) and every item of that changelist counts as sent. Anything the Office changed after writing it is not, so it falls under "conflict: ask".
 
 ## Detect the environment
 - **Master:** the writable `cAlgo` repo, package `Library`.
@@ -47,10 +50,10 @@ If it is unclear which, ask once before touching anything.
    | changed | changed, not yet sent | conflict: ask |
 
    Check every item of the previous changelist against the new Master. One that is missing or declined is reported, never dropped silently; a declined item is either removed at the Office or becomes a listed exception.
-3. **Apply the picked items.** Copy the Master files into `Tooling/<module>` with the rename, docstrings and comments included. Leave packaging, `README.md` and `Docs/` alone, except to add dependencies the Master's imports now need. Where the Master changed a hook, a name or a signature (or implemented an item in a different form than sent), adapt `Tooling/Platform` and the Office code that uses it, and list each adaptation in the report. Run the full test suite.
+3. **Apply the picked items.** Copy the Master files into `Tooling/<module>` with the rename, docstrings and comments included. Leave packaging, `README.md` and `Docs/` alone, except to add dependencies the Master's imports now need. Where the Master changed a hook, a name or a signature (or implemented an item in a different form than sent), adapt `Tooling/Platform` and the Office code that uses it, and list each adaptation in the report. Run the full test suite, then the shared modules' tests once on a Linux pod, where the Office deploys.
 4. **Check identity.** After applying, the normalized diff of every shared file against the Master is empty, apart from the listed exceptions. Report any residue.
 5. **Record the state:** replace `Workarea/.tools/sync/base/` with the snapshot just applied, and record the new `tooling` commit and the item statuses.
-6. **Check the Office config:** if the Master's `.claude/CLAUDE.md`, `settings.json` or `skills` differ from `Workarea/.claude`, print the copy commands for the user. Where the sync changes the Office's structure or plan, print the edits to `Workarea/.claude/ARCHITECTURE.md` and `Workarea/.claude/PLAN.md` for the user to apply. Never copy the Master's `ARCHITECTURE.md` or `PLAN.md`. The permission mode lives in each machine's own `~/.claude/settings.json` and never syncs.
+6. **Check the Office config:** if the Master's `.claude/CLAUDE.md`, `settings.json` or `skills` differ from `Workarea/.claude`, print the copy commands for the user. Where the sync changes the Office's structure or plan, print the edits to `Workarea/.claude/ARCHITECTURE.md` and `Workarea/.claude/PLAN.md` for the user to apply. Never copy the Master's `ARCHITECTURE.md` or `PLAN.md`. Check that `~/.claude/settings.json` holds the three keys of **Settings** above and pins neither `model` nor an effort level; print what is missing for the user to merge, never a whole file, since it also holds that machine's own preferences.
 7. **Commit** the `tooling` changes as `CLAUDE.md` says.
 
 ## Master: apply the changelist
