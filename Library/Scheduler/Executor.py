@@ -20,7 +20,7 @@ from Library.Utility.Path import inspect_persistent, inspect_temporary, tracebac
 from Library.Utility.File import PruneAPI
 from Library.Utility.IO import mkdir, read_text, remove
 from Library.Utility.Memory import memory_to_string
-from Library.Utility.Runtime import release, split_arguments, terminate, tether, windowless
+from Library.Utility.Runtime import is_windows, release, split_arguments, terminate, tether, windowless
 from Library.Scheduler.Workflow import Kind
 from Library.Scheduler.Task import TaskAPI, TaskType
 from Library.Scheduler.Run import RunAPI, RunStatus
@@ -156,6 +156,17 @@ class ExecutorAPI:
         return subprocess.Popen(command, cwd=ExecutorAPI._root_(), env=ExecutorAPI._environment_(), **windowless())
 
     @staticmethod
+    def _yield_(monitor: psutil.Process) -> None:
+        """Lowers the priority of a run nobody waits for, and of the processes it starts, so it never slows the machine down."""
+        try: monitor.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if is_windows() else 10)
+        except (psutil.Error, OSError): pass
+
+    @staticmethod
+    def _swept_(kind: str, code: Union[int, None]) -> bool:
+        """Tells whether a service ended because Windows was closing the session: its exit code is then DBG_TERMINATE_PROCESS, and nothing failed."""
+        return kind == Kind.Service.name and code == 0x40010004
+
+    @staticmethod
     def _sample_(monitor: psutil.Process, peak: int) -> int:
         try:
             total = monitor.memory_info().rss
@@ -251,6 +262,7 @@ class ExecutorAPI:
                 run.PID = os.getpid()
                 try: monitor = psutil.Process(process.pid)
                 except psutil.Error: monitor = None
+                if kind == Kind.Scheduled.name and monitor is not None: self._yield_(monitor)
                 stood = not self._claim_(run)
                 if stood: self._log_.warning(lambda task=task: f"Run Launch: Stood Down ({task.Name}) · Closed before it started")
                 cursor, pulse, seen, phase = 0, clock, None, run.Status
@@ -273,7 +285,7 @@ class ExecutorAPI:
                 release(job)
         exit_code = process.returncode
         stopped, duration = utc_now(), time.monotonic() - clock
-        status = RunAPI.outcome(failure=exit_code != 0, approval=task.RequiresApproval, review=task.RequiresReview, retriable=Kind.parse(task.Kind) is not Kind.Service and retry < (task.MaxRetry or 0))
+        status = RunAPI.outcome(failure=exit_code != 0 and not self._swept_(kind, exit_code), approval=task.RequiresApproval, review=task.RequiresReview, retriable=Kind.parse(task.Kind) is not Kind.Service and retry < (task.MaxRetry or 0))
         run.Status, run.StoppedAt, run.Duration, run.Memory, run.ExitCode, run.Log = status, stopped, duration, peak, exit_code, log
         self._close_log_(run, log)
         if stood: return run

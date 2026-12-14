@@ -2,7 +2,8 @@ import os
 import time
 from pathlib import Path
 
-from Script.Environment.Retention import prune_files, _DAYS_
+from Library.Utility.File import PruneAPI
+from Script.Machine.Log import prune_files
 
 def _age_(path: Path, days: float) -> None:
     moment = time.time() - days * 86400
@@ -82,7 +83,7 @@ def test_zero_days_prunes_everything(tmp_path):
     assert removed == 1
 
 def test_default_horizon_is_declared():
-    assert _DAYS_ == 30
+    assert PruneAPI.DAYS == 30
 
 def test_reclaimed_bytes_are_reported(tmp_path):
     candidate = tmp_path / "Ancient.log"

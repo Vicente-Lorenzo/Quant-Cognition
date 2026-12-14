@@ -4,11 +4,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Library.Logging.Log import LogAPI
-from Library.Scheduler.Workflow import WorkflowAPI
+from Library.Scheduler.Workflow import Kind, WorkflowAPI
 from Library.Scheduler.Task import TaskAPI
 from Library.Scheduler.Dependency import DependencyAPI
 from Library.Scheduler.Cycle import CycleAPI
-from Library.Scheduler.Run import RunAPI
+from Library.Scheduler.Run import RunAPI, RunStatus
 from Library.Scheduler.Alert import AlertAPI
 from Library.Scheduler.Scheduler import SchedulerAPI
 from Library.Database import QueryAPI
@@ -32,12 +32,16 @@ def setup_notify(db):
         db.executeone(QueryAPI(f'CREATE TRIGGER "NotifyStatus" AFTER UPDATE ON "{schema}"."{table}" FOR EACH ROW WHEN (OLD."Status" IS DISTINCT FROM NEW."Status") EXECUTE FUNCTION "{schema}"."Notify"()'))
 
 def setup_alert(db):
+    """Creates the trigger that turns a run's status into the messages its alerts ask for; a service that keeps failing is announced once, until it has run steadily again."""
     schema, message = WorkflowAPI.Schema, f'"{MessageAPI.Schema}"."{MessageAPI.Table}"'
     alert, task, now = f'"{schema}"."{AlertAPI.Table}"', f'"{schema}"."{TaskAPI.Table}"', "timezone('UTC', clock_timestamp())"
     text = 'concat_ws(\' · \', coalesce(t."Name", NEW."TID"), NEW."Status", CASE WHEN NEW."ExitCode" IS NOT NULL THEN \'Exit \' || NEW."ExitCode" END)'
     rank = 'CASE a."Severity" WHEN \'Critical\' THEN 2 WHEN \'Warning\' THEN 1 ELSE 0 END'
     matched = 'a."Enabled" AND NEW."Status" = ANY(string_to_array(a."Statuses", \',\')) AND (a."TID" = NEW."TID" OR (a."TID" IS NULL AND (a."WID" IS NULL OR a."WID" = t."WID")))'
-    body = (f'INSERT INTO {message} ("UID", "Audience", "Severity", "Text", "Source", "CreatedAt", "Status", "UpdatedAt", "UpdatedBy") '
+    previous = f'SELECT r."Status" FROM "{schema}"."{RunAPI.Table}" r WHERE r."TID" = NEW."TID" AND r."UID" <> NEW."UID" AND r."StartedAt" <= NEW."StartedAt" ORDER BY r."StartedAt" DESC NULLS LAST LIMIT 1'
+    repeated = f'NEW."Kind" = \'{Kind.Service.name}\' AND NEW."Status" = \'{RunStatus.Failure.name}\' AND COALESCE(NEW."StoppedAt" - NEW."StartedAt" < interval \'5 minutes\', FALSE) AND COALESCE(({previous}) = \'{RunStatus.Failure.name}\', FALSE)'
+    body = (f'IF {repeated} THEN RETURN NULL; END IF; '
+            f'INSERT INTO {message} ("UID", "Audience", "Severity", "Text", "Source", "CreatedAt", "Status", "UpdatedAt", "UpdatedBy") '
             f'SELECT DISTINCT ON (a."Audience") replace(CAST(gen_random_uuid() AS text), \'-\', \'\'), a."Audience", a."Severity", {text}, NEW."UID", {now}, \'Pending\', {now}, \'Scheduler\' '
             f'FROM {alert} a LEFT JOIN {task} t ON t."UID" = NEW."TID" WHERE {matched} ORDER BY a."Audience", {rank} DESC; '
             f'IF FOUND THEN PERFORM pg_notify(\'{NotificationAPI.channel()}\', \'\'); END IF;')

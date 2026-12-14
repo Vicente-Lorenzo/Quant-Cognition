@@ -39,6 +39,13 @@ class CoordinatorAPI:
         return True
 
     @staticmethod
+    def sequenced(workflows: list[dict]) -> list[dict]:
+        """Orders workflows so that each one comes after the workflow it runs after, and by identifier otherwise."""
+        rows = {workflow["UID"]: workflow for workflow in workflows}
+        graph = CoordinatorAPI.graph(list(rows), [(workflow["After"], uid) for uid, workflow in rows.items() if workflow.get("After") in rows])
+        return [rows[uid] for uid in nx.lexicographical_topological_sort(graph)]
+
+    @staticmethod
     def held(db: DatabaseAPI, workflow: dict) -> Union[str, None]:
         upstream = workflow.get("After")
         if not upstream: return None

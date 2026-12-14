@@ -12,15 +12,17 @@ from Library.Database import PostgresDatabaseAPI
 from Library.Scheduler import WorkflowAPI, TaskAPI, DependencyAPI, CycleAPI, RunAPI
 from Script.Install import GUARD, OWNER, WORKFLOWS
 
-MARKER = inspect_persistent("Migrations") / "workflows-split.json"
+MARKER = inspect_persistent("Migrations") / "workflows-rename.json"
 RENAMES = {
-    "Environment.Version": "Web.Version",
-    "Environment.Tunnel": "Web.Tunnel",
-    "Environment.Server": "Web.Server",
-    "Environment.Credential": "Data.Credential",
-    "Market.Calendar": "Data.Calendar"
+    "Environment.Retention": "Machine.Log",
+    "Environment.Update": "Python.Upgrade",
+    "Environment.Cache": "Python.Cache",
+    "Web.Version": "App.Version",
+    "Web.Server": "App.Server",
+    "Web.Tunnel": "App.Tunnel",
+    "Setup.Enums": "Setup.Enum"
 }
-RETIRED = {"Market": "Data"}
+RETIRED = {"Environment": "Python", "Web": "App"}
 
 def _declared_() -> tuple:
     return {workflow["uid"]: workflow for workflow in WORKFLOWS}, {task["uid"]: task for workflow in WORKFLOWS for task in workflow["tasks"]}
@@ -73,7 +75,7 @@ def main(database: str = "Quant", apply: bool = False, force: bool = False) -> i
         return 0
 
 if __name__ == "__main__":
-    parser = ArgumentParser(prog="Workflows", description="Moves the web and data tasks out of Environment and Market into their own workflows, keeping every run")
+    parser = ArgumentParser(prog="Workflows", description="Renames the maintenance and web workflows and their tasks to the declared layout, keeping every run and cycle")
     parser.add_argument("--database", default="Quant")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--force", action="store_true")

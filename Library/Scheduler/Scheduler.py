@@ -21,16 +21,31 @@ from Library.Utility.Typing import MISSING, Missing
 
 class SchedulerAPI:
 
-    def __init__(self, *, database: str, interval: int = 30, concurrency: int = 4, lease: int = 90, retire: int = 60) -> None:
+    def __init__(self, *, database: str, interval: int = 30, concurrency: int = 4, lease: int = 90, retire: int = 60, backoff: int = 300, settle: int = 300) -> None:
+        """
+        Builds the daemon for the scheduler of one database.
+
+        Args:
+            database: The database holding the Scheduler schema.
+            interval: Seconds between two ticks when no change wakes the daemon.
+            concurrency: The most scheduled runs alive at once.
+            lease: Seconds without a heartbeat after which a run counts as dead, and the life under which a service counts as crashed.
+            retire: Seconds a service turned off keeps running.
+            backoff: The longest wait in seconds between two starts of a crashing service.
+            settle: Seconds a restarted service must run before it counts as recovered.
+        """
         self._database_ = database
         self._interval_ = interval
         self._concurrency_ = concurrency
         self._lease_ = lease
         self._retire_ = retire
+        self._backoff_ = backoff
+        self._settle_ = settle
         self._services_ = {}
         self._retiring_ = {}
         self._spawns_ = {}
         self._crashes_ = {}
+        self._settled_ = set()
         self._issued_ = {}
         self._running_ = False
         self._started_ = utc_now()
@@ -148,9 +163,15 @@ class SchedulerAPI:
     def _reap_(self, db: PostgresDatabaseAPI, now: datetime) -> None:
         stale = now - timedelta(seconds=self._lease_)
         for row in db.records(schema=RunAPI.Schema, table=RunAPI.Table, condition=f'"Status" IN ({self._members_(RunAPI.Busy)}) AND "Heartbeat" < :stale:', parameters={"stale": stale}):
+            # A service silent since before this daemon started went down with the previous one (a reboot, a logoff), not on its own
+            if Kind.parse(row["Kind"]) is Kind.Service and row["Heartbeat"] < self._started_:
+                RunAPI.closed(row, row["Heartbeat"], Status=RunStatus.Success.name, db=db).save(by="Restart")
+                self._log_.info(lambda row=row: f"Run Reap: Stopped ({row['TID']}) · Went down with the previous Scheduler")
+                continue
             task = self._task_(db, row["TID"])
             status = RunAPI.outcome(failure=True, approval=task.RequiresApproval, review=task.RequiresReview, retriable=(row["Retry"] or 0) < (task.MaxRetry or 0))
-            run = RunAPI.closed(row, now, Status=status, db=db)
+            # The last heartbeat is when the run was last alive; the reaping moment would count the hours the machine was off
+            run = RunAPI.closed(row, row["Heartbeat"], Status=status, db=db)
             run.save(by="Reaper")
             self._log_.warning(lambda row=row, run=run: f"Run Reap: {RunStatus.parse(run.Status).name} ({row['UID']}) · Due to stale heartbeat")
 
@@ -162,6 +183,28 @@ class SchedulerAPI:
         if not self._alive_(tid): return False
         row = self._latest_(db, tid)
         return row is not None and row["Status"] == RunStatus.Running.name
+
+    def _delay_(self, task: dict) -> float:
+        """Returns the seconds to wait before the next start of a service: its retry delay, doubled with every crash in a row up to the backoff."""
+        delay, crashes = task["RetryDelay"] or 0, self._crashes_.get(task["UID"], 0)
+        return max(delay, min(delay * 2 ** min(max(crashes - 1, 0), 16), self._backoff_))
+
+    def _recover_(self, db: PostgresDatabaseAPI, task: dict, lived: float) -> None:
+        """
+        Reports a service that runs steadily again after a failure, once per start.
+
+        Args:
+            db: The open connection.
+            task: The service's row.
+            lived: Seconds since the daemon started it.
+        """
+        uid = task["UID"]
+        if uid in self._settled_ or lived < self._settle_ or not self._useful_(db, uid): return
+        self._settled_.add(uid)
+        runs = db.records(schema=RunAPI.Schema, table=RunAPI.Table, columns=["Status"], condition='"TID" = :tid:', order='"StartedAt" DESC NULLS LAST', limit=2, parameters={"tid": uid})
+        if len(runs) < 2 or runs[1]["Status"] != RunStatus.Failure.name: return
+        self._log_.info(lambda: f"Service Recover: Running ({task['Name']}) · Steady for {self._settle_}s")
+        ManagerAPI(database=self._database_).recovered(task)
 
     def _ready_(self, db: PostgresDatabaseAPI, task: dict, kinds: dict, edges: dict) -> bool:
         if task["WID"] is None or task.get("Waits") is False: return True
@@ -208,7 +251,9 @@ class SchedulerAPI:
                     self._log_.info(lambda task=task, awaited=awaited: f"Service Suspend: Stopped ({task['Name']}) · Awaiting {awaited}")
                 self._services_.pop(uid, None)
                 continue
-            if running: continue
+            if running:
+                self._recover_(db, task, clock - self._spawns_.get(uid, clock))
+                continue
             if uid in self._services_:
                 lived = clock - self._spawns_.get(uid, clock)
                 self._crashes_[uid] = 0 if lived >= self._lease_ else self._crashes_.get(uid, 0) + 1
@@ -218,10 +263,11 @@ class SchedulerAPI:
                 self._log_.error(lambda task=task, cap=cap: f"Service Halt: Halted ({task['Name']}) · Crashed {cap + 1} Times In A Row")
                 ManagerAPI(database=self._database_).halt(uid, f"Crashed {cap + 1} times in a row")
                 continue
-            if uid in self._spawns_ and clock - self._spawns_[uid] < (task["RetryDelay"] or 0): continue
+            if uid in self._spawns_ and clock - self._spawns_[uid] < self._delay_(task): continue
             if self._held_(db, task, workflows) or not self._ready_(db, task, kinds, edges): continue
             self._services_[uid] = self._spawn_(uid)
             self._spawns_[uid] = clock
+            self._settled_.discard(uid)
             self._log_.info(lambda task=task: f"Service Supervise: Spawned ({task['Name']}) · {task['Path']}")
         enabled = {task["UID"] for task in tasks}
         for uid in list(self._crashes_):
@@ -374,7 +420,8 @@ class SchedulerAPI:
         return launch
 
     def _workflows_(self, db: PostgresDatabaseAPI, tasks: list[dict], now: datetime, budget: int) -> int:
-        for workflow in self._enabled_workflows_(db):
+        # An upstream due in the same tick opens its cycle first, or its dependents would find nothing to wait for
+        for workflow in CoordinatorAPI.sequenced(self._enabled_workflows_(db)):
             if budget <= 0: break
             members = [task for task in tasks if task["WID"] == workflow["UID"]]
             if not members: continue

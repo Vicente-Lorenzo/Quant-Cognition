@@ -39,6 +39,14 @@ def test_the_data_services_start_in_the_order_each_one_needs():
     assert set(data["edges"]) == {("Data.Credential", "Data.Universe"), ("Data.Universe", "Data.Market"), ("Data.Market", "Data.Book"), ("Data.Credential", "Data.Calendar")}
     assert {task["uid"] for task in data["tasks"] if task["kind"].name == "Service"} == {"Data.Universe", "Data.Market", "Data.Book", "Data.Calendar"}
 
+def test_the_maintenance_workflows_run_one_after_the_other_and_no_service_waits_for_them():
+    assert {workflow["uid"]: workflow.get("after") for workflow in WORKFLOWS} == {"Setup": None, "Machine": None, "Database": "Machine", "Python": "Database", "Data": None, "App": None, "Notification": None, "Trading": None}
+
+def test_every_task_is_named_in_two_words_and_lives_where_its_identifier_says():
+    for workflow in WORKFLOWS:
+        assert len(workflow["name"].split()) == 2, workflow["uid"]
+        for task in workflow["tasks"]: assert len(task["name"].split()) == 2 and task["path"] == f"Script/{task['uid'].replace('.', '/')}.py", task["uid"]
+
 @pytest.fixture(scope="module")
 def prepared():
     admin = PostgresDatabaseAPI(admin=True)

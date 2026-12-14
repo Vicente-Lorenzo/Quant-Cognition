@@ -141,18 +141,21 @@ def test_a_loop_is_refused_through_the_page(workflows, monkeypatch):
 
 def test_the_workflow_dag_draws_its_neighbours_as_squares_that_open_them(workflow):
     nodes = [{"uid": "a", "color": None}, {"uid": "b", "color": None}]
-    nodes, edges = workflow._bridged_(nodes, [("a", "b")], "Environment", ["Data", "Web"], {"Environment": "Success", "Web": "Waiting"})
+    nodes, edges = workflow._bridged_(nodes, [("a", "b")], "Environment", ["Data", "Web"], {"Environment": "Success", "Web": "Waiting"}, {"Web": "App Services"})
     assert ("workflow:Environment", "a") in edges and ("b", "workflow:Data") in edges and ("b", "workflow:Web") in edges and ("workflow:Environment", "b") not in edges
     trace = workflow._figure_(nodes, edges, NetworkAPI.graph(nodes, edges)).data[1]
     shapes = dict(zip(trace.text, trace.marker.symbol))
     links = {pair[0]: pair[1] for pair in trace.customdata}
     colors = dict(zip(trace.text, trace.marker.color))
-    assert shapes == {"a": "circle", "b": "circle", "Environment": "square", "Data": "square", "Web": "square"}
+    assert shapes == {"a": "circle", "b": "circle", "Environment": "square", "Data": "square", "App Services": "square"}
     assert links["workflow:Environment"] == "/scheduler/workflow/Environment" and links["a"] == ""
-    assert colors["Environment"] == workflow._STATUS_COLOR_["Success"] and colors["Web"] == workflow._STATUS_COLOR_["Waiting"]
+    assert colors["Environment"] == workflow._STATUS_COLOR_["Success"] and colors["App Services"] == workflow._STATUS_COLOR_["Waiting"]
+
+def test_the_dag_shows_names_and_keeps_identifiers_as_keys(workflow):
+    assert workflow._nodes_([{"UID": "App.Server", "Name": "Application Server"}, {"UID": "App.Tunnel", "Name": None}], {}) == [{"uid": "App.Server", "label": "Application Server", "color": None}, {"uid": "App.Tunnel", "label": "App.Tunnel", "color": None}]
 
 def test_a_workflow_without_neighbours_draws_only_its_tasks(workflow):
-    nodes, edges = workflow._bridged_([{"uid": "a"}], [], None, [], {})
+    nodes, edges = workflow._bridged_([{"uid": "a"}], [], None, [], {}, {})
     assert nodes == [{"uid": "a"}] and edges == []
 
 def test_the_overview_draws_every_workflow_as_a_square_in_layers(workflows, monkeypatch):

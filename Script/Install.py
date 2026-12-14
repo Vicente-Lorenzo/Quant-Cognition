@@ -33,20 +33,20 @@ ORCHESTRATOR = "Quant Scheduler"
 LAUNCHER = str(traceback_root() / "Script" / "Scheduler.py")
 WORKFLOWS = [
     {
-        "uid": "Setup", "name": "Setup", "schedule": None, "kind": Kind.Manual, "tolerates": False,
+        "uid": "Setup", "name": "Framework Setup", "schedule": None, "kind": Kind.Manual, "tolerates": False,
         "description": "Zero-to-hero provisioning of all Quant database schemas and tables — launched manually",
         "tasks": [
-            {"uid": "Setup.Enums", "name": "Setup Enums", "path": "Script/Setup/Enum.py", "kind": Kind.Scheduled, "description": "Generates the C# Connector enum source from the Python enumerations"},
-            {"uid": "Setup.Auth", "name": "Setup Auth", "path": "Script/Setup/Auth.py", "kind": Kind.Scheduled, "description": "Creates the Auth schema (Team · Office · User) and seeds the administrator account"},
-            {"uid": "Setup.Credential", "name": "Setup Credential", "path": "Script/Setup/Credential.py", "kind": Kind.Scheduled, "description": "Creates the Credential schema holding every external API secret with its View and Edit thresholds"},
-            {"uid": "Setup.Logging", "name": "Setup Logging", "path": "Script/Setup/Logging.py", "kind": Kind.Scheduled, "description": "Creates the Logging schema (Log) holding one durable row per captured log"},
-            {"uid": "Setup.Scheduler", "name": "Setup Scheduler", "path": "Script/Setup/Scheduler.py", "kind": Kind.Scheduled, "description": "Creates the Scheduler schema (Workflow · Task · Dependency · Cycle · Run · Alert) and the trigger that turns a run's status into the notifications its alerts ask for"},
-            {"uid": "Setup.Universe", "name": "Setup Universe", "path": "Script/Setup/Universe.py", "kind": Kind.Scheduled, "description": "Creates the Universe schema (categories · providers · tickers · securities · dated contracts) and seeds the timeframes · the catalog comes from the Universe service"},
-            {"uid": "Setup.Market", "name": "Setup Market", "path": "Script/Setup/Market.py", "kind": Kind.Scheduled, "description": "Creates the Market schema (the Tick hypertable and the Download record)"},
-            {"uid": "Setup.Book", "name": "Setup Book", "path": "Script/Setup/Book.py", "kind": Kind.Scheduled, "description": "Creates the Book schema (Account · Order · Position · Trade · Cashflow), the mirror of the tracked broker accounts"},
-            {"uid": "Setup.Indicator", "name": "Setup Indicator", "path": "Script/Setup/Indicator.py", "kind": Kind.Scheduled, "description": "Creates the Indicator schema (Calendar)"},
-            {"uid": "Setup.Notification", "name": "Setup Notification", "path": "Script/Setup/Notification.py", "kind": Kind.Scheduled, "description": "Creates the Notification schema (Recipient · Message · Delivery)"},
-            {"uid": "Setup.Recovery", "name": "Setup Recovery", "path": "Script/Setup/Recovery.py", "kind": Kind.Scheduled, "description": "Creates the Recovery schema (Snapshot) holding the state each live deployment saves after every change"}
+            {"uid": "Setup.Enum", "name": "Enum Setup", "path": "Script/Setup/Enum.py", "kind": Kind.Scheduled, "description": "Generates the C# Connector enum source from the Python enumerations"},
+            {"uid": "Setup.Auth", "name": "Auth Setup", "path": "Script/Setup/Auth.py", "kind": Kind.Scheduled, "description": "Creates the Auth schema (Team · Office · User) and seeds the administrator account"},
+            {"uid": "Setup.Credential", "name": "Credential Setup", "path": "Script/Setup/Credential.py", "kind": Kind.Scheduled, "description": "Creates the Credential schema holding every external API secret with its View and Edit thresholds"},
+            {"uid": "Setup.Logging", "name": "Logging Setup", "path": "Script/Setup/Logging.py", "kind": Kind.Scheduled, "description": "Creates the Logging schema (Log) holding one durable row per captured log"},
+            {"uid": "Setup.Scheduler", "name": "Scheduler Setup", "path": "Script/Setup/Scheduler.py", "kind": Kind.Scheduled, "description": "Creates the Scheduler schema (Workflow · Task · Dependency · Cycle · Run · Alert) and the trigger that turns a run's status into the notifications its alerts ask for"},
+            {"uid": "Setup.Universe", "name": "Universe Setup", "path": "Script/Setup/Universe.py", "kind": Kind.Scheduled, "description": "Creates the Universe schema (categories · providers · tickers · securities · dated contracts) and seeds the timeframes · the catalog comes from the Universe service"},
+            {"uid": "Setup.Market", "name": "Market Setup", "path": "Script/Setup/Market.py", "kind": Kind.Scheduled, "description": "Creates the Market schema (the Tick hypertable and the Download record)"},
+            {"uid": "Setup.Book", "name": "Book Setup", "path": "Script/Setup/Book.py", "kind": Kind.Scheduled, "description": "Creates the Book schema (Account · Order · Position · Trade · Cashflow), the mirror of the tracked broker accounts"},
+            {"uid": "Setup.Indicator", "name": "Indicator Setup", "path": "Script/Setup/Indicator.py", "kind": Kind.Scheduled, "description": "Creates the Indicator schema (Calendar)"},
+            {"uid": "Setup.Notification", "name": "Notification Setup", "path": "Script/Setup/Notification.py", "kind": Kind.Scheduled, "description": "Creates the Notification schema (Recipient · Message · Delivery)"},
+            {"uid": "Setup.Recovery", "name": "Recovery Setup", "path": "Script/Setup/Recovery.py", "kind": Kind.Scheduled, "description": "Creates the Recovery schema (Snapshot) holding the state each live deployment saves after every change"}
         ],
         "edges": [
             ("Setup.Auth", "Setup.Credential"),
@@ -59,37 +59,38 @@ WORKFLOWS = [
             ("Setup.Book", "Setup.Indicator"),
             ("Setup.Market", "Setup.Indicator"),
             ("Setup.Indicator", "Setup.Recovery"),
-            ("Setup.Recovery", "Setup.Enums")
+            ("Setup.Recovery", "Setup.Enum")
         ]
     },
     {
-        "uid": "Environment", "name": "Environment", "schedule": "0 4 * * *", "kind": Kind.Scheduled, "tolerates": True,
-        "description": "Daily maintenance — builds and tests the next Quant environment, then clears stale caches and expired logs",
+        "uid": "Machine", "name": "Machine Maintenance", "schedule": "0 4 * * *", "kind": Kind.Scheduled, "tolerates": True,
+        "description": "Daily upkeep of this machine",
         "tasks": [
-            {"uid": "Environment.Update", "name": "Environment Update", "path": "Script/Environment/Update.py", "kind": Kind.Scheduled, "description": "Builds Quant.next from Quant.yml when anything newer exists and validates it with the suite · the launcher applies it at the next logon"},
-            {"uid": "Environment.Cache", "name": "Cache Cleanup", "path": "Script/Environment/Cache.py", "kind": Kind.Scheduled, "description": "Removes Python bytecode and tooling caches plus C# build artifacts across the repository"},
-            {"uid": "Environment.Retention", "name": "Log Retention", "path": "Script/Environment/Retention.py", "kind": Kind.Scheduled, "description": "Prunes expired log files from the temporary folders and expired log rows from the Logging schema"}
+            {"uid": "Machine.Log", "name": "Log Cleanup", "path": "Script/Machine/Log.py", "kind": Kind.Scheduled, "description": "Deletes expired log, run and export files from the framework's temporary and cache folders"}
+        ],
+        "edges": []
+    },
+    {
+        "uid": "Database", "name": "Database Maintenance", "schedule": "0 4 * * *", "after": "Machine", "kind": Kind.Scheduled, "tolerates": True,
+        "description": "Daily upkeep of the Quant database, after the machine's",
+        "tasks": [
+            {"uid": "Database.Record", "name": "Record Cleanup", "path": "Script/Database/Record.py", "kind": Kind.Scheduled, "description": "Deletes expired log rows from the Logging schema"}
+        ],
+        "edges": []
+    },
+    {
+        "uid": "Python", "name": "Python Maintenance", "schedule": "0 4 * * *", "after": "Database", "kind": Kind.Scheduled, "tolerates": True,
+        "description": "Daily upkeep of the Python environment, after the database's",
+        "tasks": [
+            {"uid": "Python.Upgrade", "name": "Python Upgrade", "path": "Script/Python/Upgrade.py", "kind": Kind.Scheduled, "description": "Builds Quant.next from Quant.yml when anything newer exists and validates it with the suite · the launcher applies it at the next logon"},
+            {"uid": "Python.Cache", "name": "Cache Cleanup", "path": "Script/Python/Cache.py", "kind": Kind.Scheduled, "description": "Deletes stale Python bytecode, tooling caches and C# build artifacts across the repository"}
         ],
         "edges": [
-            ("Environment.Update", "Environment.Cache"),
-            ("Environment.Cache", "Environment.Retention")
+            ("Python.Upgrade", "Python.Cache")
         ]
     },
     {
-        "uid": "Web", "name": "Web Application", "schedule": "0 4 * * *", "kind": Kind.Scheduled, "tolerates": True,
-        "description": "The public web application — checks its frontend library, then runs the Cloudflare tunnel and the application server",
-        "tasks": [
-            {"uid": "Web.Version", "name": "Version Check", "path": "Script/Web/Version.py", "kind": Kind.Scheduled, "description": "Reports when a vendored frontend library has a newer release upstream — never upgrades automatically"},
-            {"uid": "Web.Tunnel", "name": "Cloudflare Tunnel", "path": "Script/Web/Tunnel.py", "kind": Kind.Service, "description": "Runs the named Cloudflare tunnel exposing the loopback app server to the public edge"},
-            {"uid": "Web.Server", "name": "Application Server", "path": "Script/Web/Server.py", "kind": Kind.Service, "description": "Serves the Quant Cognition Dash application under waitress with its own system-tray controls"}
-        ],
-        "edges": [
-            ("Web.Version", "Web.Tunnel"),
-            ("Web.Tunnel", "Web.Server")
-        ]
-    },
-    {
-        "uid": "Data", "name": "Data Intelligence", "schedule": "0 6 * * *", "kind": Kind.Scheduled, "tolerates": True,
+        "uid": "Data", "name": "Data Services", "schedule": "0 6 * * *", "kind": Kind.Scheduled, "tolerates": True,
         "description": "Everything data — refreshes the credentials the data services use, then downloads market, fundamental and alternative data",
         "tasks": [
             {"uid": "Data.Credential", "name": "Credential Refresh", "path": "Script/Data/Credential.py", "kind": Kind.Scheduled, "description": "Refreshes every stored credential whose expiry falls inside the margin so no service meets an expired token"},
@@ -106,7 +107,20 @@ WORKFLOWS = [
         ]
     },
     {
-        "uid": "Notification", "name": "Notification", "schedule": None, "kind": Kind.Service, "tolerates": True,
+        "uid": "App", "name": "App Services", "schedule": "0 4 * * *", "kind": Kind.Scheduled, "tolerates": True,
+        "description": "The web application — checks its frontend library, then runs the application server and the Cloudflare tunnel that publishes it",
+        "tasks": [
+            {"uid": "App.Version", "name": "Version Check", "path": "Script/App/Version.py", "kind": Kind.Scheduled, "description": "Reports when a vendored frontend library has a newer release upstream — never upgrades automatically"},
+            {"uid": "App.Server", "name": "Application Server", "path": "Script/App/Server.py", "kind": Kind.Service, "description": "Serves the Quant Cognition Dash application under waitress with its own system-tray controls"},
+            {"uid": "App.Tunnel", "name": "Cloudflare Tunnel", "path": "Script/App/Tunnel.py", "kind": Kind.Service, "description": "Runs the named Cloudflare tunnel exposing the loopback application server to the public edge"}
+        ],
+        "edges": [
+            ("App.Version", "App.Server"),
+            ("App.Server", "App.Tunnel")
+        ]
+    },
+    {
+        "uid": "Notification", "name": "Notification Services", "schedule": None, "kind": Kind.Service, "tolerates": True,
         "description": "Sends the notifications every module and every Scheduler alert writes",
         "tasks": [
             {"uid": "Notification.Service", "name": "Notification Service", "path": "Script/Notification/Service.py", "kind": Kind.Service, "description": "Sends every queued notification by e-mail and Telegram the moment it is written, retries once the internet is back, and pings the outside watchdog"}
@@ -114,7 +128,7 @@ WORKFLOWS = [
         "edges": []
     },
     {
-        "uid": "Trading", "name": "Trading", "schedule": None, "kind": Kind.Service, "tolerates": True,
+        "uid": "Trading", "name": "Trading Services", "schedule": None, "kind": Kind.Service, "tolerates": True,
         "description": "Live trading — one service task per deployment, each running Script/Trading/Deployment.py with the deployment's settings as its arguments",
         "tasks": [],
         "edges": []
@@ -123,8 +137,10 @@ WORKFLOWS = [
 
 ALERTS = [
     {"uid": "Data.Failure", "wid": "Data", "statuses": "Failure,Halted", "severity": Severity.Warning},
-    {"uid": "Environment.Failure", "wid": "Environment", "statuses": "Failure,Halted", "severity": Severity.Warning},
-    {"uid": "Web.Failure", "wid": "Web", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "Machine.Failure", "wid": "Machine", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "Database.Failure", "wid": "Database", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "Python.Failure", "wid": "Python", "statuses": "Failure,Halted", "severity": Severity.Warning},
+    {"uid": "App.Failure", "wid": "App", "statuses": "Failure,Halted", "severity": Severity.Warning},
     {"uid": "Trading.Failure", "wid": "Trading", "statuses": "Failure", "severity": Severity.Warning},
     {"uid": "Trading.Halted", "wid": "Trading", "statuses": "Halted", "severity": Severity.Critical}
 ]
@@ -160,13 +176,22 @@ def provision(database="Quant"):
     seed_admin(AuthAPI(database=database))
 
 def register(manager):
+    """
+    Writes every declared workflow, task, dependency and missing alert.
+
+    What someone switched off stays off: a declaration owns everything about a task except whether it is enabled.
+
+    Args:
+        manager: The manager of the database to write.
+    """
+    def enabled(row) -> bool: return row is None or row["Enabled"] is not False
     for uid in RETIRED:
         if manager.task(uid) is not None: manager.delete_task(uid)
     for workflow in WORKFLOWS:
-        manager.create_workflow(UID=workflow["uid"], Name=workflow["name"], Owner=OWNER, RunRole=GUARD, EditRole=GUARD, Kind=workflow["kind"], Description=workflow["description"], Schedule=workflow["schedule"], Enabled=True, Waits=True)
+        manager.create_workflow(UID=workflow["uid"], Name=workflow["name"], Owner=OWNER, RunRole=GUARD, EditRole=GUARD, Kind=workflow["kind"], Description=workflow["description"], Schedule=workflow["schedule"], After=workflow.get("after"), Enabled=enabled(manager.workflow(workflow["uid"])), Waits=True)
         for task in workflow["tasks"]:
             service = task["kind"] is Kind.Service
-            manager.create_task(UID=task["uid"], Name=task["name"], Owner=OWNER, RunRole=GUARD, EditRole=GUARD, WID=workflow["uid"], Type=TaskType.Python, Kind=task["kind"], Path=task["path"], Description=task["description"], Enabled=True, MaxRetry=0, RetryDelay=15 if service else 0, RequiresApproval=False, RequiresReview=False, Waits=True, Tolerates=workflow["tolerates"])
+            manager.create_task(UID=task["uid"], Name=task["name"], Owner=OWNER, RunRole=GUARD, EditRole=GUARD, WID=workflow["uid"], Type=TaskType.Python, Kind=task["kind"], Path=task["path"], Description=task["description"], Enabled=enabled(manager.task(task["uid"])), MaxRetry=0, RetryDelay=15 if service else 0, RequiresApproval=False, RequiresReview=False, Waits=True, Tolerates=workflow["tolerates"])
         wanted = {(predecessor, successor) for predecessor, successor in workflow["edges"]}
         for predecessor, successor in wanted:
             manager.link(workflow["uid"], predecessor, successor)

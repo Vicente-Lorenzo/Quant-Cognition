@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from Script.Environment.Cache import ROOT, clean
+from Script.Python.Cache import ROOT, clean
 from Library.Utility.Runtime import windowless
 
 REQUIREMENTS = ROOT / "Requirements.txt"

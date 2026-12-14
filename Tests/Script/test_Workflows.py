@@ -10,10 +10,10 @@ from Script.Setup.Auth import setup_auth
 from Script.Setup.Scheduler import setup_scheduler
 
 DATABASE = "Tests"
-LAYOUT = ("Environment", "Market", "Web", "Data")
+LAYOUT = ("Environment", "Web", "Database", "Python", "Machine", "App", "Setup")
 
 def _clear_(db) -> None:
-    tasks = db.select(schema=TaskAPI.Schema, table=TaskAPI.Table, columns=["UID"], condition='"WID" IN (\'Environment\', \'Market\', \'Web\', \'Data\')', legacy=False)["UID"].to_list()
+    tasks = db.select(schema=TaskAPI.Schema, table=TaskAPI.Table, columns=["UID"], condition=f'"WID" IN ({", ".join(repr(uid) for uid in LAYOUT)})', legacy=False)["UID"].to_list()
     for uid in tasks + list(Workflows.RENAMES) + list(Workflows.RENAMES.values()):
         db.remove(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :uid:', parameters={"uid": uid})
         db.remove(schema=DependencyAPI.Schema, table=DependencyAPI.Table, condition='"Predecessor" = :uid: OR "Successor" = :uid:', parameters={"uid": uid})
@@ -29,33 +29,43 @@ def layout():
         setup_scheduler(db)
         if db.first(schema=UserAPI.Schema, table=UserAPI.Table, condition='"UID" = :uid:', parameters={"uid": OWNER}) is None: UserAPI(UID=OWNER, Email=OWNER, Name="Administrator", Role="Administrator", Active=True, db=db).save(by="Test")
         _clear_(db)
-        for uid, schedule in (("Environment", "0 4 * * *"), ("Market", "0 6 * * *")): WorkflowAPI(UID=uid, Name=uid, Owner=OWNER, Kind=Kind.Scheduled.name, Schedule=schedule, Enabled=True, Waits=True, db=db).save(by="Test")
-        for uid, kind in (("Environment.Cache", Kind.Scheduled), ("Environment.Retention", Kind.Scheduled), ("Environment.Version", Kind.Scheduled), ("Environment.Update", Kind.Scheduled), ("Environment.Credential", Kind.Scheduled), ("Environment.Tunnel", Kind.Service), ("Environment.Server", Kind.Service), ("Market.Calendar", Kind.Scheduled)):
-            TaskAPI(UID=uid, Name=uid, Owner=OWNER, WID=uid.split(".")[0], Type=TaskType.Python.name, Kind=kind.name, Path=f"Script/{uid.replace('.', '/')}.py", Enabled=True, Waits=True, Tolerates=True, MaxRetry=0, RetryDelay=15 if kind is Kind.Service else 0, db=db).save(by="Test")
-        for predecessor, successor in (("Environment.Cache", "Environment.Retention"), ("Environment.Retention", "Environment.Version"), ("Environment.Version", "Environment.Update"), ("Environment.Update", "Environment.Credential"), ("Environment.Credential", "Environment.Tunnel"), ("Environment.Tunnel", "Environment.Server")): CoordinatorAPI.link(db, "Environment", predecessor, successor)
-        CycleAPI(UID="market-cycle", WID="Market", Kind=Kind.Scheduled.name, Status="Success", StartedAt=utc_now(), StoppedAt=utc_now(), db=db).save(by="Test")
-        RunAPI(UID="calendar-run", TID="Market.Calendar", CID="market-cycle", Status="Success", Retry=0, StartedAt=utc_now(), db=db).save(by="Test")
-        RunAPI(UID="server-run", TID="Environment.Server", Status="Success", Retry=0, StartedAt=utc_now(), db=db).save(by="Test")
+        for uid, schedule in (("Environment", "0 4 * * *"), ("Web", "0 4 * * *"), ("Setup", None)): WorkflowAPI(UID=uid, Name=uid, Owner=OWNER, Kind=(Kind.Scheduled if schedule else Kind.Manual).name, Schedule=schedule, Enabled=True, Waits=True, db=db).save(by="Test")
+        for uid in Workflows.RENAMES:
+            service = uid in ("Web.Server", "Web.Tunnel")
+            TaskAPI(UID=uid, Name=uid, Owner=OWNER, WID=uid.split(".")[0], Type=TaskType.Python.name, Kind=(Kind.Service if service else Kind.Scheduled).name, Path=f"Script/{uid.replace('.', '/')}.py", Enabled=uid != "Web.Tunnel", Waits=True, Tolerates=True, MaxRetry=0, RetryDelay=15 if service else 0, db=db).save(by="Test")
+        for wid, predecessor, successor in (("Environment", "Environment.Update", "Environment.Cache"), ("Environment", "Environment.Cache", "Environment.Retention"), ("Web", "Web.Version", "Web.Tunnel"), ("Web", "Web.Tunnel", "Web.Server")): CoordinatorAPI.link(db, wid, predecessor, successor)
+        CycleAPI(UID="web-cycle", WID="Web", Kind=Kind.Scheduled.name, Status="Success", StartedAt=utc_now(), StoppedAt=utc_now(), db=db).save(by="Test")
+        RunAPI(UID="version-run", TID="Web.Version", CID="web-cycle", Status="Success", Retry=0, StartedAt=utc_now(), db=db).save(by="Test")
+        RunAPI(UID="retention-run", TID="Environment.Retention", Status="Success", Retry=0, StartedAt=utc_now(), db=db).save(by="Test")
     yield
     with PostgresDatabaseAPI(database=DATABASE) as db: _clear_(db)
 
-def test_the_split_moves_every_task_with_its_runs_and_retires_market(layout):
+def test_the_rename_moves_every_task_with_its_runs_and_retires_the_old_workflows(layout):
     with PostgresDatabaseAPI(database=DATABASE) as db: plan = Workflows._plan_(db)
     assert [(old, new) for old, new, _ in plan] == list(Workflows.RENAMES.items())
     Workflows._apply_(DATABASE, plan)
     manager = ManagerAPI(database=DATABASE)
-    assert manager.task("Environment.Server") is None and manager.task("Market.Calendar") is None and manager.workflow("Market") is None
-    assert manager.task("Web.Server")["WID"] == "Web" and manager.task("Web.Server")["Path"] == "Script/Web/Server.py"
-    assert manager.task("Data.Calendar")["WID"] == "Data" and manager.task("Data.Calendar")["Path"] == "Script/Data/Calendar.py"
-    assert manager.run("server-run")["TID"] == "Web.Server" and manager.run("calendar-run")["TID"] == "Data.Calendar"
-    assert manager.cycle("market-cycle")["WID"] == "Data" and manager.workflow("Data")["Name"] == "Data Intelligence"
+    assert all(manager.task(old) is None and manager.task(new) is not None for old, new in Workflows.RENAMES.items())
+    assert manager.workflow("Environment") is None and manager.workflow("Web") is None
+    assert manager.task("App.Server")["WID"] == "App" and manager.task("App.Server")["Path"] == "Script/App/Server.py"
+    assert manager.task("Python.Upgrade")["Name"] == "Python Upgrade" and manager.task("Machine.Log")["WID"] == "Machine"
+    assert manager.run("version-run")["TID"] == "App.Version" and manager.run("retention-run")["TID"] == "Machine.Log"
+    assert manager.cycle("web-cycle")["WID"] == "App" and manager.workflow("App")["Name"] == "App Services"
     with PostgresDatabaseAPI(database=DATABASE) as db: assert Workflows._plan_(db) == []
 
-def test_registration_after_the_split_leaves_exactly_the_declared_layout(layout):
+def test_registration_after_the_rename_leaves_exactly_the_declared_layout(layout):
     with PostgresDatabaseAPI(database=DATABASE) as db: Workflows._apply_(DATABASE, Workflows._plan_(db))
     manager = ManagerAPI(database=DATABASE)
     register(manager)
-    edges = {uid: sorted((row["Predecessor"], row["Successor"]) for row in manager.dependencies(uid)) for uid in ("Environment", "Web", "Data")}
-    assert edges == {"Environment": [("Environment.Cache", "Environment.Retention"), ("Environment.Update", "Environment.Cache")], "Web": [("Web.Tunnel", "Web.Server"), ("Web.Version", "Web.Tunnel")], "Data": [("Data.Credential", "Data.Calendar"), ("Data.Credential", "Data.Universe"), ("Data.Market", "Data.Book"), ("Data.Universe", "Data.Market")]}
-    assert sorted(task["UID"] for task in manager.tasks(workflow="Environment")) == ["Environment.Cache", "Environment.Retention", "Environment.Update"]
-    assert manager.workflow("Web")["Name"] == "Web Application" and manager.workflow("Web")["After"] is None
+    edges = {uid: sorted((row["Predecessor"], row["Successor"]) for row in manager.dependencies(uid)) for uid in ("Machine", "Database", "Python", "App")}
+    assert edges == {"Machine": [], "Database": [], "Python": [("Python.Upgrade", "Python.Cache")], "App": [("App.Server", "App.Tunnel"), ("App.Version", "App.Server")]}
+    assert {uid: manager.workflow(uid)["After"] for uid in ("Machine", "Database", "Python", "App", "Data")} == {"Machine": None, "Database": "Machine", "Python": "Database", "App": None, "Data": None}
+
+def test_registration_keeps_off_what_was_switched_off(layout):
+    with PostgresDatabaseAPI(database=DATABASE) as db: Workflows._apply_(DATABASE, Workflows._plan_(db))
+    manager = ManagerAPI(database=DATABASE)
+    register(manager)
+    assert manager.task("App.Tunnel")["Enabled"] is False and manager.task("App.Server")["Enabled"] is True
+    manager.disable_workflow("Python")
+    register(manager)
+    assert manager.workflow("Python")["Enabled"] is False and manager.workflow("App")["Enabled"] is True

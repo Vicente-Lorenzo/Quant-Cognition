@@ -121,7 +121,7 @@ class SchedulerBaseAPI(ManagedPageAPI):
         return NetworkAPI.blank(text)
 
     def _nodes_(self, members: list, latest: dict) -> list:
-        return [{"uid": task["UID"], "color": self._STATUS_COLOR_.get(latest.get(task["UID"]))} for task in members]
+        return [{"uid": task["UID"], "label": task["Name"] or task["UID"], "color": self._STATUS_COLOR_.get(latest.get(task["UID"]))} for task in members]
 
     def _edges_(self, wid: str) -> list:
         return [(row["Predecessor"], row["Successor"]) for row in self._manager_.dependencies(wid)]

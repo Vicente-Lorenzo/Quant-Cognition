@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import Script.Environment.Update as Update
+import Script.Python.Upgrade as Update
 
 class _LogAPI:
 

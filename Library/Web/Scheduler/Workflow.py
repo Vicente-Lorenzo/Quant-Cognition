@@ -36,8 +36,8 @@ class SchedulerWorkflowAPI(SchedulerEntityAPI):
         own = (row or {}).get("UID")
         return [{"label": "(none · starts on its own)", "value": ""}] + FieldAPI.choices([workflow["UID"] for workflow in self._manager_.workflows() if workflow["UID"] != own])
 
-    def _square_(self, uid: str, status, key: str = None) -> dict:
-        return {"uid": key or uid, "label": uid, "symbol": "square", "link": f"/scheduler/workflow/{uid}", "color": self._STATUS_COLOR_.get(status)}
+    def _square_(self, uid: str, name: str | None, status, key: str = None) -> dict:
+        return {"uid": key or uid, "label": name or uid, "symbol": "square", "link": f"/scheduler/workflow/{uid}", "color": self._STATUS_COLOR_.get(status)}
 
     _new_, _edit_, _save_ = SchedulerEntityAPI.entity_callbacks(_FIELDS_)
 
@@ -81,7 +81,7 @@ class SchedulerWorkflowPageAPI(SchedulerWorkflowAPI, SchedulerEntityPageAPI, Tab
     def _overview_(self, token):
         if token is None: raise PreventUpdate
         workflows, cycled = self._manager_.workflows(), self._manager_.cycled()
-        nodes = [self._square_(workflow["UID"], cycled.get(workflow["UID"])) for workflow in workflows]
+        nodes = [self._square_(workflow["UID"], workflow.get("Name"), cycled.get(workflow["UID"])) for workflow in workflows]
         edges = [(workflow["After"], workflow["UID"]) for workflow in workflows if workflow.get("After")]
         graph = NetworkAPI.graph(nodes, edges) if nodes else None
         return NetworkAPI.render(nodes, edges, placeholder="No workflows", graph=graph, align="horizontal"), self._layered_(NetworkAPI.depth(nodes, edges, graph=graph))
@@ -126,17 +126,17 @@ class SchedulerWorkflowDetailPageAPI(SchedulerWorkflowAPI, SchedulerGridDetailAP
     def _open_task_button_(self) -> ButtonAPI:
         return ButtonAPI(id=self.SUB_OPEN_BTN, label=self._icon_("bi bi-box-arrow-up-right", "Open Task"), background="secondary", tooltip="Open the selected tasks · one opens here · several open in new tabs")
 
-    def _bridged_(self, nodes: list, edges: list, upstream: str | None, downstream: list, cycled: dict) -> tuple:
+    def _bridged_(self, nodes: list, edges: list, upstream: str | None, downstream: list, cycled: dict, names: dict) -> tuple:
         keys = [node["uid"] for node in nodes]
         inner = [(predecessor, successor) for predecessor, successor in edges if predecessor in keys and successor in keys]
         sources = [key for key in keys if key not in {successor for _, successor in inner}]
         sinks = [key for key in keys if key not in {predecessor for predecessor, _ in inner}]
         squares, links = [], []
         if upstream:
-            squares.append(self._square_(upstream, cycled.get(upstream), key=f"workflow:{upstream}"))
+            squares.append(self._square_(upstream, names.get(upstream), cycled.get(upstream), key=f"workflow:{upstream}"))
             links += [(f"workflow:{upstream}", source) for source in sources]
         for uid in downstream:
-            squares.append(self._square_(uid, cycled.get(uid), key=f"workflow:{uid}"))
+            squares.append(self._square_(uid, names.get(uid), cycled.get(uid), key=f"workflow:{uid}"))
             links += [(sink, f"workflow:{uid}") for sink in sinks]
         return nodes + squares, edges + links
 
@@ -188,7 +188,10 @@ class SchedulerWorkflowDetailPageAPI(SchedulerWorkflowAPI, SchedulerGridDetailAP
         edges = self._edges_(uid)
         members = self._sequenced_(self._manager_.tasks(workflow=uid), latest, edges)
         nodes = self._nodes_(members, latest)
-        if nodes: nodes, edges = self._bridged_(nodes, edges, workflow.get("After"), sorted(row["UID"] for row in self._manager_.workflows() if row.get("After") == uid), self._manager_.cycled())
+        if nodes:
+            workflows = self._manager_.workflows()
+            names = {row["UID"]: row["Name"] for row in workflows}
+            nodes, edges = self._bridged_(nodes, edges, workflow.get("After"), sorted(row["UID"] for row in workflows if row.get("After") == uid), self._manager_.cycled(), names)
         graph = NetworkAPI.graph(nodes, edges) if nodes else None
         cycles = [self._cycle_row_(cycle) for cycle in self._manager_.cycles(workflow=uid, limit=10)]
         pairs = self._pairs_(workflow, self._FIELDS_, [("Enabled", workflow.get("Enabled")), ("Tasks", len(members))])

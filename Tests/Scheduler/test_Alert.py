@@ -208,3 +208,37 @@ def test_a_run_closed_before_its_child_is_claimed_keeps_its_closing(manager, tmp
     monkeypatch.setattr(ExecutorAPI, "_open_log_", closing)
     run = ExecutorAPI(database=DATABASE).run(TaskAPI.parse(manager.task("a-closed-early")))
     assert manager.run(run.UID)["Status"] == RunStatus.Halted.name and run.Duration < 30
+
+def _ended_(tid: str, status: str, *, ago: int, lived: int) -> str:
+    uid, started = uuid.uuid4().hex, utc_now() - timedelta(seconds=ago)
+    with PostgresDatabaseAPI(database=DATABASE) as db:
+        RunAPI(UID=uid, TID=tid, Kind=Kind.Service.name, Status=RunStatus.Running.name, StartedAt=started, Heartbeat=started, db=db).save(by="Test")
+        RunAPI(UID=uid, TID=tid, Kind=Kind.Service.name, Status=status, StartedAt=started, StoppedAt=started + timedelta(seconds=lived), Heartbeat=started, db=db).save(by="Test")
+    return uid
+
+def test_a_service_that_keeps_crashing_is_announced_once(manager):
+    manager.create_alert(UID="al-loop", TID="a-member", Statuses="Failure", Audience="Operations", Owner="owner")
+    for ago in (5000, 4900, 4800): _ended_("a-member", RunStatus.Failure.name, ago=ago, lived=45)
+    assert len(_messages_()) == 1
+    _ended_("a-member", RunStatus.Failure.name, ago=4000, lived=3000)
+    assert len(_messages_()) == 2
+
+def test_a_service_that_runs_steadily_again_is_announced_once(manager):
+    manager.create_alert(UID="al-back", TID="a-member", Statuses="Failure,Halted", Audience="Operations", Owner="owner")
+    manager.create_alert(UID="al-other", TID="a-member", Statuses="Halted", Audience="Elsewhere", Owner="owner")
+    _ended_("a-member", RunStatus.Failure.name, ago=500, lived=45)
+    _run_("a-member", RunStatus.Running.name)
+    scheduler = SchedulerAPI(database=DATABASE, settle=0)
+    scheduler._services_["a-member"] = FakeHandleAPI()
+    with PostgresDatabaseAPI(database=DATABASE) as db:
+        for _ in range(3): scheduler._recover_(db, manager.task("a-member"), 1.0)
+    assert [(row["Audience"], row["Severity"], row["Text"]) for row in _messages_()][1:] == [("Operations", "Info", "Task a-member · Recovered")]
+
+def test_a_service_that_never_failed_is_not_announced_as_recovered(manager):
+    manager.create_alert(UID="al-fine", TID="a-member", Statuses="Failure", Audience="Operations", Owner="owner")
+    _ended_("a-member", RunStatus.Success.name, ago=500, lived=45)
+    _run_("a-member", RunStatus.Running.name)
+    scheduler = SchedulerAPI(database=DATABASE, settle=0)
+    scheduler._services_["a-member"] = FakeHandleAPI()
+    with PostgresDatabaseAPI(database=DATABASE) as db: scheduler._recover_(db, manager.task("a-member"), 1.0)
+    assert _messages_() == []

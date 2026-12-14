@@ -1160,3 +1160,69 @@ def test_a_run_in_a_status_the_daemon_does_not_know_keeps_its_cycle_open(schedul
         cycle = sched._cycle_(conn, "wf-skew")
         assert cycle["UID"] == "wf-skew-cycle" and cycle["Status"] == RunStatus.Running.name and sched.spawned == []
         assert sched._dedup_(conn, "skew-task")
+
+def test_a_crashing_service_waits_longer_before_each_start_up_to_the_backoff():
+    sched = SchedulerAPI(database=DATABASE, backoff=300)
+    task = {"UID": "svc", "RetryDelay": 15}
+    waits = []
+    for crashes in range(8):
+        sched._crashes_["svc"] = crashes
+        waits.append(sched._delay_(task))
+    assert waits == [15, 15, 30, 60, 120, 240, 300, 300]
+    assert sched._delay_({"UID": "svc", "RetryDelay": 0}) == 0 and sched._delay_({"UID": "svc", "RetryDelay": 600}) == 600
+
+def test_a_service_that_went_down_with_the_daemon_is_stopped_not_failed(scheduler):
+    silent = utc_now() - timedelta(hours=5)
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        for uid, kind in (("down-service", Kind.Service), ("down-scheduled", Kind.Scheduled)):
+            TaskAPI(UID=uid, Name=uid, Owner="owner", Type=TaskType.Python, Kind=kind, Path="x", Enabled=True, db=conn).save(by="Test")
+            RunAPI(UID=f"{uid}-run", TID=uid, Kind=kind.name, Status="Running", Retry=0, StartedAt=silent - timedelta(hours=1), Heartbeat=silent, db=conn).save(by="Test")
+        SchedulerAPI(database=DATABASE)._reap_(conn, utc_now())
+        service, scheduled = (RunAPI(UID=f"{uid}-run", db=conn, autoload=True) for uid in ("down-service", "down-scheduled"))
+    assert service.Status == RunStatus.Success.name and service.UpdatedBy == "Restart"
+    assert scheduled.Status == RunStatus.Failure.name
+    assert service.StoppedAt == scheduled.StoppedAt == silent and service.Duration == scheduled.Duration == 3600
+
+def test_a_service_silent_under_this_daemon_still_fails(scheduler):
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        TaskAPI(UID="mute-service", Name="Mute", Owner="owner", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
+        RunAPI(UID="mute-run", TID="mute-service", Kind=Kind.Service.name, Status="Running", Retry=0, StartedAt=utc_now() - timedelta(hours=1), Heartbeat=utc_now() - timedelta(minutes=10), db=conn).save(by="Test")
+        sched = SchedulerAPI(database=DATABASE)
+        sched._started_ = utc_now() - timedelta(hours=2)
+        sched._reap_(conn, utc_now())
+        assert RunAPI(UID="mute-run", db=conn, autoload=True).Status == RunStatus.Failure.name
+
+def test_workflows_are_visited_after_the_one_they_run_after():
+    rows = [{"UID": "Database", "After": "Machine"}, {"UID": "App", "After": None}, {"UID": "Machine", "After": None}, {"UID": "Python", "After": "Database"}, {"UID": "Orphan", "After": "Disabled"}]
+    assert [row["UID"] for row in CoordinatorAPI.sequenced(rows)] == ["App", "Machine", "Database", "Orphan", "Python"]
+
+def test_workflows_due_at_the_same_moment_run_one_after_the_other(scheduler):
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        for uid, after in (("seq-z-first", None), ("seq-a-second", "seq-z-first")):
+            WorkflowAPI(UID=uid, Name=uid, Owner="owner", Kind=Kind.Scheduled.name, Schedule="* * * * *", After=after, Enabled=True, Waits=True, db=conn).save(by="Test")
+            TaskAPI(UID=f"{uid}-task", Name=uid, Owner="owner", WID=uid, Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
+        sched = RecordingSchedulerAPI(database=DATABASE, concurrency=99)
+        sched._launch_ = set()
+        tasks = [task for task in sched._tasks_(conn) if (task["WID"] or "").startswith("seq-")]
+        sched._workflows_(conn, tasks, utc_now(), 99)
+        second = sched._cycle_(conn, "seq-a-second")
+        for uid in ("seq-a-second", "seq-z-first"): ManagerAPI(database=DATABASE).disable_workflow(uid)
+    assert [tid for tid, _ in sched.spawned] == ["seq-z-first-task"] and second["Status"] == RunStatus.Waiting.name
+
+def test_a_scheduled_run_yields_the_processor_and_a_manual_one_does_not(scheduler, tmp_path):
+    script = tmp_path / "Nice.py"
+    script.write_text("import sys, psutil\nfrom pathlib import Path\nPath(sys.argv[1]).write_text(str(int(psutil.Process().nice())))\n".replace("import sys, psutil", "import sys, time, psutil\ntime.sleep(1)"), encoding="utf-8")
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        task = TaskAPI(UID="nice", Name="Nice", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, db=conn)
+        task.save(by="Test")
+    task._db_ = None
+    seen = {}
+    for manual in (False, True):
+        target = tmp_path / f"{manual}.txt"
+        assert ExecutorAPI(database=DATABASE).run(task, manual=manual, arguments=f'"{target}"').Status == RunStatus.Success.name
+        seen[manual] = int(target.read_text(encoding="utf-8"))
+    assert seen[False] != seen[True]
+
+def test_a_service_ended_by_a_closing_session_did_not_fail():
+    assert ExecutorAPI._swept_(Kind.Service.name, 1073807364)
+    assert not ExecutorAPI._swept_(Kind.Scheduled.name, 1073807364) and not ExecutorAPI._swept_(Kind.Service.name, 1)

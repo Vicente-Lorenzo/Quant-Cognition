@@ -10,6 +10,7 @@ from Library.Logging import LoggingAPI
 from Library.Logging.Log import LogAPI
 from Library.Utility.Runtime import terminate
 from Library.Notification.Message import Severity
+from Library.Notification.Notification import NotificationAPI
 from Library.Scheduler.Workflow import WorkflowAPI, Kind
 from Library.Scheduler.Task import TaskAPI
 from Library.Scheduler.Dependency import DependencyAPI
@@ -235,6 +236,13 @@ class ManagerAPI:
             elif run is not None and run["Status"] == RunStatus.Failure.name: db.update(schema=RunAPI.Schema, table=RunAPI.Table, data={"Status": RunStatus.Halted.name}, condition='"UID" = :uid:', parameters={"uid": run["UID"]})
         self._log_.warning(lambda: f"Task Halt: Halted ({uid}) · {reason}")
         return True
+
+    def recovered(self, task: dict) -> None:
+        """Tells every audience that watches a service's failures that it runs steadily again."""
+        with PostgresDatabaseAPI.attach(database=self._database_) as db:
+            rows = db.records(schema=AlertAPI.Schema, table=AlertAPI.Table, condition='"Enabled" = TRUE AND ("TID" = :tid: OR ("TID" IS NULL AND ("WID" IS NULL OR "WID" = :wid:)))', parameters={"tid": task["UID"], "wid": task["WID"]})
+        audiences = sorted({row["Audience"] for row in rows if RunStatus.Failure.name in (row["Statuses"] or "").split(",")})
+        for audience in audiences: NotificationAPI(database=self._database_).notify(audience, Severity.Info, f"{task['Name']} · Recovered", source=task["UID"])
 
     def run_task(self, uid: str, *, wait: bool = False, arguments: Union[str, None] = None, by=MISSING) -> Union[RunAPI, None]:
         row = self.task(uid)
