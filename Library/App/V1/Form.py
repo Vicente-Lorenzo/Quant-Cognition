@@ -165,20 +165,16 @@ class FormAPI(PageAPI[AppType]):
     def __init_content_layout__(self) -> list[Component]:
         """Returns the form (step header, scrollable content wrapper, controls) followed by the page's hidden stores."""
         hidden = self.__init_hidden_layout__()
-        self._log_.debug(lambda: f"Loaded Hidden Layout")
-
+        self._log_.debug(lambda: "Loaded Hidden Layout")
         steps = self.__init_step_layout__()
         step = ContainerAPI(elements=steps, classname="step d-flex flex-column").build() if steps else []
-        self._log_.debug(lambda: f"Loaded Step Layout")
-
+        self._log_.debug(lambda: "Loaded Step Layout")
         controls = self.__init_controls_layout__()
         controls = ContainerAPI(elements=controls, classname="controls").build() if controls else []
-        self._log_.debug(lambda: f"Loaded Controls Layout")
-
+        self._log_.debug(lambda: "Loaded Controls Layout")
         content = self.normalize(self._content_ or self.content())
         wrapper = ContainerAPI(elements=content, classname="wrapper").build()
-        self._log_.debug(lambda: f"Loaded Content Wrapper Layout")
-
+        self._log_.debug(lambda: "Loaded Content Wrapper Layout")
         form = ContainerAPI(elements=[*step, *wrapper, *controls], classname="form").build()
         return self.normalize([*form, *hidden])
 

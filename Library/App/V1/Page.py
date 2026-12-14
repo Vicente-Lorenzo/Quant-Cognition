@@ -277,7 +277,7 @@ class PageAPI(Generic[AppType]):
     def __init_content_layout__(self) -> list[Component]:
         """Returns the given content or the subclass's `content()`, followed by the hidden stores."""
         hidden = self.__init_hidden_layout__()
-        self._log_.debug(lambda: f"Loaded Hidden Layout")
+        self._log_.debug(lambda: "Loaded Hidden Layout")
         content = self.normalize(self._content_ or self.content())
         return self.normalize([*content, *hidden])
 
@@ -294,11 +294,11 @@ class PageAPI(Generic[AppType]):
     def _init_layout_(self) -> None:
         """Builds the content, sidebar and navigation layouts."""
         self._content_ = self.__init_content_layout__()
-        self._log_.debug(lambda: f"Loaded Content Layout")
+        self._log_.debug(lambda: "Loaded Content Layout")
         self._sidebar_ = self.__init_sidebar_layout__()
-        self._log_.debug(lambda: f"Loaded Sidebar Layout")
+        self._log_.debug(lambda: "Loaded Sidebar Layout")
         self._navigation_ = self.__init_navigation_layout__()
-        self._log_.debug(lambda: f"Loaded Navigation Layout")
+        self._log_.debug(lambda: "Loaded Navigation Layout")
 
     def _init_(self) -> None:
         """Registers the ids, then builds the layouts; later calls do nothing, since the ids may be registered only once."""

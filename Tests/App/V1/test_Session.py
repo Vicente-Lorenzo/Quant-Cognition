@@ -11,7 +11,7 @@ class DraftAPI(StorageAPI):
     note: str = field(default=MISSING)
 
 class TestStorage:
-    """A10: a partial store update never writes the `MISSING` sentinel."""
+    """A partial store update never writes the `MISSING` sentinel."""
 
     def test_missing_fields_are_left_out(self):
         """An unset field is absent from the dict and appears once it is set."""

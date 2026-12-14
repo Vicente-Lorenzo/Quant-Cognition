@@ -1,4 +1,4 @@
-﻿"""Tests for the Bloomberg package: the sub-APIs' engine calls, the remote server and client, the allow-list and the launcher.
+"""Tests for the Bloomberg package: the sub-APIs' engine calls, the remote server and client, the allow-list and the launcher.
 
 No Terminal is needed: a mock replaces `xbbg.blp`, so the tests check what reaches the engine and what comes back. Remote
 tests run a real server on a daemon thread over loopback; each uses its own port, since a server keeps running after its test.

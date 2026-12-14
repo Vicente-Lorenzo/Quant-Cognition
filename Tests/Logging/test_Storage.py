@@ -7,11 +7,11 @@ import sys
 import time
 import subprocess
 import threading
-from pathlib import Path
 from datetime import timedelta
 
 import pytest
 
+from Library.Utility.Path import traceback_root
 from Library.Utility.Datetime import utc_now
 from Library.Utility.Typing import MISSING
 from Library.Logging import LoggingAPI, StorageAPI, VerboseLevel
@@ -498,7 +498,7 @@ def test_importing_logging_never_loads_the_database_package():
     """Importing the logging package does not import the database package."""
     # A new interpreter, since this one has already imported the database package
     code = "import sys; import Library.Logging; print(any(name.startswith('Library.Database') for name in sys.modules))"
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, cwd=str(Path(__file__).resolve().parents[2]))
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, cwd=str(traceback_root()))
     assert result.stdout.strip() == "False", result.stderr
 
 def test_the_log_row_binds_no_database():

@@ -199,12 +199,12 @@ class StorageAPI(LoggerAPI):
         if self._locked_: return
         self._limit_ = max(0, limit)
 
-    def _persist_(self, stopped: datetime | None | Missing = MISSING) -> None:
+    def _persist_(self, stopped: datetime | Missing | None = MISSING) -> None:
         """Writes the whole accumulated content and the counters to the row."""
         if self._record_ is None: return
         self._record_.stop("".join(self._buffer_), records=self._records_, dropped=self._dropped_, truncated=self._truncated_, stopped=stopped)
 
-    def _save_(self, stopped: datetime | None | Missing = MISSING) -> bool:
+    def _save_(self, stopped: datetime | Missing | None = MISSING) -> bool:
         """
         Writes the row, reporting the first failure of an outage and its recovery once each; never raises.
 

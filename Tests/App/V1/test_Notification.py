@@ -10,7 +10,7 @@ def toast_duration(component) -> int | None:
     return component.duration
 
 class TestQueues:
-    """A7: toasts are queued per browser."""
+    """Toasts are queued per browser."""
 
     def _notifier_(self) -> tuple[NotifierAPI, flask.Flask]:
         """Builds a notifier and a bare Flask app to open request contexts with."""
@@ -50,7 +50,7 @@ class TestQueues:
         assert "Set-Cookie" not in client.get("/_version_").headers
 
 class TestDurations:
-    """A8: durations per level."""
+    """Durations per level."""
 
     def test_dict_durations_reach_the_toast(self):
         """Each level's toast gets its own duration, `None` included."""

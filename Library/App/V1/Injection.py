@@ -9,7 +9,7 @@ to a callback by its flags.
 import threading
 from abc import ABC, abstractmethod
 from dash.exceptions import PreventUpdate
-from typing import Union, Callable, Tuple, Any
+from typing import Union, Callable, Any
 
 from Library.App.V1.Session import TriggerAPI
 from Library.App.V1.Callback import Input, Output, State, InjectionType
@@ -64,7 +64,7 @@ class InjectionAPI(ABC):
     def cancel() -> list[Any]:
         """Returns the Dash `cancel` inputs; the base has none."""
         return []
-    def __call__(self, app, is_page: bool) -> Tuple[Union[Callable, None], str | None]:
+    def __call__(self, app, is_page: bool) -> tuple[Union[Callable, None], str | None]:
         """
         Returns the guards for a callback.
 
@@ -209,7 +209,7 @@ class OnSyncInjectionAPI(InjectionAPI, ABC):
     def js(self, app) -> str:
         """Returns the client-side equivalent of `py`."""
         return app.asset(path="Callbacks/Trigger.js", url=False)
-    def __call__(self, app, is_page: bool) -> Tuple[Union[Callable, None], str | None]:
+    def __call__(self, app, is_page: bool) -> tuple[Union[Callable, None], str | None]:
         """Returns the guards for a page callback, and none for an app callback, which has no page store to write."""
         return (self.py, self.js(app)) if is_page else (None, None)
 

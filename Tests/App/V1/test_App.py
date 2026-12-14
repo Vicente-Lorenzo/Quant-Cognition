@@ -47,7 +47,7 @@ def serve(app: AppAPI, path: str) -> tuple[str, str, bytes]:
     return mount.path, status["code"], body
 
 class TestTiming:
-    """A4: server callbacks are timed, with slow and failed runs promoted."""
+    """Server callbacks are timed, with slow and failed runs promoted."""
 
     def _timed_(self, func, *, slow: float = 1.0):
         """Returns an app with a recording logger and the function wrapped by its callback timing."""
@@ -97,7 +97,7 @@ class TestTiming:
         assert any(line.startswith("Callback EchoAppAPI._echo_callback_: Completed") for line in app._log_.at("Debug"))
 
 class TestRequester:
-    """A4 · A16: the requester comes from the hosting."""
+    """The requester comes from the hosting."""
 
     def test_default_hosting_has_no_requester(self):
         """The local hosting names no requester."""
@@ -113,7 +113,7 @@ class TestRequester:
         assert EchoAppAPI(hosting=NamedAPI()).requester() == "jdoe"
 
 class TestVersion:
-    """A5: the deploy token, its route and the client check."""
+    """The deploy token, its route and the client check."""
 
     def test_token_is_stable_and_follows_the_callback_graph(self):
         """Two instances of one app share the token; one more callback changes it."""
@@ -146,7 +146,7 @@ class TestVersion:
         assert "version-notice" in (LIBRARY_ASSETS / "Callbacks" / "Version.js").read_text(encoding="utf-8")
 
 class TestStale:
-    """A6: callbacks the server no longer has answer 204."""
+    """Callbacks the server no longer has answer 204."""
 
     def test_unknown_output_gets_no_content(self):
         """A request for an output no callback has is answered 204, not 500."""
@@ -160,7 +160,7 @@ class TestStale:
         assert dispatch(app, output_key(app, '"name":"echo","page":"global"'), 3).status_code == 200
 
 class TestStorageLogging:
-    """A1: the global store callbacks log keys only, at Debug."""
+    """The global store callbacks log keys only, at Debug."""
 
     def test_password_never_reaches_info_nor_any_level_by_value(self):
         """A stored password is logged by key only, at Debug, whatever store holds it."""
@@ -176,7 +176,7 @@ class TestStorageLogging:
         assert StorageAPI.describe(["a", "b"]) == "Updated (list · 2)" and StorageAPI.describe({}) == "Empty"
 
 class TestIds:
-    """A2: extra id fields are part of the identity and sorted."""
+    """Extra id fields are part of the identity and sorted."""
 
     def test_ids_differing_in_an_extra_field_register(self):
         """Two ids that differ only in an index are distinct components."""
@@ -195,7 +195,7 @@ class TestIds:
         assert json.dumps(app.identify(type="t", name="n", a=1, b=2)) == json.dumps(app.identify(type="t", name="n", b=2, a=1))
 
 class TestRegistration:
-    """A3 · A15: per-context callback wiring."""
+    """Per-context callback wiring."""
 
     def test_same_page_class_twice_builds_its_own_running_ids(self):
         """Two pages of one class each get `running` outputs with their own ids, not the other's."""
@@ -222,7 +222,7 @@ class TestRegistration:
         assert EchoAppAPI()._high_frequency_interval_ == 2000
 
 class TestLocation:
-    """A11: the root route resolves to `/`."""
+    """The root route resolves to `/`."""
 
     def test_root_route_resolves_to_slash(self):
         """The root path comes back as `/`, never as an empty pathname."""
@@ -233,7 +233,7 @@ class TestLocation:
         assert outputs[0] == "/"
 
 class TestHosting:
-    """A16: the hosting hook and the JupyterHub adapter."""
+    """The hosting hook and the JupyterHub adapter."""
 
     @pytest.fixture
     def hub(self, monkeypatch):
@@ -303,7 +303,7 @@ class TestHosting:
         assert app._protocol_ == "https" and app._domain_address_ == "hub.test"
 
 class TestPrefixes:
-    """A5 · A16 · A18 · A19 · A20: routes follow the hosting, and the mount serves both modes."""
+    """Routes follow the hosting, and the mount serves both modes."""
 
     def test_stripped_hosting_sets_only_the_request_prefix(self):
         """Behind a stripping proxy the browser requests under the anchor and Dash routes at `/`."""
@@ -346,7 +346,7 @@ class TestPrefixes:
         assert serve(app, "/_version_")[1] == "404 NOT FOUND"
 
 class TestOverride:
-    """A18: the extra asset folder sits between the application and the library."""
+    """The extra asset folder sits between the application and the library."""
 
     @pytest.fixture
     def extra(self, tmp_path):
@@ -391,7 +391,7 @@ class TestOverride:
         assert "_extra_" not in EchoAppAPI().app.index_string
 
 class TestAssets:
-    """A13 · A18 · G5: the packaged framework assets."""
+    """The packaged framework assets."""
 
     def test_framework_scripts_and_styles_are_packaged(self):
         """The scripts and styles the framework relies on exist, and the app uses the system font stack."""
