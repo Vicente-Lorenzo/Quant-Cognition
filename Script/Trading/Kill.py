@@ -53,6 +53,13 @@ class KillCommandAPI(CommandAPI):
             if orders: client.execution.close_order(orders, legacy=False)
         return len(positions), len(orders)
 
+    def _close_(self, broker: BrokerAPI, task: dict, settings: Namespace) -> Union[tuple[int, int], None]:
+        """Closes one deployment's positions and orders; None when its broker failed, so the others are still closed."""
+        try: return self._flatten_(broker, task, settings)
+        except Exception as error:
+            self._log_.error(lambda error=error: f"Kill Switch: Failed ({task['Name']}) · {error}")
+            return None
+
     def _settle_(self, pids: list[int]) -> None:
         deadline = time.monotonic() + self._wait_
         while time.monotonic() < deadline and any(psutil.pid_exists(pid) for pid in pids): time.sleep(1.0)
@@ -62,14 +69,19 @@ class KillCommandAPI(CommandAPI):
         deployments = self._deployments_(manager, args.deployment)
         pids = [pid for task, _ in deployments if (pid := self._pid_(manager, task["UID"])) is not None]
         for task, _ in deployments: manager.halt(task["UID"], "Killed", by=args.user)
-        closed = {task["UID"]: self._flatten_(broker, task, settings) for task, settings in deployments}
+        closed = {task["UID"]: self._close_(broker, task, settings) or (0, 0) for task, settings in deployments}
         self._settle_(pids)
+        failed = 0
         for task, settings in deployments:
-            positions, orders = self._flatten_(broker, task, settings)
-            positions, orders = positions + closed[task["UID"]][0], orders + closed[task["UID"]][1]
+            remaining = self._close_(broker, task, settings)
+            if remaining is None:
+                failed += 1
+                notification.notify("Operations", Severity.Critical, f"{task['Name']} · Kill Failed · Halted but its positions may still be open · close them at the broker", source=task["UID"])
+                continue
+            positions, orders = remaining[0] + closed[task["UID"]][0], remaining[1] + closed[task["UID"]][1]
             notification.notify("Operations", Severity.Critical, f"{task['Name']} · Killed · {positions} positions closed · {orders} orders cancelled", source=task["UID"])
             self._log_.warning(lambda task=task, positions=positions, orders=orders: f"Kill Switch: Killed ({task['Name']}) · {positions} Positions Closed · {orders} Orders Cancelled")
-        return 0
+        return 1 if failed else 0
 
 if __name__ == "__main__":
     log = LoggingAPI()

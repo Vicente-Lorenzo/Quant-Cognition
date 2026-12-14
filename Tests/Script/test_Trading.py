@@ -84,3 +84,21 @@ def test_the_kill_switch_halts_every_deployment_and_closes_only_what_each_one_op
     assert ("Positions", [1]) in broker.Closed and ("Orders", [7]) in broker.Closed and ("Positions", [3]) in broker.Closed
     assert all(2 not in ids for _, ids in broker.Closed)
     assert sent[0][:2] == ("Operations", "Critical") and "A · Killed · 2 positions closed · 2 orders cancelled" in sent[0][2]
+
+def test_the_kill_switch_still_closes_the_others_when_one_broker_fails(monkeypatch):
+    class HalfBrokerAPI(FakeBrokerAPI):
+
+        @contextmanager
+        def client(self, account):
+            if str(account) == "111111": raise ConnectionError("Broker unreachable")
+            yield FakeClientAPI(self._positions_, self._orders_, self.Closed)
+
+    manager = FakeManagerAPI([_deployment_("Trading.A", "A", ARGUMENTS.replace("123456", "111111")), _deployment_("Trading.B", "B")])
+    broker = HalfBrokerAPI([{"PositionID": 1, "Label": "Trading.A"}, {"PositionID": 3, "Label": "Trading.B"}], [{"OrderID": 7, "Label": "Trading.A"}])
+    sent = []
+    monkeypatch.setattr(Kill, "ManagerAPI", lambda database: manager)
+    monkeypatch.setattr(Kill, "BrokerAPI", lambda database: broker)
+    monkeypatch.setattr(Kill, "NotificationAPI", lambda database: SimpleNamespace(notify=lambda audience, severity, text, source=None: sent.append((source, text))))
+    assert Kill.KillCommandAPI(wait=0.0).main(["--user", "owner"]) == 1
+    assert [uid for uid, _, _ in manager.Halted] == ["Trading.A", "Trading.B"] and ("Positions", [3]) in broker.Closed
+    assert [(source, " · ".join(text.split(" · ")[:2])) for source, text in sent] == [("Trading.A", "A · Kill Failed"), ("Trading.B", "B · Killed")]
