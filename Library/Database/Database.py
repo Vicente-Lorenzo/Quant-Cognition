@@ -1076,24 +1076,34 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             self._pool_.clear()
         return super().disconnect()
 
+    def _clones_(self) -> list[Self]:
+        """Returns the pooled clones whose transactions end with this handle's; none in autocommit mode."""
+        if self.autocommited(): return []
+        with self._lock_: return [*self._pool_.values()]
+
     def commit(self) -> Self:
         """
-        Commits this handle's open transaction; nothing to do in autocommit mode.
+        Commits this handle's open transaction, then its clones'; nothing to do in autocommit mode.
 
-        A call on another database, schema or table ran on a clone, whose transaction is its own and is not committed here.
+        A call on another database, schema or table ran on a clone, on a connection and a transaction of its own. They commit
+        one after the other, so a failure leaves the ones before it committed.
 
         Returns:
             Self reference.
         """
-        return self._close_("Commit", lambda: self._connection_.commit())
+        self._close_("Commit", lambda: self._connection_.commit())
+        for db in self._clones_(): db.commit()
+        return self
 
     def rollback(self) -> Self:
         """
-        Rolls back this handle's open transaction, not its clones'; nothing to do in autocommit mode.
+        Rolls back this handle's open transaction and its clones'; nothing to do in autocommit mode.
 
         Returns:
             Self reference.
         """
+        # The clones go first: their work is undone even when this handle's connection was lost
+        for db in self._clones_(): db.rollback()
         return self._close_("Rollback", lambda: self._connection_.rollback())
 
     def fetchone(self, *, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:

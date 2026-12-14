@@ -1,6 +1,6 @@
 """Tests of connection sharing, `scope`/`attach` and recovery from a connection the server closed.
 
-Most run on mock connections; the last two need a live Postgres with the Tests database.
+Most run on mock connections; the last four need a live Postgres with the Tests database.
 """
 import pytest
 import threading
@@ -214,6 +214,7 @@ def test_scope_does_not_leak_across_threads(dialed):
             thread.join()
             assert seen[0] is not mine
     assert len(dialed) == 2
+
 def backend(db: PostgresDatabaseAPI) -> int:
     """Returns the process id of the server backend behind a connection."""
     return int(db.executeone(QueryAPI("SELECT pg_backend_pid() AS pid")).fetchall(legacy=False)["pid"][0])
@@ -239,3 +240,38 @@ def test_a_lost_connection_inside_a_transaction_is_never_replaced_silently():
             terminate(backend(db))
             with pytest.raises(Exception): db.executeone(QueryAPI("SELECT 1 AS one"))
             with pytest.raises(Exception): db.executeone(QueryAPI("SELECT 1 AS one"))
+
+@pytest.fixture
+def ledger(db):
+    """Yields the name of a schema holding an empty Entry table, dropped afterwards."""
+    name = "Transaction"
+    drop = QueryAPI(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
+    db.executeone(drop)
+    db.executeone(QueryAPI(f'CREATE SCHEMA "{name}"'))
+    db.executeone(QueryAPI(f'CREATE TABLE "{name}"."Entry" ("UID" BIGINT PRIMARY KEY)'))
+    yield name
+    db.executeone(drop)
+
+def entries(db, schema: str) -> list:
+    """Returns the committed rows of the ledger, read on another connection."""
+    return db.executeone(QueryAPI(f'SELECT "UID" FROM "{schema}"."Entry" ORDER BY "UID"')).fetchall(legacy=False)["UID"].to_list()
+
+def test_a_commit_reaches_the_writes_made_on_another_table(db, ledger):
+    """Without autocommit a write to another table waits for the handle's commit, and leaving the block commits it too."""
+    with PostgresDatabaseAPI(database="Tests", autocommit=False) as writer:
+        writer.insert(schema=ledger, table="Entry", data={"UID": 1})
+        assert entries(db, ledger) == []
+        writer.commit()
+        assert entries(db, ledger) == [1]
+        writer.insert(schema=ledger, table="Entry", data={"UID": 2})
+    assert entries(db, ledger) == [1, 2]
+
+def test_a_rollback_reaches_the_writes_made_on_another_table(db, ledger):
+    """Without autocommit a rollback, or an error that leaves the block, undoes the writes to another table."""
+    with pytest.raises(RuntimeError):
+        with PostgresDatabaseAPI(database="Tests", autocommit=False) as writer:
+            writer.insert(schema=ledger, table="Entry", data={"UID": 1})
+            writer.rollback()
+            writer.insert(schema=ledger, table="Entry", data={"UID": 2})
+            raise RuntimeError("Stopped")
+    assert entries(db, ledger) == []
