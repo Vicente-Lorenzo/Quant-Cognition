@@ -109,8 +109,12 @@ class ClientAPI(ClientService):
         deferred = self._pending_.pop(message.clientMsgId, None)
         if deferred is not None: deferred.callback(message)
 
+    def heard(self) -> float:
+        """Returns the seconds since the server last sent anything, heartbeats included."""
+        return time.monotonic() - self._heard_
+
     def _check_(self) -> None:
-        if time.monotonic() - self._heard_ > self._silence_: self.drop()
+        if self.heard() > self._silence_: self.drop()
 
     def _forget_(self, failure, key: str):
         self._pending_.pop(key, None)

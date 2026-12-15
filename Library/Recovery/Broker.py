@@ -13,7 +13,6 @@ class BrokerAPI:
         self._database_ = database
         self._credential_ = credential
         self._vault_ = VaultAPI(database=database, refreshers={"Spotware": TokenAPI.refresh})
-        self._token_: Union[str, None] = None
 
     @staticmethod
     def masked(number: Union[int, str, None]) -> str:
@@ -25,18 +24,17 @@ class BrokerAPI:
         if values is None: raise LookupError(f"Broker Credential: Failed · No Spotware · {self._credential_} credential in the vault")
         return values
 
-    def _renew_(self) -> str:
+    def _renew_(self, refused: Union[str, None]) -> str:
+        """Returns a token newer than the refused one, rotating the stored token only when no one else has yet."""
         administrator = self._vault_.administrator()
         row = next((row for row in self._vault_.credentials(service="Spotware", by=administrator) if row["Name"] == self._credential_), None)
         if row is None: raise LookupError(f"Broker Renew: Failed · No Spotware · {self._credential_} credential in the vault")
         with PostgresDatabaseAPI(database=self._database_) as db:
             db.executeone(QueryAPI("SELECT pg_advisory_lock(hashtext(:key:))"), key=f"Credential Renew {row['UID']}")
             try:
-                stored = TokenAPI.plain(self._values_().get("AccessToken"))
-                if stored == self._token_: self._vault_.rotate(row["UID"])
-                self._token_ = TokenAPI.plain(self._values_().get("AccessToken"))
+                if TokenAPI.plain(self._values_().get("AccessToken")) == refused: self._vault_.rotate(row["UID"])
+                return TokenAPI.plain(self._values_().get("AccessToken"))
             finally: db.executeone(QueryAPI("SELECT pg_advisory_unlock(hashtext(:key:))"), key=f"Credential Renew {row['UID']}")
-        return self._token_
 
     def account(self, number: int) -> dict:
         for account in self._values_().get("Accounts") or []:
@@ -45,7 +43,6 @@ class BrokerAPI:
 
     def client(self, number: int) -> SpotwareAPI:
         values, account = self._values_(), self.account(number)
-        self._token_ = TokenAPI.plain(values.get("AccessToken"))
         host = "live.ctraderapi.com" if account.get("Live") else "demo.ctraderapi.com"
         return SpotwareAPI.of(values, account=int(account["AccountId"]), renew=self._renew_, host=host)
 

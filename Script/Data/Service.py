@@ -24,7 +24,6 @@ class DataServiceAPI:
         self._credential_ = credential
         self._keeper_ = database if vault is MISSING else vault
         self._vault_ = VaultAPI(database=self._keeper_, refreshers={"Spotware": TokenAPI.refresh})
-        self._token_: Union[str, None] = None
         self._stop_ = threading.Event()
         self._ready_ = False
         self._log_ = LoggingAPI(database)
@@ -37,18 +36,17 @@ class DataServiceAPI:
     def _stored_(self) -> Union[str, None]:
         return TokenAPI.plain(self._values_().get("AccessToken"))
 
-    def _renew_(self) -> str:
+    def _renew_(self, refused: Union[str, None]) -> str:
+        """Returns a token newer than the refused one, rotating the stored token only when no other connection or service has yet."""
         administrator = self._vault_.administrator()
         row = next((row for row in self._vault_.credentials(service="Spotware", by=administrator) if row["Name"] == self._credential_), None)
         if row is None: raise LookupError(f"Credential Renew: Failed · No Spotware · {self._credential_} credential in the vault")
         with PostgresDatabaseAPI(database=self._keeper_) as db:
             db.executeone(QueryAPI("SELECT pg_advisory_lock(hashtext(:key:))"), key=f"Credential Renew {row['UID']}")
             try:
-                stored = self._stored_()
-                if stored == self._token_: self._vault_.rotate(row["UID"])
-                self._token_ = self._stored_()
+                if self._stored_() == refused: self._vault_.rotate(row["UID"])
+                return self._stored_()
             finally: db.executeone(QueryAPI("SELECT pg_advisory_unlock(hashtext(:key:))"), key=f"Credential Renew {row['UID']}")
-        return self._token_
 
     def accounts(self, *, live: bool = False) -> list[dict]:
         return [account for account in self._values_().get("Accounts") or [] if bool(account.get("Live")) == live]
@@ -69,9 +67,7 @@ class DataServiceAPI:
         raise LookupError(f"Account Lookup: Failed · No demo account at {provider}")
 
     def client(self, account: int) -> SpotwareAPI:
-        values = self._values_()
-        self._token_ = TokenAPI.plain(values.get("AccessToken"))
-        return SpotwareAPI.of(values, account=account, renew=self._renew_)
+        return SpotwareAPI.of(self._values_(), account=account, renew=self._renew_)
 
     def ready(self, detail: str = "") -> None:
         if self._ready_: return
@@ -123,14 +119,8 @@ class SupervisorAPI(DataServiceAPI):
     def tracked(self) -> dict:
         raise NotImplementedError
 
-    def report(self, tracked: dict) -> None:
-        return None
-
     def live(self, tracked: dict) -> int:
         with self._lock_: return len(set(tracked) & self._ready_workers_)
-
-    def required(self, tracked: dict) -> dict:
-        return tracked
 
     def _forward_(self, key: int, process: subprocess.Popen) -> None:
         for line in process.stdout:
@@ -176,9 +166,7 @@ class SupervisorAPI(DataServiceAPI):
             crashes, last = self._crashes_.get(key, (0, 0.0))
             if crashes and clock - last < min(self._backoff_ * crashes, self._longest_()): continue
             self._spawn_(key, label)
-        required = self.required(tracked)
-        if self.live(required) == len(required): self.ready(f"{len(required)} Workers Caught Up")
-        self.report(tracked)
+        if self.live(tracked) == len(tracked): self.ready(f"{len(tracked)} Workers Caught Up")
 
     def work(self) -> None:
         try:

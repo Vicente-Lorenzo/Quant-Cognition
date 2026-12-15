@@ -12,11 +12,27 @@ class StreamingAPI(ServiceAPI):
               callback: Callable,
               frame: bool = False,
               limit: Union[int, Missing] = MISSING,
-              timeout: Union[float, None] = None) -> int:
-        ids = [int(i) for i in self._api_.flatten(symbols)]
+              timeout: Union[float, None] = None,
+              opened: Union[Callable, Missing] = MISSING) -> int:
+        """
+        Streams the price changes of some symbols, blocking until the limit, the timeout or a disconnection.
+
+        Args:
+            symbols: The broker's symbol numbers.
+            callback: Receives each tick as a row, on the connection's own thread.
+            frame: Whether each tick comes as a frame instead.
+            limit: The number of ticks after which to stop.
+            timeout: The seconds after which to stop.
+            opened: Called once the server has taken the subscription.
+
+        Returns:
+            The number of ticks delivered.
+        """
+        ids = list(dict.fromkeys(int(i) for i in self._api_.flatten(symbols)))
+        wanted = frozenset(ids)
         stamp, ask, bid = str(TickAPI.ID.Timestamp), str(TickAPI.ID.Ask), str(TickAPI.ID.Bid)
         def _decode_(payload) -> list:
-            if payload.symbolId not in ids or not (payload.HasField("bid") or payload.HasField("ask")): return []
+            if payload.symbolId not in wanted or not (payload.HasField("bid") or payload.HasField("ask")): return []
             row = {
                 "Symbol": int(payload.symbolId),
                 stamp: self._api_._optional_(payload, "timestamp", self._api_._stamp_),
@@ -26,7 +42,7 @@ class StreamingAPI(ServiceAPI):
             return [self._api_.frame([row]) if frame else row]
         subscribe = [self._api_._message_("ProtoOASubscribeSpotsReq", symbolId=ids, subscribeToSpotTimestamp=True)]
         unsubscribe = [self._api_._message_("ProtoOAUnsubscribeSpotsReq", symbolId=ids)]
-        return self._api_._listen_(subscribe, unsubscribe, PROTO_OA_SPOT_EVENT, _decode_, callback, limit=limit, timeout=timeout)
+        return self._api_._listen_(subscribe, unsubscribe, PROTO_OA_SPOT_EVENT, _decode_, callback, limit=limit, timeout=timeout, opened=opened)
 
     def bars(self,
              symbol: int,

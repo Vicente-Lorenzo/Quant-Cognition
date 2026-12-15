@@ -36,7 +36,7 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
                  port: int = 5035,
                  timeout: int = 10,
                  historical_timeout: int = 60,
-                 renew: Union[Callable[[], str], Missing] = MISSING,
+                 renew: Union[Callable[[Union[str, None]], str], Missing] = MISSING,
                  legacy: bool = False) -> None:
         super().__init__(legacy=legacy)
 
@@ -48,7 +48,7 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
         self._port_: int = port
         self._timeout_: int = timeout
         self._historical_timeout_: int = historical_timeout
-        self._renew_: Union[Callable[[], str], Missing] = renew
+        self._renew_: Union[Callable[[Union[str, None]], str], Missing] = renew
 
         self._connection_ = None
         self._connected_event_: Union[threading.Event, None] = None
@@ -59,6 +59,7 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
         self._app_authed_: bool = False
         self._account_authed_: bool = False
         self._generation_: int = 0
+        self._restorations_: int = 0
         self._failures_: int = 0
         self._subscribers_: list = []
         self._subscriptions_: dict = {}
@@ -107,7 +108,7 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
         self._ready_.set()
 
     def _renew_token_(self) -> None:
-        self._access_token_ = self._renew_()
+        self._access_token_ = self._renew_(self._access_token_)
         self._log_.info("Token Operation: Renewed")
 
     def _authenticate_(self) -> None:
@@ -138,6 +139,8 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
                 for messages in list(self._subscriptions_.values()):
                     for message in messages: self._resubscribe_(message)
                 self._failures_ = 0
+                # Counted before requests flow again, so a reader that sees the session ready also sees it was broken
+                self._restorations_ += 1
                 self._ready_.set()
                 self._log_.info(lambda: f"Connection Operation: Restored ({len(self._subscriptions_)} Subscriptions)")
             except Exception as error:
@@ -154,6 +157,14 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
 
     def connected(self) -> bool:
         return self._connection_ is not None and bool(getattr(self._connection_, "Connected", False))
+
+    def heard(self) -> float:
+        """Returns the seconds since the server last sent anything, heartbeats included."""
+        return self._connection_.heard()
+
+    def session(self) -> Union[int, None]:
+        """Returns how many times the session was restored, or None while it is broken: an equal answer later means nothing was missed between."""
+        return self._restorations_ if self._ready_.is_set() else None
 
     def _on_disconnected_(self, client, reason) -> None:
         self._ready_.clear()
@@ -254,25 +265,30 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
         return message
 
     @staticmethod
-    def _transient_(code: str, description: str) -> bool:
-        return code == "BLOCKED_PAYLOAD_TYPE" or (code == "UNKNOWN_ERROR" and description == "Can't request tickdata")
+    def _wait_(payload) -> Union[int, None]:
+        """
+        Reads from a refusal when the server will take the request again.
 
-    @staticmethod
-    def _spent_(code: str, description: str) -> bool:
-        """Tells whether the server refused because this clock minute's allowance is used up; it starts afresh with the next one."""
-        return code == "REQUEST_FREQUENCY_EXCEEDED" and "per minute" in description
+        Args:
+            payload: The error message.
+
+        Returns:
+            The seconds to wait: what the server names when a connection sends too fast, or the rest of the clock minute
+            when the account's tick allowance is used up. None when waiting does not help.
+        """
+        if payload.errorCode == "BLOCKED_PAYLOAD_TYPE": return max(int(getattr(payload, "retryAfter", 0)), 1)
+        # One second past the minute, so a server clock slightly behind this one has turned it too
+        if payload.errorCode == "REQUEST_FREQUENCY_EXCEEDED" and "per minute" in payload.description: return 61 - int(time.time() % 60)
+        return None
 
     def _send_(self, request, timeout: Union[int, Missing] = MISSING):
-        for delay in (1, 2, 4, 8, None):
+        for left in (4, 3, 2, 1, 0):
             response = blockingCallFromThread(reactor, self._connection_.send, request, timeout=self._timeout_ if timeout is MISSING else timeout)
             if not hasattr(response, "payloadType"): return response
             payload = ClientAPI.payload(response)
             if response.payloadType not in (PROTO_OA_ERROR_RES, ERROR_RES): return payload
-            description = getattr(payload, "description", "")
-            spent = self._spent_(payload.errorCode, description)
-            if not (spent or self._transient_(payload.errorCode, description)) or delay is None: raise RuntimeError(f"{payload.errorCode} · {description}" if description else payload.errorCode)
-            # One second past the minute, so a server clock slightly behind this one has turned it too
-            if spent: delay = 61 - int(time.time() % 60)
+            description, delay = getattr(payload, "description", ""), self._wait_(payload)
+            if not left or delay is None: raise RuntimeError(f"{payload.errorCode} · {description}" if description else payload.errorCode)
             self._log_.warning(lambda delay=delay, code=payload.errorCode: f"Request Operation: Throttled ({type(request).__name__}) · {code} · Retrying in {delay}s")
             time.sleep(delay)
 
@@ -317,7 +333,8 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
                  decode: Callable,
                  callback: Callable,
                  limit: Union[int, Missing] = MISSING,
-                 timeout: Union[float, None] = None) -> int:
+                 timeout: Union[float, None] = None,
+                 opened: Union[Callable, Missing] = MISSING) -> int:
         done, lock, count, failure = threading.Event(), threading.Lock(), 0, None
         def _handler_(message) -> None:
             nonlocal count, failure
@@ -341,13 +358,16 @@ class SpotwareAPI(ServiceAPI, DataframeAPI):
             self._await_()
             self._subscriptions_[id(subscribe)] = subscribe
             for message in subscribe: self._resubscribe_(message)
+            if opened is not MISSING: opened()
             done.wait(timeout=timeout)
             if failure is not None: raise failure
             if self._stopping_ and not (limit is not MISSING and count >= limit): raise ConnectionError("Session Stopped")
         except KeyboardInterrupt:
             self._log_.info(lambda: f"Stream Operation: Interrupted by User ({count} Updates)")
         except Exception as error:
-            self._log_.failure(lambda error=error: f"Stream Operation: Failed · {error}")
+            # Closing the session under a stream is how its owner ends it, not a failure
+            if self._stopping_: self._log_.debug(lambda error=error: f"Stream Operation: Ended · {error}")
+            else: self._log_.failure(lambda error=error: f"Stream Operation: Failed · {error}")
             raise
         finally:
             with lock: done.set()

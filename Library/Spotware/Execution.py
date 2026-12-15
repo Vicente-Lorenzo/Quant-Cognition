@@ -1,4 +1,5 @@
 import time
+import threading
 
 from typing import Union
 from datetime import datetime
@@ -6,7 +7,7 @@ from collections.abc import Sequence
 
 from Library.Database.Dataframe import pd, pl
 from Library.Book.Order import TimeInForce
-from Library.Spotware.Messages import ProtoOAExecutionEvent, ProtoOAOrderErrorEvent, ProtoOAOrderType, ProtoOATimeInForce, ProtoOATradeSide
+from Library.Spotware.Messages import PROTO_OA_EXECUTION_EVENT, ProtoOAExecutionEvent, ProtoOAOrderErrorEvent, ProtoOAOrderType, ProtoOATimeInForce, ProtoOATradeSide
 from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 
@@ -30,12 +31,38 @@ class ExecutionAPI(ServiceAPI):
         n = lengths.pop()
         return [{k: (v[i] if cls._is_seq_(v) else v) for k, v in kwargs.items()} for i in range(n)]
 
+    @staticmethod
+    def _patience_() -> float:
+        """Returns the seconds an order waits for a pending stop loss or take profit to leave the symbol."""
+        return 3.5
+
     def _submit_(self, name: str, **fields):
-        for delay in (0.5, 1.0, 2.0, None):
-            payload = self._api_._request_(name, **fields)
-            if not isinstance(payload, ProtoOAOrderErrorEvent) or payload.errorCode != "CONCURRENT_MODIFICATION" or delay is None: return payload
-            self._log_.warning(lambda delay=delay: f"Request Operation: Deferred ({name}) · CONCURRENT_MODIFICATION · Retrying in {delay}s")
-            time.sleep(delay)
+        """
+        Sends an order message, and sends it again when the server refuses it because a stop loss or take profit on the symbol
+        is still being cancelled: each execution event may be that cancellation, so each one is worth another try.
+
+        Args:
+            name: The message name.
+            **fields: The message fields.
+
+        Returns:
+            The server's answer; the refusal itself when the symbol does not settle in time.
+        """
+        settled, deadline = threading.Event(), time.monotonic() + self._patience_()
+        def _hear_(message) -> None:
+            if message.payloadType == PROTO_OA_EXECUTION_EVENT: settled.set()
+        self._api_._subscribe_(_hear_)
+        try:
+            waiting = True
+            while True:
+                # Cleared before sending: an event that arrives while the refusal travels back still counts
+                settled.clear()
+                payload = self._api_._request_(name, **fields)
+                if not waiting or not isinstance(payload, ProtoOAOrderErrorEvent) or payload.errorCode != "CONCURRENT_MODIFICATION": return payload
+                self._log_.warning(lambda: f"Request Operation: Deferred ({name}) · CONCURRENT_MODIFICATION · Waiting for the Pending Order")
+                # An event that never comes costs one last try, not the order
+                waiting = settled.wait(max(deadline - time.monotonic(), 0))
+        finally: self._api_._unsubscribe_(_hear_)
 
     def _execution_(self, payload) -> dict:
         row = {"ResponseType": type(payload).__name__ if payload is not None else "", "ExecutionType": None, "OrderID": None, "PositionID": None, "DealID": None, "ErrorCode": None, "Description": None}

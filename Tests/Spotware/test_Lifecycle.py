@@ -90,7 +90,7 @@ def test_an_account_disconnect_reauthenticates_only_its_own_account(monkeypatch)
     assert [name for name, _ in recorder.sent] == ["ProtoOAAccountAuthReq"]
 
 def test_an_invalidated_token_is_renewed_before_the_account_authenticates(monkeypatch):
-    api, recorder = _session_(monkeypatch, renew=lambda: "new")
+    api, recorder = _session_(monkeypatch, renew=lambda refused: {"old": "new"}[refused])
     api._app_authed_ = api._account_authed_ = True
     api._on_message_(None, _wrapped_(ProtoOAAccountsTokenInvalidatedEvent(ctidTraderAccountIds=[7], reason="Expired")))
     assert api._ready_.wait(timeout=5)
@@ -110,7 +110,7 @@ def test_events_are_ignored_while_stopping(monkeypatch):
     assert api._ready_.is_set() and recorder.sent == []
 
 def test_a_refused_account_auth_renews_the_token_once(monkeypatch):
-    api, recorder = _session_(monkeypatch, renew=lambda: "new", failures={"ProtoOAAccountAuthReq": 1})
+    api, recorder = _session_(monkeypatch, renew=lambda refused: {"old": "new"}[refused], failures={"ProtoOAAccountAuthReq": 1})
     api._authenticate_()
     assert recorder.sent == [("ProtoOAApplicationAuthReq", None), ("ProtoOAAccountAuthReq", "old"), ("ProtoOAAccountAuthReq", "new")]
     assert api._account_authed_

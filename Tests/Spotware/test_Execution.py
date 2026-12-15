@@ -348,21 +348,29 @@ def _refusal_(code, description):
     return err
 
 def test_a_concurrent_modification_is_retried_until_the_order_is_accepted(spotware, monkeypatch):
-    slept = []
-    monkeypatch.setattr("Library.Spotware.Execution.time.sleep", slept.append)
+    # The stop loss reports its cancellation while each refusal is on its way, so neither try waits for the clock
+    monkeypatch.setattr(type(spotware.execution), "_patience_", staticmethod(lambda: 60.0))
+    def refused(request, api):
+        api.push(ProtoOAExecutionEvent(ctidTraderAccountId=123, executionType=5))
+        return _refusal_("CONCURRENT_MODIFICATION", "Cannot modify position while Stop Loss/Take Profit order is pending execution")
     accepted = ProtoOAExecutionEvent()
     accepted.ctidTraderAccountId, accepted.executionType = 123, 2
     accepted.order.orderId = 77
-    spotware._responses_.extend([_refusal_("CONCURRENT_MODIFICATION", "Cannot modify position while Stop Loss/Take Profit order is pending execution")] * 2 + [accepted])
+    spotware._responses_.extend([refused, refused, accepted])
     df = spotware.execution.limit_buy_order(symbol=1, volume=1000, price=1.05)
-    assert df["OrderID"][0] == 77 and slept == [0.5, 1.0] and len(spotware._sent_) == 3
+    assert df["OrderID"][0] == 77 and len(spotware._sent_) == 3
+    assert spotware._subscribers_ == []
 
-def test_a_refused_order_carries_no_identifier_and_is_not_retried(spotware, monkeypatch):
-    slept = []
-    monkeypatch.setattr("Library.Spotware.Execution.time.sleep", slept.append)
+def test_an_order_whose_stop_loss_never_settles_is_tried_once_more_and_then_refused(spotware, monkeypatch):
+    monkeypatch.setattr(type(spotware.execution), "_patience_", staticmethod(lambda: 0.05))
+    spotware._responses_.extend([_refusal_("CONCURRENT_MODIFICATION", "Pending")] * 2)
+    df = spotware.execution.limit_buy_order(symbol=1, volume=1000, price=1.05)
+    assert df["ErrorCode"][0] == "CONCURRENT_MODIFICATION" and len(spotware._sent_) == 2
+
+def test_a_refused_order_carries_no_identifier_and_is_not_retried(spotware):
     spotware._responses_.append(_refusal_("NOT_ENOUGH_MONEY", "Not enough money"))
     df = spotware.execution.market_order("BUY", symbol=1, volume=1000)
-    assert df["ErrorCode"][0] == "NOT_ENOUGH_MONEY" and df["OrderID"][0] is None and df["PositionID"][0] is None and slept == []
+    assert df["ErrorCode"][0] == "NOT_ENOUGH_MONEY" and df["OrderID"][0] is None and df["PositionID"][0] is None and len(spotware._sent_) == 1
 
 def test_closing_a_position_that_is_not_open_names_it(spotware):
     spotware._responses_.append(ProtoOAReconcileRes(ctidTraderAccountId=123))

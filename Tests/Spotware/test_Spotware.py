@@ -78,28 +78,25 @@ def test_send_raises_on_error_payload(monkeypatch):
     monkeypatch.setattr("Library.Spotware.Spotware.blockingCallFromThread", lambda reactor, function, *args, **kwargs: wrapped)
     with pytest.raises(RuntimeError, match="BAD · nope"):
         api._send_(object())
-def _throttled_(monkeypatch, answers, code="BLOCKED_PAYLOAD_TYPE", description="You are being rate limited"):
+def _throttled_(monkeypatch, answers, code="BLOCKED_PAYLOAD_TYPE", description="You are being rate limited", **fields):
     api = SpotwareAPI(client_id="x", client_secret="y")
     api._connection_ = type("Connection", (), {"send": None})()
-    throttle = ProtoOAErrorRes(errorCode=code, description=description)
+    throttle = ProtoOAErrorRes(errorCode=code, description=description, **fields)
     wrapped = ProtoMessage(payloadType=throttle.payloadType, payload=throttle.SerializeToString())
     replies, slept = iter(wrapped if answer is None else answer for answer in answers), []
     monkeypatch.setattr("Library.Spotware.Spotware.blockingCallFromThread", lambda reactor, function, *args, **kwargs: next(replies))
     monkeypatch.setattr("Library.Spotware.Spotware.time.sleep", slept.append)
     return api, slept
-def test_send_backs_off_on_the_throttle_code_and_retries(monkeypatch):
+def test_send_waits_as_long_as_the_server_asks_and_retries(monkeypatch):
     authed = ProtoOAApplicationAuthRes()
-    api, slept = _throttled_(monkeypatch, [None, None, ProtoMessage(payloadType=authed.payloadType, payload=authed.SerializeToString())])
-    assert type(api._send_(object())).__name__ == "ProtoOAApplicationAuthRes" and slept == [1, 2]
+    api, slept = _throttled_(monkeypatch, [None, None, ProtoMessage(payloadType=authed.payloadType, payload=authed.SerializeToString())], retryAfter=3)
+    assert type(api._send_(object())).__name__ == "ProtoOAApplicationAuthRes" and slept == [3, 3]
 def test_send_gives_up_after_the_last_back_off(monkeypatch):
     api, slept = _throttled_(monkeypatch, [None] * 5)
     with pytest.raises(RuntimeError, match="BLOCKED_PAYLOAD_TYPE · You are being rate limited"):
         api._send_(object())
-    assert slept == [1, 2, 4, 8]
-def test_send_retries_the_tick_data_refusal_and_nothing_else_of_its_code(monkeypatch):
-    authed = ProtoOAApplicationAuthRes()
-    api, slept = _throttled_(monkeypatch, [None, ProtoMessage(payloadType=authed.payloadType, payload=authed.SerializeToString())], code="UNKNOWN_ERROR", description="Can't request tickdata")
-    assert type(api._send_(object())).__name__ == "ProtoOAApplicationAuthRes" and slept == [1]
+    assert slept == [1, 1, 1, 1]
+def test_send_raises_at_once_where_waiting_does_not_help(monkeypatch):
     api, slept = _throttled_(monkeypatch, [None], code="UNKNOWN_ERROR", description="Something else")
     with pytest.raises(RuntimeError, match="UNKNOWN_ERROR · Something else"):
         api._send_(object())

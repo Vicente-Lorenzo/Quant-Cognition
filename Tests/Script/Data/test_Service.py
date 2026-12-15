@@ -63,13 +63,11 @@ def test_a_refused_token_is_rotated_once_however_many_workers_ask(monkeypatch):
     monkeypatch.setattr(service._vault_, "credentials", lambda service=None, by=None: [{"UID": "probe-renew", "Name": "cTrader ID"}])
     monkeypatch.setattr(service._vault_, "rotate", lambda uid: rotations.append(uid) or stored.append("new"))
     monkeypatch.setattr(service, "_values_", lambda: {"AccessToken": stored[-1]})
-    service._token_ = "old"
-    assert service._renew_() == "new" and rotations == ["probe-renew"]
+    assert service._renew_("old") == "new" and rotations == ["probe-renew"]
     other = ReadyAPI(database="Tests", vault="Tests")
     for name, value in (("administrator", service._vault_.administrator), ("credentials", service._vault_.credentials), ("rotate", service._vault_.rotate)): monkeypatch.setattr(other._vault_, name, value)
     monkeypatch.setattr(other, "_values_", lambda: {"AccessToken": stored[-1]})
-    other._token_ = "old"
-    assert other._renew_() == "new" and rotations == ["probe-renew"]
+    assert other._renew_("old") == "new" and rotations == ["probe-renew"]
 
 def test_only_crashes_in_a_row_lengthen_a_workers_wait(monkeypatch):
     class CrashingAPI(IdleAPI):
