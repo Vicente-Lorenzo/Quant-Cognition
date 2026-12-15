@@ -1,8 +1,10 @@
+"""Test of the contract propagation from a tick's security to its prices."""
 from Library.Market.Tick import TickAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Contract import ContractAPI
 
 def test_tick_security_propagates_contract():
+    """Setting a tick's security gives its contract to every price, including prices set later."""
     c1 = ContractAPI(PipSize=0.0001)
     s1 = SecurityAPI()
     s1.Contract = c1

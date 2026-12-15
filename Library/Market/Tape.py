@@ -1,3 +1,9 @@
+"""The tick tape: one security's ticks as four arrays, the `Market.Tick` hypertable behind them and the bars built from them.
+
+`TapeAPI` reads a window of ticks (in parallel, optionally into shared memory), writes it back, builds bars on demand,
+routes the currency conversions and materializes bars with their ticks as a frame. `ShareAPI` owns the shared blocks a parent
+hands to its workers. Prices are stored as integers in 1/100 000 and read as floats.
+"""
 from __future__ import annotations
 
 from typing import Union
@@ -18,6 +24,17 @@ from Library.Utility.Typing import MISSING, Missing
 
 @dataclass(frozen=True)
 class TapeAPI:
+    """One security's ticks as four aligned arrays: epoch-millisecond stamps, asks, bids and volumes.
+
+    Attributes:
+        Security: The security's UID.
+        Stamps: The tick moments in epoch milliseconds, ascending.
+        Asks: The ask prices.
+        Bids: The bid prices.
+        Volumes: The tick volumes; a tick without a stored size counts the sides that moved (1 or 2).
+        Bounds: The `(low, high)` epoch milliseconds the tape was read for, or `None` for a derived view.
+        Memory: The shared block the arrays live in, or `None` for private arrays.
+    """
 
     Security: int
     Stamps: np.ndarray
@@ -29,39 +46,90 @@ class TapeAPI:
 
     @staticmethod
     def _table_() -> str:
+        """Names the tick table, quoted."""
         return '"Market"."Tick"'
 
     @staticmethod
     def _interval_() -> int:
+        """Gives the hypertable's chunk length.
+
+        Returns:
+            31 days in milliseconds.
+        """
         return 31 * 86_400_000
 
     @staticmethod
     def _row_() -> np.dtype:
+        """Gives the layout of one price row in a binary read: big-endian UID, ask and bid as 64-bit integers."""
         return np.dtype([("UID", ">i8"), ("Ask", ">i8"), ("Bid", ">i8")])
 
     @staticmethod
     def _size_() -> np.dtype:
+        """Gives the layout of one size row in a binary read: big-endian UID and a 64-bit float volume."""
         return np.dtype([("UID", ">i8"), ("Volume", ">f8")])
 
     @staticmethod
     def _bounds_(security: int) -> tuple[int, int]:
+        """Gives the range of UIDs a security owns.
+
+        Args:
+            security: The security's UID.
+
+        Returns:
+            The lowest and highest possible UID of the security.
+        """
         return security << TickAPI.bits(), ((security + 1) << TickAPI.bits()) - 1
 
     @staticmethod
     def _chunks_(low: int, high: int, size: int = 4_000_000) -> list[tuple[int, int]]:
+        """Splits an index range into pieces of at most a given size.
+
+        Args:
+            low: The first index.
+            high: The end index.
+            size: The largest piece.
+
+        Returns:
+            The `(start, stop)` pairs covering the range; the last stops at `high`.
+        """
         return [(start, min(start + size, high)) for start in range(low, high, size)]
 
     @staticmethod
     def _moments_(stamps: np.ndarray) -> pl.Series:
+        """Converts epoch milliseconds to a microsecond datetime series.
+
+        Args:
+            stamps: The stamps in epoch milliseconds.
+        """
         return pl.Series(stamps).cast(pl.Datetime("ms")).cast(pl.Datetime("us"))
 
     @staticmethod
     def _length_(timeframe: TimeframeAPI) -> timedelta:
+        """Gives a timeframe's duration.
+
+        Args:
+            timeframe: The timeframe.
+
+        Returns:
+            The duration.
+
+        Raises:
+            ValueError: If the timeframe counts ticks and so has no duration.
+        """
         if timeframe.IsTick: raise ValueError(f"Timeframe {timeframe.UID}: Failed · Due to tick bars having no duration")
         return timedelta(seconds=timeframe.Seconds)
 
     @classmethod
     def _spans_(cls, low: int, high: int) -> list[tuple[int, int]]:
+        """Splits a UID range at the hypertable's chunk boundaries so that each piece is one chunk's read.
+
+        Args:
+            low: The first UID.
+            high: The last UID.
+
+        Returns:
+            The inclusive `(low, high)` pairs in order; empty when `high < low`.
+        """
         if high < low: return []
         interval = cls._interval_()
         starts = [low, *range((low // interval + 1) * interval, high + 1, interval)]
@@ -69,6 +137,18 @@ class TapeAPI:
 
     @staticmethod
     def _zone_(first: int, last: int, zone: str) -> tuple[np.ndarray, np.ndarray]:
+        """Finds where a time zone's offset from UTC changes over a span of stamps.
+
+        The offsets are sampled on a 15-minute grid, which is finer than any change of offset.
+
+        Args:
+            first: The first stamp in epoch milliseconds.
+            last: The last stamp in epoch milliseconds.
+            zone: The time zone name.
+
+        Returns:
+            The grid stamps at which a constant offset starts and the offsets (local minus UTC) in milliseconds.
+        """
         step = 900_000
         grid = np.arange(first // step * step, last + step, step, dtype=np.int64)
         offsets = pl.Series(grid).cast(pl.Datetime("ms")).dt.replace_time_zone("UTC").dt.convert_time_zone(zone).dt.replace_time_zone(None).cast(pl.Int64).to_numpy() - grid
@@ -77,6 +157,15 @@ class TapeAPI:
 
     @staticmethod
     def _bucket_(session: np.ndarray, timeframe: TimeframeAPI) -> np.ndarray:
+        """Gives the bar each session-shifted stamp falls in.
+
+        Args:
+            session: Stamps in epoch milliseconds already shifted onto the session clock.
+            timeframe: The timeframe.
+
+        Returns:
+            The bar number: months or years since the epoch for `MN` and `Y`, weeks starting on the session's Monday for `W`, otherwise the count of timeframe lengths.
+        """
         value, day = timeframe.Value or 1, 86_400_000
         match timeframe.Unit:
             case "MN": return session.astype("datetime64[ms]").astype("datetime64[M]").astype(np.int64) // value
@@ -86,6 +175,15 @@ class TapeAPI:
 
     @staticmethod
     def _origins_(keys: np.ndarray, timeframe: TimeframeAPI) -> np.ndarray:
+        """Inverts `_bucket_`: gives the session-clock stamp at which each bar opens.
+
+        Args:
+            keys: The bar numbers `_bucket_` returned.
+            timeframe: The timeframe.
+
+        Returns:
+            The opens in epoch milliseconds on the session clock.
+        """
         value, day = timeframe.Value or 1, 86_400_000
         match timeframe.Unit:
             case "MN": return (keys * value).astype("datetime64[M]").astype("datetime64[ms]").astype(np.int64)
@@ -95,6 +193,19 @@ class TapeAPI:
 
     @staticmethod
     def _first_(values: np.ndarray, reduce: np.ufunc, starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
+        """Finds the first occurrence of each bar's extreme.
+
+        A bar of 1 024 ticks or more costs one `argmax` or `argmin`; shorter bars (on average) are cheaper as one pass over the whole array.
+
+        Args:
+            values: The series to search.
+            reduce: `np.maximum` for the highs, `np.minimum` for the lows.
+            starts: The index at which each bar starts.
+            lengths: The tick count of each bar.
+
+        Returns:
+            The index in `values` of each bar's first extreme.
+        """
         if lengths.sum() >= 1024 * lengths.size:
             pick = np.argmax if reduce is np.maximum else np.argmin
             return np.fromiter((start + pick(values[start:start + length]) for start, length in zip(starts.tolist(), lengths.tolist())), dtype=np.int64, count=starts.size)
@@ -103,6 +214,20 @@ class TapeAPI:
 
     @classmethod
     def _view_(cls, security: int, memory: BlockAPI, size: int, bounds: tuple[int, int], writeable: bool) -> TapeAPI:
+        """Wraps a shared block as a tape without copying.
+
+        The block holds the stamps, asks, bids and volumes one after the other, 8 bytes per tick each.
+
+        Args:
+            security: The security's UID.
+            memory: The block.
+            size: The tick count.
+            bounds: The window the tape was read for.
+            writeable: Whether the arrays may be written (the creator decodes into them, a worker only reads).
+
+        Returns:
+            The tape.
+        """
         stamps = np.frombuffer(memory.buf, dtype=np.int64, count=size, offset=0)
         asks = np.frombuffer(memory.buf, dtype=np.float64, count=size, offset=8 * size)
         bids = np.frombuffer(memory.buf, dtype=np.float64, count=size, offset=16 * size)
@@ -112,11 +237,32 @@ class TapeAPI:
 
     @classmethod
     def _allocate_(cls, security: int, size: int, bounds: tuple[int, int], shared: bool) -> TapeAPI:
+        """Creates the arrays of a tape about to be filled.
+
+        Args:
+            security: The security's UID.
+            size: The tick count.
+            bounds: The window the tape is read for.
+            shared: Whether to put the arrays in a new shared block; an empty tape is never shared.
+
+        Returns:
+            The tape with uninitialized arrays.
+        """
         if not shared or not size: return cls(Security=security, Stamps=np.empty(size, dtype=np.int64), Asks=np.empty(size), Bids=np.empty(size), Volumes=np.empty(size), Bounds=bounds)
         return cls._view_(security, BlockAPI(create=True, size=32 * size), size, bounds, True)
 
     @classmethod
     def _part_(cls, db: PostgresDatabaseAPI, low: int, high: int) -> tuple[np.ndarray, np.ndarray]:
+        """Reads the ticks of a UID range in two binary values.
+
+        Args:
+            db: The open connection.
+            low: The first UID.
+            high: The last UID.
+
+        Returns:
+            The price rows (UID, ask, bid) and the size rows (UID, volume) of the ticks that report a size; both empty when nothing is stored.
+        """
         row = db.binary(QueryAPI(f'''SELECT STRING_AGG(INT8SEND("UID") || INT8SEND("Ask") || INT8SEND("Bid"), CAST('' AS BYTEA) ORDER BY "UID") AS "Rows",
             STRING_AGG(INT8SEND("UID") || FLOAT8SEND("Volume"), CAST('' AS BYTEA) ORDER BY "UID") FILTER (WHERE "Volume" IS NOT NULL) AS "Sizes"
             FROM {cls._table_()} WHERE "UID" BETWEEN :low: AND :high:'''), low=low, high=high)
@@ -126,15 +272,45 @@ class TapeAPI:
 
     @classmethod
     def _parts_(cls, db: PostgresDatabaseAPI, spans: list, workers: int) -> list:
+        """Reads several UID ranges, on sibling connections in threads when `workers` allows.
+
+        Args:
+            db: The open connection, used as is for a serial read.
+            spans: The inclusive `(low, high)` ranges.
+            workers: The number of connections to read on.
+
+        Returns:
+            The `_part_` result of each range in order of range.
+        """
         if workers <= 1 or len(spans) <= 1: return [cls._part_(db, *span) for span in spans]
         count = min(workers, len(spans))
         def work(group: list) -> list:
+            """Reads one group of ranges on its own sibling connection.
+
+            Args:
+                group: The ranges.
+
+            Returns:
+                The `(range, part)` pair of each.
+            """
             with db.sibling() as sibling: return [(span, cls._part_(sibling, *span)) for span in group]
         with ThreadPoolExecutor(max_workers=count) as pool: results = [item for items in pool.map(work, [spans[index::count] for index in range(count)]) for item in items]
         return [part for _, part in sorted(results, key=lambda item: item[0][0])]
 
     @classmethod
     def _previous_(cls, db: PostgresDatabaseAPI, security: int, low: int) -> Union[tuple, None]:
+        """Reads the last quote before a UID.
+
+        It looks an hour back first and only then to the start of the security, so that the scan names few chunks.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            low: The UID to look before.
+
+        Returns:
+            The `(ask, bid)` row in 1/100 000, or `None` when the security has no earlier tick.
+        """
         floor, _ = cls._bounds_(security)
         for bottom in dict.fromkeys((max(floor, low - 3_600_000), floor)):
             frame = db.executeone(QueryAPI(f'SELECT "Ask", "Bid" FROM {cls._table_()} WHERE "UID" < :low: AND "UID" >= :floor: ORDER BY "UID" DESC LIMIT 1'), low=low, floor=bottom).fetchall(legacy=False)
@@ -142,6 +318,15 @@ class TapeAPI:
         return None
 
     def _decode_(self, part: tuple, offset: int, lead: Union[tuple, None]) -> None:
+        """Decodes one part into its place in the arrays.
+
+        Where no size is stored a tick's volume is the number of sides that moved since the tick before it.
+
+        Args:
+            part: The price rows and the size rows.
+            offset: The index at which the part starts.
+            lead: The `(ask, bid)` row before the part, or `None` when it has no earlier tick (the first tick then counts both sides).
+        """
         rows, sizes = part
         stop, asks, bids = offset + rows.size, rows["Ask"], rows["Bid"]
         np.bitwise_and(rows["UID"], (1 << TickAPI.bits()) - 1, out=self.Stamps[offset:stop])
@@ -153,9 +338,30 @@ class TapeAPI:
         if sizes.size: moved[np.searchsorted(rows["UID"], sizes["UID"])] = sizes["Volume"]
 
     def _starts_(self, pool: ThreadPoolExecutor, edges: np.ndarray, shifts: np.ndarray, timeframe: TimeframeAPI) -> tuple[np.ndarray, np.ndarray]:
+        """Finds where each bar starts.
+
+        The tape is split where the zone's offset changes and cut into pieces for threads; a bar that runs across a piece boundary is not split.
+
+        Args:
+            pool: The thread pool.
+            edges: The stamps at which a constant zone offset starts.
+            shifts: The offset of each stretch plus the session shift, in milliseconds.
+            timeframe: The timeframe.
+
+        Returns:
+            The tick index at which each bar starts and the bar number of each.
+        """
         bounds = np.concatenate(([0], np.searchsorted(self.Stamps, edges[1:], side="left"), [self.Stamps.size]))
         pieces = [(low, high, shifts[index]) for index in range(bounds.size - 1) for low, high in self._chunks_(int(bounds[index]), int(bounds[index + 1]))]
         def work(piece: tuple) -> tuple:
+            """Finds the bar starts inside one piece.
+
+            Args:
+                piece: The `(low, high, shift)` of the piece.
+
+            Returns:
+                The start indexes after the first tick, their bar numbers, and the first and last bar number of the piece.
+            """
             low, high, shift = piece
             keys = self._bucket_(self.Stamps[low:high] + shift, timeframe)
             inner = np.flatnonzero(keys[1:] != keys[:-1]) + 1
@@ -171,11 +377,27 @@ class TapeAPI:
         return np.concatenate(starts), np.concatenate(heads)
 
     def _extremes_(self, pool: ThreadPoolExecutor, starts: np.ndarray) -> dict:
+        """Finds each bar's highs, lows and volume.
+
+        Bars are processed in up to 64 blocks in threads.
+
+        Args:
+            pool: The thread pool.
+            starts: The tick index at which each bar starts.
+
+        Returns:
+            The tick index of the first highest and lowest ask, mid (ask + bid) and bid of each bar, and its summed volume, by column name.
+        """
         count, size = starts.size, self.Stamps.size
         columns = {name: np.empty(count, dtype=np.int64) for name in ("HighAsk", "HighMid", "HighBid", "LowAsk", "LowMid", "LowBid")}
         columns["Volume"] = np.empty(count)
         bounds = np.linspace(0, count, min(count, 64) + 1).astype(np.int64)
         def work(index: int) -> None:
+            """Fills the columns for one block of bars.
+
+            Args:
+                index: The block.
+            """
             first, last = int(bounds[index]), int(bounds[index + 1])
             if first == last: return
             low, high = int(starts[first]), int(starts[last]) if last < count else size
@@ -190,6 +412,16 @@ class TapeAPI:
         return columns
 
     def _ticks_(self, index: np.ndarray, base: Union[tuple, None, Missing], quote: Union[tuple, None, Missing]) -> dict:
+        """Gathers the columns of the ticks at some indexes.
+
+        Args:
+            index: The tick indexes.
+            base: The conversion source of the base currency, `None` for rates of 1, or `MISSING` for no rates.
+            quote: The conversion source of the quote currency, with the same meaning.
+
+        Returns:
+            The columns `UID`, `Volume`, `Security`, `Timestamp`, `Ask`, `Bid` and the four conversions; conversions are null when their source is `MISSING`.
+        """
         stamps = self.Stamps[index]
         columns = {
             "UID": (self.Security << TickAPI.bits()) | stamps,
@@ -208,10 +440,20 @@ class TapeAPI:
 
     @classmethod
     def empty(cls, security: int) -> TapeAPI:
+        """Creates a tape without ticks.
+
+        Args:
+            security: The security's UID.
+        """
         return cls(Security=security, Stamps=np.empty(0, dtype=np.int64), Asks=np.empty(0), Bids=np.empty(0), Volumes=np.empty(0))
 
     @classmethod
     def create(cls, db: PostgresDatabaseAPI) -> None:
+        """Creates the tick table: a hypertable of 31-day chunks, compressed by security and UID, if it does not exist.
+
+        Args:
+            db: The open connection.
+        """
         table = cls._table_()
         db.executeone(QueryAPI("CREATE EXTENSION IF NOT EXISTS timescaledb"))
         db.executeone(QueryAPI('CREATE SCHEMA IF NOT EXISTS "Market"'))
@@ -225,8 +467,31 @@ class TapeAPI:
 
     @staticmethod
     def merge(asks: pl.DataFrame, bids: pl.DataFrame, carry: Union[tuple, None] = None) -> pl.DataFrame:
+        """Merges the two sides of a feed into one row per millisecond.
+
+        The last quote of a millisecond wins on each side; a side that did not quote carries its previous value forward,
+        and a first row with no previous value takes `carry`.
+
+        Args:
+            asks: The ask ticks with `Timestamp` and `Ask` columns.
+            bids: The bid ticks with `Timestamp` and `Bid` columns.
+            carry: The `(ask, bid)` in 1/100 000 before the first tick, or `None`.
+
+        Returns:
+            The rows `Stamp` (epoch milliseconds), `Ask` and `Bid` (1/100 000); rows still missing a side are dropped.
+        """
         stamp = str(TickAPI.ID.Timestamp)
         def side(frame: pl.DataFrame, column: str, other: str) -> pl.DataFrame:
+            """Turns one side's frame into rows of the merged layout.
+
+            Args:
+                frame: The side's ticks.
+                column: The side's price column.
+                other: The other side's column, filled with nulls.
+
+            Returns:
+                The rows `Stamp`, `Ask` and `Bid` in 1/100 000.
+            """
             return frame.select(pl.col(stamp).dt.epoch("ms").alias("Stamp"), (pl.col(column) * 100_000).round().cast(pl.Int64).alias(column), pl.lit(None, dtype=pl.Int64).alias(other)).select("Stamp", "Ask", "Bid")
         merged = pl.concat([side(asks, "Ask", "Bid"), side(bids, "Bid", "Ask")]).sort("Stamp", maintain_order=True)
         merged = merged.group_by("Stamp", maintain_order=True).agg(pl.col("Ask").drop_nulls().last(), pl.col("Bid").drop_nulls().last())
@@ -236,21 +501,68 @@ class TapeAPI:
 
     @classmethod
     def previous(cls, db: PostgresDatabaseAPI, security: int, moment: datetime) -> Union[tuple, None]:
+        """Reads the last quote before a moment.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            moment: The moment to look before.
+
+        Returns:
+            The `(ask, bid)` row in 1/100 000, or `None`.
+        """
         return cls._previous_(db, security, TickAPI.encode(security, moment))
 
     @classmethod
     def _rows_(cls, security: int, frame: pl.DataFrame, by: str) -> pl.DataFrame:
+        """Builds the table rows of a merged frame, stamped with the writer and the time.
+
+        Args:
+            security: The security's UID.
+            frame: The rows `Stamp`, `Ask` and `Bid`.
+            by: The writer's name.
+        """
         return frame.select((pl.col("Stamp") + (security << TickAPI.bits())).alias("UID"), pl.lit(security, dtype=pl.Int32).alias("Security"), "Ask", "Bid",
                             pl.lit(f"{utc_now():%Y-%m-%d %H:%M:%S.%f}+00:00").alias("UpdatedAt"), pl.lit(by).alias("UpdatedBy"))
 
     @staticmethod
     def _covering_(db: PostgresDatabaseAPI, low: int, high: int) -> list[str]:
+        """Names the chunks that overlap a UID range.
+
+        Deleting through the chunks rather than the hypertable locks only those chunks.
+
+        Args:
+            db: The open connection.
+            low: The first UID.
+            high: The last UID.
+
+        Returns:
+            The quoted chunk names.
+        """
         frame = db.executeone(QueryAPI("""SELECT QUOTE_IDENT(chunk_schema) || '.' || QUOTE_IDENT(chunk_name) AS "Chunk" FROM timescaledb_information.chunks WHERE hypertable_schema = 'Market' AND hypertable_name = 'Tick'
             AND range_start_integer <= :high: AND range_end_integer > :low:"""), low=low, high=high).fetchall(legacy=False)
         return frame["Chunk"].to_list() if frame.height else []
 
     @classmethod
     def write(cls, db: PostgresDatabaseAPI, security: int, frame: pl.DataFrame, start: datetime, stop: datetime, by: str) -> int:
+        """Replaces a window of a security's ticks in one transaction.
+
+        The window is deleted from the chunks that cover it and the rows are copied in.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            frame: The rows `Stamp`, `Ask` and `Bid`; rows outside `[start, stop)` are ignored.
+            start: The window's first moment.
+            stop: The window's end, exclusive.
+            by: The writer's name.
+
+        Returns:
+            The number of rows written.
+
+        Raises:
+            BaseException: Whatever the write raised, after the transaction is rolled back.
+        """
         low, high = datetime_to_epoch(start), datetime_to_epoch(stop)
         frame = frame.filter((pl.col("Stamp") >= low) & (pl.col("Stamp") < high))
         first, last = TickAPI.encode(security, start), TickAPI.encode(security, stop) - 1
@@ -266,6 +578,18 @@ class TapeAPI:
 
     @classmethod
     def extend(cls, db: PostgresDatabaseAPI, security: int, frame: pl.DataFrame, start: datetime, by: str) -> int:
+        """Upserts the rows of a live window from a moment on.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            frame: The rows `Stamp`, `Ask` and `Bid`; earlier rows are ignored.
+            start: The first moment kept.
+            by: The writer's name.
+
+        Returns:
+            The number of rows written.
+        """
         frame = frame.filter(pl.col("Stamp") >= datetime_to_epoch(start))
         if not frame.is_empty(): db.upsert(schema="Market", table="Tick", data=cls._rows_(security, frame, by), key=["UID"])
         return frame.height
@@ -292,6 +616,16 @@ class TapeAPI:
 
     @classmethod
     def compress(cls, db: PostgresDatabaseAPI, security: int, before: datetime) -> int:
+        """Compresses a security's chunks that end before a moment and are not yet compressed.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            before: The moment before which chunks are compressed.
+
+        Returns:
+            The number of chunks found uncompressed.
+        """
         low, high = TickAPI.encode(security, datetime(1970, 1, 1)), TickAPI.encode(security, before)
         chunks = db.executeone(QueryAPI("""SELECT QUOTE_IDENT(chunk_schema) || '.' || QUOTE_IDENT(chunk_name) AS "Chunk" FROM timescaledb_information.chunks WHERE hypertable_schema = 'Market' AND hypertable_name = 'Tick'
             AND NOT is_compressed AND range_start_integer >= :low: AND range_end_integer <= :high: ORDER BY range_start_integer"""), low=low, high=high).fetchall(legacy=False)
@@ -300,6 +634,22 @@ class TapeAPI:
 
     @classmethod
     def _leg_(cls, db: PostgresDatabaseAPI, security: SecurityAPI, leg: tuple[int, bool, str], tape: TapeAPI, workers: int, shelf: Union[dict, Missing]) -> tuple[TapeAPI, bool]:
+        """Reads the quotes that one leg of a currency conversion needs.
+
+        Args:
+            db: The open connection.
+            security: The security the tape belongs to.
+            leg: The `(security UID, inverse, ticker)` of the leg.
+            tape: The tape to convert; the leg covers its span plus a week before it.
+            workers: The connections to read on.
+            shelf: The tapes already in memory by security, or `MISSING`.
+
+        Returns:
+            The leg's tape and whether its quotes are inverted; the security's own tape is reused when it is the leg.
+
+        Raises:
+            ValueError: If the leg has no quote at or before the tape's first tick.
+        """
         uid, inverse, ticker = leg
         if uid == security.UID: return tape, inverse
         source = cls.read(db, uid, epoch_to_datetime(int(tape.Stamps[0])) - timedelta(days=7), epoch_to_datetime(int(tape.Stamps[-1])), workers=workers, shelf=(shelf or {}).get(uid, MISSING))
@@ -308,6 +658,21 @@ class TapeAPI:
 
     @staticmethod
     def route(db: PostgresDatabaseAPI, security: SecurityAPI, asset: str, account: str, bridge: Union[str, Missing] = MISSING) -> list[tuple[int, bool, str]]:
+        """Finds the pairs that convert one currency into another.
+
+        Args:
+            db: The open connection.
+            security: A security of the provider whose pairs are used.
+            asset: The currency to convert.
+            account: The currency to convert into.
+            bridge: A currency to go through when no direct pair exists; `MISSING` takes the first one alphabetically.
+
+        Returns:
+            The `(security UID, inverse, ticker)` of each leg: none for equal currencies, one for a direct pair (in either direction), two through a bridge.
+
+        Raises:
+            ValueError: If no pair or bridge connects the currencies, or the named bridge does not.
+        """
         if asset == account: return []
         pairs, legs = SecurityAPI.pairs(db, security.Provider.UID, [asset, account]).rows(), {}
         for uid, ticker, base, quote in pairs: legs.setdefault((quote, base), (uid, True, ticker))
@@ -321,6 +686,15 @@ class TapeAPI:
 
     @classmethod
     def compose(cls, first: tuple[TapeAPI, bool], second: tuple[TapeAPI, bool]) -> TapeAPI:
+        """Chains two conversion legs into one tape of rates.
+
+        Args:
+            first: The first leg's tape and whether it is inverted.
+            second: The second leg's tape and whether it is inverted.
+
+        Returns:
+            A tape of security 0 with the product of the rates at every moment either leg quoted, from the first moment both have; its volumes are zero.
+        """
         stamps = np.union1d(first[0].Stamps, second[0].Stamps)
         (first_asks, first_bids), (second_asks, second_bids) = cls.rates(stamps, first), cls.rates(stamps, second)
         known = ~(np.isnan(first_asks) | np.isnan(second_asks))
@@ -328,23 +702,71 @@ class TapeAPI:
 
     @classmethod
     def source(cls, db: PostgresDatabaseAPI, security: SecurityAPI, asset: str, account: str, tape: TapeAPI, workers: int = 32, shelf: Union[dict, Missing] = MISSING, bridge: Union[str, Missing] = MISSING) -> Union[tuple[TapeAPI, bool], None]:
+        """Reads the conversion from one currency to another as a tape.
+
+        Args:
+            db: The open connection.
+            security: The security the tape belongs to.
+            asset: The currency to convert.
+            account: The currency to convert into.
+            tape: The tape to convert.
+            workers: The connections to read on.
+            shelf: The tapes already in memory by security, or `MISSING`.
+            bridge: A currency to go through, as in `route`.
+
+        Returns:
+            The tape and whether it is inverted (read it through `rates`), or `None` when no conversion is needed.
+        """
         sources = [cls._leg_(db, security, leg, tape, workers, shelf) for leg in cls.route(db, security, asset, account, bridge)]
         if not sources: return None
         return sources[0] if len(sources) == 1 else (cls.compose(*sources), False)
 
     @staticmethod
     def securities(db: PostgresDatabaseAPI) -> list[int]:
+        """Lists the securities that have ticks, from the chunk metadata.
+
+        Args:
+            db: The open connection.
+
+        Returns:
+            The securities' UIDs in order.
+        """
         frame = db.executeone(QueryAPI(f'''SELECT DISTINCT range_start_integer >> {TickAPI.bits()} AS "Security" FROM timescaledb_information.chunks WHERE hypertable_schema = 'Market' AND hypertable_name = 'Tick' ORDER BY 1''')).fetchall(legacy=False)
         return frame["Security"].to_list() if frame.height else []
 
     @classmethod
     def first(cls, db: PostgresDatabaseAPI, security: int) -> Union[datetime, None]:
+        """Finds a security's first tick.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+
+        Returns:
+            The moment, or `None` when it has no ticks.
+        """
         low, high = cls._bounds_(security)
         uid = db.executeone(QueryAPI(f'SELECT MIN("UID") AS "UID" FROM {cls._table_()} WHERE "UID" BETWEEN :low: AND :high:'), low=low, high=high).fetchall(legacy=False).item()
         return epoch_to_datetime(uid - low) if uid is not None else None
 
     @classmethod
     def read(cls, db: PostgresDatabaseAPI, security: int, start: datetime, stop: datetime, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, shared: bool = False) -> TapeAPI:
+        """Reads a window of a security's ticks into a tape.
+
+        Each 31-day chunk is one binary read, fetched on up to `workers` connections and decoded in threads into preallocated arrays.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            start: The window's first moment.
+            stop: The window's last moment.
+            workers: The connections and threads to use.
+            shelf: A tape in memory; when it covers the window, the window is cut from it and the database is not read.
+            shared: Whether to decode into a new shared block.
+
+        Returns:
+            The tape; empty when the window holds no ticks.
+        """
         bounds = datetime_to_epoch(start), datetime_to_epoch(stop)
         if shelf is not MISSING and shelf.covers(*bounds): return shelf.cut(*bounds)
         low, high = TickAPI.encode(security, start), TickAPI.encode(security, stop)
@@ -358,29 +780,77 @@ class TapeAPI:
         return tape
 
     def slice(self, first: int, last: int) -> TapeAPI:
+        """Takes a view of a range of ticks.
+
+        Args:
+            first: The first index.
+            last: The last index, inclusive.
+
+        Returns:
+            A tape that shares the arrays and has no bounds.
+        """
         return TapeAPI(Security=self.Security, Stamps=self.Stamps[first:last + 1], Asks=self.Asks[first:last + 1], Bids=self.Bids[first:last + 1], Volumes=self.Volumes[first:last + 1], Memory=self.Memory)
 
     def covers(self, low: int, high: int) -> bool:
+        """Tells whether the tape was read for a whole window.
+
+        Args:
+            low: The window's first stamp.
+            high: The window's last stamp.
+        """
         return self.Bounds is not None and self.Bounds[0] <= low and high <= self.Bounds[1]
 
     def cut(self, low: int, high: int) -> TapeAPI:
+        """Takes a view of the ticks inside a window of stamps.
+
+        Args:
+            low: The first stamp, inclusive.
+            high: The last stamp, inclusive.
+
+        Returns:
+            A tape that shares the arrays and is bound to the window.
+        """
         first, last = int(np.searchsorted(self.Stamps, low, side="left")), int(np.searchsorted(self.Stamps, high, side="right"))
         return TapeAPI(Security=self.Security, Stamps=self.Stamps[first:last], Asks=self.Asks[first:last], Bids=self.Bids[first:last], Volumes=self.Volumes[first:last], Bounds=(low, high), Memory=self.Memory)
 
     def handle(self) -> tuple:
+        """Describes the tape for another process.
+
+        Returns:
+            The security, the shared block's name (`None` when private), the tick count and the bounds; `attach` reverses it.
+        """
         return self.Security, self.Memory.name if self.Memory is not None else None, self.Stamps.size, self.Bounds
 
     @classmethod
     def attach(cls, handle: tuple) -> TapeAPI:
+        """Opens a read-only view of a tape from its handle.
+
+        Args:
+            handle: What `handle` returned in the owning process.
+
+        Returns:
+            The tape; empty when the handle names no block.
+        """
         security, name, size, bounds = handle
         if name is None: return cls(Security=security, Stamps=np.empty(0, dtype=np.int64), Asks=np.empty(0), Bids=np.empty(0), Volumes=np.empty(0), Bounds=bounds)
         return cls._view_(security, BlockAPI(name=name), size, bounds, False)
 
     def frame(self) -> pl.DataFrame:
+        """Gives the ticks as a frame with `Timestamp`, `Ask`, `Bid` and `Volume` columns."""
         return pl.DataFrame({"Timestamp": self._moments_(self.Stamps), "Ask": self.Asks, "Bid": self.Bids, "Volume": self.Volumes})
 
     @staticmethod
     def rates(stamps: np.ndarray, source: Union[tuple[TapeAPI, bool], None]) -> tuple[np.ndarray, np.ndarray]:
+        """Gives the conversion rate in force at each stamp.
+
+        Args:
+            stamps: The stamps in epoch milliseconds.
+            source: A tape and whether it is inverted, or `None` for no conversion.
+
+        Returns:
+            The ask and bid rates: the latest quote at or before each stamp (reciprocals, with the sides swapped, when inverted);
+            ones for `None`; `NaN` where no quote precedes the stamp.
+        """
         if source is None: return np.ones(stamps.size), np.ones(stamps.size)
         tape, inverse = source
         if not tape.Stamps.size: return np.full(stamps.size, np.nan), np.full(stamps.size, np.nan)
@@ -390,6 +860,19 @@ class TapeAPI:
         return (1.0 / bids, 1.0 / asks) if inverse else (asks, bids)
 
     def bars(self, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17, workers: int = 32) -> pl.DataFrame:
+        """Builds the bars of a timeframe as tick indexes.
+
+        Bars follow the clock of `zone` shifted so that the session day starts at `roll` o'clock; a bar is labeled by its open in UTC.
+
+        Args:
+            timeframe: The timeframe.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+            workers: The threads to use.
+
+        Returns:
+            One row per bar: `Timestamp` (epoch milliseconds), `Gap` (the tick before the bar, the first tick for the first bar), `Open`, the first highest and lowest `Ask`, `Mid` and `Bid`, `Close` (all tick indexes) and `Volume`; empty for a tape without ticks.
+        """
         size = self.Stamps.size
         if not size: return pl.DataFrame(schema={"Timestamp": pl.Int64, **{name: pl.Int64 for name in ("Gap", "Open", "HighAsk", "HighMid", "HighBid", "LowAsk", "LowMid", "LowBid", "Close")}, "Volume": pl.Float64})
         shift = (24 - roll) * 3_600_000
@@ -422,20 +905,78 @@ class TapeAPI:
 
     @classmethod
     def floor(cls, moment: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> datetime:
+        """Gives the open of the bar that contains a moment.
+
+        Args:
+            moment: The moment.
+            timeframe: The timeframe.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+
+        Returns:
+            The bar's open in UTC.
+        """
         one = cls(Security=0, Stamps=np.array([datetime_to_epoch(moment)], dtype=np.int64), Asks=np.zeros(1), Bids=np.zeros(1), Volumes=np.zeros(1))
         return epoch_to_datetime(int(one.bars(timeframe, zone, roll, workers=1)["Timestamp"][0]))
 
     @classmethod
     def reach(cls, start: datetime, stop: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> tuple[datetime, datetime]:
+        """Gives the window of ticks needed to build the bars of a period.
+
+        Args:
+            start: The first moment.
+            stop: The last moment.
+            timeframe: The timeframe.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+
+        Returns:
+            The open of the first bar and a moment past the last bar's end (one bar and two days after `stop`).
+        """
         return cls.floor(start, timeframe, zone, roll), stop + cls._length_(timeframe) + timedelta(days=2)
 
     @classmethod
     def span(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, start: datetime, stop: datetime, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, bars: Union[pl.DataFrame, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
+        """Reads the ticks and builds the bars of a period.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            timeframe: The timeframe.
+            start: The first moment.
+            stop: The last moment.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+            workers: The connections and threads to use.
+            shelf: A tape in memory to read from.
+            bars: Bars already built for the tape; `MISSING` builds them.
+
+        Returns:
+            The tape and the bars that open at or before `stop` (including the one containing `start`).
+        """
         tape = cls.read(db, security, *cls.reach(start, stop, timeframe, zone, roll), workers, shelf)
         return tape, bars if bars is not MISSING else tape.bars(timeframe, zone, roll, workers).filter(pl.col("Timestamp") <= datetime_to_epoch(stop))
 
     @classmethod
     def before(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, stop: datetime, count: int, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
+        """Reads the last bars before the bar that contains a moment.
+
+        The window grows (doubling) until it holds `count` bars or reaches the security's first tick.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            timeframe: The timeframe.
+            stop: A moment inside the bar after the last wanted one.
+            count: The number of bars.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+            workers: The connections and threads to use.
+            shelf: A tape in memory to read from.
+
+        Returns:
+            The tape and up to `count` bars; fewer when the history is shorter, none for a count of zero.
+        """
         if count <= 0:
             tape = cls.empty(security)
             return tape, tape.bars(timeframe, zone, roll)
@@ -451,6 +992,20 @@ class TapeAPI:
             reach *= 2
 
     def materialize(self, bars: pl.DataFrame, timeframe: TimeframeAPI, base: Union[tuple, None, Missing] = MISSING, quote: Union[tuple, None, Missing] = MISSING) -> pl.DataFrame:
+        """Expands bars into the flattened frame the strategy reads.
+
+        Each point (gap, open, high, low, close) gets the ticks of its ask, mid and bid side, each tick a set of columns named `<Point>.<Side>.<Column>`;
+        a tick shared by several points is built once.
+
+        Args:
+            bars: The bars of `bars`, as tick indexes.
+            timeframe: The timeframe the bars belong to.
+            base: The conversion source of the base currency, `None` for rates of 1, or `MISSING` for no rates.
+            quote: The conversion source of the quote currency, with the same meaning.
+
+        Returns:
+            The frame with the point columns, `Volume`, `Security`, `Timeframe` and `Timestamp`.
+        """
         ticks, columns = {}, {}
         for point, sources in (("GapPoint", ("Gap", "Gap", "Gap")), ("OpenPoint", ("Open", "Open", "Open")), ("HighPoint", ("HighAsk", "HighMid", "HighBid")), ("LowPoint", ("LowAsk", "LowMid", "LowBid")), ("ClosePoint", ("Close", "Close", "Close"))):
             for side, source in zip(("AskTick", "MidTick", "BidTick"), sources):
@@ -463,24 +1018,42 @@ class TapeAPI:
         return pl.DataFrame(columns)
 
 class ShareAPI:
+    """Owns the shared blocks a parent publishes to its workers and frees them."""
 
     def __init__(self, tapes: list[TapeAPI]) -> None:
+        """Takes the tapes to share.
+
+        Args:
+            tapes: The tapes, each read with `shared=True`.
+        """
         self._tapes_ = tapes
 
     @staticmethod
     def attach(handles: list[tuple]) -> dict[int, TapeAPI]:
+        """Opens the tapes a parent shared, in a worker.
+
+        Args:
+            handles: The handles `handles` returned.
+
+        Returns:
+            The read-only tapes by security.
+        """
         return {handle[0]: TapeAPI.attach(handle) for handle in handles}
 
     def handles(self) -> list[tuple]:
+        """Gives the handles to pass to the workers."""
         return [tape.handle() for tape in self._tapes_]
 
     def tapes(self) -> dict[int, TapeAPI]:
+        """Gives the shared tapes by security."""
         return {tape.Security: tape for tape in self._tapes_}
 
     def size(self) -> int:
+        """Gives the bytes the blocks hold."""
         return sum(32 * tape.Stamps.size for tape in self._tapes_)
 
     def close(self) -> None:
+        """Frees the blocks: unlinks each and releases the mapping unless a view still holds it."""
         blocks = [tape.Memory for tape in self._tapes_ if tape.Memory is not None]
         self._tapes_ = []
         for block in blocks:

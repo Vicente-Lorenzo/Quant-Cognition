@@ -1,3 +1,8 @@
+"""The market data package: prices, timestamps, ticks, bars and the series a strategy reads them through.
+
+`TickAPI`, `PointAPI` and `BarAPI` are the object model; `PriceAPI` and `TimestampAPI` wrap a price and a moment with derived views;
+`SeriesAPI` reads the market frame; `MarketAPI` holds that frame for a strategy. The tick tape (`TapeAPI`) is not re-exported here.
+"""
 from Library.Market.Price import (
     Direction,
     PriceMode,

@@ -1,3 +1,4 @@
+"""Tests of `TapeAPI` and `ShareAPI`: reads, volumes, bar extremes, session clocks, rates, history windows and shared memory."""
 import gc
 import pytest
 
@@ -14,13 +15,26 @@ from Library.Utility.Datetime import datetime_to_epoch
 from Library.Utility.Runtime import is_windows
 
 def _tape_(*ticks: tuple, security: int = 1) -> TapeAPI:
+    """Builds a tape from `(moment, ask, bid)` ticks with unit volumes.
+
+    Args:
+        ticks: The ticks.
+        security: The security's UID.
+    """
     stamps, asks, bids = zip(*ticks)
     return TapeAPI(Security=security, Stamps=np.array([datetime_to_epoch(stamp) for stamp in stamps], dtype=np.int64), Asks=np.array(asks), Bids=np.array(bids), Volumes=np.ones(len(ticks)))
 
 def _labels_(tape: TapeAPI, timeframe: str) -> list:
+    """Gives the open of each bar of a timeframe without a time zone.
+
+    Args:
+        tape: The tape.
+        timeframe: The timeframe's name.
+    """
     return [stamp.replace(tzinfo=None) for stamp in tape.materialize(tape.bars(TimeframeAPI(UID=timeframe)), TimeframeAPI(UID=timeframe))["Timestamp"].to_list()]
 
 def test_a_read_is_exact_and_ordered_on_one_connection_or_many(stored):
+    """A read returns the same ordered ticks on one connection as on several."""
     db, security, add = stored
     stamps = [datetime(2024, 1, 3, 10), datetime(2024, 2, 7, 11), datetime(2024, 3, 12, 12, 0, 0, 123000), datetime(2024, 4, 16, 13)]
     for index, stamp in enumerate(reversed(stamps)): add(stamp, 1.10585 + index / 100000, 1.10583)
@@ -30,6 +44,7 @@ def test_a_read_is_exact_and_ordered_on_one_connection_or_many(stored):
     assert many.Asks.tolist() == [1.10588, 1.10587, 1.10586, 1.10585] and many.Bids.tolist() == [1.10583] * 4
 
 def test_a_tick_is_worth_the_sides_that_moved_unless_it_carries_a_size(stored):
+    """A tick's volume is the number of sides that moved unless a size is stored, and a window's first tick counts against the tick before it."""
     db, security, add = stored
     add(datetime(2024, 6, 3, 9), 1.1000, 1.0998)
     add(datetime(2024, 6, 3, 9, 0, 1), 1.1000, 1.0999)
@@ -39,6 +54,7 @@ def test_a_tick_is_worth_the_sides_that_moved_unless_it_carries_a_size(stored):
     assert TapeAPI.read(db, security, datetime(2024, 6, 3, 9, 0, 1), datetime(2024, 6, 4)).Volumes.tolist() == [1.0, 2.0, 5.0]
 
 def test_a_bar_takes_each_extreme_at_its_first_occurrence_and_its_gap_from_the_last_close():
+    """Each extreme falls at its first occurrence, a bar's gap is the previous close, and the frame has the columns of a flattened bar."""
     tape = _tape_((datetime(2024, 6, 3, 10, 0, 1), 1.1003, 1.1001), (datetime(2024, 6, 3, 10, 10), 1.1010, 1.1005), (datetime(2024, 6, 3, 10, 20), 1.1008, 1.1007), (datetime(2024, 6, 3, 10, 25), 1.1009, 1.1007), (datetime(2024, 6, 3, 10, 30), 1.0995, 1.0990), (datetime(2024, 6, 3, 10, 40), 1.0994, 1.0992), (datetime(2024, 6, 3, 10, 59), 1.1000, 1.0998), (datetime(2024, 6, 3, 11, 5), 1.1001, 1.0999))
     bars = tape.bars(TimeframeAPI(UID="H1"))
     assert bars.select("Gap", "Open", "HighAsk", "HighBid", "HighMid", "LowAsk", "LowBid", "LowMid", "Close").rows() == [(0, 0, 1, 2, 3, 5, 4, 4, 6), (6, 7, 7, 7, 7, 7, 7, 7, 7)]
@@ -50,6 +66,7 @@ def test_a_bar_takes_each_extreme_at_its_first_occurrence_and_its_gap_from_the_l
     assert frame["GapPoint.BidTick.Timestamp"][1] == frame["ClosePoint.BidTick.Timestamp"][0] == frame["GapPoint.MidTick.Timestamp"][1]
 
 def test_a_mid_extreme_is_its_own_tick_when_neither_side_is_extreme_there():
+    """The tick of a mid extreme can differ from the ticks of both side extremes, and a mid extreme is never derived from the two sides."""
     tape = _tape_((datetime(2024, 6, 3, 10, 0, 1), 1.1010, 1.1000), (datetime(2024, 6, 3, 10, 5), 1.1009, 1.1006), (datetime(2024, 6, 3, 10, 10), 1.1007, 1.1007), (datetime(2024, 6, 3, 10, 20), 1.0995, 1.0975), (datetime(2024, 6, 3, 10, 30), 1.0981, 1.0981), (datetime(2024, 6, 3, 10, 40), 1.0982, 1.0979), (datetime(2024, 6, 3, 10, 50), 1.1009, 1.1006), (datetime(2024, 6, 3, 11, 5), 1.1001, 1.0999))
     bars = tape.bars(TimeframeAPI(UID="H1"))
     assert bars.select("HighAsk", "HighBid", "HighMid", "LowAsk", "LowBid", "LowMid").row(0) == (0, 2, 1, 4, 3, 5)
@@ -59,6 +76,7 @@ def test_a_mid_extreme_is_its_own_tick_when_neither_side_is_extreme_there():
     assert bar.ClosePoint.MidTick is bar.ClosePoint.BidTick is bar.ClosePoint.AskTick
 
 def test_mid_extremes_equal_a_scan_of_every_bar_on_short_and_long_bars():
+    """Mid extremes equal a scan of each bar, for bars short and long enough to take both search strategies."""
     generator = np.random.default_rng(7)
     stamps = np.arange(datetime_to_epoch(datetime(2024, 3, 4)), datetime_to_epoch(datetime(2024, 3, 9)), 250, dtype=np.int64)
     bids = 110_000 + np.cumsum(generator.integers(-2, 3, stamps.size))
@@ -72,6 +90,7 @@ def test_mid_extremes_equal_a_scan_of_every_bar_on_short_and_long_bars():
         assert bars["LowMid"].to_list() == [int(start + np.argmin(mids[start:stop + 1])) for start, stop in zip(opens, closes)], uid
 
 def test_every_timeframe_counts_from_the_new_york_close_through_daylight_saving():
+    """Every timeframe opens on the New York session clock in winter and in summer."""
     winter, summer = datetime(2024, 3, 7, 12, 30), datetime(2024, 3, 12, 12, 30)
     tape = _tape_((winter, 1.1, 1.0), (summer, 1.1, 1.0))
     assert _labels_(tape, "H1") == [datetime(2024, 3, 7, 12), datetime(2024, 3, 12, 12)]
@@ -82,14 +101,17 @@ def test_every_timeframe_counts_from_the_new_york_close_through_daylight_saving(
     assert _labels_(_tape_((datetime(2024, 11, 15), 1.1, 1.0)), "MN1") == [datetime(2024, 10, 31, 21)]
 
 def test_a_month_that_opens_on_a_daylight_saving_weekend_keeps_its_own_label():
+    """A month opening on a weekend of the daylight saving change keeps its own label."""
     assert _labels_(_tape_((datetime(2025, 11, 3, 12), 1.1, 1.0)), "MN1") == [datetime(2025, 10, 31, 21)]
 
 def test_the_floor_of_an_instant_is_its_bar_label():
+    """The floor of a moment is the open of its bar."""
     tape = _tape_((datetime(2024, 3, 7), 1.1, 1.0))
     assert tape.floor(datetime(2024, 3, 12, 12, 30), TimeframeAPI(UID="D1")) == datetime(2024, 3, 11, 21)
     assert tape.floor(datetime(2024, 3, 12, 12, 30), TimeframeAPI(UID="M15")) == datetime(2024, 3, 12, 12, 30)
 
 def test_rates_read_the_latest_quote_at_or_before_each_tick():
+    """`rates` reads the latest quote at or before each stamp, inverted when asked, and 1 without a source."""
     pair = _tape_((datetime(2024, 1, 1, 0, 0, 1), 2.0, 1.6), (datetime(2024, 1, 1, 0, 0, 3), 4.0, 3.2))
     stamps = np.array([datetime_to_epoch(datetime(2024, 1, 1, 0, 0, second)) for second in (0, 1, 2, 3)], dtype=np.int64)
     asks, bids = TapeAPI.rates(stamps, (pair, False))
@@ -99,10 +121,16 @@ def test_rates_read_the_latest_quote_at_or_before_each_tick():
     assert TapeAPI.rates(stamps, None)[0].tolist() == [1.0] * 4
 
 def _total_(handle: tuple) -> float:
+    """Sums every array of a tape attached from a handle, run in a worker process.
+
+    Args:
+        handle: The tape's handle.
+    """
     tape = TapeAPI.attach(handle)
     return float(tape.Stamps.sum() + tape.Asks.sum() + tape.Bids.sum() + tape.Volumes.sum())
 
 def test_a_span_takes_the_bars_it_is_handed_instead_of_building_them(stored):
+    """`span` returns the bars it is handed and reads the window from a shelf tape."""
     db, security, add = stored
     for hour in range(3): add(datetime(2024, 2, 5, 10 + hour), 1.1 + hour / 10000, 1.0998 + hour / 10000)
     tape, bars = TapeAPI.span(db, security, TimeframeAPI(UID="H1"), datetime(2024, 2, 5, 10), datetime(2024, 2, 5, 12))
@@ -111,6 +139,7 @@ def test_a_span_takes_the_bars_it_is_handed_instead_of_building_them(stored):
     assert bars.height == 3 and kept is handed and again.Stamps.tolist() == tape.Stamps.tolist()
 
 def test_a_history_asks_for_the_first_tick_only_when_it_comes_back_short(stored, monkeypatch):
+    """`before` asks for the security's first tick only when a read returns fewer bars than wanted."""
     db, security, add = stored
     for day in range(1, 29): add(datetime(2024, 2, day, 12), 1.1 + day / 10000, 1.0998 + day / 10000)
     firsts, first = [], TapeAPI.first.__func__
@@ -123,6 +152,7 @@ def test_a_history_asks_for_the_first_tick_only_when_it_comes_back_short(stored,
     assert bars.height == 0 and not tape.Stamps.size
 
 def test_a_shared_tape_reads_the_same_in_another_mapping_and_cannot_be_written(stored):
+    """A tape attached from a shared block equals the private read and is read-only, a cut from it shares the block and a window it does not cover is read from the database."""
     db, security, add = stored
     for second in range(40): add(datetime(2024, 1, 3, 10) + timedelta(seconds=second), 1.10000 + (second % 7) / 100000, 1.09998 + (second % 5) / 100000)
     private = TapeAPI.read(db, security, datetime(2024, 1, 1), datetime(2024, 1, 5))
@@ -146,6 +176,7 @@ def test_a_shared_tape_reads_the_same_in_another_mapping_and_cannot_be_written(s
         TapeAPI.attach(handle)
 
 def test_closing_a_share_while_a_window_is_still_held_frees_it_with_the_window():
+    """Closing a share while a view of it is held keeps the data readable and frees the block with the view."""
     tape = TapeAPI._allocate_(7, 5, (0, 10), True)
     tape.Stamps[:], tape.Asks[:], tape.Bids[:], tape.Volumes[:] = [1, 2, 3, 4, 5], [1.1] * 5, [1.0] * 5, [2.0] * 5
     share, window = ShareAPI([tape]), tape.cut(2, 4)
@@ -161,6 +192,7 @@ def test_closing_a_share_while_a_window_is_still_held_frees_it_with_the_window()
         TapeAPI.attach(handle)
 
 def test_a_worker_process_reads_the_tape_the_parent_shared():
+    """A worker process reads the arrays a parent shared."""
     tape = TapeAPI._allocate_(7, 5, (0, 10), True)
     tape.Stamps[:], tape.Asks[:], tape.Bids[:], tape.Volumes[:] = [1, 2, 3, 4, 5], [1.1] * 5, [1.0] * 5, [2.0] * 5
     share = ShareAPI([tape])
@@ -173,6 +205,7 @@ def test_a_worker_process_reads_the_tape_the_parent_shared():
         share.close()
 
 def test_bar_starts_do_not_depend_on_how_the_tape_is_chunked(monkeypatch):
+    """Bars do not depend on how the tape is cut into pieces for threads."""
     stamps = np.arange(datetime_to_epoch(datetime(2024, 3, 8)), datetime_to_epoch(datetime(2024, 3, 13)), 7 * 60_000, dtype=np.int64)
     prices = 1.1 + np.sin(np.arange(stamps.size)) / 1000
     tape = TapeAPI(Security=1, Stamps=stamps, Asks=prices + 0.00002, Bids=prices, Volumes=np.ones(stamps.size))

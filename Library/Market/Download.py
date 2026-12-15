@@ -1,3 +1,7 @@
+"""`Market.Download`: one row per security and UTC day recording what was fetched, and the queries over that record.
+
+`DownloadAPI` is the resume, gap and coverage record of the tick history and of the live stream; `DownloadStatus` is its state.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -16,6 +20,7 @@ from Library.Market.Gap import GapAPI
 if TYPE_CHECKING: from Library.Database.Database import DatabaseAPI
 
 class DownloadStatus(EnumerationAPI):
+    """The state of one security-day: `Complete` (ticks fetched), `Empty` (no ticks exist), `Failed` or `Live` (streamed so far)."""
 
     Complete = 0
     Empty = 1
@@ -24,6 +29,15 @@ class DownloadStatus(EnumerationAPI):
 
 @dataclass
 class DownloadAPI(DatapointAPI):
+    """The fetch record of one security and UTC day: tick count, status and the moment it is complete up to.
+
+    Attributes:
+        Security: The security's UID.
+        Timestamp: The UTC day.
+        Ticks: The ticks stored for the day.
+        Status: The state of the day.
+        Through: The moment the day is complete up to.
+    """
 
     Schema: ClassVar[str] = "Market"
     Table: ClassVar[str] = "Download"
@@ -37,6 +51,7 @@ class DownloadAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """The table's columns: a composite primary key of security and day, then the counts and the state."""
         return {
             self.ID.Security: ForeignKey(pl.Int64, reference=SecurityAPI.reference("ON DELETE CASCADE"), primary=True),
             self.ID.Timestamp: PrimaryKey(pl.Datetime),
@@ -48,17 +63,48 @@ class DownloadAPI(DatapointAPI):
 
     @classmethod
     def settled(cls, db: DatabaseAPI, security: int) -> dict:
+        """Reads the status of every recorded day of a security.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+
+        Returns:
+            The status name by day.
+        """
         rows = db.records(schema=cls.Schema, table=cls.Table, columns=["Timestamp", "Status"], condition='"Security" = :security:', parameters={"security": security})
         return {row["Timestamp"]: row["Status"] for row in rows}
 
     @classmethod
     def successor(cls, db: DatabaseAPI, security: int, day: datetime, before: datetime) -> Union[datetime, None]:
+        """Finds the next day after one that holds ticks, skipping empty days.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            day: The day to start after.
+            before: The first day not to look at.
+
+        Returns:
+            The next `Complete` day, or `None` if a day that is not `Empty` or `Complete` (or the limit) comes first.
+        """
         settled, following = cls.settled(db, security), day + timedelta(days=1)
         while following < before and settled.get(following) == DownloadStatus.Empty.name: following += timedelta(days=1)
         return following if following < before and settled.get(following) == DownloadStatus.Complete.name else None
 
     @classmethod
     def covers(cls, db: DatabaseAPI, security: int, start: datetime, stop: datetime) -> bool:
+        """Tells whether every day of a window was fetched up to its end.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            start: The window's first moment.
+            stop: The window's last moment.
+
+        Returns:
+            `True` when each day of the window has a row that is not `Failed` and the latest `Through` reaches `stop`.
+        """
         first, last = start.replace(hour=0, minute=0, second=0, microsecond=0), stop.replace(hour=0, minute=0, second=0, microsecond=0)
         days = (last - first).days + 1
         stored = db.records(schema=cls.Schema, table=cls.Table, columns=["Timestamp", "Through"], condition='"Security" = :security: AND "Timestamp" BETWEEN :first: AND :last: AND "Status" <> :failed:',
@@ -67,6 +113,15 @@ class DownloadAPI(DatapointAPI):
 
     @classmethod
     def through(cls, db: DatabaseAPI, security: int) -> Union[datetime, None]:
+        """Reads how far a security's history is complete.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+
+        Returns:
+            The `Through` of the latest day that has one and did not fail, or `None`.
+        """
         row = db.first(schema=cls.Schema, table=cls.Table, columns=["Through"], condition='"Security" = :security: AND "Status" <> :failed: AND "Through" IS NOT NULL', order='"Timestamp" DESC', parameters={"security": security, "failed": DownloadStatus.Failed.name})
         return row["Through"] if row else None
 
@@ -96,6 +151,14 @@ class DownloadAPI(DatapointAPI):
 
     @classmethod
     def summary(cls, db: DatabaseAPI) -> pl.DataFrame:
+        """Summarizes each security's record, for the Market page.
+
+        Args:
+            db: The open connection.
+
+        Returns:
+            One row per security: first and last day, the count of complete, empty and failed days, the latest `Through`, the ticks of the days that did not fail and the latest update.
+        """
         return db.executeone(QueryAPI(f'''SELECT "Security", MIN("Timestamp") AS "First", MAX("Timestamp") AS "Last",
             COUNT(*) FILTER (WHERE "Status" = :complete:) AS "Complete", COUNT(*) FILTER (WHERE "Status" = :empty:) AS "Empty",
             COUNT(*) FILTER (WHERE "Status" = :failed:) AS "Failed", MAX("Through") FILTER (WHERE "Status" <> :failed:) AS "Through",
@@ -104,6 +167,14 @@ class DownloadAPI(DatapointAPI):
 
     @classmethod
     def months(cls, db: DatabaseAPI) -> pl.DataFrame:
+        """Counts each security's days by month and status, for the Market page.
+
+        Args:
+            db: The open connection.
+
+        Returns:
+            One row per security and month: the count of complete, empty, failed and live days and the ticks of the days that did not fail.
+        """
         return db.executeone(QueryAPI(f'''SELECT "Security", DATE_TRUNC('month', "Timestamp") AS "Month", COUNT(*) FILTER (WHERE "Status" = :complete:) AS "Complete",
             COUNT(*) FILTER (WHERE "Status" = :empty:) AS "Empty", COUNT(*) FILTER (WHERE "Status" = :failed:) AS "Failed", COUNT(*) FILTER (WHERE "Status" = :live:) AS "Live",
             CAST(SUM("Ticks") FILTER (WHERE "Status" <> :failed:) AS BIGINT) AS "Ticks" FROM "{cls.Schema}"."{cls.Table}" GROUP BY 1, 2 ORDER BY 1, 2'''),
