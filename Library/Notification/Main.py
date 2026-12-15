@@ -17,7 +17,7 @@ class NotificationCommandAPI(CommandAPI):
         super().__init__(name="Notification")
 
     def arguments(self, parser: ArgumentParser) -> None:
-        parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
+        parser.add_argument("--database", required=True)
         action = parser.add_subparsers(dest="action", required=True)
         action.add_parser("list")
         add = action.add_parser("add")

@@ -5,14 +5,12 @@ from datetime import timedelta
 
 import pytest
 
-from Library.Auth import UserAPI
+from Library.Auth import AuthAPI, UserAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Library.Notification import MessageAPI, NotificationAPI
 from Library.Scheduler import AlertAPI, ExecutorAPI, Kind, ManagerAPI, RunAPI, RunEvent, RunStatus, SchedulerAPI, TaskAPI, TaskType
 from Library.Utility.Datetime import utc_now
-from Script.Setup.Auth import setup_auth
-from Script.Setup.Scheduler import setup_scheduler
 
 DATABASE = "Tests"
 
@@ -26,25 +24,19 @@ class FakeHandleAPI:
         return self.returncode
 
 @pytest.fixture(scope="module")
-def manager():
-    admin = PostgresDatabaseAPI(admin=True)
-    try:
-        admin.connect()
-        if not admin.exists(database=DATABASE): admin.create(database=DATABASE)
-    finally:
-        admin.disconnect()
+def manager(server):
     with PostgresDatabaseAPI(database=DATABASE) as db:
         db.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Scheduler" CASCADE'))
         db.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Auth" CASCADE'))
         db.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{MessageAPI.Schema}" CASCADE'))
-        setup_auth(db)
+        AuthAPI.migrate(db)
         UserAPI(UID="owner", Email="owner@test.com", Name="Administrator", Role="Administrator", Active=True, db=db).save(by="Test")
         UserAPI(UID="viewer", Email="viewer@test.com", Name="Viewer", Role="Viewer", Active=True, db=db).save(by="Test")
-        setup_scheduler(db)
+        SchedulerAPI.migrate(db)
     manager = ManagerAPI(database=DATABASE)
     manager.create_workflow(UID="wf-alert", Name="Alert Workflow", Owner="owner", Kind=Kind.Service, Enabled=True, Waits=True)
     for uid, wid in (("a-member", "wf-alert"), ("a-other", None), ("a-quiet", "wf-alert")):
-        manager.create_task(UID=uid, Name=f"Task {uid}", Owner="owner", RunRole="Administrator", EditRole="Administrator", WID=wid, Type=TaskType.Python, Kind=Kind.Service, Path="Script/None.py", Enabled=True)
+        manager.create_task(UID=uid, Name=f"Task {uid}", Owner="owner", RunRole="Administrator", EditRole="Administrator", WID=wid, Type=TaskType.Python, Kind=Kind.Service, Path="Jobs/None.py", Enabled=True)
     return manager
 
 @pytest.fixture(autouse=True)
@@ -131,7 +123,7 @@ def test_alert_management_checks_its_input_and_who_may_watch(manager):
     assert manager.delete_alert(alert.UID) and manager.alert(alert.UID) is None
 
 def test_an_alert_goes_with_its_task(manager):
-    manager.create_task(UID="a-temporary", Name="Temporary", Owner="owner", WID=None, Type=TaskType.Python, Kind=Kind.Service, Path="Script/None.py", Enabled=True)
+    manager.create_task(UID="a-temporary", Name="Temporary", Owner="owner", WID=None, Type=TaskType.Python, Kind=Kind.Service, Path="Jobs/None.py", Enabled=True)
     alert = manager.create_alert(TID="a-temporary", Statuses="Failure", Audience="Operations")
     assert manager.delete_task("a-temporary")
     assert manager.alert(alert.UID) is None
@@ -159,7 +151,7 @@ def test_halt_marks_a_failed_last_run_and_leaves_an_older_success_alone(manager)
 
 def test_the_executor_keeps_a_run_a_task_halted_itself(manager, tmp_path):
     script = tmp_path / "Halting.py"
-    script.write_text("import Library\nfrom Library.Scheduler.Manager import ManagerAPI\nManagerAPI(database='Tests').halt('a-halting', 'Asked to stop')\n", encoding="utf-8")
+    script.write_text("from Library.Scheduler.Manager import ManagerAPI\nManagerAPI(database='Tests').halt('a-halting', 'Asked to stop')\n", encoding="utf-8")
     manager.create_task(UID="a-halting", Name="Halting", Owner="owner", WID=None, Type=TaskType.Python, Kind=Kind.Service, Path=str(script), Enabled=True)
     run = ExecutorAPI(database=DATABASE).run(TaskAPI.parse(manager.task("a-halting")))
     assert manager.run(run.UID)["Status"] == RunStatus.Halted.name
@@ -173,7 +165,7 @@ def test_a_crashed_service_fails_and_is_never_retried_by_the_executor(manager, t
     assert manager.run(run.UID)["Status"] == RunStatus.Failure.name
 
 def test_a_service_past_its_crash_limit_is_halted_and_stays_off(manager):
-    manager.create_task(UID="a-looping", Name="Looping", Owner="owner", WID=None, Type=TaskType.Python, Kind=Kind.Service, Path="Script/None.py", Enabled=True, MaxRetry=2)
+    manager.create_task(UID="a-looping", Name="Looping", Owner="owner", WID=None, Type=TaskType.Python, Kind=Kind.Service, Path="Jobs/None.py", Enabled=True, MaxRetry=2)
     scheduler = SchedulerAPI(database=DATABASE)
     scheduler._spawn_ = lambda tid, cycle=None, retry=0: FakeHandleAPI(code=1)
     with PostgresDatabaseAPI(database=DATABASE) as db:

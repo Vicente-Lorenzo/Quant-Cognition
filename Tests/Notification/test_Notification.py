@@ -30,13 +30,7 @@ class FakeEmailAPI:
         self.Sent.append((address, subject, text))
 
 @pytest.fixture
-def notification():
-    admin = PostgresDatabaseAPI(admin=True)
-    try:
-        admin.connect()
-        if not admin.exists(database=DATABASE): admin.create(database=DATABASE)
-    finally:
-        admin.disconnect()
+def notification(server):
     with PostgresDatabaseAPI(database=DATABASE) as db:
         db.executeone(QueryAPI(f'DROP SCHEMA IF EXISTS "{MessageAPI.Schema}" CASCADE'))
         NotificationAPI.migrate(db)

@@ -5,14 +5,12 @@ import threading
 import psutil
 import pytest
 
-from Library.Auth import AccessLevel, RoleAPI, UserAPI
-from Library.Scheduler import WorkflowAPI, TaskAPI, RunAPI, TaskType, Kind, RunStatus, ExecutorAPI, ManagerAPI
+from Library.Auth import AccessLevel, AuthAPI, RoleAPI, UserAPI
+from Library.Scheduler import WorkflowAPI, TaskAPI, RunAPI, TaskType, Kind, RunStatus, ExecutorAPI, ManagerAPI, SchedulerAPI
 from Library.Scheduler.Main import SchedulerCommandAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Library.Utility.Datetime import utc_now
-from Script.Setup.Auth import setup_auth
-from Script.Setup.Scheduler import setup_scheduler
 
 DATABASE = "Tests"
 
@@ -31,20 +29,14 @@ class RecordingManagerAPI(ManagerAPI):
         self.spawned.append((tid, auditor))
 
 @pytest.fixture(scope="module")
-def manager():
-    admin = PostgresDatabaseAPI(admin=True)
-    try:
-        admin.connect()
-        if not admin.exists(database=DATABASE): admin.create(database=DATABASE)
-    finally:
-        admin.disconnect()
+def manager(server):
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         conn.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Scheduler" CASCADE'))
         conn.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Auth" CASCADE'))
-        setup_auth(conn)
+        AuthAPI.migrate(conn)
         for uid, role in ((ADMIN, RoleAPI.Administrator), (MODERATOR, RoleAPI.Moderator), (EDITOR, RoleAPI.Editor), (VIEWER, RoleAPI.Viewer)):
             UserAPI(UID=uid, Email=f"{uid}@test.com", Name=uid, Role=role.name, Active=True, db=conn).save(by="Test")
-        setup_scheduler(conn)
+        SchedulerAPI.migrate(conn)
     return RecordingManagerAPI(database=DATABASE)
 
 @pytest.fixture
@@ -157,7 +149,7 @@ def test_skipping_records_the_principal(manager, clean):
 
 def test_a_run_records_its_auditor_and_acts_as_its_owner(manager, clean, tmp_path):
     script = tmp_path / "argv.py"
-    script.write_text("import sys\nprint('ARGV ' + ' '.join(sys.argv[1:]))\n")
+    script.write_text("import sys\nprint('ARGV ' + ' '.join(sys.argv[1:]))\n", encoding="utf-8")
     created = task(manager, "t-argv", by=EDITOR, Path=str(script), RunRole=RoleAPI.Viewer.name, EditRole=RoleAPI.Editor.name)
     run = manager.run_task("t-argv", wait=True, arguments="--description probe", by=VIEWER)
     assert run.Status == RunStatus.Success.name and run.Auditor == VIEWER
@@ -185,7 +177,7 @@ def test_the_cli_prints_the_status_a_skip_closed_with(manager, clean, capsys):
 
 def test_the_cli_prints_the_status_a_waited_run_finished_with(manager, clean, capsys, tmp_path):
     script = tmp_path / "quiet.py"
-    script.write_text("print('done')")
+    script.write_text("print('done')", encoding="utf-8")
     task(manager, "t-cli-run", by=EDITOR, Path=str(script), RunRole=RoleAPI.Viewer.name, EditRole=RoleAPI.Editor.name)
     assert SchedulerCommandAPI().main(["--database", DATABASE, "--user", VIEWER, "task", "run", "--uid", "t-cli-run", "--wait"]) == 0
     assert "finished · Success" in capsys.readouterr().out
@@ -198,34 +190,34 @@ def test_a_missed_heartbeat_does_not_end_the_run(manager, clean):
 
 def test_a_runner_that_fails_takes_its_child_with_it(manager, clean, tmp_path, monkeypatch):
     script, marker = tmp_path / "sleeper.py", tmp_path / "pid.txt"
-    script.write_text("; ".join(["import os, time", f"open(r'{marker}', 'w').write(str(os.getpid()))", "time.sleep(120)"]))
+    script.write_text("; ".join(["import os, time", f"open(r'{marker}', 'w').write(str(os.getpid()))", "time.sleep(120)"]), encoding="utf-8")
     created = task(manager, "t-sleeper", by=ADMIN, Path=str(script))
     executor = ExecutorAPI(database=DATABASE)
     def failing(log, cursor, run):
-        if marker.exists() and marker.read_text(): raise RuntimeError("Probe failure")
+        if marker.exists() and marker.read_text(encoding="utf-8"): raise RuntimeError("Probe failure")
         return cursor
     monkeypatch.setattr(executor, "_follow_", failing)
     with pytest.raises(RuntimeError, match="Probe failure"):
         executor.run(created)
-    child = int(marker.read_text())
+    child = int(marker.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 10
     while psutil.pid_exists(child) and time.monotonic() < deadline: time.sleep(0.1)
     assert not psutil.pid_exists(child)
 def test_a_runner_whose_run_was_closed_elsewhere_stands_down(manager, clean, tmp_path):
     script, marker = tmp_path / "sleeper.py", tmp_path / "pid.txt"
-    script.write_text("; ".join(["import os, time", f"open(r'{marker}', 'w').write(str(os.getpid()))", "time.sleep(120)"]))
+    script.write_text("; ".join(["import os, time", f"open(r'{marker}', 'w').write(str(os.getpid()))", "time.sleep(120)"]), encoding="utf-8")
     created = task(manager, "t-stand-down", by=ADMIN, Path=str(script))
     executor, finished = ExecutorAPI(database=DATABASE, heartbeat=0.3), []
     runner = threading.Thread(target=lambda: finished.append(executor.run(created)), daemon=True)
     runner.start()
     deadline = time.monotonic() + 30
-    while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline: time.sleep(0.1)
+    while not (marker.exists() and marker.read_text(encoding="utf-8")) and time.monotonic() < deadline: time.sleep(0.1)
     stopped = utc_now()
     with PostgresDatabaseAPI(database=DATABASE) as db:
         db.update(schema=RunAPI.Schema, table=RunAPI.Table, data={"Status": RunStatus.Failure.name, "StoppedAt": stopped}, condition='"TID" = :tid:', parameters={"tid": "t-stand-down"})
     runner.join(timeout=30)
     assert not runner.is_alive() and finished
-    child = int(marker.read_text())
+    child = int(marker.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 10
     while psutil.pid_exists(child) and time.monotonic() < deadline: time.sleep(0.1)
     assert not psutil.pid_exists(child)

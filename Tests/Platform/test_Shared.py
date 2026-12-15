@@ -16,7 +16,7 @@ import pytest
 from Library.Platform.Words import WORDS
 from Library.Utility.Path import traceback_root
 
-_SHARED_ = ("Utility", "Database", "Logging", "Bloomberg", "App/V1")
+_SHARED_ = ("Utility", "Database", "Logging", "Bloomberg", "App/V1", "Auth", "Engine", "Notification", "Scheduler")
 
 def _files_(*tops: str) -> list[Path]:
     """Lists every Python file of the shared modules under the given top folders."""

@@ -1,7 +1,6 @@
 import sys
 import time
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -10,15 +9,13 @@ from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 
 from Library.Utility.Datetime import utc_now, utc_to_local
-from Library.Auth import UserAPI
+from Library.Auth import AuthAPI, UserAPI
 from Library.Scheduler import WorkflowAPI, TaskAPI, CycleAPI, RunAPI, TaskType, Kind, RunStatus, RunEvent, ExecutorAPI, CoordinatorAPI, ManagerAPI, SchedulerAPI
 from Library.Scheduler.Main import SchedulerCommandAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Library.Scheduler.Runner import RunnerCommandAPI
 from Library.Scheduler.Tray import TrayAPI
-from Script.Setup.Auth import setup_auth
-from Script.Setup.Scheduler import setup_scheduler
 
 DATABASE = "Tests"
 
@@ -62,19 +59,13 @@ class RecordingSchedulerAPI(SchedulerAPI):
         return None
 
 @pytest.fixture(scope="module")
-def scheduler():
-    admin = PostgresDatabaseAPI(admin=True)
-    try:
-        admin.connect()
-        if not admin.exists(database=DATABASE): admin.create(database=DATABASE)
-    finally:
-        admin.disconnect()
+def scheduler(server):
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         conn.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Scheduler" CASCADE'))
         conn.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Auth" CASCADE'))
-        setup_auth(conn)
+        AuthAPI.migrate(conn)
         UserAPI(UID="owner", Email="owner@test.com", Name="Administrator", Role="Administrator", Active=True, db=conn).save(by="Test")
-        setup_scheduler(conn)
+        SchedulerAPI.migrate(conn)
     return DATABASE
 
 def test_run_machine():
@@ -128,7 +119,7 @@ def test_administrator_survives(scheduler):
 
 def test_execute_success(scheduler, tmp_path):
     script = tmp_path / "ok.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = TaskAPI(UID="task-ok", Name="Ok", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
     persist(task)
     run = ExecutorAPI(database=DATABASE).run(task)
@@ -143,7 +134,7 @@ def test_execute_success(scheduler, tmp_path):
 
 def test_execute_failure(scheduler, tmp_path):
     script = tmp_path / "bad.py"
-    script.write_text("import sys\nsys.exit(3)\n")
+    script.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
     task = TaskAPI(UID="task-bad", Name="Bad", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
     persist(task)
     run = ExecutorAPI(database=DATABASE).run(task)
@@ -152,7 +143,7 @@ def test_execute_failure(scheduler, tmp_path):
 
 def test_a_finished_run_still_shows_its_log(scheduler, tmp_path):
     script = tmp_path / "chatty.py"
-    script.write_text("print('Chatty Output Line')\n")
+    script.write_text("print('Chatty Output Line')\n", encoding="utf-8")
     task = TaskAPI(UID="task-chatty", Name="Chatty", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
     persist(task)
     run = ExecutorAPI(database=DATABASE).run(task)
@@ -162,7 +153,7 @@ def test_a_finished_run_still_shows_its_log(scheduler, tmp_path):
 
 def test_runner_load_roundtrip(scheduler, tmp_path):
     script = tmp_path / "loaded.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = TaskAPI(UID="task-loaded", Name="Loaded", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
     persist(task)
     loaded = RunnerCommandAPI.load(DATABASE, "task-loaded")
@@ -172,7 +163,7 @@ def test_runner_load_roundtrip(scheduler, tmp_path):
 
 def test_execute_approval_gate(scheduler, tmp_path):
     script = tmp_path / "gate.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = TaskAPI(UID="task-gate", Name="Gate", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=True, RequiresReview=False)
     persist(task)
     run = ExecutorAPI(database=DATABASE).run(task)
@@ -366,7 +357,7 @@ def test_reaper_retries_before_terminal(scheduler):
 
 def test_retry_exhaustion(scheduler, tmp_path):
     script = tmp_path / "crash.py"
-    script.write_text("import sys\nsys.exit(1)\n")
+    script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
     task = TaskAPI(UID="task-retry", Name="Retry", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresReview=False, MaxRetry=1, RetryDelay=0)
     persist(task)
     first = ExecutorAPI(database=DATABASE).run(task, retry=0)
@@ -376,7 +367,7 @@ def test_retry_exhaustion(scheduler, tmp_path):
 
 def test_retry_dispatch(scheduler, tmp_path):
     script = tmp_path / "crash2.py"
-    script.write_text("import sys\nsys.exit(1)\n")
+    script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
     task = TaskAPI(UID="task-redispatch", Name="Redispatch", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, MaxRetry=2, RetryDelay=0)
     persist(task)
     ExecutorAPI(database=DATABASE).run(task, retry=0)
@@ -389,7 +380,7 @@ def test_retry_dispatch(scheduler, tmp_path):
 
 def test_workflow_chain_executes(scheduler, tmp_path):
     script = tmp_path / "ok.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-chain", Name="Chain", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         for tid in ("c-a", "c-b", "c-c"):
@@ -407,7 +398,7 @@ def test_workflow_chain_executes(scheduler, tmp_path):
 
 def test_approval_blocks_downstream(scheduler, tmp_path):
     script = tmp_path / "ok.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-gate", Name="Gate", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="g-a", Name="A", Owner="owner", WID="wf-gate", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=True, db=conn).save(by="Test")
@@ -429,7 +420,7 @@ def test_approval_blocks_downstream(scheduler, tmp_path):
 
 def test_manual_cycle_advances(scheduler, tmp_path):
     script = tmp_path / "ok.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-manual", Name="Manual", Owner="owner", Enabled=True, db=conn).save(by="Test")
         for tid in ("man-a", "man-b", "man-c"):
@@ -504,7 +495,7 @@ def test_scheduleless_workflow_is_manual_only(scheduler):
 def test_manager_task_crud(scheduler, tmp_path):
     manager = ManagerAPI(database=DATABASE)
     script = tmp_path / "m.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = manager.create_task(UID="m-task", Name="M", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, Schedule="0 0 * * *")
     assert task.UID == "m-task"
     assert manager.task("m-task")["Name"] == "M"
@@ -562,7 +553,7 @@ def test_manager_approve_reject(scheduler):
 def test_manager_run_task_wait(scheduler, tmp_path):
     manager = ManagerAPI(database=DATABASE)
     script = tmp_path / "w.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     manager.create_task(UID="m-run", Name="MRun", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True)
     run = manager.run_task("m-run", wait=True)
     assert run is not None and run.Status == RunStatus.Success.name
@@ -599,7 +590,7 @@ def test_manager_skip_and_cancel(scheduler):
 def test_manager_early_run_joins_cycle(scheduler, tmp_path):
     manager = ManagerAPI(database=DATABASE)
     script = tmp_path / "early.py"
-    script.write_text("import sys\nsys.exit(0)\n")
+    script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     manager.create_workflow(UID="wf-early", Name="Early", Owner="owner", Schedule="0 0 1 1 *", Enabled=True)
     manager.create_task(UID="early-a", Name="A", Owner="owner", WID="wf-early", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Schedule="0 10 * * *", Enabled=True)
     opened("early-cycle", "wf-early")
@@ -782,9 +773,9 @@ def test_stopping_the_scheduler_suspends_its_services_instead_of_failing_them(sc
 def test_the_tray_restarts_through_the_launcher_on_the_base_interpreter(monkeypatch, tmp_path):
     base = tmp_path / "conda"
     (base / "condabin").mkdir(parents=True)
-    monkeypatch.setattr(sys, "executable", str(base / "envs" / "Quant" / "pythonw.exe"))
-    command = TrayAPI.launcher()
-    assert command[0] == str(base / "pythonw.exe") and command[1].endswith(str(Path("Script") / "Scheduler.py"))
+    monkeypatch.setattr(sys, "executable", str(base / "envs" / "Main" / "pythonw.exe"))
+    script = tmp_path / "Jobs" / "Boot.py"
+    assert TrayAPI.launcher(script) == [str(base / "pythonw.exe"), str(script)]
 
 def _upstream_(uid: str, after: str, *, running: bool) -> dict:
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -1129,7 +1120,7 @@ def test_advance_never_opens_a_cycle_before_the_latest_one(scheduler):
 
 def test_a_run_reports_its_phases(scheduler, tmp_path):
     script = tmp_path / "phased.py"
-    script.write_text("import time\nfrom Library.Utility.Progress import Phase, ProgressAPI\ntime.sleep(1.5)\nProgressAPI.phase(Phase.Running)\ntime.sleep(2.5)\nProgressAPI.phase(Phase.Terminating)\ntime.sleep(1.5)\n")
+    script.write_text("import time\nfrom Library.Utility.Progress import Phase, ProgressAPI\ntime.sleep(1.5)\nProgressAPI.phase(Phase.Running)\ntime.sleep(2.5)\nProgressAPI.phase(Phase.Terminating)\ntime.sleep(1.5)\n", encoding="utf-8")
     task = TaskAPI(UID="task-phased", Name="Phased", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
     persist(task)
     seen, result = [], {}

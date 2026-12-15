@@ -2,12 +2,14 @@ import sys
 import threading
 import subprocess
 from pathlib import Path
+from typing import Union
 
 from Library.Logging import LoggingAPI
 from Library.Logging.File import FileAPI
 from Library.Utility.Path import traceback_root
 from Library.Utility.Runtime import windowless
 from Library.Utility.Tray import TrayAPI as BaseTrayAPI
+from Library.Utility.Typing import MISSING, Missing
 from Library.Scheduler.Scheduler import SchedulerAPI
 
 class TrayAPI(BaseTrayAPI):
@@ -15,14 +17,16 @@ class TrayAPI(BaseTrayAPI):
     _NAME_ = "Scheduler"
     _LOG_ = FileAPI.folder() / "Scheduler.log"
 
-    def __init__(self, *, database: str) -> None:
+    def __init__(self, *, database: str, script: Union[Path, Missing] = MISSING) -> None:
         """
         Builds the tray for the scheduler of one database.
 
         Args:
             database: The database the scheduler started from this tray reads and writes.
+            script: The boot script Restart runs on the base interpreter; without one, Restart ends the tray like Quit.
         """
         self._database_ = database
+        self._script_ = script
         self._scheduler_ = None
         super().__init__(LoggingAPI())
 
@@ -41,14 +45,11 @@ class TrayAPI(BaseTrayAPI):
         self._scheduler_.stop()
 
     def _relaunch_(self) -> None:
-        self.relaunch()
+        if self._script_ is MISSING: return
+        subprocess.Popen(self.launcher(self._script_), cwd=str(traceback_root()), **windowless())
 
     @staticmethod
-    def launcher() -> list:
+    def launcher(script: Path) -> list:
         interpreter = Path(sys.executable).resolve()
         base = next((folder for folder in interpreter.parents if (folder / "condabin").is_dir()), interpreter.parent)
-        return [str(base / interpreter.name), str(traceback_root() / "Script" / "Scheduler.py")]
-
-    @classmethod
-    def relaunch(cls) -> None:
-        subprocess.Popen(cls.launcher(), cwd=str(traceback_root()), **windowless())
+        return [str(base / interpreter.name), str(script)]

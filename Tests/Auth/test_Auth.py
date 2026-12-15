@@ -3,21 +3,14 @@ import pytest
 from Library.Auth import AuthAPI, RoleAPI, PasswordAPI, IdentityAPI, AnonymousAPI
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
-from Script.Setup.Auth import setup_auth
 
 DATABASE = "Tests"
 
 @pytest.fixture(scope="module")
-def auth():
-    admin = PostgresDatabaseAPI(admin=True)
-    try:
-        admin.connect()
-        if not admin.exists(database=DATABASE): admin.create(database=DATABASE)
-    finally:
-        admin.disconnect()
+def auth(server):
     with PostgresDatabaseAPI(database=DATABASE) as db:
         db.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Auth" CASCADE'))
-        setup_auth(db)
+        AuthAPI.migrate(db)
     return AuthAPI(database=DATABASE)
 
 def test_role_hierarchy():
@@ -63,8 +56,8 @@ def test_authenticate(auth):
     assert auth.authenticate(username="ghost", password="x") is None
 
 def test_provision_jit(auth):
-    first = auth.provision(email="sso@x.com", provider="Cloudflare")
-    second = auth.provision(email="sso@x.com", provider="Cloudflare")
+    first = auth.provision(email="sso@x.com", provider="Gateway")
+    second = auth.provision(email="sso@x.com", provider="Gateway")
     assert first is not None and first.UID == "sso@x.com"
     assert first.authority() is RoleAPI.Viewer and not first.Password
     assert second.UID == first.UID

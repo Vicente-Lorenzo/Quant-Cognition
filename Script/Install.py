@@ -235,7 +235,7 @@ def enlist(manager):
         )
 
 def schedule_orchestrator():
-    interpreter = Path(TrayAPI.launcher()[0]).with_name("pythonw.exe")
+    interpreter = Path(TrayAPI.launcher(LAUNCHER)[0]).with_name("pythonw.exe")
     command = f'"{interpreter}" "{LAUNCHER}"'
     subprocess.run(["schtasks", "/Create", "/TN", ORCHESTRATOR, "/TR", command, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"], check=True, **windowless())
 

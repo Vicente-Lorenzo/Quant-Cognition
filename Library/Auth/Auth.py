@@ -8,6 +8,8 @@ from Library.Auth.Identity import IdentityAPI, AnonymousAPI
 from Library.Auth.Password import PasswordAPI
 from Library.Auth.Provider import AuthProviderAPI, LocalAuthProviderAPI
 from Library.Auth.Role import RoleAPI
+from Library.Auth.Team import TeamAPI
+from Library.Auth.Office import OfficeAPI
 from Library.Auth.User import UserAPI
 from Library.Database import PostgresDatabaseAPI
 
@@ -21,7 +23,7 @@ class AuthAPI:
     Table: str = "User"
 
     def __init__(self, *,
-                 database: str = "Quant",
+                 database: str,
                  providers: Union[list[AuthProviderAPI], None] = None,
                  secret: Union[str, None] = None,
                  secure: bool = True) -> None:
@@ -30,6 +32,13 @@ class AuthAPI:
         self._secure_ = secure
         self._providers_ = providers if providers is not None else [LocalAuthProviderAPI(self)]
         self._manager_ = None
+
+    @staticmethod
+    def migrate(db: PostgresDatabaseAPI) -> None:
+        db.create(schema=UserAPI.Schema)
+        TeamAPI(db=db, migrate=True)
+        OfficeAPI(db=db, migrate=True)
+        UserAPI(db=db, migrate=True)
 
     def install(self, server: Flask, *, login: str = "/login") -> LoginManager:
         from flask_login import LoginManager

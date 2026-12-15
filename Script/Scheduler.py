@@ -147,7 +147,7 @@ def daemon() -> int:
     from Library.Platform.Database import DATABASE
     from Library.Scheduler.Scheduler import SchedulerAPI
     if sys.stdout is None or sys.stderr is None: TrayAPI.redirect(TrayAPI._LOG_)
-    return TrayAPI.main(LoggingAPI(), lambda: SchedulerAPI(database=DATABASE).start(), database=DATABASE)
+    return TrayAPI.main(LoggingAPI(), lambda: SchedulerAPI(database=DATABASE).start(), database=DATABASE, script=Path(__file__).resolve())
 
 def launch() -> int:
     base = find_base()

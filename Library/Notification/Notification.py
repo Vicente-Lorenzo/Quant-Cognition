@@ -10,7 +10,7 @@ from Library.Utility.Datetime import utc_now
 
 class NotificationAPI:
 
-    def __init__(self, *, database: str = "Quant", expiry: float = 86_400.0) -> None:
+    def __init__(self, *, database: str, expiry: float = 86_400.0) -> None:
         self._database_ = database
         self._expiry_ = timedelta(seconds=expiry)
         self._log_ = LoggingAPI(database)

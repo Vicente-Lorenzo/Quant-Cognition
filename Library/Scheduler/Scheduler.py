@@ -8,15 +8,19 @@ from croniter import croniter
 
 from Library.Utility.Datetime import local_to_utc, utc_now, utc_to_local
 from Library.Logging import LoggingAPI
+from Library.Logging.Log import LogAPI
+from Library.Notification import MessageAPI, NotificationAPI
 from Library.Utility.Runtime import terminate
 from Library.Scheduler.Workflow import WorkflowAPI, Kind
 from Library.Scheduler.Task import TaskAPI
 from Library.Scheduler.Cycle import CycleAPI
+from Library.Scheduler.Dependency import DependencyAPI
 from Library.Scheduler.Run import RunAPI, RunStatus
+from Library.Scheduler.Alert import AlertAPI
 from Library.Scheduler.Executor import ExecutorAPI
 from Library.Scheduler.Coordinator import CoordinatorAPI
 from Library.Scheduler.Manager import ManagerAPI
-from Library.Database import PostgresDatabaseAPI
+from Library.Database import PostgresDatabaseAPI, QueryAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class SchedulerAPI:
@@ -58,6 +62,66 @@ class SchedulerAPI:
     @staticmethod
     def channel() -> str:
         return "Scheduler"
+
+    @staticmethod
+    def _indexes_(db: PostgresDatabaseAPI) -> None:
+        schema = WorkflowAPI.Schema
+        db.executeone(QueryAPI(f'DROP INDEX IF EXISTS "{schema}"."Run_TID_StartedAt_idx"'))
+        db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Run_TID_StartedAt_Latest_idx" ON "{schema}"."{RunAPI.Table}" ("TID", "StartedAt" DESC NULLS LAST)'))
+        db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Run_CID_idx" ON "{schema}"."{RunAPI.Table}" ("CID")'))
+        db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Run_Status_idx" ON "{schema}"."{RunAPI.Table}" ("Status")'))
+        db.executeone(QueryAPI(f'DROP INDEX IF EXISTS "{schema}"."Cycle_WID_StartedAt_idx"'))
+        db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Cycle_WID_StartedAt_Latest_idx" ON "{schema}"."{CycleAPI.Table}" ("WID", "StartedAt" DESC NULLS LAST)'))
+
+    @staticmethod
+    def _notify_(db: PostgresDatabaseAPI) -> None:
+        schema, channel = WorkflowAPI.Schema, SchedulerAPI.channel()
+        db.executeone(QueryAPI(f'CREATE OR REPLACE FUNCTION "{schema}"."Notify"() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_notify(\'{channel}\', \'\'); RETURN NULL; END $$ LANGUAGE plpgsql'))
+        for table in (WorkflowAPI.Table, TaskAPI.Table, DependencyAPI.Table):
+            db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "Notify" ON "{schema}"."{table}"'))
+            db.executeone(QueryAPI(f'CREATE TRIGGER "Notify" AFTER INSERT OR UPDATE OR DELETE ON "{schema}"."{table}" FOR EACH STATEMENT EXECUTE FUNCTION "{schema}"."Notify"()'))
+        for table in (CycleAPI.Table, RunAPI.Table):
+            db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "Notify" ON "{schema}"."{table}"'))
+            db.executeone(QueryAPI(f'CREATE TRIGGER "Notify" AFTER INSERT OR DELETE ON "{schema}"."{table}" FOR EACH STATEMENT EXECUTE FUNCTION "{schema}"."Notify"()'))
+            db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "NotifyStatus" ON "{schema}"."{table}"'))
+            db.executeone(QueryAPI(f'CREATE TRIGGER "NotifyStatus" AFTER UPDATE ON "{schema}"."{table}" FOR EACH ROW WHEN (OLD."Status" IS DISTINCT FROM NEW."Status") EXECUTE FUNCTION "{schema}"."Notify"()'))
+
+    @staticmethod
+    def _alert_(db: PostgresDatabaseAPI) -> None:
+        """Creates the trigger that turns a run's status into the messages its alerts ask for; a service that keeps failing is announced once, until it has run steadily again."""
+        schema, message = WorkflowAPI.Schema, f'"{MessageAPI.Schema}"."{MessageAPI.Table}"'
+        alert, task, now = f'"{schema}"."{AlertAPI.Table}"', f'"{schema}"."{TaskAPI.Table}"', "timezone('UTC', clock_timestamp())"
+        text = 'concat_ws(\' · \', coalesce(t."Name", NEW."TID"), NEW."Status", CASE WHEN NEW."ExitCode" IS NOT NULL THEN \'Exit \' || NEW."ExitCode" END)'
+        rank = 'CASE a."Severity" WHEN \'Critical\' THEN 2 WHEN \'Warning\' THEN 1 ELSE 0 END'
+        matched = 'a."Enabled" AND NEW."Status" = ANY(string_to_array(a."Statuses", \',\')) AND (a."TID" = NEW."TID" OR (a."TID" IS NULL AND (a."WID" IS NULL OR a."WID" = t."WID")))'
+        previous = f'SELECT r."Status" FROM "{schema}"."{RunAPI.Table}" r WHERE r."TID" = NEW."TID" AND r."UID" <> NEW."UID" AND r."StartedAt" <= NEW."StartedAt" ORDER BY r."StartedAt" DESC NULLS LAST LIMIT 1'
+        repeated = f'NEW."Kind" = \'{Kind.Service.name}\' AND NEW."Status" = \'{RunStatus.Failure.name}\' AND COALESCE(NEW."StoppedAt" - NEW."StartedAt" < interval \'5 minutes\', FALSE) AND COALESCE(({previous}) = \'{RunStatus.Failure.name}\', FALSE)'
+        body = (f'IF {repeated} THEN RETURN NULL; END IF; '
+                f'INSERT INTO {message} ("UID", "Audience", "Severity", "Text", "Source", "CreatedAt", "Status", "UpdatedAt", "UpdatedBy") '
+                f'SELECT DISTINCT ON (a."Audience") replace(CAST(gen_random_uuid() AS text), \'-\', \'\'), a."Audience", a."Severity", {text}, NEW."UID", {now}, \'Pending\', {now}, \'Scheduler\' '
+                f'FROM {alert} a LEFT JOIN {task} t ON t."UID" = NEW."TID" WHERE {matched} ORDER BY a."Audience", {rank} DESC; '
+                f'IF FOUND THEN PERFORM pg_notify(\'{NotificationAPI.channel()}\', \'\'); END IF;')
+        db.executeone(QueryAPI(f'CREATE OR REPLACE FUNCTION "{schema}"."Alert"() RETURNS TRIGGER AS $$ BEGIN BEGIN {body} EXCEPTION WHEN OTHERS THEN RAISE WARNING \'Alert Failed · %\', SQLERRM; END; RETURN NULL; END $$ LANGUAGE plpgsql'))
+        db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "Alert" ON "{schema}"."{RunAPI.Table}"'))
+        db.executeone(QueryAPI(f'CREATE TRIGGER "Alert" AFTER INSERT ON "{schema}"."{RunAPI.Table}" FOR EACH ROW EXECUTE FUNCTION "{schema}"."Alert"()'))
+        db.executeone(QueryAPI(f'DROP TRIGGER IF EXISTS "AlertStatus" ON "{schema}"."{RunAPI.Table}"'))
+        db.executeone(QueryAPI(f'CREATE TRIGGER "AlertStatus" AFTER UPDATE OF "Status" ON "{schema}"."{RunAPI.Table}" FOR EACH ROW WHEN (OLD."Status" IS DISTINCT FROM NEW."Status") EXECUTE FUNCTION "{schema}"."Alert"()'))
+
+    @staticmethod
+    def migrate(db: PostgresDatabaseAPI) -> None:
+        db.create(schema=LogAPI.Schema)
+        LogAPI(db=db, migrate=True)
+        NotificationAPI.migrate(db)
+        db.create(schema=WorkflowAPI.Schema)
+        WorkflowAPI(db=db, migrate=True)
+        TaskAPI(db=db, migrate=True)
+        DependencyAPI(db=db, migrate=True)
+        CycleAPI(db=db, migrate=True)
+        RunAPI(db=db, migrate=True)
+        AlertAPI(db=db, migrate=True)
+        SchedulerAPI._indexes_(db)
+        SchedulerAPI._notify_(db)
+        SchedulerAPI._alert_(db)
 
     def _listen_(self) -> Union[PostgresDatabaseAPI, None]:
         try:
