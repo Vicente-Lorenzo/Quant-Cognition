@@ -1,3 +1,8 @@
+"""The base of every command Python sends to the C# Connector, its identifiers and the commands that carry no order.
+
+`ActionID` numbers every command on the wire (mirrored to C#); `ActionAPI` serializes a command and converts it to and from a plain record;
+the concrete commands here are lifecycle (`Init`, `Execution`, `Complete`, `Shutdown`), price targets and stream subscriptions.
+"""
 from __future__ import annotations
 
 from enum import Enum, IntFlag
@@ -12,6 +17,7 @@ from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Typing import MISSING, cast
 
 class ActionID(EnumerationAPI):
+    """The wire number of each command; the C# Connector holds the same table."""
 
     Init = 0
     Execution = 1
@@ -84,55 +90,105 @@ class ActionID(EnumerationAPI):
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
+    """A command to the Connector: a numbered `ActionID`, the trade `Direction` it concerns and the `Security` (ticker) of the lane it acts on.
+
+    Subclasses set `ActionID` and `serialize` their fields in wire order.
+    """
 
     ActionID: ClassVar[ActionID]
     Direction: ClassVar[Direction] = Direction.Neutral
     Security: Union[str, None] = field(default=None, kw_only=True)
 
     def serialize(self) -> bytes:
+        """Packs the command for the wire.
+
+        Returns:
+            The bytes: the action number then the fields.
+
+        Raises:
+            NotImplementedError: Always, in the base class.
+        """
         raise NotImplementedError
 
     @staticmethod
     def _plain_(value: Any) -> Any:
+        """Converts a field to a form a record can hold.
+
+        Args:
+            value: The field.
+
+        Returns:
+            An enumeration's name, a datetime in ISO format, or the value itself.
+        """
         if isinstance(value, Enum): return value.name
         if isinstance(value, datetime): return value.isoformat()
         return value
 
     def record(self) -> dict:
+        """Describes the command as a plain dict, for storage and display.
+
+        Returns:
+            The action's name under `ActionID` and every field that was supplied, in plain form.
+        """
         return {"ActionID": self.ActionID.name, **{each.name: self._plain_(getattr(self, each.name)) for each in fields(self) if getattr(self, each.name) is not MISSING}}
 
     @staticmethod
     def kinds() -> dict:
+        """Maps each action number to its class.
+
+        Returns:
+            The classes the `Action` package exports, by `ActionID`.
+        """
         from Library.Protocol import Action as package
         kinds = (getattr(package, name) for name in package.__all__)
         return {kind.__dict__["ActionID"]: kind for kind in kinds if isinstance(kind, type) and "ActionID" in kind.__dict__}
 
     @classmethod
     def parse(cls, record: dict) -> ActionAPI:
+        """Rebuilds a command from its record.
+
+        Args:
+            record: What `record` returned.
+
+        Returns:
+            The command of the recorded kind; an `Expiry` text becomes a datetime.
+        """
         values = {name: value for name, value in record.items() if name != "ActionID"}
         if values.get("Expiry"): values["Expiry"] = datetime.fromisoformat(values["Expiry"])
         return cls.kinds()[ActionID[record["ActionID"]]](**values)
 
 @dataclass(slots=True)
 class _EmptyActionAPI_(ActionAPI):
+    """A command without fields: only its number is sent."""
 
     _binary_: ClassVar[BinaryAPI] = BinaryAPI('B')
 
     def serialize(self) -> bytes:
+        """Packs the action number."""
         return self._binary_.pack(self.ActionID.value)
 
 @dataclass(slots=True)
 class CompleteActionAPI(_EmptyActionAPI_):
+    """Action that ends a run that finished normally."""
 
     ActionID: ClassVar[ActionID] = ActionID.Complete
 
 @dataclass(slots=True)
 class ShutdownActionAPI(_EmptyActionAPI_):
+    """Action that ends a run that was terminated."""
 
     ActionID: ClassVar[ActionID] = ActionID.Shutdown
 
 @dataclass(slots=True)
 class InitActionAPI(ActionAPI):
+    """The first command: identifies the process and the run to the Connector.
+
+    Attributes:
+        ProcessID: The Python process id.
+        Label: The run's label.
+        Markets: The first timeframe of each market, joined by `|`.
+        Tickers: The run's tickers, joined by `|`.
+    """
 
     ActionID: ClassVar[ActionID] = ActionID.Init
     _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's', 's', 's')
@@ -142,58 +198,79 @@ class InitActionAPI(ActionAPI):
     Tickers: str = ""
 
     def serialize(self) -> bytes:
+        """Packs the action number, process id, label, markets and tickers."""
         return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label, self.Markets, self.Tickers)
 
 @dataclass(slots=True)
 class ExecutionActionAPI(_EmptyActionAPI_):
+    """Action sent once every warmup has its window, to start execution."""
 
     ActionID: ClassVar[ActionID] = ActionID.Execution
 
 @dataclass(slots=True)
 class _AskTargetActionAPI_(ActionAPI):
+    """A command that arms an ask price target.
+
+    Attributes:
+        Ask: The target price; `None` when it is not a number.
+    """
 
     _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'D')
     Ask: Union[float, None]
 
     def __post_init__(self):
+        """Converts the target to a float, `None` when that fails."""
         self.Ask = cast(self.Ask, float, None)
 
     def serialize(self) -> bytes:
+        """Packs the action number and the target."""
         return self._binary_.pack(self.ActionID.value, self.Ask)
 
 @dataclass(slots=True)
 class AskAboveTargetActionAPI(_AskTargetActionAPI_):
+    """Action that signals when the ask rises above the target."""
 
     ActionID: ClassVar[ActionID] = ActionID.AskAboveTarget
 
 @dataclass(slots=True)
 class AskBelowTargetActionAPI(_AskTargetActionAPI_):
+    """Action that signals when the ask falls below the target."""
 
     ActionID: ClassVar[ActionID] = ActionID.AskBelowTarget
 
 @dataclass(slots=True)
 class _BidTargetActionAPI_(ActionAPI):
+    """A command that arms a bid price target.
+
+    Attributes:
+        Bid: The target price; `None` when it is not a number.
+    """
 
     _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'D')
     Bid: Union[float, None]
 
     def __post_init__(self):
+        """Converts the target to a float, `None` when that fails."""
         self.Bid = cast(self.Bid, float, None)
 
     def serialize(self) -> bytes:
+        """Packs the action number and the target."""
         return self._binary_.pack(self.ActionID.value, self.Bid)
 
 @dataclass(slots=True)
 class BidAboveTargetActionAPI(_BidTargetActionAPI_):
+    """Action that signals when the bid rises above the target."""
 
     ActionID: ClassVar[ActionID] = ActionID.BidAboveTarget
 
 @dataclass(slots=True)
 class BidBelowTargetActionAPI(_BidTargetActionAPI_):
+    """Action that signals when the bid falls below the target."""
 
     ActionID: ClassVar[ActionID] = ActionID.BidBelowTarget
 
 class Stream(IntFlag):
+    """The event streams the Connector can send, as flags that add up in a subscription."""
 
     Tick = 1
     BarOpened = 2
@@ -205,20 +282,28 @@ class Stream(IntFlag):
 
 @dataclass(slots=True)
 class _StreamActionAPI_(ActionAPI):
+    """A command that names streams.
+
+    Attributes:
+        Streams: The `Stream` flags.
+    """
 
     _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'B')
     Streams: int
 
     def serialize(self) -> bytes:
+        """Packs the action number and the stream flags."""
         return self._binary_.pack(self.ActionID.value, self.Streams)
 
 @dataclass(slots=True)
 class SubscribeActionAPI(_StreamActionAPI_):
+    """Action that starts the named streams."""
 
     ActionID: ClassVar[ActionID] = ActionID.Subscribe
 
 @dataclass(slots=True)
 class UnsubscribeActionAPI(_StreamActionAPI_):
+    """Action that stops the named streams."""
 
     ActionID: ClassVar[ActionID] = ActionID.Unsubscribe
 

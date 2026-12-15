@@ -1,3 +1,4 @@
+"""The events the C# Connector sends to Python: lifecycle, ticks and bars, positions, orders, failures and the portfolio review."""
 from Library.Protocol.Update import Update
 from Library.Protocol.Update.Update import *
 

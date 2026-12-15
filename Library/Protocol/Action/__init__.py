@@ -1,3 +1,4 @@
+"""The commands Python sends to the C# Connector: lifecycle, price targets, stream subscriptions, positions and orders."""
 from Library.Protocol.Action import Action
 from Library.Protocol.Action.Action import *
 

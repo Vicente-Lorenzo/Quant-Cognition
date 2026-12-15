@@ -1,7 +1,17 @@
+"""Binary packing of message fields: a little-endian layout of integers, floats, nullable floats and length-prefixed strings.
+
+`BinaryAPI` is built from a layout of one-letter codes and packs and unpacks a tuple of values to match; the C# Connector reads the same bytes.
+"""
 import math
 import struct
 
 class BinaryAPI:
+    """Packs and unpacks the fields of one message by a layout.
+
+    Layout codes: `B` unsigned 8-bit, `i` signed 32-bit, `q` signed 64-bit, `d` 64-bit float, `D` a float that is `None` when NaN,
+    `s` a UTF-8 string prefixed by its unsigned 16-bit byte length (`None` and the empty string both pack as length 0 and unpack as `None`).
+    A layout without `s` has a fixed size and packs through one precompiled `struct`.
+    """
 
     UINT8 = struct.Struct('<B')
     UINT16 = struct.Struct('<H')
@@ -13,6 +23,11 @@ class BinaryAPI:
     __slots__ = ('_layout_', '_struct_', '_size_', '_has_nullable_')
 
     def __init__(self, *layout: str) -> None:
+        """Compiles a layout.
+
+        Args:
+            *layout: The codes of the fields in order.
+        """
         self._layout_ = layout
         self._has_nullable_ = any(t == 'D' for t in layout)
         if any(t == 's' for t in layout):
@@ -24,6 +39,17 @@ class BinaryAPI:
         self._size_ = self._struct_.size
 
     def pack(self, *values) -> bytes:
+        """Packs values into bytes.
+
+        Args:
+            *values: One value per layout code; `None` is allowed for `D` and `s`.
+
+        Returns:
+            The packed bytes.
+
+        Raises:
+            ValueError: If the number of values differs from the layout's.
+        """
         if len(values) != len(self._layout_):
             raise ValueError(f"Expected {len(self._layout_)} values, got {len(values)}")
         if self._struct_ is not None:
@@ -49,6 +75,15 @@ class BinaryAPI:
         return b''.join(parts)
 
     def unpack(self, data: bytes, offset: int = 0) -> tuple:
+        """Unpacks values from bytes.
+
+        Args:
+            data: The buffer.
+            offset: The position of the first field.
+
+        Returns:
+            The values in layout order; a NaN `D` and an empty `s` read as `None`.
+        """
         if self._struct_ is not None:
             raw = self._struct_.unpack_from(data, offset)
             if self._has_nullable_:

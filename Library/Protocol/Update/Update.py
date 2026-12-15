@@ -1,3 +1,8 @@
+"""The base of every event the C# Connector sends to Python, its identifiers and the events that carry no order or position.
+
+`UpdateID` numbers every event on the wire (mirrored to C#); each `UpdateAPI` carries the account, security, market, indicator and book
+state the engine has built when the event was raised.
+"""
 from __future__ import annotations
 
 from typing import ClassVar, TYPE_CHECKING
@@ -19,6 +24,7 @@ if TYPE_CHECKING:
     from Library.Book.Book import BookAPI
 
 class UpdateID(EnumerationAPI):
+    """The wire number of each event; the C# Connector holds the same table."""
 
     Init = 0
     Account = 1
@@ -116,6 +122,7 @@ class UpdateID(EnumerationAPI):
 
 @dataclass(slots=True)
 class UpdateAPI(DataclassAPI):
+    """An event: the state of the run when it was raised and the trade `Direction` it concerns."""
 
     Direction: ClassVar[Direction] = Direction.Neutral
     Account: AccountAPI
@@ -128,42 +135,67 @@ class UpdateAPI(DataclassAPI):
 
 @dataclass(slots=True)
 class CompleteUpdateAPI(UpdateAPI):
+    """Event that signals the end of the warmup phase."""
 
     pass
 
 @dataclass(slots=True)
 class InitUpdateAPI(UpdateAPI):
+    """Event that answers the handshake.
+
+    Attributes:
+        ProcessID: The Connector's process id, which the transport's watchdog follows.
+    """
 
     ProcessID: int
 
 @dataclass(slots=True)
 class AccountUpdateAPI(UpdateAPI):
+    """Event that the account changed."""
 
     pass
 
 @dataclass(slots=True)
 class MarginCallTriggerUpdateAPI(UpdateAPI):
+    """Event that the margin level fell to the margin call threshold.
+
+    Attributes:
+        Level: The margin level.
+        Threshold: The margin call threshold.
+    """
 
     Level: float
     Threshold: float
 
 @dataclass(slots=True)
 class SecurityUpdateAPI(UpdateAPI):
+    """Event that a security's data changed."""
 
     pass
 
 @dataclass(slots=True)
 class ExecutionUpdateAPI(UpdateAPI):
+    """Event that follows the execution action."""
 
     pass
 
 @dataclass(slots=True)
 class TickUpdateAPI(UpdateAPI):
+    """Event that a tick arrived.
+
+    Attributes:
+        Tick: The tick.
+    """
 
     Tick: TickAPI
 
 @dataclass(slots=True)
 class BarUpdateAPI(UpdateAPI):
+    """Event that a bar opened or closed.
+
+    Attributes:
+        Bar: The bar.
+    """
 
     Bar: BarAPI
 
