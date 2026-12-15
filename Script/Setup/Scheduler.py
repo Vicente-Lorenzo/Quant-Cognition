@@ -1,3 +1,4 @@
+"""Setup.Scheduler: creates the Scheduler schema (Workflow, Task, Dependency, Cycle, Run and Alert) with its indexes, the triggers that wake the daemon and raise alerts, and moves the run logs of older runs into the Logging table."""
 import sys
 from pathlib import Path
 
@@ -20,6 +21,11 @@ from Script.Setup.Logging import setup_logging
 from Script.Task import migrate, provision
 
 def setup_notify(db):
+    """Creates the triggers that notify the Scheduler's channel when workflows, tasks or dependencies change, or a cycle or run is added, removed or changes status, so the daemon wakes at once.
+
+    Args:
+        db: The open database.
+    """
     schema, channel = WorkflowAPI.Schema, SchedulerAPI.channel()
     db.executeone(QueryAPI(f'CREATE OR REPLACE FUNCTION "{schema}"."Notify"() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_notify(\'{channel}\', \'\'); RETURN NULL; END $$ LANGUAGE plpgsql'))
     for table in (WorkflowAPI.Table, TaskAPI.Table, DependencyAPI.Table):
@@ -40,6 +46,7 @@ def setup_alert(db):
     matched = 'a."Enabled" AND NEW."Status" = ANY(string_to_array(a."Statuses", \',\')) AND (a."TID" = NEW."TID" OR (a."TID" IS NULL AND (a."WID" IS NULL OR a."WID" = t."WID")))'
     previous = f'SELECT r."Status" FROM "{schema}"."{RunAPI.Table}" r WHERE r."TID" = NEW."TID" AND r."UID" <> NEW."UID" AND r."StartedAt" <= NEW."StartedAt" ORDER BY r."StartedAt" DESC NULLS LAST LIMIT 1'
     repeated = f'NEW."Kind" = \'{Kind.Service.name}\' AND NEW."Status" = \'{RunStatus.Failure.name}\' AND COALESCE(NEW."StoppedAt" - NEW."StartedAt" < interval \'5 minutes\', FALSE) AND COALESCE(({previous}) = \'{RunStatus.Failure.name}\', FALSE)'
+    # A service that keeps failing within five minutes of the previous failure is announced only once
     body = (f'IF {repeated} THEN RETURN NULL; END IF; '
             f'INSERT INTO {message} ("UID", "Audience", "Severity", "Text", "Source", "CreatedAt", "Status", "UpdatedAt", "UpdatedBy") '
             f'SELECT DISTINCT ON (a."Audience") replace(CAST(gen_random_uuid() AS text), \'-\', \'\'), a."Audience", a."Severity", {text}, NEW."UID", {now}, \'Pending\', {now}, \'Scheduler\' '
@@ -52,6 +59,11 @@ def setup_alert(db):
     db.executeone(QueryAPI(f'CREATE TRIGGER "AlertStatus" AFTER UPDATE OF "Status" ON "{schema}"."{RunAPI.Table}" FOR EACH ROW WHEN (OLD."Status" IS DISTINCT FROM NEW."Status") EXECUTE FUNCTION "{schema}"."Alert"()'))
 
 def setup_index(db):
+    """Creates the indexes on runs and cycles; the newest-first ones serve the latest-run lookups.
+
+    Args:
+        db: The open database.
+    """
     schema = WorkflowAPI.Schema
     db.executeone(QueryAPI(f'DROP INDEX IF EXISTS "{schema}"."Run_TID_StartedAt_idx"'))
     db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Run_TID_StartedAt_Latest_idx" ON "{schema}"."{RunAPI.Table}" ("TID", "StartedAt" DESC NULLS LAST)'))
@@ -61,6 +73,14 @@ def setup_index(db):
     db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Cycle_WID_StartedAt_Latest_idx" ON "{schema}"."{CycleAPI.Table}" ("WID", "StartedAt" DESC NULLS LAST)'))
 
 def migrate_runs(db):
+    """Moves the log files of runs without a Logging row into the Logging table; files that are gone or unreadable are skipped.
+
+    Args:
+        db: The open database.
+
+    Returns:
+        The number of runs migrated.
+    """
     schema, table = RunAPI.Schema, RunAPI.Table
     pending = db.select(schema=schema, table=table, columns=["UID", "TID", "Log", "StartedAt", "StoppedAt", "Status"], condition='"LID" IS NULL AND "Log" IS NOT NULL')
     if pending.is_empty(): return 0
@@ -78,6 +98,11 @@ def migrate_runs(db):
     return migrated
 
 def setup_scheduler(db):
+    """Creates the whole Scheduler schema, with the Logging and Notification schemas it depends on.
+
+    Args:
+        db: The open database.
+    """
     setup_logging(db)
     NotificationAPI.migrate(db)
     db.create(schema=WorkflowAPI.Schema)
@@ -88,10 +113,23 @@ def setup_scheduler(db):
     migrate_runs(db)
 
 def setup_all(db):
+    """Creates the Auth and Scheduler schemas.
+
+    Args:
+        db: The open database.
+    """
     setup_auth(db)
     setup_scheduler(db)
 
 def main(database="Quant"):
+    """Creates the Scheduler schema.
+
+    Args:
+        database: The database to set up.
+
+    Returns:
+        The exit code, 0 on success.
+    """
     with LoggingAPI() as log:
         return provision(log, "Scheduler", setup_all, database=database, detail="Schema + 6 Tables")
 

@@ -1,3 +1,4 @@
+"""Setup.Workflows: one-off migration that renames the maintenance and web workflows and their tasks to the declared layout, keeping every run and cycle."""
 import sys
 from pathlib import Path
 from argparse import ArgumentParser
@@ -25,9 +26,18 @@ RENAMES = {
 RETIRED = {"Environment": "Python", "Web": "App"}
 
 def _declared_() -> tuple:
+    """Returns the declared workflows and the declared tasks, each by UID."""
     return {workflow["uid"]: workflow for workflow in WORKFLOWS}, {task["uid"]: task for workflow in WORKFLOWS for task in workflow["tasks"]}
 
 def _plan_(db) -> list:
+    """Finds the tasks still under an old name.
+
+    Args:
+        db: The open database.
+
+    Returns:
+        The `(old, new, runs)` of each.
+    """
     plan = []
     for old, new in RENAMES.items():
         if db.first(schema=TaskAPI.Schema, table=TaskAPI.Table, condition='"UID" = :uid:', parameters={"uid": old}) is None: continue
@@ -36,6 +46,12 @@ def _plan_(db) -> list:
     return plan
 
 def _apply_(database: str, plan: list) -> None:
+    """Creates the missing new workflows, moves each task with its runs, and folds each retired workflow, once empty, into its heir.
+
+    Args:
+        database: The database to migrate.
+        plan: The `(old, new, runs)` of each task.
+    """
     workflows, tasks = _declared_()
     with PostgresDatabaseAPI(database=database) as db:
         for uid in sorted({new.split(".")[0] for _, new, _ in plan}):
@@ -56,6 +72,16 @@ def _apply_(database: str, plan: list) -> None:
             db.remove(schema=WorkflowAPI.Schema, table=WorkflowAPI.Table, condition='"UID" = :wid:', parameters={"wid": retired})
 
 def main(database: str = "Quant", apply: bool = False, force: bool = False) -> int:
+    """Plans the migration and, with `apply`, runs it.
+
+    Args:
+        database: The database to migrate.
+        apply: False for a dry run that only logs the plan.
+        force: True to run again after a recorded run.
+
+    Returns:
+        The exit code: 1 when refused or failed, else 0.
+    """
     with LoggingAPI() as log:
         applied = read_json(MARKER).get("Applied")
         if apply and not force and applied:

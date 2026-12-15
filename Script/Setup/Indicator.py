@@ -1,3 +1,4 @@
+"""Setup.Indicator: creates the Indicator schema (Calendar) and backfills the economic calendar from the horizon when it is empty."""
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -11,11 +12,28 @@ from Script.Data.Horizon import HORIZON
 from Script.Task import migrate, provision
 
 def moment(value, fallback=None):
+    """Parses a date.
+
+    Args:
+        value: A datetime, a `YYYY-MM-DD` string or None.
+        fallback: Returned when the value is None.
+    """
     if value is None: return fallback
     if isinstance(value, datetime): return value
     return datetime.strptime(value, "%Y-%m-%d")
 
 def setup_indicator(db, start=HORIZON, stop=None, delay: float = 3.0):
+    """Creates the Calendar table and, when it holds no events, downloads the calendar for a range.
+
+    Args:
+        db: The open database.
+        start: The first day to backfill; None skips the backfill.
+        stop: The last day; now when None.
+        delay: Seconds between two downloads.
+
+    Returns:
+        The number of events downloaded.
+    """
     log = LoggingAPI()
     db.create(schema=CalendarAPI.Schema)
     migrate(db, CalendarAPI)
@@ -30,6 +48,16 @@ def setup_indicator(db, start=HORIZON, stop=None, delay: float = 3.0):
     return total
 
 def main(database="Quant", start=HORIZON, stop=None):
+    """Creates the Indicator schema.
+
+    Args:
+        database: The database to set up.
+        start: The first day to backfill.
+        stop: The last day to backfill.
+
+    Returns:
+        The exit code, 0 on success.
+    """
     with LoggingAPI() as log:
         return provision(log, "Indicator", lambda db: setup_indicator(db, start=start, stop=stop), database=database, detail="Schema + 1 Table")
 

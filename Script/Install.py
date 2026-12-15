@@ -1,3 +1,7 @@
+"""Entry point: installs the framework on a database.
+
+It provisions every schema through the `Script/Setup` scripts, registers the declared workflows, tasks, dependencies and alerts with the Scheduler, enlists the standalone manual tasks and, with `--boot`, schedules the launcher at logon.
+"""
 import sys
 import subprocess
 from argparse import ArgumentParser
@@ -27,10 +31,12 @@ from Script.Setup.Indicator import setup_indicator
 from Script.Setup.Notification import setup_notification
 from Script.Setup.Recovery import setup_recovery
 
+# Every declared workflow and task is owned by the administrator and edited only by Administrators
 OWNER = ADMIN
 GUARD = RoleAPI.Administrator.name
 ORCHESTRATOR = "Quant Scheduler"
 LAUNCHER = str(traceback_root() / "Script" / "Scheduler.py")
+# The declared workflows, tasks and dependency edges: `register` makes the Scheduler match this list exactly
 WORKFLOWS = [
     {
         "uid": "Setup", "name": "Framework Setup", "schedule": None, "kind": Kind.Manual, "tolerates": False,
@@ -146,6 +152,7 @@ WORKFLOWS = [
     }
 ]
 
+# Alerts created once when missing; a stored alert is never overwritten
 ALERTS = [
     {"uid": "Data.Failure", "wid": "Data", "statuses": "Failure,Halted", "severity": Severity.Warning},
     {"uid": "Machine.Failure", "wid": "Machine", "statuses": "Failure,Halted", "severity": Severity.Warning},
@@ -156,8 +163,10 @@ ALERTS = [
     {"uid": "Trading.Halted", "wid": "Trading", "statuses": "Halted", "severity": Severity.Critical}
 ]
 
+# Tasks removed from the declaration, deleted on the next install
 RETIRED = ["Setup.Trading", "Trading.Notification"]
 
+# Manual tasks outside any workflow, with the role allowed to run each
 STANDALONE = [
     {"uid": "Research.Backtesting", "name": "Backtesting", "path": "Library/System/Main.py", "description": "Runs the Python trading engine over a historical period and writes its report export and plot", "run": RoleAPI.Editor.name},
     {"uid": "Research.Optimization", "name": "Optimization", "path": "Library/System/Main.py", "description": "Sweeps a parameter space over walk-forward folds and re-runs the elected candidate", "run": RoleAPI.Editor.name},
@@ -166,6 +175,11 @@ STANDALONE = [
 ]
 
 def bootstrap(database="Quant"):
+    """Creates only the schemas the Scheduler needs (Auth, Credential and Scheduler) and seeds the administrator.
+
+    Args:
+        database: The database to provision.
+    """
     with PostgresDatabaseAPI(database=database) as db:
         setup_auth(db)
         setup_credential(db)
@@ -173,6 +187,11 @@ def bootstrap(database="Quant"):
     seed_admin(AuthAPI(database=database))
 
 def provision(database="Quant"):
+    """Provisions every schema and seeds the administrator.
+
+    Args:
+        database: The database to provision.
+    """
     write_all()
     with PostgresDatabaseAPI(database=database) as db:
         setup_auth(db)
@@ -195,7 +214,9 @@ def register(manager):
     Args:
         manager: The manager of the database to write.
     """
-    def enabled(row) -> bool: return row is None or row["Enabled"] is not False
+    def enabled(row) -> bool:
+        """Tells whether a stored row is enabled; a row not yet stored is."""
+        return row is None or row["Enabled"] is not False
     for uid in RETIRED:
         if manager.task(uid) is not None: manager.delete_task(uid)
     for workflow in WORKFLOWS:
@@ -206,6 +227,7 @@ def register(manager):
         wanted = {(predecessor, successor) for predecessor, successor in workflow["edges"]}
         for predecessor, successor in wanted:
             manager.link(workflow["uid"], predecessor, successor)
+        # Edges no longer declared are removed
         for row in manager.dependencies(workflow["uid"]):
             edge = (row["Predecessor"], row["Successor"])
             if edge not in wanted: manager.unlink(workflow["uid"], *edge)
@@ -213,6 +235,11 @@ def register(manager):
         if manager.alert(alert["uid"]) is None: manager.create_alert(UID=alert["uid"], WID=alert["wid"], Statuses=alert["statuses"], Audience="Operations", Severity=alert["severity"], Owner=OWNER)
 
 def enlist(manager):
+    """Creates the standalone manual tasks of `STANDALONE`, which belong to no workflow.
+
+    Args:
+        manager: The manager of the database to write.
+    """
     for task in STANDALONE:
         manager.create_task(
             UID=task["uid"],
@@ -235,11 +262,26 @@ def enlist(manager):
         )
 
 def schedule_orchestrator():
+    """Registers the launcher as a Windows task that runs at logon with the highest privileges.
+
+    Raises:
+        subprocess.CalledProcessError: When `schtasks` fails.
+    """
     interpreter = Path(TrayAPI.launcher(LAUNCHER)[0]).with_name("pythonw.exe")
     command = f'"{interpreter}" "{LAUNCHER}"'
     subprocess.run(["schtasks", "/Create", "/TN", ORCHESTRATOR, "/TR", command, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"], check=True, **windowless())
 
 def main(database="Quant", boot=False, registration=False):
+    """Installs the framework.
+
+    Args:
+        database: The database to install on.
+        boot: True to also schedule the launcher at logon; a failure there is a warning.
+        registration: True to skip the provisioning and only register the tasks.
+
+    Returns:
+        The exit code: 0 on success, 1 when the provisioning or the registration failed.
+    """
     with LoggingAPI() as log:
         try:
             if not registration: provision(database)
@@ -260,6 +302,11 @@ def main(database="Quant", boot=False, registration=False):
         return 0
 
 def _cli_():
+    """Parses the command line and runs `main`.
+
+    Returns:
+        The exit code.
+    """
     parser = ArgumentParser(prog="Install")
     parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
     parser.add_argument("--boot", action="store_true")

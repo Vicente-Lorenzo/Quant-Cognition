@@ -1,3 +1,7 @@
+"""Setup.Boundary: one-off repair of the tick tape at the boundaries between days.
+
+For every complete day whose last millisecond has no tick, it downloads the last two seconds of that day and restores them, then rewrites the next day so its first tick carries the right previous price; it also rewrites the days that were written before their predecessor. A dry run prints the plan; `--apply` writes it and records the run in a marker file.
+"""
 import sys
 from pathlib import Path
 from argparse import ArgumentParser
@@ -19,24 +23,58 @@ from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Universe.Security import SecurityAPI
 
+# Records that the repair ran: it is applied once
 MARKER = inspect_persistent("Migrations") / "tape-boundary.json"
+# The tick UID encodes a millisecond stamp, so a day's last tick is the one before its end
 MILLISECOND = timedelta(milliseconds=1)
 
 def _symbols_(db) -> dict:
+    """Returns the broker symbol ID of each tracked security, by security UID."""
     return {row["UID"]: int(row["Symbol"]) for row in db.records(schema=SecurityAPI.Schema, table=SecurityAPI.Table, columns=["UID", "Symbol"], condition='"Tracked" = TRUE')}
 
 def _days_(db, before: datetime) -> list[tuple[int, int, datetime]]:
+    """Lists the complete days to check.
+
+    Args:
+        db: The open database.
+        before: Only days earlier than this.
+
+    Returns:
+        Sorted `(security, symbol, day)` tuples of tracked securities.
+    """
     symbols = _symbols_(db)
     rows = db.records(schema=DownloadAPI.Schema, table=DownloadAPI.Table, columns=["Security", "Timestamp"], condition='"Status" = :complete: AND "Timestamp" < :before:', parameters={"complete": DownloadStatus.Complete.name, "before": before})
     return sorted((row["Security"], symbols[row["Security"]], row["Timestamp"]) for row in rows if row["Security"] in symbols)
 
 def _disordered_(db, before: datetime) -> list[tuple[int, int, datetime]]:
+    """Lists the complete days that were written before their predecessor, so their first tick may not carry the right previous price.
+
+    Args:
+        db: The open database.
+        before: Only days earlier than this.
+
+    Returns:
+        Sorted `(security, symbol, day)` tuples.
+    """
     symbols = _symbols_(db)
     frame = db.executeone(QueryAPI('''SELECT "Security", "Timestamp" FROM (SELECT "Security", "Timestamp", "UpdatedAt", LAG("UpdatedAt") OVER (PARTITION BY "Security" ORDER BY "Timestamp") AS "Previous"
         FROM "Market"."Download" WHERE "Status" = :complete:) AS "Ordered" WHERE "Previous" > "UpdatedAt" AND "Timestamp" < :before:'''), complete=DownloadStatus.Complete.name, before=before).fetchall(legacy=False)
     return sorted((security, symbols[security], day) for security, day in frame.rows() if security in symbols) if frame.height else []
 
 def _repair_(api, db, security: int, symbol: int, day: datetime, before: datetime) -> int:
+    """Restores the end of a day's tape when its last millisecond has no tick.
+
+    Args:
+        api: The broker client.
+        db: The open database.
+        security: The security UID.
+        symbol: The broker's symbol ID.
+        day: The day to check.
+        before: The bound of the days that may be rewritten after it.
+
+    Returns:
+        The number of ticks restored; 0 when the day was already whole or the broker has no ticks there.
+    """
     end = day + timedelta(days=1)
     if db.first(schema="Market", table="Tick", columns=["UID"], condition='"UID" = :uid:', parameters={"uid": TickAPI.encode(security, end - MILLISECOND)}) is not None: return 0
     start = end - timedelta(seconds=2)
@@ -48,18 +86,57 @@ def _repair_(api, db, security: int, symbol: int, day: datetime, before: datetim
     return restored
 
 def _share_(service, account: int, database: str, work, items: list, log) -> int:
+    """Runs a unit of work over a share of the items on one client and one database connection, logging progress every 2000 items.
+
+    Args:
+        service: The Universe service, which opens the client.
+        account: The broker account number.
+        database: The database name.
+        work: A callable of the client, the database and one item's fields; returns a count.
+        items: The share.
+        log: The logger.
+
+    Returns:
+        The sum of the counts.
+    """
     done = 0
     with service.client(account) as api, PostgresDatabaseAPI(database=database) as db:
         for index, item in enumerate(items):
             done += work(api, db, *item)
+            # Progress only: the long loops would otherwise log nothing for hours
             if index and index % 2000 == 0: log.info(lambda index=index, item=item: f"Tape Boundary: Progress · {index:,}/{len(items):,} · {item[-1]:%Y-%m-%d}")
     return done
 
 def _spread_(service, account: int, database: str, connections: int, work, items: list, log) -> int:
+    """Splits the items across parallel connections and sums their counts.
+
+    Args:
+        service: The Universe service, which opens the clients.
+        account: The broker account number.
+        database: The database name.
+        connections: The number of parallel connections.
+        work: The unit of work, as for `_share_`.
+        items: The items to share out in turn.
+        log: The logger.
+
+    Returns:
+        The sum of the counts.
+    """
     with ThreadPoolExecutor(max_workers=connections) as pool:
         return sum(pool.map(lambda share: _share_(service, account, database, work, share, log), [items[index::connections] for index in range(connections)]))
 
 def main(database: str = "Quant", apply: bool = False, connections: int = 4, vault: str = "Quant") -> int:
+    """Plans the repair and, with `apply`, runs it.
+
+    Args:
+        database: The database to repair.
+        apply: False for a dry run that only logs the plan.
+        connections: The number of parallel broker connections.
+        vault: The database holding the credentials.
+
+    Returns:
+        The exit code: 1 when the repair was already applied, else 0.
+    """
     log = LoggingAPI()
     log.console.set_level(VerboseLevel.Info)
     with log:

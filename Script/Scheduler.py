@@ -96,6 +96,19 @@ def execute(command: list, **kwargs) -> subprocess.CompletedProcess:
     return result
 
 def manage(base: Path, arguments: list) -> subprocess.CompletedProcess:
+    """Runs mamba or conda from the conda root.
+
+    Args:
+        base: The conda root.
+        arguments: The manager's arguments.
+
+    Returns:
+        The completed process.
+
+    Raises:
+        FileNotFoundError: When neither executable exists.
+        RuntimeError: When the manager fails.
+    """
     manager = next((path for path in (base / "Library" / "bin" / "mamba.exe", base / "Scripts" / "conda.exe") if path.is_file()), None)
     if manager is None: raise FileNotFoundError("Mamba or Conda executable not found")
     return execute([str(manager), *arguments], env={**os.environ, "CONDA_PREFIX": str(base), "MAMBA_ROOT_PREFIX": str(base)})

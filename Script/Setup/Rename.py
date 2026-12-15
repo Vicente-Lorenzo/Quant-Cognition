@@ -1,3 +1,4 @@
+"""Setup.Rename: one-off migration that renames the Portfolio area to Book: the schema, and the Setup and Data tasks with their runs and dependencies."""
 import sys
 from pathlib import Path
 from argparse import ArgumentParser
@@ -19,13 +20,23 @@ SCHEMA = ("Portfolio", BookAPI.Schema)
 RENAMES = {"Setup.Portfolio": "Setup.Book", "Data.Portfolio": "Data.Book"}
 
 def _declared_() -> dict:
+    """Returns the declared tasks of the install, by UID."""
     return {task["uid"]: task for workflow in WORKFLOWS for task in workflow["tasks"]}
 
 def _schemas_(db) -> set:
+    """Returns the names of the schemas of the database."""
     rows = db.executeone(QueryAPI("SELECT nspname FROM pg_namespace")).fetchall(legacy=False)
     return set(rows["nspname"].to_list())
 
 def _plan_(db) -> tuple:
+    """Finds what is left to rename.
+
+    Args:
+        db: The open database.
+
+    Returns:
+        Whether the schema is still named `Portfolio`, and the `(old, new, runs)` of each task still under its old name.
+    """
     schemas = _schemas_(db)
     schema = SCHEMA[0] in schemas and SCHEMA[1] not in schemas
     tasks = []
@@ -36,6 +47,13 @@ def _plan_(db) -> tuple:
     return schema, tasks
 
 def _apply_(database: str, schema: bool, tasks: list) -> None:
+    """Renames the schema and moves each task under its new name, with its dependencies and runs.
+
+    Args:
+        database: The database to migrate.
+        schema: Whether to rename the schema.
+        tasks: The `(old, new, runs)` of each task.
+    """
     declared = _declared_()
     with PostgresDatabaseAPI(database=database) as db:
         if schema: db.executeone(QueryAPI(f'ALTER SCHEMA "{SCHEMA[0]}" RENAME TO "{SCHEMA[1]}"'))
@@ -50,6 +68,16 @@ def _apply_(database: str, schema: bool, tasks: list) -> None:
             db.remove(schema=TaskAPI.Schema, table=TaskAPI.Table, condition='"UID" = :old:', parameters={"old": old})
 
 def main(database: str = "Quant", apply: bool = False, force: bool = False) -> int:
+    """Plans the rename and, with `apply`, runs it.
+
+    Args:
+        database: The database to migrate.
+        apply: False for a dry run that only logs the plan.
+        force: True to run again after a recorded run.
+
+    Returns:
+        The exit code: 1 when refused or failed, else 0.
+    """
     with LoggingAPI() as log:
         applied = read_json(MARKER).get(database)
         if apply and not force and applied:
