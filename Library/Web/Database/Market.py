@@ -1,3 +1,7 @@
+"""The Market page: `MarketDatabasePageAPI`, one row per tracked security with its tick feed state and a month-by-month coverage strip.
+
+The state, lag and counts come from the download summary the Market service keeps; the strip shows, per month, how many days are complete, empty or failed.
+"""
 import calendar
 from dash import html
 from datetime import datetime, timedelta
@@ -11,6 +15,7 @@ from Library.Utility.Datetime import utc_now
 from Library.Web.Database.Database import DatabaseTableAPI
 
 class MarketDatabasePageAPI(DatabaseTableAPI):
+    """The `/database/market` page: the feed state of every tracked security and the coverage of the days each month holds."""
 
     _COLUMNS_ = ["Ticker", "State", "Through", "Lag", "First Day", "Last Day", "Complete", "Empty", "Failed", "Ticks", "Tracked"]
     _ROW_KEY_ = "UID"
@@ -20,17 +25,35 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
     COVERAGE_ID: ComponentID | dict = ComponentID()
 
     def __init__(self, *, app) -> None:
+        """
+        Registers the page under `/database/market`.
+
+        Args:
+            app: The owning app.
+        """
         super().__init__(app=app, path="/database/market", button="Market", icon="bi bi-activity", description="The tick feed of every tracked security · live state, lag and the days each month holds")
 
     def ids(self) -> None:
+        """Registers the coverage panel's id after the table's own."""
         super().ids()
         self.COVERAGE_ID = self.register(type="div", name="coverage")
 
     def _columns_(self) -> list:
+        """Returns the grid columns."""
         return self._COLUMNS_
 
     @staticmethod
     def _state_(summary: dict, now: datetime) -> str:
+        """
+        Classifies a security's feed from the freshness of its download summary.
+
+        Args:
+            summary: The security's summary row, or an empty dict when it has none.
+            now: The current UTC time.
+
+        Returns:
+            `Waiting` without any update; `Live` when its last day is today and it updated within 2 minutes; `Backfilling` when it updated within 5 minutes; otherwise `Stopped`.
+        """
         if summary.get("UpdatedAt") is None: return "Waiting"
         idle = (now - summary["UpdatedAt"]).total_seconds()
         if summary.get("Through") is not None and summary.get("Last") is not None and summary["Last"] >= now.replace(hour=0, minute=0, second=0, microsecond=0) and idle < 120: return "Live"
@@ -39,10 +62,21 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
 
     @staticmethod
     def _date_(moment):
+        """Returns the date of a moment, or None."""
         return moment.date() if moment is not None else None
 
     @staticmethod
     def _lag_(through, now: datetime) -> str:
+        """
+        Formats how far the feed trails the clock.
+
+        Args:
+            through: The time the ticks run through, or None.
+            now: The current UTC time.
+
+        Returns:
+            The lag in seconds, minutes, hours or days by magnitude, never negative; an empty string when there is no time.
+        """
         if through is None: return ""
         seconds = max(0.0, (now - through).total_seconds())
         if seconds < 120: return f"{seconds:.0f}s"
@@ -51,6 +85,12 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
         return f"{seconds / 86400:.0f}d"
 
     def _fetch_(self) -> tuple[list, dict, dict]:
+        """
+        Reads the securities, their download summaries and their monthly coverage in one connection.
+
+        Returns:
+            The tracked securities (and the untracked ones that were ever downloaded), the summary rows by security UID and the coverage rows by security UID and month.
+        """
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db:
             securities = db.records(schema=SecurityAPI.Schema, table=SecurityAPI.Table, columns=["UID", "Ticker", "Tracked"])
             summary, months = DownloadAPI.summary(db), DownloadAPI.months(db)
@@ -60,6 +100,7 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
         return [row for row in securities if row["Tracked"] or row["UID"] in summaries], summaries, coverage
 
     def _rows_(self) -> list:
+        """Returns one grid row per listed security, sorted by ticker; the lag is shown only while the feed is live."""
         securities, summaries, _ = self._fetch_()
         now, rows = utc_now(), []
         for security in sorted(securities, key=lambda row: row["Ticker"]):
@@ -72,6 +113,18 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
 
     @staticmethod
     def _cell_(ticker: str, month: datetime, row: dict | None, today: datetime) -> html.Span:
+        """
+        Builds one month's cell of the coverage strip.
+
+        Args:
+            ticker: The security's ticker, for the tooltip.
+            month: The first day of the month.
+            row: The month's coverage row, or None when nothing was downloaded.
+            today: Today's date at midnight; the current month counts only the days before today.
+
+        Returns:
+            A cell colored failed, live, empty (every day settled without ticks), complete, or partial, with its counts as the tooltip.
+        """
         if row is None: return html.Span(className="app-strip-cell is-none", title=f"{ticker} {month:%Y-%m} · Nothing yet")
         days = calendar.monthrange(month.year, month.month)[1] if (month.year, month.month) != (today.year, today.month) else today.day - 1
         settled = row["Complete"] + row["Empty"]
@@ -84,6 +137,7 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
         return html.Span(className=f"app-strip-cell {state}", title=f"{ticker} {month:%Y-%m} · {detail}")
 
     def _coverage_(self) -> list:
+        """Returns the coverage strip: one row of month cells per downloaded security, a year axis and the legend; a hint when nothing was downloaded."""
         securities, _, coverage = self._fetch_()
         tracked = sorted((row for row in securities if row["UID"] in coverage), key=lambda row: row["Ticker"])
         if not tracked: return [self._hint_("No day has been downloaded yet")]
@@ -101,6 +155,7 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
         return [html.Div([*strips, years], className="app-strip"), legend]
 
     def _preface_(self) -> list:
+        """Returns the coverage panel shown above the grid."""
         return [ContainerAPI(fluid=True, classname="panel", elements=[TextAPI(text="Coverage by Month", classname="panel-title", builder=html.H5), html.Div(id=self.COVERAGE_ID)])]
 
     @serverside_callback(
@@ -108,10 +163,20 @@ class MarketDatabasePageAPI(DatabaseTableAPI):
         Input(RefreshAPI.RELOAD_STORE_ID, "data"),
     )
     def _covered_(self, token):
+        """
+        Redraws the coverage strip whenever the page reloads.
+
+        Args:
+            token: The reload token; None before the first load.
+
+        Raises:
+            PreventUpdate: Before the first load.
+        """
         if token is None: raise PreventUpdate
         return self._coverage_()
 
     def _fingerprint_(self):
+        """Returns a digest of every security's day counts and feed state, so the poll reloads only when the feed changed."""
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db: summary = DownloadAPI.summary(db)
         now = utc_now()
         return "|".join(f"{row['Security']}:{row['Complete']}:{row['Empty']}:{row['Failed']}:{self._state_(row, now)}" for row in sorted(summary.to_dicts(), key=lambda row: row["Security"])) if summary.height else ""

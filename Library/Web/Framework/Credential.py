@@ -1,3 +1,8 @@
+"""The credential page: `CredentialPageAPI`, the vault's credentials as a grid with insert, edit, reveal, test, hide and delete.
+
+The grid is built from masked rows; plaintext reaches the browser only through an explicit Reveal by a holder of the credential's edit role, one credential at a time, and is cleared by Hide or by any new selection.
+The server checks every role regardless of what the buttons show.
+"""
 import dash
 from dash import html
 
@@ -7,6 +12,12 @@ from Library.Credential import CredentialAPI, Validity, CredentialType, VaultAPI
 from Library.Utility.Datetime import instant_to_string
 
 class CredentialPageAPI(TableAPI):
+    """
+    The `/framework/credential` page over `VaultAPI`.
+
+    Attributes:
+        _FIELDS_: The form's fields, which also name the ids registered for them.
+    """
 
     _COLUMNS_ = ["Service", "Name", "Kind", "Identifier", "Secret", "Owner", "View", "Edit", "Access", "Validity", "Expires", "Used"]
     _ROW_KEY_ = "UID"
@@ -44,10 +55,17 @@ class CredentialPageAPI(TableAPI):
     SAVE_BTN: ComponentID | dict = ComponentID()
 
     def __init__(self, *, app) -> None:
+        """
+        Registers the page under `/framework/credential` and opens the vault, with the Spotware connection test attached.
+
+        Args:
+            app: The owning app.
+        """
         super().__init__(app=app, path="/framework/credential", button="Credentials", icon="bi bi-key", description="Store the secrets every external API needs, with the roles allowed to use and to change each one")
         self._vault_ = VaultAPI(database=app.Database, testers={"Spotware": self._spotware_})
 
     def ids(self) -> None:
+        """Registers the dialog, buttons, secret panel and one id per form field after the table's own."""
         super().ids()
         self.MODAL_ID = self.register(type="modal", name="credential")
         self.MODAL_TITLE_ID = self.register(type="text", name="credential-title")
@@ -65,25 +83,55 @@ class CredentialPageAPI(TableAPI):
 
     @staticmethod
     def _spotware_(values: dict) -> str:
+        """
+        Tests a Spotware credential.
+
+        Args:
+            values: The credential's resolved values.
+
+        Returns:
+            What the credential reaches, as reported by Spotware.
+        """
         from Library.Spotware import SpotwareAPI
         return SpotwareAPI.test(values)
 
     @staticmethod
     def _mask_() -> html.Span:
+        """Returns the placeholder shown in place of a secret."""
         return html.Span(SecretAPI.MASK, className="credential-hidden")
 
     def _actor_(self) -> str:
+        """Returns the signed-in user the vault checks every action against."""
         return self.app.actor()
 
     def _validity_(self, expires) -> str:
+        """
+        Renders a credential's validity.
+
+        Args:
+            expires: The expiry, or None for a credential that never expires.
+
+        Returns:
+            An LED followed by `Permanent`, `Valid`, `Expiring` or `Expired`.
+        """
         validity = self._vault_.validity(expires)
         led = {Validity.Permanent: "none", Validity.Valid: "success", Validity.Expiring: "approving", Validity.Expired: "failure"}[validity]
         return f'<span class="led-tag"><span class="led led-{led}"></span>{validity.name}</span>'
 
     def _markdown_columns_(self) -> set:
+        """Returns the column rendered as Markdown (the validity LED)."""
         return {"Validity"}
 
     def _row_(self, row: dict) -> dict:
+        """
+        Builds a grid row from a vault row; the secret is shown masked.
+
+        Args:
+            row: The vault's masked credential row.
+
+        Returns:
+            The row, keyed by the grid's column names.
+        """
         return {
             "UID": row.get("UID"),
             "Service": row.get("Service"),
@@ -101,12 +149,15 @@ class CredentialPageAPI(TableAPI):
         }
 
     def _columns_(self) -> list:
+        """Returns the grid columns."""
         return self._COLUMNS_
 
     def _rows_(self) -> list:
+        """Returns the credentials the signed-in user may see."""
         return [self._row_(row) for row in self._vault_.credentials(by=self._actor_())]
 
     def _actions_(self) -> list:
+        """Returns the Insert, Edit, Reveal, Test, Hide and Delete buttons."""
         return [
             ButtonAPI(id=self.INSERT_BTN, label=self._icon_("bi bi-plus-lg", "Insert", tint="primary"), background="secondary", tooltip="Store a new credential"),
             ButtonAPI(id=self.EDIT_BTN, label=self._icon_("bi bi-pencil", "Edit"), background="secondary", tooltip="Change the selected credential · requires the Edit role it carries"),
@@ -117,15 +168,23 @@ class CredentialPageAPI(TableAPI):
         ]
 
     def _panel_(self, children=None) -> ContainerAPI:
+        """
+        Builds the panel that holds the secret.
+
+        Args:
+            children: What to show; the mask when not given.
+        """
         return ContainerAPI(fluid=True, classname="panel credential-panel", elements=[
             TextAPI(text="Secret", classname="panel-title", builder=html.H5),
             html.Div(children if children is not None else self._mask_(), id=self.SECRET_ID, className="credential-secret"),
         ])
 
     def _form_(self) -> list:
+        """Returns the credential form: one labeled control with its help text per field."""
         return [html.Div([html.Label(entry.label, className="app-field-label"), *entry.build(self), html.Small(entry.help, className="app-field-help")], className="app-field") for entry in self._FIELDS_]
 
     def _modal_(self) -> ModalAPI:
+        """Returns the dialog that inserts or edits a credential."""
         return ModalAPI(
             id=self.MODAL_ID,
             size="lg",
@@ -141,6 +200,7 @@ class CredentialPageAPI(TableAPI):
         )
 
     def _extras_(self) -> list:
+        """Returns the dialog and the store that remembers whether it creates or updates."""
         return [self._modal_(), StorageAPI(id=self.MODE_STORE_ID, data=None)]
 
     @serverside_callback(
@@ -148,6 +208,7 @@ class CredentialPageAPI(TableAPI):
         on_enter=InjectionType.Hidden,
     )
     def _options_(self):
+        """Fills the parent selector with the credentials that have no parent of their own, when the page opens."""
         return self._FIELD_["parent"].options + [{"label": f"{row['Service']} · {row['Name']}", "value": row["UID"]} for row in self._vault_.credentials(by=self._actor_()) if not row.get("Parent")]
 
     _discard_, = modal_callbacks(MODAL_ID, closer=DISCARD_BTN)
@@ -158,6 +219,15 @@ class CredentialPageAPI(TableAPI):
         Input(_FIELD_["kind"].id, "value"),
     )
     def _template_(self, kind):
+        """
+        Shows the credential kind's layout as the placeholder of the identifier and secret fields.
+
+        Args:
+            kind: The credential type.
+
+        Returns:
+            The identifier and secret placeholders.
+        """
         return CredentialAPI.pack(LayoutAPI.template(kind)), CredentialAPI.pack(LayoutAPI.template(kind, secret=True))
 
     @serverside_callback(
@@ -169,6 +239,12 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _new_(self, clicks):
+        """
+        Opens the dialog empty, in create mode.
+
+        Args:
+            clicks: The click count, unused.
+        """
         return (True, {"mode": "create", "uid": None}, "Insert Credential", *[entry.initial(self) for entry in self._FIELDS_])
 
     @serverside_callback(
@@ -181,6 +257,16 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _open_(self, clicks, state):
+        """
+        Opens the dialog on the selected credential, in update mode; the secret field starts empty because the stored secret is never sent.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+
+        Returns:
+            The values of the dialog's outputs; no update unless exactly one credential the user may edit is selected.
+        """
         row = self._editable_(state)
         if row is None: return (dash.no_update,) * (len(self._FIELDS_) + 3)
         values = (
@@ -200,12 +286,30 @@ class CredentialPageAPI(TableAPI):
         return (True, {"mode": "update", "uid": row.get("UID")}, "Edit Credential", *rendered)
 
     def _sole_(self, state) -> str | None:
+        """
+        Returns the selection's only key.
+
+        Args:
+            state: The grid's selection state.
+
+        Returns:
+            The key, or None after a warning when zero or several credentials are selected.
+        """
         keys = self.selected(state)
         if len(keys) == 1: return keys[0]
         self.app.notify.warning("Select a single credential first", header="Selection")
         return None
 
     def _editable_(self, state) -> dict | None:
+        """
+        Reads the single selected credential for an edit.
+
+        Args:
+            state: The grid's selection state.
+
+        Returns:
+            The credential, or None after a notification when the selection is not single or the user lacks the Edit access.
+        """
         key = self._sole_(state)
         if key is None: return None
         row = self._vault_.credential(key, by=self._actor_())
@@ -223,6 +327,17 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _save_(self, clicks, mode, *values):
+        """
+        Stores a new credential or updates the one being edited.
+
+        Args:
+            clicks: The click count, unused.
+            mode: The store that says whether the dialog creates or updates, and which credential.
+            *values: The form's field values, in field order.
+
+        Returns:
+            Whether the dialog stays open and a new reload token; no update after a notification for a missing service or name, a refusal or a failed permission.
+        """
         service, name, kind, identifier, secret, fields, expires, parent, owner, view, edit = values
         if not service or not name:
             self.app.notify.error("Service and Name are required", header="Invalid Credential")
@@ -260,6 +375,13 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _delete_(self, clicks, state):
+        """
+        Deletes the selected credentials the user may delete.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+        """
         keys = self._selection_(state, "Select a credential first")
         if not keys: return dash.no_update
         return self._tally_(keys, lambda key: self._vault_.delete(key, by=self._actor_()), "credential(s) deleted", "You may not delete the selected credential")
@@ -271,6 +393,16 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _reveal_(self, clicks, state):
+        """
+        Shows the selected credential's secret values, one closed toggle per key.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+
+        Returns:
+            The values panel; no update unless exactly one credential the user may edit is selected.
+        """
         key = self._sole_(state)
         if key is None: return dash.no_update
         values = self._vault_.reveal(key, by=self._actor_())
@@ -286,6 +418,12 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _hide_(self, clicks):
+        """
+        Hides the revealed secret.
+
+        Args:
+            clicks: The click count, unused.
+        """
         return self._mask_()
 
     @serverside_callback(
@@ -293,6 +431,12 @@ class CredentialPageAPI(TableAPI):
         Input(TableAPI.STATE_STORE_ID, "data"),
     )
     def _conceal_(self, state):
+        """
+        Hides the revealed secret whenever the selection changes, so plaintext never outlives the row it was revealed for.
+
+        Args:
+            state: The grid's selection state.
+        """
         return self._mask_()
 
     @serverside_callback(
@@ -302,6 +446,16 @@ class CredentialPageAPI(TableAPI):
         on_click=InjectionType.Hidden,
     )
     def _test_(self, clicks, state):
+        """
+        Connects with the selected credential and reports what it reaches.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+
+        Returns:
+            A new reload token, so the grid refreshes; no update after a failure notification.
+        """
         key = self._sole_(state)
         if key is None: return dash.no_update
         try: message = self._vault_.test(key, by=self._actor_())
@@ -320,8 +474,10 @@ class CredentialPageAPI(TableAPI):
         on_init=InjectionType.Hidden,
     )
     def _gate_(self):
+        """Disables Edit, Reveal, Delete and Test in the browser according to the access of the selected rows; the server enforces the same rules."""
         return self.app.asset("Callbacks/GateAccess.js", url=False)
 
     def content(self) -> list:
+        """Returns the toolbar, the secret panel and the grid."""
         toolbar, *grid = super().content()
         return [toolbar, self._panel_(), *grid]

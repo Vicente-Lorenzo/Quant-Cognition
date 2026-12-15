@@ -1,3 +1,7 @@
+"""The research launch form: `LaunchFieldsAPI` declares every launch option as a `FieldAPI`, and `LaunchAPI` is the page mixin that turns the form into a queued task run.
+
+One declaration drives the dialog, its defaults and the command-line arguments (`FieldAPI.command`); the run is dispatched through `ManagerAPI.run_task` onto the standalone `Research.*` tasks.
+"""
 import dash
 from dash import html
 
@@ -10,6 +14,20 @@ from Library.System.System import SystemType
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 
 class LaunchFieldsAPI:
+    """
+    The launch options of the research systems, declared once as `FieldAPI` tuples.
+
+    Attributes:
+        MARKET: The options every system takes: strategy, market, period, account and costs.
+        BACKTESTING: The options specific to a backtest.
+        OPTIMIZATION: The options specific to an optimization.
+        LEARNING: The options specific to learning.
+        OUTPUT: The report, export, plot and verbosity options.
+        SYSTEM: The selector that picks the system on the all-runs page.
+        SYSTEMS: The fields each system uses, by system name.
+        TASKS: The task each system runs, by system name.
+        EVERY: Every field once, for the page that launches any system.
+    """
 
     _STRATEGIES_ = FieldAPI.choices(StrategyType.names())
     _FITNESS_ = FieldAPI.choices(FitnessType.names())
@@ -136,6 +154,15 @@ class LaunchFieldsAPI:
 
     @staticmethod
     def merge(*groups) -> tuple:
+        """
+        Joins groups of fields, keeping the first of any name that repeats.
+
+        Args:
+            *groups: The groups of fields.
+
+        Returns:
+            The distinct fields, in order.
+        """
         seen, merged = set(), []
         for group in groups:
             for entry in group:
@@ -147,6 +174,16 @@ class LaunchFieldsAPI:
     EVERY = merge((SYSTEM,), MARKET, BACKTESTING, OPTIMIZATION, LEARNING, OUTPUT)
 
 class LaunchAPI:
+    """
+    The page mixin that adds a Run button, a launch dialog and its dispatch to a page of runs.
+
+    Attributes:
+        _LAUNCH_: The fields of the dialog.
+        _SYSTEM_: The system a single-system page launches.
+        _SYSTEMS_: The fields of each system, for a page that launches several.
+        _TASKS_: The task of each system, for a page that launches several.
+        _TASK_: The task a single-system page launches.
+    """
 
     LAUNCH_BTN: ComponentID | dict = ComponentID()
     LAUNCH_MODAL_ID: ComponentID | dict = ComponentID()
@@ -161,6 +198,7 @@ class LaunchAPI:
     _TASK_: str = None
 
     def _launch_ids_(self) -> None:
+        """Registers the Run button, the dialog and one id per field."""
         self.LAUNCH_BTN = self.register(type="button", name="launch")
         self.LAUNCH_MODAL_ID = self.register(type="modal", name="launch")
         self.LAUNCH_SUBMIT_BTN = self.register(type="button", name="launch-submit")
@@ -169,6 +207,7 @@ class LaunchAPI:
         for entry in self._LAUNCH_: setattr(self, entry.attribute, self.register(type="field", name=entry.name))
 
     def _launch_button_(self) -> ButtonAPI:
+        """Returns the Run button."""
         return ButtonAPI(
             id=self.LAUNCH_BTN,
             label=self._icon_("bi bi-play-fill", f"Run {self._SYSTEM_}", tint="success"),
@@ -177,6 +216,7 @@ class LaunchAPI:
         )
 
     def _launch_modal_(self) -> ModalAPI:
+        """Returns the launch dialog: the form, the command preview and the Cancel and Run buttons."""
         return ModalAPI(id=self.LAUNCH_MODAL_ID, size="lg", centered=True, scrollable=True, open=False,
                         header=[html.Span(f"Run {self._SYSTEM_}", className="modal-title")],
                         body=self._form_(self._LAUNCH_) + [html.Div(id=self.LAUNCH_PREVIEW_ID, className="launch-preview")],
@@ -184,10 +224,28 @@ class LaunchAPI:
                                 *ButtonAPI(id=self.LAUNCH_SUBMIT_BTN, label=self._icon_("bi bi-play-fill", "Run", tint="success"), background="secondary", tooltip="Queue the run with these arguments").build()])
 
     def _chosen_(self, values) -> str:
+        """
+        Finds the system the form launches.
+
+        Args:
+            values: The field values, in field order.
+
+        Returns:
+            The page's own system, or the one picked in the form on a page that launches several.
+        """
         if not self._SYSTEMS_: return self._SYSTEM_
         return dict(zip((entry.name for entry in self._LAUNCH_), values)).get("system") or self._SYSTEM_
 
     def _command_(self, values) -> str:
+        """
+        Builds the command-line arguments of the run.
+
+        Args:
+            values: The field values, in field order.
+
+        Returns:
+            The arguments; on a multi-system page only the fields the chosen system uses.
+        """
         system = self._chosen_(values)
         if not self._SYSTEMS_: return FieldAPI.command(self._LAUNCH_, values, system)
         allowed = {entry.name for entry in self._SYSTEMS_.get(system, ())}
@@ -195,9 +253,28 @@ class LaunchAPI:
         return FieldAPI.command([entry for entry, _ in pairs], [value for _, value in pairs], system)
 
     def _queue_(self, task: str, arguments: str) -> None:
+        """
+        Queues the task with its arguments, as the signed-in user.
+
+        Args:
+            task: The task UID.
+            arguments: The command-line arguments.
+
+        Raises:
+            LookupError: When the task is not registered.
+        """
         if self._manager_.run_task(task, arguments=arguments, by=self.app.actor()) is None and self._manager_.task(task) is None: raise LookupError(f"Task '{task}' was not found")
 
     def _dispatch_(self, values) -> tuple:
+        """
+        Validates the form and queues the run.
+
+        Args:
+            values: The field values, in field order.
+
+        Returns:
+            Whether the dialog stays open and a new reload token; no update after a notification when no task is registered, a required field is empty or the dispatch failed.
+        """
         system = self._chosen_(values)
         task = self._TASKS_.get(system, self._TASK_)
         if not task:
@@ -214,6 +291,15 @@ class LaunchAPI:
 
     @staticmethod
     def launch_callbacks(fields: tuple) -> tuple:
+        """
+        Builds the dialog callbacks for a set of fields: open, close and submit.
+
+        Args:
+            fields: The fields of the dialog; they shape the submit callback's states, which must exist when the class body runs.
+
+        Returns:
+            The open, close and submit callbacks, to be bound in the class body.
+        """
         _open_launch_, _close_launch_ = modal_callbacks(LaunchAPI.LAUNCH_MODAL_ID, LaunchAPI.LAUNCH_BTN, LaunchAPI.LAUNCH_DISCARD_BTN)
         @serverside_callback(
             Output(LaunchAPI.LAUNCH_MODAL_ID, "is_open"),
@@ -223,5 +309,12 @@ class LaunchAPI:
             on_click=InjectionType.Hidden,
         )
         def _submit_launch_(self, clicks, *values):
+            """
+            Dispatches the form.
+
+            Args:
+                clicks: The click count, unused.
+                *values: The field values.
+            """
             return self._dispatch_(values)
         return _open_launch_, _close_launch_, _submit_launch_

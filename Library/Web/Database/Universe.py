@@ -1,3 +1,7 @@
+"""The Universe page: `UniverseDatabasePageAPI`, every listed security with filters, tracking, categorization and its contract terms with their history.
+
+Tracking and categorizing need the Editor role; the server checks it on every change.
+"""
 import re
 import dash
 from dash import html
@@ -14,6 +18,7 @@ from Library.Universe.Ticker import TickerAPI
 from Library.Web.Database.Database import DatabaseTableAPI
 
 class UniverseDatabasePageAPI(DatabaseTableAPI):
+    """The `/database/universe` page: the securities grid, the Track, Untrack and Category actions and the contract terms of the selected security."""
 
     _COLUMNS_ = ["Ticker", "Description", "Category", "Type", "Status", "Tracked", "Digits", "Pip", "Lot", "Minimum", "Commission", "Swap Long", "Swap Short", "Trading", "Last Tick", "Provider", "Symbol"]
     _ROW_KEY_ = "UID"
@@ -41,9 +46,16 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
     APPLY_BTN: ComponentID | dict = ComponentID()
 
     def __init__(self, *, app) -> None:
+        """
+        Registers the page under `/database/universe`.
+
+        Args:
+            app: The owning app.
+        """
         super().__init__(app=app, path="/database/universe", button="Universe", icon="bi bi-globe2", description="Every security the provider lists, its category, its contract terms as they changed, and which ones are tracked")
 
     def ids(self) -> None:
+        """Registers the filters, buttons, terms panel, history grid and categorize modal fields after the table's own."""
         super().ids()
         self.PROVIDER_ID = self.register(type="field", name="provider")
         self.CLASS_ID = self.register(type="field", name="class")
@@ -67,6 +79,7 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
 
     @staticmethod
     def _groups_() -> tuple:
+        """Returns the contract terms grouped for the terms panel, as `(title, term names)` pairs."""
         return (("Price", ("Digits", "PointSize", "PipSize")),
                 ("Volume", ("LotSize", "VolumeMin", "VolumeMax", "VolumeStep")),
                 ("Commission", ("CommissionMode", "Commission")),
@@ -74,25 +87,61 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
                 ("Trading", ("TradingMode", "Variant", "Payoff", "Strike", "Maturity", "Exercise")))
 
     def _columns_(self) -> list:
+        """Returns the grid columns."""
         return self._COLUMNS_
 
     @staticmethod
     def _spaced_(text: str) -> str:
+        """Splits a CamelCase name into words."""
         return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
 
     @classmethod
     def _shown_(cls, name: str, value):
+        """
+        Formats a contract term for display.
+
+        Args:
+            name: The term's name.
+            value: The term's value.
+
+        Returns:
+            A swap time as `HH:MM UTC`, a string with its CamelCase split into words, any other value unchanged.
+        """
         if name == "SwapTime" and isinstance(value, int): return f"{value // 60:02d}:{value % 60:02d} UTC"
         return cls._spaced_(value) if isinstance(value, str) else value
 
     @classmethod
     def _row_(cls, row: dict, through) -> dict:
+        """
+        Builds a grid row from a security overview row.
+
+        Args:
+            row: The overview row.
+            through: The time the security's ticks run through, or None.
+
+        Returns:
+            The row, keyed by the grid's column names.
+        """
         return {"UID": row["UID"], "Ticker": row["Ticker"], "Description": row["Description"], "Category": row["Category"], "Type": row["Type"], "Status": row["Status"], "Tracked": bool(row["Tracked"]),
                 "Digits": row["Digits"], "Pip": row["PipSize"], "Lot": row["LotSize"], "Minimum": row["VolumeMin"], "Commission": row["Commission"], "Swap Long": row["SwapLong"], "Swap Short": row["SwapShort"],
                 "Trading": row["TradingMode"], "Last Tick": through, "Provider": row["Provider"], "Symbol": cls._key_(row["Symbol"])}
 
     @staticmethod
     def _matches_(row: dict, provider, primary, status, tracked, search) -> bool:
+        """
+        Applies the filters to one overview row.
+
+        Args:
+            row: The overview row.
+            provider: The provider to keep, or empty for any.
+            primary: The category class to keep, or empty for any.
+            status: The status to keep, or empty for any.
+            tracked: `Tracked` or `Untracked`, or empty for any.
+            search: Text matched case-insensitively against the ticker and the description, or empty.
+
+        Returns:
+            True when the row passes every filter.
+        """
         if provider and row["Provider"] != provider: return False
         if primary and (row["Category"] or "").split("(")[0] != primary: return False
         if status and row["Status"] != status: return False
@@ -103,6 +152,19 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         return True
 
     def _rows_(self, provider=None, primary=None, status=None, tracked=None, search=None) -> list:
+        """
+        Reads the securities that pass the filters.
+
+        Args:
+            provider: The provider to keep, or None for any.
+            primary: The category class to keep, or None for any.
+            status: The status to keep, or None for any.
+            tracked: `Tracked` or `Untracked`, or None for any.
+            search: Text to find in the ticker or description, or None.
+
+        Returns:
+            The grid rows, tracked first, then by category and ticker.
+        """
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db:
             frame, summary = SecurityAPI.overview(db), DownloadAPI.summary(db)
         through = dict(zip(summary["Security"].to_list(), summary["Through"].to_list())) if summary.height else {}
@@ -110,6 +172,7 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         return [self._row_(row, through.get(row["UID"])) for row in sorted(rows, key=lambda row: (not row["Tracked"], row["Category"] or "~", row["Ticker"]))]
 
     def _selects_(self) -> list:
+        """Returns the filter controls: provider, class, status, tracked and search; the provider and class options are filled when the page opens."""
         statuses = [{"label": "Any Status", "value": ""}] + FieldAPI.choices(SecurityStatus.names())
         tracking = [{"label": "Tracked Or Not", "value": ""}, {"label": "Tracked", "value": "Tracked"}, {"label": "Untracked", "value": "Untracked"}]
         return [
@@ -121,6 +184,7 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         ]
 
     def _actions_(self) -> list:
+        """Returns the Track, Untrack and Category buttons."""
         return [
             ButtonAPI(id=self.TRACK_BTN, label=self._icon_("bi bi-broadcast", "Track", tint="primary"), background="secondary", tooltip="Download the selected securities' ticks from the horizon and keep them current · requires the Editor role"),
             ButtonAPI(id=self.UNTRACK_BTN, label=self._icon_("bi bi-slash-circle", "Untrack", tint="danger"), background="secondary", tooltip="Stop downloading the selected securities · the stored ticks stay · requires the Editor role"),
@@ -128,9 +192,11 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         ]
 
     def _preface_(self) -> list:
+        """Returns the filter bar and the contract terms panel shown above the grid."""
         return [html.Div(self._selects_(), className="table-toolbar database-filters"), self._terms_panel_()]
 
     def _terms_panel_(self) -> ContainerAPI:
+        """Returns the panel that shows the selected security's terms and, below them, its history grid."""
         return ContainerAPI(fluid=True, classname="panel", elements=[
             TextAPI(text="Contract Terms", classname="panel-title", builder=html.H5),
             html.Div(self._hint_("Select one security to see its terms and how they changed"), id=self.TERMS_ID),
@@ -139,9 +205,11 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
 
     @staticmethod
     def _history_columns_() -> list:
+        """Returns the columns of the contract-terms history grid."""
         return ["Timestamp", "Term", "Before", "After", "By"]
 
     def _form_(self) -> list:
+        """Returns the categorize form: an existing category, or the parts of a new one."""
         field = lambda label, control, help: html.Div([html.Label(label, className="app-field-label"), *control, html.Small(help, className="app-field-help")], className="app-field")
         return [
             field("Category", SelectAPI(id=self.CATEGORY_ID, options=[], value=None).build(), "An existing category · or leave it and name a new one below"),
@@ -151,6 +219,7 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         ]
 
     def _modal_(self) -> ModalAPI:
+        """Returns the Assign Category dialog."""
         return ModalAPI(id=self.MODAL_ID, size="md", centered=True, scrollable=True, open=False,
                         header=[html.Span("Assign Category", className="modal-title")],
                         body=self._form_(),
@@ -158,6 +227,7 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
                                 *ButtonAPI(id=self.APPLY_BTN, label=self._icon_("bi bi-check-lg", "Apply", tint="success"), background="secondary", tooltip="Assign the category to every selected ticker").build()])
 
     def _extras_(self) -> list:
+        """Returns the categorize dialog."""
         return [self._modal_()]
 
     @serverside_callback(
@@ -170,6 +240,23 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         Input(SEARCH_ID, "value"),
     )
     def _reload_(self, token, provider, primary, status, tracked, search):
+        """
+        Rebuilds the grid for the current filters.
+
+        Args:
+            token: The reload token; None before the first load.
+            provider: The provider filter.
+            primary: The class filter.
+            status: The status filter.
+            tracked: The tracked filter.
+            search: The search text.
+
+        Returns:
+            The encoded workspace.
+
+        Raises:
+            PreventUpdate: Before the first load.
+        """
         if token is None: raise PreventUpdate
         return self._workspace_(rows=self._rows_(provider, primary, status, tracked, search)).encode()
 
@@ -179,12 +266,22 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         on_enter=InjectionType.Hidden,
     )
     def _options_(self):
+        """Fills the provider and class filters from the database when the page opens."""
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db:
             providers = [row["UID"] for row in db.records(schema=ProviderAPI.Schema, table=ProviderAPI.Table, columns=["UID"], order='"UID"')]
             classes = sorted({row["Primary"] for row in db.records(schema=CategoryAPI.Schema, table=CategoryAPI.Table, columns=["Primary"]) if row["Primary"]})
         return [{"label": "Any Provider", "value": ""}] + FieldAPI.choices(providers), [{"label": "Any Class", "value": ""}] + FieldAPI.choices(classes)
 
     def _changes_(self, history: list) -> list:
+        """
+        Turns a contract's revisions into the rows of the history grid.
+
+        Args:
+            history: The revisions, oldest first.
+
+        Returns:
+            The first revision as a `Recorded` row with its term count, then one row per term that changed in each later revision; newest first.
+        """
         rows, previous = [], None
         for revision in history:
             terms = revision.plain()
@@ -200,6 +297,15 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         Input(TableAPI.STATE_STORE_ID, "data"),
     )
     def _terms_(self, state):
+        """
+        Shows the terms in force and the change history of the single selected security.
+
+        Args:
+            state: The grid's selection state.
+
+        Returns:
+            The terms panel content, the history payload and the history panel's style; a hint and a hidden history unless exactly one security with recorded terms is selected.
+        """
         keys, hidden = self.selected(state), {"display": "none"}
         if len(keys) != 1: return self._hint_("Select one security to see its terms and how they changed"), dash.no_update, hidden
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db: history = ContractAPI.history(db, int(keys[0]))
@@ -210,6 +316,16 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         return [html.Div([group for group in groups if group is not None], className="result-metrics database-terms"), stamp], TableAPI.workspace("Changes", self._history_columns_(), self._changes_(history)).encode(), {"display": "block", "marginTop": "0.75rem"}
 
     def _mark_(self, state, tracked: bool):
+        """
+        Tracks or untracks the selected securities.
+
+        Args:
+            state: The grid's selection state.
+            tracked: The tracking state to apply.
+
+        Returns:
+            A new reload token, or no update when the user lacks the Editor role or nothing is selected.
+        """
         if not self._permitted_(): return dash.no_update
         keys = self._selection_(state, "Select the securities first")
         if not keys: return dash.no_update
@@ -224,6 +340,13 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         on_click=InjectionType.Hidden,
     )
     def _track_(self, clicks, state):
+        """
+        Tracks the selected securities.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+        """
         return self._mark_(state, True)
 
     @serverside_callback(
@@ -233,6 +356,13 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         on_click=InjectionType.Hidden,
     )
     def _untrack_(self, clicks, state):
+        """
+        Stops tracking the selected securities; their stored ticks stay.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+        """
         return self._mark_(state, False)
 
     _discard_, = modal_callbacks(MODAL_ID, closer=DISCARD_BTN)
@@ -249,6 +379,16 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         on_click=InjectionType.Hidden,
     )
     def _categorize_(self, clicks, state):
+        """
+        Opens the categorize dialog with the categories listed and, when the selection shares one, that category preselected.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+
+        Returns:
+            The values of the dialog's six outputs; no update without the Editor role or without a selection.
+        """
         if not self._permitted_() or not self._selection_(state, "Select the securities first"): return (dash.no_update,) * 6
         with PostgresDatabaseAPI.attach(database=self.app.Database) as db: categories = [row["UID"] for row in db.records(schema=CategoryAPI.Schema, table=CategoryAPI.Table, columns=["UID"], order='"UID"')]
         current = {row.get("Category") for row in (state or {}).get("rows") or []}
@@ -266,6 +406,20 @@ class UniverseDatabasePageAPI(DatabaseTableAPI):
         on_click=InjectionType.Hidden,
     )
     def _apply_(self, clicks, state, category, primary, secondary, alternative):
+        """
+        Assigns a category to the tickers of the selected rows, storing a new category first when one is named.
+
+        Args:
+            clicks: The click count, unused.
+            state: The grid's selection state.
+            category: The existing category chosen.
+            primary: The class of a new category; when given it takes precedence over `category`.
+            secondary: The subclass of a new category.
+            alternative: The family a new category also belongs to.
+
+        Returns:
+            Whether the dialog stays open and a new reload token; no update for a refusal (a missing role, no selection or no category).
+        """
         if not self._permitted_(): return dash.no_update, dash.no_update
         tickers = sorted({row.get("Ticker") for row in (state or {}).get("rows") or [] if row.get("Ticker")})
         if not tickers:

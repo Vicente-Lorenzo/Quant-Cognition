@@ -1,3 +1,4 @@
+"""The Scheduler section of the web app: the workflow, task and run pages with their details, over the shared bases in `Base` and `Entity`."""
 from Library.Web.Scheduler.Base import (
     SchedulerBaseAPI,
     SchedulerSelectionAPI,

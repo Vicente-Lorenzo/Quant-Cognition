@@ -1,3 +1,7 @@
+"""The task pages: `SchedulerTaskPageAPI` (the grid at `/scheduler/task`) and `SchedulerTaskDetailPageAPI` (one task with its runs), over the shared `SchedulerTaskAPI`.
+
+`SchedulerTaskAPI` declares the task's form fields, the path picker and the Skip intervention.
+"""
 from pathlib import Path
 
 import dash
@@ -11,6 +15,15 @@ from Library.Web.Scheduler.Base import SchedulerBaseAPI, SchedulerGridDetailAPI
 from Library.Web.Scheduler.Entity import SchedulerEntityAPI, SchedulerEntityPageAPI
 
 class SchedulerTaskAPI(SchedulerEntityAPI):
+    """
+    What the task grid and the task detail page share: the form fields, the path helpers and Skip.
+
+    Attributes:
+        F_BROWSE: The Browse button.
+        F_UPLOAD: The upload behind Browse, used to read the chosen file's name.
+        SKIP_BTN: The Skip button.
+        F_FAILURE: The switch that makes Skip record Failure.
+    """
 
     _entity_ = "task"
 
@@ -42,6 +55,7 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
     F_FAILURE: ComponentID | dict = ComponentID()
 
     def _task_ids_(self) -> None:
+        """Registers the field ids, the picker and the Skip controls."""
         self._field_ids_()
         self.F_BROWSE = self.register(type="button", name="browse")
         self.F_UPLOAD = self.register(type="upload", name="browse")
@@ -49,12 +63,15 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         self.F_FAILURE = self.register(type="field", name="failure")
 
     def _fetch_(self, uid):
+        """Reads the stored task."""
         return self._manager_.task(uid)
 
     def _lineage_(self, row: dict | None) -> list:
+        """Returns the breadcrumb trail above the task: its workflow when it has one."""
         return self._task_trail_(row)
 
     def _intervention_buttons_(self) -> list:
+        """Returns the Skip button and its As Failure switch."""
         return [
             ButtonAPI(id=self.SKIP_BTN, label=self._icon_("bi bi-skip-forward", "Skip", tint="warning"), background="secondary", tooltip="Record a result for the selected tasks without executing them · uses the As Failure switch"),
             SwitchAPI(id=self.F_FAILURE, label="As Failure", value=False, classname="app-switch", tooltip="Outcome recorded by Skip · off records Success · on records Failure", placement="top"),
@@ -62,6 +79,15 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
 
     @classmethod
     def _relative_(cls, path: str) -> str:
+        """
+        Makes a path relative to the project root.
+
+        Args:
+            path: The path.
+
+        Returns:
+            The relative POSIX path, or the path unchanged when it lies outside the root.
+        """
         try:
             return Path(path).resolve().relative_to(traceback_root()).as_posix()
         except ValueError:
@@ -69,10 +95,26 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
 
     @staticmethod
     def _format_(path: Path, relative) -> str:
+        """
+        Formats a path for the field.
+
+        Args:
+            path: The path.
+            relative: Whether to store it relative to the project root.
+        """
         return SchedulerTaskAPI._relative_(str(path)) if relative else str(path)
 
     @staticmethod
     def _locate_(filename: str) -> Path | None:
+        """
+        Finds a file by name inside the project.
+
+        Args:
+            filename: The file name the browser reports (browsers never reveal the full path).
+
+        Returns:
+            The match with the fewest path parts, searching `Script`, `Setup`, `Library` and `Sources` in that order and then the root; None when not found.
+        """
         root = traceback_root()
         for folder in ("Script", "Setup", "Library", "Sources"):
             base = root / folder
@@ -83,6 +125,7 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         return direct if direct.is_file() else None
 
     def _browse_(self) -> list:
+        """Returns the Browse button and the Relative switch shown beside the path field."""
         return [*ButtonAPI(id=self.F_BROWSE, upload=self.F_UPLOAD, label=self._icon_("bi bi-folder2-open", "Browse"), background="secondary", tooltip="Pick the artifact with the system file dialog").build(),
                 *SwitchAPI(id=self._FIELD_["relative"].bind(self), label="Relative", value=False, classname="app-switch", tooltip="Store the path relative to the project root · off keeps the full absolute path", placement="top").build()]
 
@@ -91,6 +134,7 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         on_enter=InjectionType.Hidden,
     )
     def _options_(self):
+        """Fills the workflow selector with the stored workflows when the page opens."""
         return self._FIELD_["workflow"].options + FieldAPI.choices([workflow["UID"] for workflow in self._manager_.workflows()])
 
     @serverside_callback(
@@ -99,6 +143,16 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         State(_FIELD_["relative"].id, "value"),
     )
     def _pick_(self, filename, relative):
+        """
+        Fills the path field from the file the user picked.
+
+        Args:
+            filename: The picked file's name.
+            relative: Whether the path is stored relative.
+
+        Raises:
+            PreventUpdate: When nothing was picked.
+        """
         if not filename: raise PreventUpdate
         found = self._locate_(filename)
         if found is None:
@@ -112,6 +166,16 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         State(_FIELD_["path"].id, "value"),
     )
     def _convert_(self, relative, path):
+        """
+        Rewrites the path field when the Relative switch changes.
+
+        Args:
+            relative: Whether the path should now be relative.
+            path: The current path.
+
+        Raises:
+            PreventUpdate: When the field is empty.
+        """
         if not path: raise PreventUpdate
         chosen = Path(path) if Path(path).is_absolute() else traceback_root() / path
         return self._format_(chosen, relative)
@@ -124,6 +188,14 @@ class SchedulerTaskAPI(SchedulerEntityAPI):
         on_click=InjectionType.Hidden,
     )
     def _skip_(self, clicks, target, failure):
+        """
+        Records a result for the selected tasks without running them.
+
+        Args:
+            clicks: The click count, unused.
+            target: The selected UIDs.
+            failure: Whether to record Failure rather than Success.
+        """
         return self._intervene_("task", "skip", target, failure, "No selected task is skippable · a workflow member needs an open cycle")
 
     _new_, _edit_, _save_ = SchedulerEntityAPI.entity_callbacks(_FIELDS_)
@@ -143,39 +215,59 @@ class SchedulerTaskPageAPI(SchedulerTaskAPI, SchedulerEntityPageAPI, TableAPI):
         return self.app.asset("Callbacks/GateSkip.js", url=False)
 
     def __init__(self, *, app) -> None:
+        """
+        Registers the page under `/scheduler/task`.
+
+        Args:
+            app: The owning app.
+        """
         super().__init__(app=app, path="/scheduler/task", button="Task", icon="bi bi-list-check", description="Create, schedule and monitor tasks")
 
     def ids(self) -> None:
+        """Registers the grid's ids, then the entity's and the task's."""
         super().ids()
         self._entity_ids_()
         self._task_ids_()
 
     def _columns_(self) -> list:
+        """Returns the grid columns."""
         return self._TASK_COLUMNS_
 
     def _rows_(self) -> list:
+        """Returns one row per task, with its latest run status and the user's access."""
         latest = self._manager_.latest()
         principal = self._manager_.principal(self.app.actor())
         return [self._task_row_(task, latest.get(task.get("UID")), principal) for task in self._manager_.tasks()]
 
     def _fingerprint_(self):
+        """Returns the digest of the task table, so the poll reloads only when it changed."""
         return self._manager_.fingerprint("Scheduler", "Task")
 
     def _actions_(self) -> list:
+        """Returns the lifecycle buttons and the Skip controls."""
         return self._lifecycle_buttons_() + self._intervention_buttons_()
 
 class SchedulerTaskDetailPageAPI(SchedulerTaskAPI, SchedulerGridDetailAPI):
+    """The `/scheduler/task/:uid` page: the task's fields, its lifecycle actions and its latest 50 runs."""
 
     def __init__(self, *, app) -> None:
+        """
+        Registers the parametric page under `/scheduler/task/:uid`.
+
+        Args:
+            app: The owning app.
+        """
         super().__init__(app=app, path="/scheduler/task/:uid", button="Task", icon="bi bi-list-check", parametric=True)
 
     def ids(self) -> None:
+        """Registers the entity, task, detail and runs ids."""
         self._entity_ids_()
         self._task_ids_()
         self._detail_ids_()
         self._grid_ids_("runs", "run")
 
     def content(self) -> list:
+        """Returns the breadcrumb, the toolbar, the field list, the runs grid, the legend and the dialog."""
         return [
             html.Div(id=self.BREADCRUMB_ID),
             self.toolbar([self._refresh_button_()] + self._lifecycle_buttons_(insert=False) + self._intervention_buttons_()),
@@ -197,6 +289,19 @@ class SchedulerTaskDetailPageAPI(SchedulerTaskAPI, SchedulerGridDetailAPI):
         State(GlobalAPI.GLOBAL_LOCATION_ID, "pathname"),
     )
     def _populate_(self, token, pathname):
+        """
+        Fills the page for the task named in the URL.
+
+        Args:
+            token: The reload token.
+            pathname: The URL path.
+
+        Returns:
+            The breadcrumb, the target UIDs, the field list and the runs payload; a `Task not found` list and no runs when the task is gone.
+
+        Raises:
+            PreventUpdate: When the URL names no task.
+        """
         uid = self.capture(pathname)
         if uid is None: raise PreventUpdate
         task = self._manager_.task(uid)

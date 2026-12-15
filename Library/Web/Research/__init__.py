@@ -1,3 +1,4 @@
+"""The Research section of the web app: the launch form, the result pages and one page per research system (backtesting, optimization, learning) plus the all-runs and comparison pages."""
 from Library.Web.Research.Launch import (
     LaunchFieldsAPI,
     LaunchAPI

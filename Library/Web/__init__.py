@@ -1,3 +1,9 @@
+"""The Quant Cognition web application: the composition root that wires `Library.App.V2` into the deployed Dash app, and its domain pages.
+
+Pages are grouped by father route: `Trading`, `Research` (launch, results, comparison), `Strategy`, `Scheduler`, `Framework` (credentials, hierarchy)
+and `Database`, with `Core` holding the plumbing shared by the managed pages. `WebAppAPI` is the app itself and `WebLaunchpadPageAPI` its landing page.
+The `Service` subpackage (tray) is deliberately not re-exported, so importing this package does not load waitress or pystray.
+"""
 from Library.Web.Core import (
     StatusAPI,
     ArtifactAPI,
