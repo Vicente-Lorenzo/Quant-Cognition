@@ -62,6 +62,11 @@ class OptimizeAPI:
 def main(database: str = "Quant") -> int:
     """Runs the optimization and returns the task's exit code."""
     def work():
+        """Vacuums the tables.
+
+        Returns:
+            The table count and the seconds taken.
+        """
         tables, seconds = OptimizeAPI(database=database).run()
         return f"{tables} Tables · {seconds:.1f}s"
     with LoggingAPI() as log: return attempt(log, "Optimize", work, operation="Vacuum")

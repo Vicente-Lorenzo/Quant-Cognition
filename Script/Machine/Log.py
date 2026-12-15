@@ -42,6 +42,11 @@ def prune_files(folders=None, days: int = PruneAPI.DAYS) -> tuple[int, int]:
 def main(days: int = PruneAPI.DAYS) -> int:
     """Runs the cleanup and returns the task's exit code."""
     def work():
+        """Deletes the expired files.
+
+        Returns:
+            The count removed, the bytes reclaimed and the horizon.
+        """
         removed, reclaimed = prune_files(days=days)
         return f"{removed} Files · {memory_to_string(reclaimed)} · {days} Days"
     with LoggingAPI() as log: return attempt(log, "Log", work, operation="Cleanup")

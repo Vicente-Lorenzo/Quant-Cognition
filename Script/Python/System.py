@@ -1,3 +1,4 @@
+"""Entry point: upgrades pip and the packages of the system interpreter from `Requirements.txt`."""
 import sys
 import subprocess
 from pathlib import Path
@@ -10,6 +11,11 @@ from Library.Utility.Runtime import windowless
 REQUIREMENTS = ROOT / "Requirements.txt"
 
 def main():
+    """Cleans the caches, upgrades pip, then the requirements.
+
+    Returns:
+        The exit code, 0 on success; a failing install raises.
+    """
     clean()
     subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "pip"], check=True, **windowless())
     if not REQUIREMENTS.is_file():

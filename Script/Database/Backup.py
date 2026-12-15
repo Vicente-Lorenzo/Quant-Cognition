@@ -136,6 +136,7 @@ class BackupAPI:
         """Dumps the database to a file, schema and every row but the hypertable chunks'."""
         with PostgresDatabaseAPI(database=self._database_) as db: program = self.binary(db, "pg_dump")
         command = [program, "--format=custom", "--exclude-table-data=_timescaledb_internal.*", f"--file={target}", self._database_]
+        # pg_dump writes to the file itself; its stderr is captured so a failure surfaces in the CalledProcessError
         subprocess.run(command, check=True, capture_output=True, env=self._environment_())
 
     def _rotate_(self) -> list[Path]:
@@ -205,6 +206,11 @@ class BackupAPI:
 def main(database: str = "Quant", keep: int = 14) -> int:
     """Writes tonight's copy and returns the task's exit code."""
     def work():
+        """Saves the encrypted copy.
+
+        Returns:
+            The copy's name, size, and how many copies were removed and kept.
+        """
         target, size, removed = BackupAPI(database=database, keep=keep).save(BackupAPI.password())
         return f"{target.name} · {memory_to_string(size)} · {removed} Removed · {keep} Kept"
     with LoggingAPI() as log: return attempt(log, "Backup", work, operation="Save")
