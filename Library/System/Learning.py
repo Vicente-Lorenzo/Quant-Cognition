@@ -1,3 +1,7 @@
+"""The learning engine: `LearningAPI` trains a DRL strategy (DDPG) over walk-forward folds and seeds, scores each episode on the fold's validation window, keeps the weights of the elected episode, fold and seed, and runs them on the held-out window and the full range.
+
+The `_Frozen*API_` classes replay indicator values computed once, so the many passes over one window do not recompute them.
+"""
 from __future__ import annotations
 
 import math
@@ -44,28 +48,64 @@ if TYPE_CHECKING:
     from Library.Universe.Timeframe import TimeframeAPI
 
 class _FrozenResultAPI_:
+    """The values of one indicator computed ahead, read at a shared cursor in place of a live result."""
 
     def __init__(self, values: np.ndarray, cursor: list, start: int) -> None:
+        """Wraps the precomputed values.
+
+        Args:
+            values: The indicator's values, the warmup first.
+            cursor: A one-item list holding the number of bars advanced, shared by all the indicators of a set.
+            start: The position of the first executed bar in the values.
+        """
         self._values_ = values
         self._cursor_ = cursor
         self._start_ = start
 
     def last(self, shift: int = 0, dataframe: bool = False):
+        """Reads the value at the cursor, as a live result's `last` does.
+
+        Args:
+            shift: How many bars back to read.
+            dataframe: Unused; kept to match the live result's signature.
+
+        Returns:
+            The value, or `None` when it lies outside the values or is not a number.
+        """
         index = self._start_ + self._cursor_[0] - shift
         if index < 0 or index >= self._values_.size: return None
         value = self._values_[index]
         return None if value is None or (isinstance(value, float) and math.isnan(value)) else float(value)
 
 class _FrozenIndicatorAPI_:
+    """One indicator whose result is frozen: its name, its window and a `Result` to read."""
 
     def __init__(self, name: str, values: np.ndarray, cursor: list, start: int, window: Union[int, None]) -> None:
+        """Wraps the precomputed values of an indicator.
+
+        Args:
+            name: The indicator's name.
+            values: The indicator's values.
+            cursor: The shared cursor.
+            start: The position of the first executed bar in the values.
+            window: The bars the indicator needs before its first value.
+        """
         self.Name = name
         self.Window = window
         self.Result = _FrozenResultAPI_(values, cursor, start)
 
 class _FrozenTechnicalAPI_:
+    """A set of frozen indicators that stands in for a strategy's technical indicators.
+
+    Advancing it moves one cursor shared by every indicator, and each is reachable by name.
+    """
 
     def __init__(self, results: dict) -> None:
+        """Builds the set.
+
+        Args:
+            results: For each indicator name, its values, the position of the first executed bar and its window.
+        """
         self._cursor_ = [-1]
         self._named_ = {}
         self._indicators_ = []
@@ -75,20 +115,54 @@ class _FrozenTechnicalAPI_:
             setattr(self, name, indicator)
 
     def init_data(self, market=None) -> None:
+        """Rewinds the cursor, as a live indicator set does when the market initializes.
+
+        Args:
+            market: Unused.
+        """
         self._cursor_[0] = -1
 
     def update_data(self, market=None) -> None:
+        """Advances the cursor by one bar, as a live indicator set does when a bar closes.
+
+        Args:
+            market: Unused.
+        """
         self._cursor_[0] += 1
 
     def update_offset(self, offset: int = 1) -> None:
+        """Does nothing: a frozen set has no offset to move.
+
+        Args:
+            offset: Unused.
+        """
         pass
 
     def __getattr__(self, name: str) -> Any:
+        """Resolves an indicator by name once ordinary lookup has failed.
+
+        Args:
+            name: The attribute.
+
+        Returns:
+            The named indicator.
+
+        Raises:
+            AttributeError: If no indicator or market has that name.
+        """
         named = self.__dict__.get("_named_")
         if named is not None and name in named: return named[name]
         raise AttributeError(f"{type(self).__name__} has no attribute or market {name!r}")
 
 class LearningAPI(BacktestingAPI):
+    """Trains a reinforcement-learning strategy by replaying it over walk-forward folds, a sibling of `OptimizationAPI`.
+
+    Each fold trains for a number of episodes: a training pass over the training window, then a pass over the validation
+    window that scores the episode. The selection mode picks the episode kept in each fold and the election mode the fold
+    whose weights are kept; several seeds can run in worker processes, and the best seed is promoted. The elected weights run
+    on the held-out window and over the full range, which is the run that delivers. Indicator values and datasets are computed
+    once per window and replayed, so a pass costs little more than the strategy itself.
+    """
 
     _RESERVED_ = ("Fold ", "Episode ")
 
@@ -139,6 +213,59 @@ class LearningAPI(BacktestingAPI):
                  readers: int = 32,
                  shelf: Union[dict, Missing] = MISSING,
                  history: Union[dict, Missing] = MISSING) -> None:
+        """Reads the settings of the backtest and of the training.
+
+        Args:
+            strategy: The strategy class, a DDPG one.
+            security: The traded security.
+            timeframe: The execution timeframe, also the walk's resolution.
+            parameters: The resolved parameters.
+            start: The first day of the range.
+            stop: The last day of the range.
+            account: The account settings, as `BacktestingAPI` reads them.
+            spread: The spread settings.
+            commission: The commission settings.
+            swap: The swap settings.
+            reward: The reward type or its name.
+            episodes: The most episodes per fold.
+            epochs: The gradient epochs per training pass.
+            gradient_frequency: The bars between gradient updates.
+            gradient_steps: The gradient steps per update.
+            purge: Bars dropped before a window.
+            embargo: Bars dropped after a window.
+            training: The training window's length.
+            validation: The validation window's length.
+            testing: The held-out window's length.
+            rolling: Whether the training window rolls instead of growing.
+            continuous: Whether each fold starts from the weights of the previous one.
+            fitness: The score of an episode.
+            selection: How the episode kept in a fold is picked.
+            election: How the fold whose weights are kept is elected.
+            patience: Stops a fold after this many episodes without improvement; 0 disables it.
+            activity: The fewest trades a validation pass needs for its episode to be eligible; 0 disables it.
+            balance: The fewest bars in each direction a validation pass needs to be eligible; 0 disables it.
+            ratio: The smaller direction's least share of the larger one's bars; 0 disables it.
+            mirror: Whether some training passes run on the price-mirrored window.
+            mirror_ratio: The share of episodes that train on the mirrored window.
+            final: Whether the weights of the last episode are saved every episode.
+            seed: The first seed.
+            seeds: The number of seeds; the seeds are consecutive.
+            workers: The worker processes that train seeds in parallel.
+            threads: The torch threads of a process; the cores divided among the workers when missing.
+            risk_free: The annual risk-free rate the ratios use.
+            benchmark: The benchmark securities of the report.
+            report: Whether the final run prints its report.
+            export: Whether the final run exports its tables.
+            plot: Whether the final run plots.
+            run: The run folder.
+            description: The run's description.
+            readers: The most connections and threads the tape's reads use, divided among the workers.
+            shelf: The shared tapes, when this is a worker.
+            history: The shared warmup history, when this is a worker.
+
+        Raises:
+            ValueError: If the run has several securities.
+        """
         super().__init__(strategy=strategy, security=security, timeframe=timeframe, resolution=timeframe, parameters=parameters, start=start, stop=stop, account=account, spread=spread, commission=commission, swap=swap, risk_free=risk_free, benchmark=benchmark, report=False, export=False, plot=False, run=run, description=description, readers=readers, shelf=shelf, history=history)
         if self._several_: raise ValueError("Learning: Refused · Several securities are not supported in Learning yet")
         self._walk_forward_(deliverables=(report, export, plot), fitness=fitness, selection=selection, election=election, training=training, validation=validation, testing=testing, rolling=rolling, continuous=continuous, purge=purge, embargo=embargo)
@@ -165,6 +292,11 @@ class LearningAPI(BacktestingAPI):
         self._mirroring_: bool = False
 
     def _connect_(self) -> None:
+        """Connects the backtest and swaps the strategy's indicators for frozen ones when their values were computed ahead.
+
+        Raises:
+            ValueError: If the strategy has several markets.
+        """
         if len(MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)) > 1: raise ValueError("Learning: Refused · Several markets in one strategy are not supported in Learning yet")
         super()._connect_()
         dataset = getattr(self, "_dataset_", None)
@@ -178,22 +310,47 @@ class LearningAPI(BacktestingAPI):
             self._name_markets_()
 
     def _weights_directory_(self) -> Path:
+        """Creates the folder the weights are kept in.
+
+        Returns:
+            The run's `Output/Weights` folder, or a folder named after the security, timeframe and strategy beside the strategy's default weights.
+        """
         directory = self._run_ / self.OUTPUT / "Weights" if self._run_ is not None else DDPGStrategyAPI._DEFAULT_WEIGHTS_ / f"{self._security_.UID} {self._timeframe_.UID} {self._strategy_.__name__}"
         mkdir(directory)
         return directory
 
     def _net_return_(self) -> float:
+        """Returns the run's net return in percent."""
         return self._metric_(NETRETURNPERC)
 
     def _trades_(self) -> float:
+        """Returns the number of trades of the run."""
         return self._metric_(TOTALTRADESVALUE)
 
     def _exposure_directions_(self) -> tuple[float, float]:
+        """Returns the bars the strategy spent long and short.
+
+        Returns:
+            The long and the short bars, 0 and 0 without a strategy.
+        """
         strategy = self.strategy
         if strategy is None: return 0.0, 0.0
         return float(strategy._long_bars_), float(strategy._short_bars_)
 
     def _pass_(self, start: datetime, stop: datetime, training: bool, mirror: bool = False) -> float:
+        """Replays the strategy over a window, training it or not, and scores it.
+
+        The dataset of each window (and of its mirror) is kept with its indicator values, so later passes over it reuse them.
+
+        Args:
+            start: The window's first moment.
+            stop: The window's last moment.
+            training: Whether the agent learns during the pass.
+            mirror: Whether to run on the window with its prices mirrored.
+
+        Returns:
+            The fitness of the pass.
+        """
         self._strategy_.Training = training
         key = (start, stop, mirror)
         if mirror and key not in self._tapes_:
@@ -210,11 +367,33 @@ class LearningAPI(BacktestingAPI):
         return score
 
     def _thaw_(self, start: datetime, mirror: bool, total: int) -> Union[dict, None]:
+        """Takes the frozen indicator values of a window.
+
+        Args:
+            start: The window's first moment.
+            mirror: Whether the window is the mirrored one.
+            total: The number of executed bars the run needs.
+
+        Returns:
+            The values cut to the run's length, or `None` when none were frozen or the run is longer than they are.
+        """
         frozen = self._frozen_.get((start, mirror))
         if frozen is None or not total or total > frozen[1]: return None
         return {name: (values[:offset + total], offset, window) for name, (values, offset, window) in frozen[0].items()}
 
     def _freeze_(self, folds: list, test: Union[tuple, None]) -> dict:
+        """Computes the indicator values of every window once, before the seeds start.
+
+        For each window start it runs one pass over the longest window beginning there, which every shorter one reads a prefix of, and
+        likewise for the mirrored training window. Caches are cleared after each so the tapes are released.
+
+        Args:
+            folds: The folds' windows.
+            test: The held-out window, or `None`.
+
+        Returns:
+            The values and the executed bars by `(start, mirror)`.
+        """
         spans = {}
         for window in [window for fold in folds for window in fold if window is not None] + ([test] if test is not None else []):
             spans[window[0]] = max(spans.get(window[0], window[1]), window[1])
@@ -240,6 +419,20 @@ class LearningAPI(BacktestingAPI):
 
     @staticmethod
     def _mirror_frame_(frame: Union[pl.DataFrame, None], anchor: float, base: bool = False, quote: bool = False) -> Union[pl.DataFrame, None]:
+        """Mirrors the prices of a table of bars around an anchor.
+
+        A price `p` becomes `anchor / p`, so a rise becomes a fall of the same proportion; highs and lows swap, as do asks and bids, and
+        the conversions follow when the account asset is the base or the quote.
+
+        Args:
+            frame: The bars, as rows, or `None`.
+            anchor: The square of the first close.
+            base: Whether the account asset is the quote, so the base conversion is the mirrored pair.
+            quote: Whether the account asset is the base, so the quote conversion is the mirrored pair.
+
+        Returns:
+            The mirrored table.
+        """
         if frame is None or frame.is_empty(): return frame
         columns, swap = [], {"HighPoint": "LowPoint", "LowPoint": "HighPoint", "AskTick": "BidTick", "MidTick": "MidTick", "BidTick": "AskTick"}
         for point in ("GapPoint", "OpenPoint", "HighPoint", "LowPoint", "ClosePoint"):
@@ -257,6 +450,14 @@ class LearningAPI(BacktestingAPI):
         return frame.with_columns(columns)
 
     def _mirror_dataset_(self, dataset: DatasetAPI) -> DatasetAPI:
+        """Builds the mirrored version of a dataset: the warmup and the executed bars with inverted prices.
+
+        Args:
+            dataset: The dataset.
+
+        Returns:
+            The mirrored dataset, without indicator values.
+        """
         rows = dataset.ExecutionRows if dataset.ExecutionRows is not None else None
         warmup = dataset.WarmupBars
         source = warmup if warmup is not None and warmup.height else rows
@@ -269,6 +470,11 @@ class LearningAPI(BacktestingAPI):
         return replace(dataset, WarmupBars=mirrored_warmup, ExecutionRows=mirrored_rows, ExecutionBars=bars, IndicatorResults=None)
 
     def _capture_(self) -> Union[dict, None]:
+        """Collects the indicator values of the pass that just ran, to freeze them.
+
+        Returns:
+            For each indicator, its values, the position of the first executed bar and its window; `None` when there are none.
+        """
         indicators = getattr(self.technical, "_indicators_", None)
         if not indicators: return None
         closed = max(0, len(self._dataset_.ExecutionBars) - 1)
@@ -279,6 +485,12 @@ class LearningAPI(BacktestingAPI):
         return results or None
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
+        """Sets the strategy up for training.
+
+        Args:
+            seed: The agent's seed.
+            weights: The folder its weights live in.
+        """
         self._strategy_.Training = True
         self._strategy_.Reward = self._reward_type_
         self._strategy_.Epochs = self._epochs_
@@ -289,11 +501,21 @@ class LearningAPI(BacktestingAPI):
         self._strategy_.Agent = None
 
     def _restore_(self) -> None:
+        """Takes the strategy out of training and drops its agent."""
         self._strategy_.Training = False
         self._strategy_.Agent = None
 
     @classmethod
     def _stash_(cls, directory: Path, label: str) -> Path:
+        """Copies the current weights into a labeled folder of the weights directory.
+
+        Args:
+            directory: The weights directory.
+            label: The folder's name.
+
+        Returns:
+            The folder; one kept from before is replaced.
+        """
         target = directory / label
         remove(target)
         mkdir(target)
@@ -304,10 +526,25 @@ class LearningAPI(BacktestingAPI):
 
     @classmethod
     def _archive_(cls, directory: Path, index: int) -> None:
+        """Keeps the current weights as a fold's.
+
+        Args:
+            directory: The weights directory.
+            index: The fold's number.
+        """
         cls._stash_(directory, f"Fold {index}")
 
     @classmethod
     def _revive_(cls, directory: Path, label: str) -> bool:
+        """Makes a labeled stash the current weights.
+
+        Args:
+            directory: The weights directory.
+            label: The stash's folder name.
+
+        Returns:
+            Whether the stash exists.
+        """
         source = directory / label
         if not source.is_dir(): return False
         for item in source.iterdir():
@@ -316,10 +553,16 @@ class LearningAPI(BacktestingAPI):
         return True
 
     def _promote_(self, source: Path) -> None:
+        """Copies the weights of the best seed into the run's weights folder.
+
+        Args:
+            source: The best seed's folder.
+        """
         copy_tree(self._weights_, source, ignore=("Fold *",), merge=True, safe=False)
         self._log_.info(lambda: f"Checkpoint Learning: Promoted · From {source} · To {self._weights_}")
 
     def _export_weights_(self) -> None:
+        """Copies the weights of a run with no folder to a folder beside its parameters, named after the strategy and the time."""
         if self._run_ is not None:
             self._log_.info(lambda: f"Weights Learning: Exported · To {self._weights_}")
             return
@@ -329,12 +572,33 @@ class LearningAPI(BacktestingAPI):
 
     @staticmethod
     def _starts_(folds: list, test: Union[tuple, None]) -> list:
+        """Lists the first moment of every window of the folds and of the held-out window.
+
+        Args:
+            folds: The folds' windows.
+            test: The held-out window, or `None`.
+        """
         return [window[0] for fold in folds for window in fold if window is not None] + ([test[0]] if test is not None else [])
 
     def _spawns_(self) -> bool:
+        """Tells that the run fans out to worker processes when it trains several seeds with several workers."""
         return self._workers_ > 1 and self._seeds_ > 1
 
     def _payload_(self, seed: Union[int, None], directory: Path, folds: list, test: Union[tuple, None], shelf: list, history: dict, frozen: Union[tuple, Missing] = MISSING) -> dict:
+        """Builds what a worker needs to train one seed.
+
+        Args:
+            seed: The seed.
+            directory: The folder for the seed's weights.
+            folds: The folds' windows.
+            test: The held-out window, or `None`.
+            shelf: The handles of the shared tapes.
+            history: The shared warmup history.
+            frozen: The handle of the frozen indicator values.
+
+        Returns:
+            The backtest's payload with the training settings, the thread count and the reader budget of one worker.
+        """
         return {
             **self._dispatch_(self._parameters_, self._range_start_, self._range_stop_),
             "reward": self._reward_type_,
@@ -369,6 +633,11 @@ class LearningAPI(BacktestingAPI):
         }
 
     def _full_range_(self) -> Union[dict, None]:
+        """Runs the elected weights over the whole range, which is the run that delivers.
+
+        Returns:
+            The range and its statistics: returns, ratios, drawdown, trades and the bars long and short.
+        """
         self._restore_()
         self._strategy_.Weights = self._weights_
         try:
@@ -394,6 +663,13 @@ class LearningAPI(BacktestingAPI):
         }
 
     def _manifest_(self, results: list, best: Union[float, None], full_range: Union[dict, None] = None) -> None:
+        """Writes the manifest of the training next to the weights.
+
+        Args:
+            results: The result of each seed.
+            best: The best seed's metric.
+            full_range: The full-range statistics.
+        """
         manifest = {
             "Strategy": self._strategy_.__name__,
             "Security": str(self._security_.UID),
@@ -441,6 +717,21 @@ class LearningAPI(BacktestingAPI):
         self._log_.info(lambda: f"Manifest Learning: Saved · {path}")
 
     def _train_seed_(self, seed: Union[int, None], directory: Path, folds: list, test: Union[tuple, None]) -> dict:
+        """Trains one seed over every fold and scores it on the held-out window.
+
+        Each fold trains episode by episode, stops early after `patience` stale ones and keeps the episode its selection mode picks.
+        An episode is eligible only if its validation pass was active and balanced enough, and an eligible one always beats an ineligible one.
+        The fold's weights are archived, and the election across folds restores the elected fold's.
+
+        Args:
+            seed: The seed.
+            directory: The folder for the seed's weights.
+            folds: The folds' windows.
+            test: The held-out window, or `None`.
+
+        Returns:
+            The seed, the folds' metrics and returns, the held-out metric and return, the mean metric, the stitched folds and the journal.
+        """
         self._configure_(seed, directory)
         self._folded_, self._journal_ = [], []
         fold_metrics = []
@@ -524,6 +815,11 @@ class LearningAPI(BacktestingAPI):
 
     @timer
     def run(self) -> None:
+        """Trains every seed and delivers the elected one.
+
+        Seeds run in worker processes when there are several workers, each in its own folder; the seed with the highest metric is
+        promoted, its weights run over the full range and the manifest is written.
+        """
         folds, test = self._folds_()
         seeds = [self._seed_] if self._seeds_ <= 1 else [(self._seed_ or 0) + offset for offset in range(self._seeds_)]
         self._log_.info(lambda: f"Learning Plan: Started · {len(seeds)} Seeds · {len(folds)} Folds · {self._episodes_} Episodes · Test {'Yes' if test else 'No'}")
@@ -575,6 +871,12 @@ class LearningAPI(BacktestingAPI):
             self._restore_()
 
     def _aggregate_(self, results: list, best: Union[float, None]) -> None:
+        """Logs the mean, the deviation and the best of the seeds' metrics, and the held-out scores when there are any.
+
+        Args:
+            results: The result of each seed.
+            best: The best seed's metric.
+        """
         metrics = [result["Metric"] for result in results if result["Metric"] is not None]
         if not metrics: return
         mean = sum(metrics) / len(metrics)
@@ -586,6 +888,14 @@ class LearningAPI(BacktestingAPI):
 
     @staticmethod
     def _learn_seed_(payload: dict) -> dict:
+        """Trains one seed in a worker process.
+
+        Args:
+            payload: The dictionary `_payload_` built.
+
+        Returns:
+            The seed's result, as `_train_seed_` returns it.
+        """
         torch.set_num_threads(payload.get("threads") or torch.get_num_threads())
         from Library.Logging import LoggingAPI, VerboseLevel
         log = LoggingAPI("Worker")

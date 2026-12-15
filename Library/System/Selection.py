@@ -1,3 +1,4 @@
+"""How the offline engines choose: `FitnessType` names a score, `select` picks a candidate inside a fold under a `SelectionMode`, and `elect` picks one across folds under an `ElectionMode`."""
 from statistics import fmean, median
 from typing import Any, Callable, Union
 
@@ -5,6 +6,7 @@ from Library.Statistic.Label import CALMARRATIOANN, NETRETURNANNPERC, SHARPERATI
 from Library.Utility.Enumeration import EnumerationAPI
 
 class FitnessType(EnumerationAPI):
+    """The statistic a run is scored by: the label of a statistic, or the account's return."""
 
     AnnualizedReturn = NETRETURNANNPERC
     SharpeRatio = SHARPERATIOANN
@@ -14,6 +16,7 @@ class FitnessType(EnumerationAPI):
     AccountReturn = "Account Return"
 
 class SelectionMode(EnumerationAPI):
+    """How a candidate is picked inside a fold: the worst, the one on the highest plateau, the one nearest the mean or the median, or the best."""
 
     Worst = 1
     Plateau = 2
@@ -22,6 +25,7 @@ class SelectionMode(EnumerationAPI):
     Best = 5
 
 class ElectionMode(EnumerationAPI):
+    """How one candidate is elected across folds: the first or last fold's, the most frequent, or the best, worst, mean or median of the folds' scores."""
 
     First = 1
     Worst = 2
@@ -32,13 +36,43 @@ class ElectionMode(EnumerationAPI):
     Last = 7
 
 def _ranked_(scored: list) -> list:
+    """Drops the entries without a score.
+
+    Args:
+        scored: The `(item, score)` pairs.
+
+    Returns:
+        The pairs whose score is not `None`.
+    """
     return [(item, score) for item, score in scored if score is not None]
 
 def _nearest_(ranked: list, target: float) -> tuple:
+    """Finds the entry whose score is closest to a target.
+
+    Args:
+        ranked: The `(item, score)` pairs, not empty.
+        target: The score to approach.
+
+    Returns:
+        The closest pair; the first one on a tie.
+    """
     return min(ranked, key=lambda entry: abs(entry[1] - target))
 
 def select(scored: list, mode: Union[str, SelectionMode] = SelectionMode.Best,
            adjacency: Union[Callable, None] = None) -> Union[tuple, None]:
+    """Picks one candidate among the scored ones of a fold.
+
+    `Plateau` scores each candidate as the mean of its own score and its neighbors', so an isolated peak loses to a broad one;
+    without an `adjacency` it falls back to `Best`.
+
+    Args:
+        scored: The `(item, score)` pairs; a `None` score is ignored.
+        mode: The selection mode, or its name.
+        adjacency: Maps the items to the indexes of each one's neighbors (`SpaceAPI.neighborhoods`); items carry their position in `index`.
+
+    Returns:
+        The chosen `(item, score)` pair, or `None` when nothing was scored.
+    """
     ranked = _ranked_(scored)
     if not ranked: return None
     resolved = SelectionMode.parse(mode)
@@ -57,6 +91,15 @@ def select(scored: list, mode: Union[str, SelectionMode] = SelectionMode.Best,
     return best
 
 def elect(records: list, mode: Union[str, ElectionMode] = ElectionMode.Frequency) -> Union[tuple, None]:
+    """Elects one candidate across the folds.
+
+    Args:
+        records: One dictionary per fold with the fold's winner under `Key` and its `Score`; a fold without a `Key` does not vote.
+        mode: The election mode, or its name.
+
+    Returns:
+        The elected key and a dictionary explaining the choice, or `None` when no fold voted. Under `Mean`, `Median`, `Worst` and `Best`, the last fold's key wins when no fold has a score.
+    """
     entries = [record for record in records if record.get("Key") is not None]
     if not entries: return None
     resolved = ElectionMode.parse(mode)

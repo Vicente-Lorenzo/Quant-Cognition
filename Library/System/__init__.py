@@ -1,3 +1,4 @@
+"""The engines of a run: the system and its lifecycle, the realtime, backtesting, optimization and learning drivers, and the space algebra and selection rules the offline engines share."""
 from Library.System.Lifecycle import LifecycleAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode
 from Library.System.Space import CandidateAPI, SpaceAPI

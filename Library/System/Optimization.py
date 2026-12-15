@@ -1,3 +1,4 @@
+"""The optimization engine: `OptimizationAPI` expands an `Optimization.yml` space into candidates, sweeps them over walk-forward folds (serially or across worker processes), selects a winner in each fold, elects one across folds and runs it on the held-out window and the full range."""
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
 from datetime import date, datetime
@@ -19,6 +20,12 @@ from Library.Utility.Profiler import timer
 from Library.Utility.Typing import MISSING, Missing
 
 class OptimizationAPI(BacktestingAPI):
+    """Walk-forward optimization of a strategy's parameters, a sibling of `LearningAPI` built on `BacktestingAPI`.
+
+    Each fold's training window is swept stage by stage and round by round; the candidate selected there is scored on the fold's
+    validation window, and the election across folds picks the one to deliver. Candidates write nothing: only the elected
+    run, over the full range, produces the report, export and plot.
+    """
 
     _CHUNK_: int = 8
     _WORKER_: Union["OptimizationAPI", None] = None
@@ -58,6 +65,47 @@ class OptimizationAPI(BacktestingAPI):
                  shelf: Union[dict, Missing] = MISSING,
                  history: Union[dict, Missing] = MISSING,
                  spans: Union[dict, Missing] = MISSING) -> None:
+        """Reads the settings of the backtest and of the walk-forward search.
+
+        Args:
+            strategy: The strategy class.
+            security: The traded security.
+            timeframe: The execution timeframe.
+            resolution: The walk's resolution, as `BacktestingAPI` reads it.
+            parameters: The base parameters every candidate overrides.
+            space: The `Optimization` parameters: the sections to search.
+            start: The first day of the range.
+            stop: The last day of the range.
+            account: The account settings, as `BacktestingAPI` reads them.
+            spread: The spread settings.
+            commission: The commission settings.
+            swap: The swap settings.
+            fitness: The score to maximize.
+            selection: How a candidate is picked inside a fold.
+            election: How one candidate is elected across folds.
+            purge: Bars dropped before a window.
+            embargo: Bars dropped after a window.
+            training: The training window's length.
+            validation: The validation window's length.
+            testing: The held-out window's length.
+            rolling: Whether the training window rolls instead of growing.
+            continuous: Whether each fold starts from the previous fold's winner.
+            workers: The worker processes; 1 runs serially.
+            risk_free: The annual risk-free rate the ratios use.
+            benchmark: The benchmark securities of the report.
+            report: Whether the elected run prints its report.
+            export: Whether the elected run exports its tables.
+            plot: Whether the elected run plots.
+            run: The run folder.
+            description: The run's description.
+            readers: The most connections and threads the tape's reads use, divided among the workers.
+            shelf: The shared tapes, when this is a worker.
+            history: The shared warmup history, when this is a worker.
+            spans: The shared execution bars, when this is a worker.
+
+        Raises:
+            ValueError: If the run has several securities.
+        """
         super().__init__(
             strategy=strategy,
             security=security,
@@ -97,6 +145,16 @@ class OptimizationAPI(BacktestingAPI):
         self._outcome_: Union[float, None] = None
 
     def _evaluate_(self, candidate: CandidateAPI, start, stop) -> Union[float, None]:
+        """Scores one candidate on a window.
+
+        Args:
+            candidate: The candidate.
+            start: The window's first moment.
+            stop: The window's last moment.
+
+        Returns:
+            The fitness, or `None` when the run failed; the failure is logged and the candidate skipped.
+        """
         try:
             self._parameters_ = SpaceAPI.apply_candidate(self._baseline_, candidate)
             return self._replay_(start, stop)
@@ -105,6 +163,17 @@ class OptimizationAPI(BacktestingAPI):
             return None
 
     def _payload_(self, start, stop, history: dict, spans: dict) -> dict:
+        """Builds what a worker needs to rebuild this run.
+
+        Args:
+            start: The first moment the workers run from.
+            stop: The last moment.
+            history: The shared warmup history.
+            spans: The shared execution bars.
+
+        Returns:
+            The backtest's payload with the resolution, the fitness, the reader budget of one worker and the shared tapes.
+        """
         return {
             **self._dispatch_(self._baseline_, start, stop),
             "resolution": self._resolution_arg_.UID if isinstance(self._resolution_arg_, TimeframeAPI) else (self._resolution_arg_ if isinstance(self._resolution_arg_, str) else None),
@@ -116,15 +185,39 @@ class OptimizationAPI(BacktestingAPI):
         }
 
     def _sweep_(self, grid: list, start, stop, tracker) -> list:
+        """Scores a grid of candidates on a window.
+
+        Args:
+            grid: The candidates.
+            start: The window's first moment.
+            stop: The window's last moment.
+            tracker: The progress bar, advanced per candidate.
+
+        Returns:
+            The `(candidate, fitness)` pairs, in the order scored.
+        """
         ordered = self._ordered_(grid)
         if self._workers_ <= 1 or len(ordered) < 2: return self._serial_(ordered, start, stop, tracker)
         return self._parallel_(ordered, start, stop, tracker)
 
     @staticmethod
     def _ordered_(grid: list) -> list:
+        """Orders candidates by their technical parameters, so the ones sharing an indicator setup run consecutively and its rebuild is reused.
+
+        Args:
+            grid: The candidates.
+        """
         return sorted(grid, key=lambda candidate: repr(sorted(candidate.overrides.get("TechnicalManagement", {}).items())))
 
     def _serial_(self, grid: list, start, stop, tracker) -> list:
+        """Scores a grid in this process.
+
+        Args:
+            grid: The candidates.
+            start: The window's first moment.
+            stop: The window's last moment.
+            tracker: The progress bar, advanced per candidate.
+        """
         scored = []
         for candidate in grid:
             scored.append((candidate, self._evaluate_(candidate, start, stop)))
@@ -132,13 +225,23 @@ class OptimizationAPI(BacktestingAPI):
         return scored
 
     def _reach_(self, candidate: CandidateAPI) -> int:
+        """Returns the warmup window a candidate needs.
+
+        Args:
+            candidate: The candidate.
+
+        Returns:
+            The bars, or 0 when its parameters cannot be built.
+        """
         try: return self._widest_(SpaceAPI.apply_candidate(self._baseline_, candidate))
         except Exception: return 0
 
     def _spawns_(self) -> bool:
+        """Tells that the run fans out to worker processes when it has more than one."""
         return self._workers_ > 1
 
     def _release_(self) -> None:
+        """Shuts down the worker pool and frees the parcel it was started with; nothing to do without a pool."""
         if self._pool_ is None: return
         pool, parcel = self._pool_[0], self._pool_[1]
         self._pool_ = None
@@ -146,6 +249,18 @@ class OptimizationAPI(BacktestingAPI):
         finally: parcel.close()
 
     def _acquire_(self, start, stop, window: int) -> ProcessPoolExecutor:
+        """Returns a worker pool for a window, reusing the current one when it fits.
+
+        The pool is rebuilt only when the window changes or a wider warmup is needed, so every round and stage of a fold shares its warm workers.
+
+        Args:
+            start: The window's first moment.
+            stop: The window's last moment.
+            window: The warmup the candidates need.
+
+        Returns:
+            The pool.
+        """
         if self._pool_ is not None and self._pool_[2] == (start, stop) and self._pool_[3] >= window: return self._pool_[0]
         self._release_()
         shared = self._shelve_()
@@ -158,6 +273,20 @@ class OptimizationAPI(BacktestingAPI):
         return pool
 
     def _parallel_(self, grid: list, start, stop, tracker) -> list:
+        """Scores a grid across the worker pool.
+
+        The parent closes its own database connection first. The grid is cut in chunks of at most eight candidates, never fewer than
+        one per worker.
+
+        Args:
+            grid: The candidates.
+            start: The window's first moment.
+            stop: The window's last moment.
+            tracker: The progress bar, advanced per candidate.
+
+        Returns:
+            The `(candidate, fitness)` pairs by candidate index.
+        """
         self._disconnect_()
         pool = self._acquire_(start, stop, max(self._reach_(candidate) for candidate in grid))
         ledger = {candidate.index: candidate for candidate in grid}
@@ -169,6 +298,22 @@ class OptimizationAPI(BacktestingAPI):
 
     def _stage_(self, fold: int, order: int, stage: dict, winners: list, span: tuple, tracker,
                 seeded: Union[dict, None] = None) -> Union[tuple, None]:
+        """Searches one stage of the plan on a fold's training window.
+
+        Each round sweeps a grid and selects its best candidate, around which the next, finer round is built.
+
+        Args:
+            fold: The fold's number.
+            order: The stage's number, from 1.
+            stage: The stage's sections.
+            winners: The values elected by the earlier stages, which `Result=N` reads.
+            span: The training window.
+            tracker: The progress bar.
+            seeded: The previous fold's choice, which a continuous run starts from.
+
+        Returns:
+            The selected candidate, its score, the candidates swept and the values to carry to the next fold; `None` when no candidate produced a fitness.
+        """
         space = SpaceAPI.unpack_section(SpaceAPI.resolve_inheritance(stage, winners, order - 1))
         depth = SpaceAPI.rounds_space(space)
         chosen, outcome, width = seeded, None, 0
@@ -193,6 +338,17 @@ class OptimizationAPI(BacktestingAPI):
         return outcome[0], outcome[1], width, chosen
 
     def _fold_(self, fold: int, plan: list, span: tuple, tracker) -> Union[tuple, None]:
+        """Searches every stage of the plan on a fold.
+
+        Args:
+            fold: The fold's number.
+            plan: The stages.
+            span: The training window.
+            tracker: The progress bar.
+
+        Returns:
+            The fold's candidate, holding every stage's overrides, the last stage's score and the trail of stages; `None` when no stage produced one.
+        """
         winners, accumulated, trail, score = [], {}, [], None
         for order, stage in enumerate(plan, start=1):
             seeded = self._carried_.get(order) if self._continuous_ else None
@@ -213,6 +369,7 @@ class OptimizationAPI(BacktestingAPI):
 
     @timer
     def run(self) -> None:
+        """Optimizes: searches each fold, checks it on its validation window and elects the result."""
         folds, test = self._folds_()
         plan = SpaceAPI.unpack_plan(self._space_)
         budget = SpaceAPI.measure_plan(plan)
@@ -246,6 +403,11 @@ class OptimizationAPI(BacktestingAPI):
         self._summarize_(test)
 
     def _elect_(self) -> Union[tuple, None]:
+        """Elects the candidate to deliver among the folds' winners.
+
+        Returns:
+            The candidate and the evidence for the choice, or `None`. A fold votes with its validation score, or its training score when it has no validation.
+        """
         records = [{"Key": stage["Parameters"], "Score": stage["Validation"] if stage["Validation"] is not None else stage["Training"]}
                    for stage in self._stages_]
         chosen = elect(records, self._election_)
@@ -255,6 +417,11 @@ class OptimizationAPI(BacktestingAPI):
         return (candidate, evidence) if candidate is not None else None
 
     def _summarize_(self, test) -> None:
+        """Elects the winner, logs the summary and delivers it.
+
+        Args:
+            test: The held-out window, or `None`.
+        """
         elected = self._elect_()
         if elected is None:
             self._log_.warning(lambda: "Summary Optimization: Empty · No fold produced a selection")
@@ -266,6 +433,14 @@ class OptimizationAPI(BacktestingAPI):
         self._deliver_(candidate, test)
 
     def _deliver_(self, candidate: CandidateAPI, test) -> None:
+        """Runs the elected candidate on the held-out window and then on the full range.
+
+        The held-out run is the only unbiased score; the full-range run is the one that delivers the report, export and plot.
+
+        Args:
+            candidate: The elected candidate.
+            test: The held-out window, or `None`.
+        """
         if test is None and not any(self._deliverables_): return
         if test is not None:
             self._log_.info(lambda: f"Held Out Optimization: Started · {candidate.label()} · {test[0]:%Y-%m-%d} · {test[1]:%Y-%m-%d}")
@@ -286,26 +461,36 @@ class OptimizationAPI(BacktestingAPI):
 
     @property
     def stages(self) -> list:
+        """The winner of each fold: its number, parameters, training and validation scores and the stages' trail."""
         return list(self._stages_)
 
     @property
     def trials(self) -> int:
+        """The number of candidates that produced a fitness."""
         return self._trials_
 
     @property
     def winner(self) -> Union[CandidateAPI, None]:
+        """The elected candidate, or `None`."""
         return self._winner_
 
     @property
     def verdict(self) -> Union[float, None]:
+        """The elected candidate's held-out score, or its full-range score when there is no held-out window."""
         return self._verdict_
 
     @property
     def outcome(self) -> Union[float, None]:
+        """The elected candidate's score over the full range."""
         return self._outcome_
 
     @staticmethod
     def _prepare_(parcel: tuple[str, int]) -> None:
+        """Builds the optimization that a worker process scores candidates with.
+
+        Args:
+            parcel: The handle of the shared parcel the parent published.
+        """
         payload = ParcelAPI.attach(parcel)
         from Library.Logging import LoggingAPI
         log = LoggingAPI("Worker")
@@ -335,6 +520,14 @@ class OptimizationAPI(BacktestingAPI):
 
     @staticmethod
     def _score_(work: tuple) -> tuple:
+        """Scores one candidate in a worker.
+
+        Args:
+            work: The candidate's index and overrides.
+
+        Returns:
+            The index and the fitness, `None` when the worker is not prepared or the run failed.
+        """
         index, overrides = work
         if OptimizationAPI._WORKER_ is None: return index, None
         candidate = CandidateAPI(index=index, overrides=overrides)

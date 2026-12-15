@@ -1,3 +1,4 @@
+"""The lifecycle of a run: `LifecycleAPI` is the engine that holds the machines of the system, the strategy, the signal, the risk and the portfolio, and routes each update to them."""
 from typing import Any, Sequence, Union
 
 from Library.Engine import EngineAPI, MachineAPI
@@ -5,6 +6,12 @@ from Library.Protocol.Update import UpdateID
 from Library.Utility.Typing import MISSING
 
 class LifecycleAPI(EngineAPI):
+    """Routes a run's updates to its machines, one route per lane.
+
+    Lane 0 is the run's own machines; each further lane brings its own strategy, signal and risk machines and shares the
+    system and portfolio machines. `focus` selects the lane an update belongs to, and every action a lane's machines
+    return is tagged with its security.
+    """
 
     __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_")
 
@@ -16,6 +23,17 @@ class LifecycleAPI(EngineAPI):
                  portfolio_machine: Union[MachineAPI, None] = None,
                  lanes: Sequence[tuple] = (),
                  tags: Sequence[str] = ()) -> None:
+        """Builds the engine and the route of every lane.
+
+        Args:
+            system_machine: The run's system machine; a dummy that only terminates when absent.
+            strategy_machine: Lane 0's strategy machine, or a dummy.
+            signal_machine: Lane 0's signal machine, or a dummy.
+            risk_machine: Lane 0's risk machine, or a dummy.
+            portfolio_machine: The portfolio machine, when the run has one.
+            lanes: The `(strategy, signal, risk)` machines of every lane after the first; a missing machine becomes a dummy.
+            tags: The security of each lane, lane 0 first; empty leaves the actions untagged.
+        """
         system = system_machine or self._dummy_()
         portfolio = (portfolio_machine,) if portfolio_machine is not None else ()
         super().__init__(machines=[
@@ -33,34 +51,67 @@ class LifecycleAPI(EngineAPI):
 
     @property
     def Deciders(self) -> list[MachineAPI]:
+        """The machines that decide: signal, risk and the portfolio's, of lane 0."""
         return self._machines_[2:]
 
     @property
     def System(self) -> MachineAPI:
+        """The run's system machine."""
         return self._machines_[0]
 
     @property
     def Portfolio(self) -> Union[MachineAPI, None]:
+        """The portfolio machine, or `None` when the run has none."""
         return self._machines_[4] if len(self._machines_) > 4 else None
 
     def lane(self, index: int) -> list[MachineAPI]:
+        """Returns the strategy, signal and risk machines of a lane.
+
+        Args:
+            index: The lane's position.
+        """
         return self._routes_[index][1:4]
 
     @property
     def IsTerminated(self) -> bool:
+        """Whether every machine of every lane has reached its end state."""
         return all(machine.At.End for machine in self._every_)
 
     def _mark_(self, actions: list, tag: Union[str, None]) -> list:
+        """Tags the actions that name no security with the lane's.
+
+        Args:
+            actions: The actions a lane produced.
+            tag: The lane's security, or `None` to leave them as they are.
+
+        Returns:
+            The same list.
+        """
         if tag is not None:
             for action in actions:
                 if action.Security is None: action.Security = tag
         return actions
 
     def focus(self, lane: int) -> None:
+        """Selects the lane that the next `perform`, `settle` and `decide` calls address.
+
+        Args:
+            lane: The lane's position.
+        """
         self._route_ = self._routes_[lane]
         self._tag_ = self._tags_[lane]
 
     def perform(self, event: Any, args: Any, source: Any = MISSING) -> list:
+        """Hands an event to every machine of the focused lane.
+
+        Args:
+            event: The event.
+            args: The event's payload.
+            source: Who raised the event, when it matters.
+
+        Returns:
+            The actions the machines produced, tagged with the lane's security.
+        """
         actions = []
         for machine in self._route_:
             result = machine.perform(event, args, source)
@@ -68,6 +119,15 @@ class LifecycleAPI(EngineAPI):
         return self._mark_(actions, self._tag_) if self._tag_ is not None else actions
 
     def broadcast(self, event: Any, updates: list) -> list:
+        """Hands an event to every lane at once, each with its own update.
+
+        Args:
+            event: The event.
+            updates: One update per lane; the system and portfolio machines take lane 0's.
+
+        Returns:
+            Every action produced, those of a lane tagged with its security.
+        """
         actions = list(self._machines_[0].perform(event, updates[0]))
         for lane, route in enumerate(self._routes_):
             for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[lane])), self._tags_[lane]))
@@ -75,21 +135,55 @@ class LifecycleAPI(EngineAPI):
         return actions
 
     def settle(self, event: Any, args: Any, source: Any = MISSING) -> list:
+        """Hands an event to the system and strategy machines of the focused lane.
+
+        Args:
+            event: The event.
+            args: The event's payload.
+            source: Who raised the event, when it matters.
+
+        Returns:
+            The actions produced, tagged with the lane's security.
+        """
         actions = []
         for machine in self._route_[:2]: actions.extend(machine.perform(event, args, source))
         return self._mark_(actions, self._tag_)
 
     def review(self, event: Any, args: Any) -> list:
+        """Lets the portfolio machine review the proposals of the lanes.
+
+        Args:
+            event: The event.
+            args: The payload carrying the `Proposals`.
+
+        Returns:
+            The portfolio machine's actions, or every proposal's action unchanged when the run has no portfolio machine.
+        """
         if len(self._machines_) < 5: return [proposal.Action for proposal in args.Proposals]
         return list(self._machines_[4].perform(event, args))
 
     def decide(self, event: Any, args: Any, source: Any = MISSING) -> list:
+        """Hands an event to the signal, risk and portfolio machines of the focused lane.
+
+        Args:
+            event: The event.
+            args: The event's payload.
+            source: Who raised the event, when it matters.
+
+        Returns:
+            The actions produced, tagged with the lane's security.
+        """
         actions = []
         for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))
         return self._mark_(actions, self._tag_)
 
     @staticmethod
     def _dummy_() -> MachineAPI:
+        """Builds the stand-in for an absent machine: it does nothing and ends on `Shutdown`.
+
+        Returns:
+            The machine.
+        """
         machine = MachineAPI(Name="Dummy Management", Events=len(UpdateID))
         execution = machine.state(name="Execution")
         termination = machine.state(name="Termination", end=True)

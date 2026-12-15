@@ -1,3 +1,7 @@
+"""The live engine: `RealtimeAPI` runs a strategy against the Connector cBot over shared memory, decoding its updates and sending its actions, and `WarmupAPI` holds one lane's warmup state.
+
+A deployed run also keeps a snapshot of its state, guards its actions against the deployment's limits and recovers from a restart by replaying what it missed.
+"""
 from __future__ import annotations
 
 import os
@@ -51,6 +55,12 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class WarmupAPI:
+    """The warmup state of one lane: the bars streamed before execution starts and the history read from the database to complete them.
+
+    `Window` is the bars the indicators need, `Frame` and `Stamps` the stored history and `Database` how much of it is
+    usable (0 when it does not join the stream). `Frames` and `Buffers` hold the same for the coarser markets, `Behind` the bars
+    missed since the last snapshot, and `Ready` whether the lane has enough bars to start.
+    """
 
     Bars: list = field(default_factory=list)
     Window: Union[int, None] = None
@@ -63,6 +73,13 @@ class WarmupAPI:
     Behind: int = 0
 
 class RealtimeAPI(SystemAPI):
+    """The engine of `Live`, `Simulation` and `Testing` runs, a sibling of `BacktestingAPI` under `SystemAPI`.
+
+    The Connector cBot launches it and exchanges binary messages with it through shared memory: every update is decoded into the
+    objects the strategy reads, and every action is framed with its lane and sent back. P&L, margin and contract terms come
+    from the wire as cTrader computes them. A run started from a deployment also guards its actions, saves a snapshot before sending
+    them and, when it restarts, reconciles with the broker and replays what happened while it was down.
+    """
 
     _MARKET_CLOSURE_ = timedelta(days=4)
     _CONNECTOR_ = "Connector"
@@ -106,6 +123,27 @@ class RealtimeAPI(SystemAPI):
                  description: Union[str, None] = None,
                  timeout: float = 0.0,
                  deployment: Union[str, None] = None) -> None:
+        """Reads the run's settings and starts unbound.
+
+        Args:
+            system: The kind of live run.
+            strategy: The strategy class.
+            security: The traded security, or the list of them for a run of several.
+            timeframe: The chart's timeframe.
+            parameters: The resolved parameters.
+            iid: The identifier of the shared memory the cBot opened.
+            symbols: The tickers the cBot is told to stream; the run's own when missing.
+            database: The database to read history from and save snapshots to.
+            risk_free: The annual risk-free rate the ratios use.
+            benchmark: The benchmark securities of the report.
+            report: Whether to print the report.
+            export: Whether to export the tables.
+            plot: Whether to plot the run.
+            run: The run folder.
+            description: The run's description.
+            timeout: The seconds to wait for the cBot to bind; 0 waits without limit.
+            deployment: The UID of the deployment's task, for a deployed run.
+        """
         super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description)
 
         self._system_: SystemType = system
@@ -155,6 +193,10 @@ class RealtimeAPI(SystemAPI):
         self._rates_: dict = {}
 
     def _connect_(self) -> None:
+        """Binds the shared memory and opens the database, then connects the system.
+
+        When a deployment is named its task, limits and last snapshot are loaded. A failure after the cBot bound tells it to shut down.
+        """
         stack = contextlib.ExitStack()
         stack.__enter__()
         self._stack_ = stack
@@ -173,6 +215,15 @@ class RealtimeAPI(SystemAPI):
 
     @classmethod
     def _decline_(cls, transport: TransportAPI, log) -> None:
+        """Tells the cBot to shut down before the run starts.
+
+        It reads until the cBot's first `Complete`, takes its process id for the watchdog and answers with `Shutdown`; a cBot that
+        no longer answers is left alone.
+
+        Args:
+            transport: The bound transport.
+            log: The logger that records the outcome.
+        """
         try:
             while (update_id := UpdateID((data := transport.receive(timeout=10.0))[0])) != UpdateID.Complete:
                 if update_id == UpdateID.Init: transport.watchdog(cls._binary_init_.unpack(data, 2)[0])
@@ -183,24 +234,40 @@ class RealtimeAPI(SystemAPI):
 
     @classmethod
     def refuse(cls, iid: str, log) -> None:
+        """Refuses a run that failed before it bound the channel, so the cBot that launched it does not wait for it.
+
+        Args:
+            iid: The identifier of the shared memory.
+            log: The logger that records the outcome.
+        """
         transport = TransportAPI(iid=iid, create=False)
         try:
             if transport.bound(): cls._decline_(transport, log)
         finally: transport.close()
 
     def _refuse_(self) -> None:
+        """Refuses the run on the channel it is bound to."""
         self._decline_(self._transport_, self._log_)
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
+        """Remembers the exception that ends the run, so the connection's stack closes with it, then exits the system.
+
+        Args:
+            exc_type: The exception type, if any.
+            exc_value: The exception, if any.
+            exc_traceback: The traceback, if any.
+        """
         self._exc_info_ = (exc_type, exc_value, exc_traceback)
         return super().__exit__(exc_type, exc_value, exc_traceback)
 
     def _disconnect_(self) -> None:
+        """Disconnects the system and closes the shared memory and the database."""
         super()._disconnect_()
         if self._stack_: self._stack_.__exit__(*self._exc_info_)
         self._log_.debug(lambda: f"Disconnect Operation: Closed (iid {self._iid_})")
 
     def _summary_(self) -> None:
+        """Logs the rates of the execution and the totals of what was received and sent."""
         m = self._metrics_
         exec_delta = self._execution_timer_.delta() if self._execution_timer_._stop_ else 0.0
         bars_per_sec = (m["Bars"] / exec_delta) if exec_delta > 0 else 0.0
@@ -209,15 +276,34 @@ class RealtimeAPI(SystemAPI):
         self._log_.info(lambda: "Summary: " + " · ".join(f"{k} {v}" for k, v in m.items()))
 
     def label(self) -> str:
+        """Names the run: its deployment, else its run folder, else its channel.
+
+        Returns:
+            The text that labels the orders and identifies the run to the cBot.
+        """
         if self._deployment_: return self._deployment_
         return self._run_.name if self._run_ is not None else self._iid_
 
     @staticmethod
     def _framed_(action: ActionAPI, lane: int) -> bytes:
+        """Serializes an action and inserts its lane after its identity byte.
+
+        Args:
+            action: The action.
+            lane: The lane's position.
+
+        Returns:
+            The message.
+        """
         payload = action.serialize()
         return payload[:1] + bytes((lane,)) + payload[1:]
 
     def send_action(self, action: ActionAPI) -> None:
+        """Sends an action to the cBot, or keeps it when the run is replaying what happened while it was down.
+
+        Args:
+            action: The action.
+        """
         if self._detached_:
             self._intercept_(action)
             return
@@ -225,9 +311,18 @@ class RealtimeAPI(SystemAPI):
         self._metrics_["Actions"] += 1
 
     def _receive_(self) -> bytes:
+        """Waits for the next message from the cBot."""
         return self._transport_.receive()
 
     def receive_update_id(self) -> UpdateID:
+        """Reads the next update's identifier.
+
+        Queued updates, which a recovery prepared, come first. Once they are done the actions that were wanted meanwhile are
+        resumed, and later updates come from the cBot.
+
+        Returns:
+            The update.
+        """
         if self._uids_:
             update_id, self._detached_ = self._uids_.popleft()
             self._replaying_ = True
@@ -243,14 +338,31 @@ class RealtimeAPI(SystemAPI):
         return UpdateID(self._last_update_data_[0])
 
     def _receive_update_lane_(self) -> int:
+        """Returns the lane the update belongs to: from the queue when replaying, otherwise from the message."""
         if self._replaying_: return self._args_.popleft()
         return self._last_update_data_[1]
 
     def _receive_update_init_(self, offset: int = 2) -> InitUpdateAPI:
+        """Decodes the handshake.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
         pid = self._binary_init_.unpack(self._last_update_data_, offset)[0]
         return InitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ProcessID=pid)
 
     def receive_update_account(self, offset: int = 2) -> AccountAPI:
+        """Decodes the account, refusing the run when its strategy cannot run on it.
+
+        Args:
+            offset: Where the payload starts in the message.
+
+        Returns:
+            The account.
+
+        Raises:
+            ValueError: If the strategy's position mode does not accept the account type.
+        """
         number, environment, account_type, asset, digits, balance, equity, credit, leverage, margin_used, margin_free, margin_level, margin_stop, margin_mode = self._binary_account_.unpack(self._last_update_data_, offset)
         self._metrics_["Accounts"] += 1
         kind = AccountType(account_type)
@@ -281,6 +393,14 @@ class RealtimeAPI(SystemAPI):
         )
 
     def receive_update_security(self, offset: int = 2) -> SecurityAPI:
+        """Decodes the security's contract terms and stores them in the lane's security.
+
+        Args:
+            offset: Where the payload starts in the message.
+
+        Returns:
+            The security.
+        """
         (symbol, base_asset, quote_asset, description, digits, point_size, pip_size, lot_size, volume_min, volume_max, volume_step,
          commission_mode, commission, swap_mode, swap_long, swap_short, swap_extra_day, trading_mode, leverage
         ) = self._binary_security_.unpack(self._last_update_data_, offset)
@@ -314,6 +434,11 @@ class RealtimeAPI(SystemAPI):
         return security
 
     def receive_update_order(self, offset: int = _bar_payload_) -> OrderAPI:
+        """Decodes a pending order.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
         if self._replaying_: return self._args_.popleft()
         uid, order_type_id, direction_id, volume, target_price, stop_loss, take_profit, limit_range, expiration_ts, label = self._binary_order_.unpack(self._last_update_data_, offset)
         self._metrics_["Orders"] += 1
@@ -340,14 +465,41 @@ class RealtimeAPI(SystemAPI):
         )
 
     def _spread_(self, volume: float) -> float:
+        """Computes the spread a volume pays, from the tick the message carries.
+
+        Args:
+            volume: The volume in units.
+
+        Returns:
+            The loss at the bid and ask, in the account's asset.
+        """
         _, ask, bid, _, _, _, rate, _ = self._binary_tick_.unpack(self._last_update_data_, 2 + 8 + 8 * self._binary_tick_._size_)
         return (bid - ask) * volume * (rate if rate == rate else 1.0)
 
     @staticmethod
     def _portion_(value, volume: float, total: float) -> Union[float, None]:
+        """Takes a share of a P&L component.
+
+        Args:
+            value: The component, or `None`.
+            volume: The volume of the share.
+            total: The volume the component belongs to.
+
+        Returns:
+            The share, or `None` when the component or the total is missing.
+        """
         return value.PnL * volume / total if value is not None and total else None
 
     def _position_spread_(self, uid: int, volume: float) -> Union[float, None]:
+        """Works out the spread paid by a position, which the wire does not carry.
+
+        Args:
+            uid: The position's identifier.
+            volume: The position's volume after the update.
+
+        Returns:
+            The spread of the whole volume on an open, the held spread plus the spread of the added volume on an increase, or the remaining share on a decrease; `None` for an unknown position.
+        """
         held = self.book.position(uid) if self.book is not None else None
         if UpdateID(self._last_update_data_[0]) in (UpdateID.OpenedBuyPosition, UpdateID.OpenedSellPosition): return self._spread_(volume)
         if held is None: return None
@@ -355,10 +507,21 @@ class RealtimeAPI(SystemAPI):
         return self._portion_(held.SpreadPnL, volume, held.Volume)
 
     def _trade_spread_(self, position: int, volume: float) -> Union[float, None]:
+        """Works out the spread of a closed volume, as a share of its position's.
+
+        Args:
+            position: The position's identifier.
+            volume: The volume closed.
+        """
         held = self.book.position(position) if self.book is not None else None
         return self._portion_(held.SpreadPnL, volume, held.Volume) if held is not None else None
 
     def receive_update_position(self, offset: int = _bar_payload_) -> PositionAPI:
+        """Decodes a position, keeping the account's margin the broker reports.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
         if self._replaying_: return self._args_.popleft()
         uid, pos_type_id, direction_id, entry_ts, entry_price, volume, quantity, gross_pnl, commission_pnl, swap_pnl, net_pnl, used_margin, account_margin, stop_loss, take_profit, label = self._binary_position_.unpack(self._last_update_data_, offset)
         self._metrics_["Positions"] += 1
@@ -388,6 +551,11 @@ class RealtimeAPI(SystemAPI):
         )
 
     def receive_update_position_trade(self, offset: int = _bar_payload_) -> tuple[PositionAPI, TradeAPI]:
+        """Decodes a position and the trade that follows it in the same message.
+
+        Args:
+            offset: Where the position starts in the message.
+        """
         if self._replaying_: return self._args_.popleft(), self._args_.popleft()
         pos = self.receive_update_position(offset)
         trade_offset = offset + 102 + 2 + (len(pos.Label.encode('utf-8')) if pos.Label else 0)
@@ -395,6 +563,11 @@ class RealtimeAPI(SystemAPI):
         return pos, trade
 
     def receive_update_trade(self, offset: int = 2) -> TradeAPI:
+        """Decodes a trade.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
         if self._replaying_: return self._args_.popleft()
         uid, position_id, pos_type_id, direction_id, entry_ts, exit_ts, entry_price, exit_price, volume, quantity, gross_pnl, commission_pnl, swap_pnl, net_pnl, label = self._binary_trade_.unpack(self._last_update_data_, offset)
         self._metrics_["Trades"] += 1
@@ -423,11 +596,22 @@ class RealtimeAPI(SystemAPI):
         )
 
     def receive_update_tick(self, offset: int = 2) -> TickAPI:
+        """Decodes a tick.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
         if self._replaying_: return self._args_.popleft()
         self._metrics_["Ticks"] += 1
         return self._deserialize_tick_(self._last_update_data_, offset)
 
     def _deserialize_tick_(self, data: bytes, offset: int) -> TickAPI:
+        """Decodes one tick of a message.
+
+        Args:
+            data: The message.
+            offset: Where the tick starts.
+        """
         ts, ask, bid, ask_base, bid_base, ask_quote, bid_quote, volume = self._binary_tick_.unpack(data, offset)
         timestamp = timestamp_to_datetime(ts, milliseconds=True)
         return TickAPI(
@@ -443,11 +627,22 @@ class RealtimeAPI(SystemAPI):
         )
 
     def _receive_update_market_bar_(self) -> tuple[str, BarAPI]:
+        """Decodes a closed bar and the market it belongs to.
+
+        Returns:
+            The market's name and the bar.
+        """
         if self._replaying_: return self._args_.popleft(), self._args_.popleft()
         market = self._markets_[self._last_update_data_[2]]
         return market.Name, self.receive_update_bar(offset=3, timeframe=self._timeframes_[market.Name])
 
     def receive_update_bar(self, offset: int = 2, timeframe: Union[TimeframeAPI, Missing] = MISSING) -> BarAPI:
+        """Decodes a bar from its nine ticks and its volume.
+
+        Args:
+            offset: Where the payload starts in the message.
+            timeframe: The bar's timeframe; the chart's when missing.
+        """
         if self._replaying_: return self._args_.popleft()
         data = self._last_update_data_
         bar_ts = BinaryAPI.INT64.unpack_from(data, offset)[0]
@@ -478,29 +673,65 @@ class RealtimeAPI(SystemAPI):
         )
 
     def receive_update_denied(self, offset: int = 2) -> tuple[ActionID, str]:
+        """Decodes a refusal.
+
+        Args:
+            offset: Where the payload starts in the message.
+
+        Returns:
+            The refused action and the reason.
+        """
         if self._replaying_: return self._args_.popleft(), self._args_.popleft()
         action_id, reason = self._binary_denied_.unpack(self._last_update_data_, offset)
         return ActionID(action_id), reason or ""
 
     def receive_update_exception(self, offset: int = 2) -> str:
+        """Decodes the cBot's exception message.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
         (reason,) = self._binary_exception_.unpack(self._last_update_data_, offset)
         return reason or ""
 
     def receive_update_margin_call(self, offset: int = 2) -> tuple[float, float]:
+        """Decodes a margin call.
+
+        Args:
+            offset: Where the payload starts in the message.
+
+        Returns:
+            The margin level and the threshold.
+        """
         return self._binary_margin_call_.unpack(self._last_update_data_, offset)
 
     @staticmethod
     def _splice_(frame: pl.DataFrame, stream: Union[pl.DataFrame, None]) -> pl.DataFrame:
+        """Joins a stored history to the bars streamed after it.
+
+        Args:
+            frame: The stored bars.
+            stream: The streamed bars, or `None`.
+
+        Returns:
+            The stored bars before the first streamed one, then the streamed bars.
+        """
         if stream is None: return frame
         if not frame.height: return stream
         column = str(BarAPI.ID.Timestamp)
         return pl.concat([frame.filter(pl.col(column) < stream[column].min()), stream], how="diagonal_relaxed").select(stream.columns)
 
     def _warmup_horizon_(self) -> timedelta:
+        """Returns the longest gap between two consecutive bars that still counts as continuous: one bar plus the market closure of a weekend."""
         step = self._timeframe_.Seconds or 0.0
         return timedelta(seconds=step) + self._MARKET_CLOSURE_
 
     def _warmup_database_clean_(self, state: WarmupAPI) -> bool:
+        """Tells whether a lane's stored history is long enough and joins the streamed bars without a gap.
+
+        Args:
+            state: The lane's warmup state.
+        """
         database = state.Stamps
         if state.Window is None or not state.Bars: return False
         if len(database) < state.Window:
@@ -515,15 +746,30 @@ class RealtimeAPI(SystemAPI):
         return True
 
     def _notify_(self, severity: Severity, text: str) -> None:
+        """Sends a notification about the deployment; a run without a deployment sends none.
+
+        Args:
+            severity: The notification's severity.
+            text: The message.
+        """
         if self._task_ is not None: self._notification_.notify("Operations", severity, f"{self._task_['Name']} · {text}", source=self._deployment_)
 
     def _halt_(self, reason: str) -> None:
+        """Halts the deployment, so it is not restarted, and stops the run.
+
+        Args:
+            reason: Why.
+
+        Raises:
+            RuntimeError: Always, with the reason.
+        """
         self._notify_(Severity.Critical, f"Halted · {reason}")
         try: ManagerAPI(database=self._database_).halt(self._deployment_, reason)
         except Exception as error: self._log_.error(lambda error=error: f"Recovery Halt: Failed · {error}")
         raise RuntimeError(f"Recovery Operation: Halted · {reason}")
 
     def _refresh_(self) -> None:
+        """Reads the deployment's paused flag again, at most every ten seconds."""
         now = time.monotonic()
         if now - self._checked_ < 10.0: return
         self._checked_ = now
@@ -531,6 +777,7 @@ class RealtimeAPI(SystemAPI):
         except (Exception, SystemExit) as error: self._log_.warning(lambda error=error: f"Deployment Refresh: Failed · {error}")
 
     def _load_deployment_(self) -> None:
+        """Loads the deployment's task, limits and last snapshot, and prunes its old snapshots."""
         self._task_, self._settings_ = DeploymentAPI.load(self._db_, self._deployment_)
         SnapshotAPI(db=self._db_, migrate=True)
         self._latest_ = self._db_.first(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task:', order='"Sequence" DESC', parameters={"task": self._deployment_})
@@ -542,10 +789,28 @@ class RealtimeAPI(SystemAPI):
         self._paused_ = self._settings_.paused
 
     def _behind_(self, stop: datetime, timeframe: TimeframeAPI) -> int:
+        """Counts the bars of a timeframe since the last snapshot, plus a margin of two, so the history read covers the time the run was down.
+
+        Args:
+            stop: The moment the warmup ends.
+            timeframe: The timeframe.
+
+        Returns:
+            The bars, 0 when there is no snapshot.
+        """
         if self._latest_ is None or not timeframe.Seconds: return 0
         return max(0, int((stop - self._latest_["CreatedAt"]).total_seconds() // timeframe.Seconds)) + 2
 
     def _rate_(self, index: int, tick: TickAPI) -> TickAPI:
+        """Fills in the conversion rates a tick lacks.
+
+        Args:
+            index: The lane's position.
+            tick: The tick.
+
+        Returns:
+            The same tick, with its rates from the pair itself when the account asset is one of its assets, or the last live rates otherwise.
+        """
         ticker, asset, live = self.lanes[index].Security.Ticker, getattr(self.account, "Asset", None), self._rates_.get(index)
         if tick.AskQuoteConversion is not None or tick.Ask is None or tick.Bid is None: return tick
         ask, bid = tick.Ask.Price, tick.Bid.Price
@@ -557,11 +822,26 @@ class RealtimeAPI(SystemAPI):
         return tick
 
     def _rated_(self, index: int, bar: BarAPI) -> BarAPI:
+        """Fills in the conversion rates of every tick of a bar.
+
+        Args:
+            index: The lane's position.
+            bar: The bar.
+        """
         for point in (bar.GapPoint, bar.OpenPoint, bar.HighPoint, bar.LowPoint, bar.ClosePoint):
             for tick in {id(each): each for each in (point.AskTick, point.MidTick, point.BidTick) if each is not None}.values(): self._rate_(index, tick)
         return bar
 
     def _crossed_(self, start: datetime, stop: datetime) -> list[dict]:
+        """Finds the price targets that were crossed while the run was down.
+
+        Args:
+            start: When the run went down.
+            stop: Now.
+
+        Returns:
+            One event per armed target that the lane's ticks reached, at the first tick that did.
+        """
         events = []
         for lane in self.lanes:
             armed = {name: record for name, record in (self._targets_.get(lane.Ticker) or {}).items() if record.get("Ask" if name.startswith("Ask") else "Bid") is not None}
@@ -578,6 +858,17 @@ class RealtimeAPI(SystemAPI):
         return events
 
     def _split_(self, index: int, warmups: dict) -> dict:
+        """Splits a lane's warmup frames at the last bar the snapshot saw.
+
+        Bars before it are the warmup; later ones are queued to be replayed as missed.
+
+        Args:
+            index: The lane's position.
+            warmups: The frames by market name.
+
+        Returns:
+            The frames kept for the warmup.
+        """
         lane, marks = self.lanes[index], self._saved_["Lanes"][index]["Bars"]
         column, kept = str(BarAPI.ID.Timestamp), {}
         for name, frame in warmups.items():
@@ -594,6 +885,12 @@ class RealtimeAPI(SystemAPI):
         return kept
 
     def _trade_of_(self, lane: LaneAPI, record: dict) -> TradeAPI:
+        """Builds a trade from its stored record.
+
+        Args:
+            lane: The trade's lane.
+            record: The record.
+        """
         return TradeAPI(
             UID=record["UID"],
             Position=record["Position"],
@@ -616,6 +913,15 @@ class RealtimeAPI(SystemAPI):
         )
 
     def _queue_(self, update_id: UpdateID, lane: int, args: tuple, detached: bool, front: bool = False) -> None:
+        """Queues an update, followed by `Complete`, for the run to replay.
+
+        Args:
+            update_id: The update.
+            lane: The lane's position.
+            args: The update's arguments.
+            detached: Whether the actions the strategy answers with are kept instead of sent.
+            front: Whether to put it ahead of the queue.
+        """
         uids, entries = [(update_id, detached), (UpdateID.Complete, detached)], ([lane] if self._several_ else []) + list(args)
         if front:
             self._uids_.extendleft(reversed(uids))
@@ -625,6 +931,11 @@ class RealtimeAPI(SystemAPI):
         self._args_.extend(entries)
 
     def _replayed_(self, event: dict) -> None:
+        """Queues an event of the reconciliation as a detached update.
+
+        Args:
+            event: The event, from the broker's records or a crossed target.
+        """
         lane = self._lane_at_(event["Ticker"]) if self._several_ else self.lanes[0]
         update, bar = UpdateID[event["Update"]], self._last_bar_.get(lane.Index)
         if update is UpdateID.Denied: args = (ActionID[event["Action"]], "Recovery")
@@ -635,6 +946,11 @@ class RealtimeAPI(SystemAPI):
         self._queue_(update, lane.Index, args, True)
 
     def _replay_bars_(self, bars: list) -> None:
+        """Queues the bars missed while the run was down, with a final `Complete`.
+
+        Args:
+            bars: The missed bars, as `(time, lane, market name, bar)`.
+        """
         for _, index, name, bar in bars:
             self._uids_.append((UpdateID.BarClosed, True))
             if self._several_: self._args_.append(index)
@@ -643,6 +959,12 @@ class RealtimeAPI(SystemAPI):
         self._uids_.append((UpdateID.Complete, True))
 
     def _recover_(self) -> None:
+        """Brings a restarted run back to where it was.
+
+        It checks the strategy's layout against the snapshot's, restores its state, reads the broker's records since the snapshot,
+        reconciles them and queues, in time order, the broker's events, the crossed targets and the missed bars, all of them
+        detached. A layout change or an inconsistency halts the deployment.
+        """
         self._recovering_ = False
         layout = self.layout()
         if self._latest_["Layout"] != layout: self._halt_(f"Layout {self._latest_['Layout']} saved · {layout} now")
@@ -681,6 +1003,13 @@ class RealtimeAPI(SystemAPI):
         self._notify_(Severity.Info, f"Recovering · down since {created:%Y-%m-%d %H:%M} UTC · {len(events)} broker events · {len(bars)} bars to replay")
 
     def _intercept_(self, action: ActionAPI) -> None:
+        """Keeps what the strategy wants while a replay is detached.
+
+        Price targets are stored and trading actions are held back and denied as `Recovery`, so the strategy sees the refusal.
+
+        Args:
+            action: The action.
+        """
         if action.ActionID in (ActionID.Complete, ActionID.Shutdown): return
         if action.ActionID.name.endswith("Target"):
             self._targets_.setdefault(action.Security or self.lanes[0].Ticker, {})[action.ActionID.name] = action.record()
@@ -691,9 +1020,18 @@ class RealtimeAPI(SystemAPI):
         self._queue_(UpdateID.Denied, lane.Index, (action.ActionID, "Recovery"), True, front=True)
 
     def _retarget_(self) -> list:
+        """Rebuilds the price-target actions to arm again after a recovery."""
         return [ActionAPI.parse(record) for armed in self._targets_.values() for record in armed.values()]
 
     def _resume_(self) -> list:
+        """Chooses which of the actions wanted while the run was down to send now.
+
+        Only the latest of each kind is kept. The catch-up policy decides: `Wait` sends the actions that still apply to an open position
+        or order, `Act` sends the ones that open or increase too, and `Alert` sends none and warns. Price targets are always armed again.
+
+        Returns:
+            The actions.
+        """
         policy, latest = CatchUp.parse(self._settings_.catch_up) or CatchUp.Wait, {}
         for action in self._intercepted_:
             latest[(action.ActionID.name, getattr(action, "PositionID", None), getattr(action, "OrderID", None), action.Security)] = action
@@ -711,12 +1049,26 @@ class RealtimeAPI(SystemAPI):
         return actions + self._retarget_()
 
     def _answer_(self, action: ActionAPI, reason: str) -> None:
+        """Refuses an action: queues a denial for the strategy, logs it and notifies.
+
+        Args:
+            action: The action.
+            reason: Why.
+        """
         lane = self._lane_at_(action.Security) if self._several_ and action.Security is not None else self.lanes[0]
         self._queue_(UpdateID.Denied, lane.Index, (action.ActionID, reason), False)
         self._log_.warning(lambda: f"Deployment Guard: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 
     def _guarded_(self, actions: list) -> list:
+        """Refuses the actions that raise exposure when the deployment is paused, its snapshot cannot be saved or a limit would be broken.
+
+        Args:
+            actions: The actions.
+
+        Returns:
+            The actions that may go.
+        """
         self._refresh_()
         book = self.ledger if self._several_ else self.book
         kept, positions = [], len(book.BuyPositions) + len(book.SellPositions)
@@ -733,6 +1085,17 @@ class RealtimeAPI(SystemAPI):
         return kept
 
     def _save_(self, actions: list) -> bool:
+        """Saves the run's state and the actions about to be sent as a snapshot, before they are sent.
+
+        The snapshot comes first so a restart knows what was sent. Open actions get a reference that identifies them to the
+        reconciliation. Nothing is written when the state did not change and nothing is to be sent.
+
+        Args:
+            actions: The actions about to be sent.
+
+        Returns:
+            `False` when the snapshot could not be written, in which case new positions are stopped until it can.
+        """
         if self._engine_.System.At.Name != "Execution": return True
         for action in actions:
             if action.ActionID.name.startswith("Open") and getattr(action, "Reference", MISSING) is None: action.Reference = uuid.uuid4().hex[:16]
@@ -755,6 +1118,15 @@ class RealtimeAPI(SystemAPI):
         return True
 
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
+        """Sends the strategy's actions, after the checks a deployed run owes them.
+
+        While replaying, the actions of a detached update are kept and the others wait to be sent. In execution a deployed run
+        recovers once, guards the actions and saves a snapshot before sending them.
+
+        Args:
+            actions: The actions.
+            terminated: Whether the strategy has terminated.
+        """
         if self._replaying_:
             if not self._detached_: self._pending_ += [action for action in actions if action.ActionID not in (ActionID.Complete, ActionID.Shutdown)]
             else:
@@ -776,6 +1148,11 @@ class RealtimeAPI(SystemAPI):
         super()._process_actions_(actions, terminated)
 
     def system_management(self) -> MachineAPI:
+        """Builds the system machine: the handshake, the warmup, the execution and the report.
+
+        Returns:
+            The machine.
+        """
         system_engine = MachineAPI(Name="System Management", Events=len(UpdateID))
 
         initialization = system_engine.state(name="Initialization")
@@ -783,6 +1160,7 @@ class RealtimeAPI(SystemAPI):
         termination = system_engine.state(name="Termination", end=True)
 
         def init(update: InitUpdateAPI):
+            """Answers the handshake with the run's label, markets and tickers and the streams the strategy subscribes to."""
             self._transport_.watchdog(update.ProcessID)
             self._log_.debug(lambda: f"Handshake Operation: Exchanged PIDs (peer {update.ProcessID} · self {os.getpid()})")
             subscribed = int(self.strategy.Subscription)
@@ -793,6 +1171,11 @@ class RealtimeAPI(SystemAPI):
             return actions
 
         def warmup(update: BarUpdateAPI):
+            """Collects the bars that stream before execution and pairs them with the stored history.
+
+            Bars of coarser markets are buffered and the stored history is read once per lane. The run starts executing once every lane has
+            enough bars.
+            """
             state, security = self._warmups_[self._lane_], self.security
             timeframe = self._timeframes_.get(update.Market.Name)
             if timeframe is not None and timeframe.UID != self._timeframe_.UID:
@@ -820,6 +1203,10 @@ class RealtimeAPI(SystemAPI):
                 if all(each.Ready for each in self._warmups_): return [ExecutionActionAPI()]
 
         def execute(update: CompleteUpdateAPI):
+            """Initializes every lane's markets from the stored history and the bars streamed, then starts executing.
+
+            The bars missed since a snapshot are split off to replay, and a restored run recovers on its first execution update.
+            """
             self._log_.info(lambda: f"Phase Warmup: Completed · {self._metrics_['Ticks']} Ticks · {self._metrics_['Bars']} Bars")
             self._initial_account_ = update.Book.Account
             for index in reversed(range(max(len(self.lanes), 1))):
@@ -853,6 +1240,7 @@ class RealtimeAPI(SystemAPI):
             if self._saved_ is not None: self._recovering_ = True
 
         def update(update: BarUpdateAPI):
+            """Appends a closed bar to its market and tracks the range of bars executed."""
             timeframe = self._timeframes_.get(update.Market.Name)
             if timeframe is None or timeframe.UID == self._timeframe_.UID:
                 if self._start_timestamp_ is None: self._start_timestamp_ = update.Bar.Timestamp.DateTime
@@ -860,6 +1248,7 @@ class RealtimeAPI(SystemAPI):
             update.Market.update_data(update.Bar)
 
         def report(update: CompleteUpdateAPI):
+            """Reports the run's results when the strategy shuts down."""
             self._transition_(self._execution_timer_, "Execution", self._finalization_timer_)
             self._log_.debug(lambda: f"Phase Execution: First Bar {self._start_timestamp_}")
             self._log_.debug(lambda: f"Phase Execution: Last Bar {self._stop_timestamp_}")
@@ -880,6 +1269,7 @@ class RealtimeAPI(SystemAPI):
 
     @timer
     def run(self) -> None:
+        """Runs the strategy until the cBot stops, ending quietly when the peer exits."""
         try:
             self.deploy()
         except PeerExit:

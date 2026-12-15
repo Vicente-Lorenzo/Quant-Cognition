@@ -1,3 +1,7 @@
+"""The base of every engine: `SystemAPI` builds a run's lanes (strategy, markets, indicators and book per security), routes updates to the machines through `LifecycleAPI`, enforces the account and position-mode rules and produces the reports, exports and plots; `SystemType` names the kinds of run.
+
+`RealtimeAPI` and `BacktestingAPI` are its siblings: they supply the updates and execute the actions.
+"""
 from __future__ import annotations
 
 import json
@@ -148,6 +152,7 @@ if TYPE_CHECKING:
     from Library.Strategy.Strategy import StrategyAPI
 
 class SystemType(EnumerationAPI):
+    """The kinds of run: the three live ones launched by the cBot, and the three offline ones."""
 
     Live = 1
     Simulation = 2
@@ -157,6 +162,11 @@ class SystemType(EnumerationAPI):
     Learning = 6
 
 class SystemAPI(ServiceAPI, ABC):
+    """The engine shared by live and offline runs: it assembles the lanes, drives the strategy through its updates and writes the run's results.
+
+    A subclass supplies the updates (`receive_update_*`), executes the actions (`send_action`) and the system machine
+    (`system_management`). The run folder constants name where a run writes its manifest, inputs and outputs.
+    """
 
     Exports: str = "Exports"
     Plots: str = "Plots"
@@ -182,6 +192,25 @@ class SystemAPI(ServiceAPI, ABC):
                  run: Union[str, Path, None] = None,
                  description: Union[str, None] = None,
                  revival: int = 0) -> None:
+        """Reads the run's settings; nothing is built until the system connects.
+
+        Args:
+            strategy: The strategy class.
+            security: The traded security, or the list of them for a run of several (lane 0 is the first).
+            timeframe: The run's timeframe, the finest of its markets.
+            parameters: The resolved parameters, or one set per security.
+            risk_free: The annual risk-free rate the ratios use.
+            benchmark: The benchmark securities, as `Provider:Ticker` in a list or in a text split on `,` or `;`; `None` asks for none.
+            report: Whether to print the report.
+            export: Whether to export the tables.
+            plot: Whether to plot the run.
+            run: The run folder, where the manifest, inputs and outputs go.
+            description: The run's description.
+            revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
+
+        Raises:
+            ValueError: If the parameter sets are not one per security.
+        """
         super().__init__()
         self._connected_: bool = False
         self._revival_: int = revival
@@ -245,19 +274,32 @@ class SystemAPI(ServiceAPI, ABC):
         self._log_: LoggingAPI = LoggingAPI("System Management")
 
     def connected(self) -> bool:
+        """Tells whether the system is connected."""
         return self._connected_
 
     def disconnected(self) -> bool:
+        """Tells whether the system is not connected."""
         return not self._connected_
 
     @staticmethod
     def _nests_(coarse: TimeframeAPI, fine: TimeframeAPI) -> bool:
+        """Tells whether the bars of a coarse timeframe close only when a bar of a fine one closes.
+
+        Args:
+            coarse: The coarser timeframe.
+            fine: The finer timeframe.
+        """
         if coarse.UID == fine.UID: return True
         if fine.Unit in ("D", "W", "MN"): return fine.UID == "D1" and coarse.Unit in ("D", "W", "MN")
         if coarse.Unit in ("D", "W", "MN"): return 1440 % fine.Minutes == 0
         return coarse.Minutes % fine.Minutes == 0
 
     def _declare_(self) -> None:
+        """Reads the strategy's markets and checks they can run together.
+
+        Raises:
+            ValueError: If a market names several securities or one that the run does not trade, spans several timeframes, differs between lanes, does not nest in the finest timeframe, or the run's timeframe is not the finest.
+        """
         self._markets_ = MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)
         ticker = self._security_.Ticker.UID if self._security_ is not None and self._security_.Ticker else None
         for market in self._markets_:
@@ -279,6 +321,20 @@ class SystemAPI(ServiceAPI, ABC):
         self._timeframes_ = timeframes
 
     def _section_(self, parameter: Union[Parameter, None], name: str) -> Union[Parameter, None]:
+        """Picks the part of an indicator section that belongs to one market.
+
+        With several markets every indicator nests under its market's name; with one it may sit at the top level.
+
+        Args:
+            parameter: The indicator section, or `None`.
+            name: The market's name.
+
+        Returns:
+            The market's part, the section itself when it is not nested, or `None` when the market has none.
+
+        Raises:
+            ValueError: If the section is not nested under the names of the markets when there are several.
+        """
         names = [market.Name for market in self._markets_]
         if not parameter or not any(isinstance(value, dict) for value in parameter.values()):
             if parameter and len(names) > 1: raise ValueError(f"Indicator Management: Refused · With several markets every indicator nests under its market's name · Markets {' · '.join(names)}")
@@ -288,6 +344,11 @@ class SystemAPI(ServiceAPI, ABC):
         return parameter[name] if name in parameter.keys() else None
 
     def _name_markets_(self) -> None:
+        """Makes each market and each market's indicators reachable by the market's name, and names the markets.
+
+        Raises:
+            ValueError: If a market's name clashes with an attribute of the object it would be set on.
+        """
         if not self.markets: return
         groups = [self.markets, *({name: getattr(indicator, kind) for name, indicator in self.indicators.items() if getattr(indicator, kind) is not None} for kind in ("Technical", "Fundamental", "Sentimental"))]
         for group in groups:
@@ -300,10 +361,22 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _portfolio_(section: Union[Parameter, None]) -> type[PortfolioAPI]:
+        """Finds the portfolio class a section selects.
+
+        Args:
+            section: The `PortfolioManagement` section.
+        """
         from Library.Strategy.Catalog import CatalogAPI
         return CatalogAPI.portfolio(section)
 
     def _lane_of_(self, index: int, security: SecurityAPI, parameters: Parameter) -> LaneAPI:
+        """Builds one security's lane: its strategy, markets, indicators and book.
+
+        Args:
+            index: The lane's position.
+            security: The security.
+            parameters: The security's parameters.
+        """
         strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
         strategy.Markets = {market.Name: market for market in self._markets_}
         if self._several_: strategy.tag(self._ticker_(security))
@@ -315,6 +388,10 @@ class SystemAPI(ServiceAPI, ABC):
         return LaneAPI(Index=index, Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
 
     def _assemble_(self) -> None:
+        """Builds the lanes and the portfolio, and makes lane 0 the run's own.
+
+        A run of several securities also gets a ledger that joins every lane's book.
+        """
         self._declare_()
         parameters = self._lane_parameters_ if self._several_ else (self._parameters_,)
         self.lanes = [self._lane_of_(index, security, each) for index, (security, each) in enumerate(zip(self._securities_, parameters))]
@@ -329,6 +406,7 @@ class SystemAPI(ServiceAPI, ABC):
             for each in self.lanes: self.ledger.join(each.Ticker, each.Book)
 
     def _connect_(self) -> None:
+        """Takes each lane's indicators, names its markets and marks the system connected."""
         for lane in reversed(self.lanes):
             self._enter_(lane.Index)
             if self.indicator is not None:
@@ -339,6 +417,11 @@ class SystemAPI(ServiceAPI, ABC):
         self._connected_ = True
 
     def _enter_(self, index: int) -> None:
+        """Switches the run's current lane, which the engine's routing and the attributes of the system then follow.
+
+        Args:
+            index: The lane's position.
+        """
         if index == self._lane_: return
         lane = self.lanes[index]
         self._lane_ = index
@@ -347,18 +430,31 @@ class SystemAPI(ServiceAPI, ABC):
         if self._engine_ is not None: self._engine_.focus(index)
 
     def _disconnect_(self) -> None:
+        """Marks the system disconnected."""
         self._connected_ = False
 
     def connect(self, **kwargs):
+        """Starts the initialization timer and connects."""
         if self._initialization_timer_._start_ is None: self._initialization_timer_.start()
         return super().connect(**kwargs)
 
     def disconnect(self):
+        """Disconnects and, if the run finished, logs the finalization and its summary."""
         result = super().disconnect()
         if self._transition_(self._finalization_timer_, "Finalization"): self._summary_()
         return result
 
     def _transition_(self, timer: Timer, phase: str, start: Union[Timer, None] = None) -> bool:
+        """Ends a phase's timer, logs it and starts the next one.
+
+        Args:
+            timer: The phase's timer.
+            phase: The phase's name.
+            start: The timer of the next phase, if any.
+
+        Returns:
+            `False` when the timer was not running.
+        """
         if timer._start_ is None or timer._stop_ is not None: return False
         timer.stop()
         self._log_.info(lambda: f"Phase {phase}: Completed · {timer.result()}")
@@ -366,23 +462,48 @@ class SystemAPI(ServiceAPI, ABC):
         return True
 
     def _summary_(self) -> None:
+        """Logs the run's summary at its end; subclasses override it."""
         pass
 
     @staticmethod
     def _stringify_(df: pl.DataFrame) -> pl.DataFrame:
+        """Encodes the nested columns of a table as JSON text, so it can be written as CSV.
+
+        Args:
+            df: The table.
+
+        Returns:
+            The table; unchanged when no column is nested.
+        """
         nested = (pl.List, pl.Struct) + ((pl.Array,) if hasattr(pl, "Array") else ())
         columns = [name for name, dtype in df.schema.items() if isinstance(dtype, nested)]
         if not columns: return df
         def _encode_(value):
+            """Encodes one value as JSON."""
             return json.dumps(value.to_list() if isinstance(value, pl.Series) else value, default=str)
         return df.with_columns([pl.col(name).map_elements(_encode_, return_dtype=pl.Utf8).alias(name) for name in columns])
 
     def _output_(self, name: str, write, content) -> Path:
+        """Writes a file into the run's output folder.
+
+        Args:
+            name: The file's name.
+            write: The writer, taking a path and the content.
+            content: The content.
+
+        Returns:
+            The file's path.
+        """
         path = self._run_ / self.OUTPUT / name
         write(path, content, safe=False)
         return path
 
     def _annotate_(self, **fields) -> None:
+        """Adds fields to the run's manifest, skipping those it already holds. A failure is logged and does not stop the run.
+
+        Args:
+            **fields: The fields; `None` values are ignored.
+        """
         fields = {key: value for key, value in fields.items() if value is not None and self._annotations_.get(key) != value}
         if self._run_ is None or not fields: return
         path = self._run_ / self.MANIFEST
@@ -394,6 +515,15 @@ class SystemAPI(ServiceAPI, ABC):
             self._log_.warning(lambda error=error: f"Manifest Operation: Failed · {error}")
 
     def _publish_(self, name: str, sections: dict) -> Union[Path, None]:
+        """Writes sections to a file of the output folder.
+
+        Args:
+            name: The file's name.
+            sections: The content.
+
+        Returns:
+            The path, or `None` when there is no run folder or content, or the write failed.
+        """
         if self._run_ is None or not sections: return None
         try:
             path = self._output_(name, write_yaml, sections)
@@ -404,6 +534,13 @@ class SystemAPI(ServiceAPI, ABC):
             return None
 
     def _record_contract_(self, security: Union[SecurityAPI, Missing] = MISSING) -> None:
+        """Writes a security's contract terms to the run's input, when they changed.
+
+        A run of several securities keeps one file per ticker.
+
+        Args:
+            security: The security; the run's own when missing.
+        """
         security = self._security_ if security is MISSING else security
         contract = security.Contract if security is not None else None
         if self._run_ is None or contract is None: return
@@ -418,11 +555,29 @@ class SystemAPI(ServiceAPI, ABC):
             self._log_.warning(lambda error=error: f"Contract Snapshot: Failed · {error}")
 
     def _destination_(self, request, temporary: str, scoped: str = "") -> Union[Path, None]:
+        """Resolves where an output goes.
+
+        Args:
+            request: `True` for the run's output folder, a path to write there, or false or `None` for no output.
+            temporary: The temporary folder's name for an output with no run folder.
+            scoped: A folder inside the output folder.
+
+        Returns:
+            The folder, or `None` for no output.
+        """
         if request is None or request is False: return None
         if request is True and self._run_ is not None: return self._run_.joinpath(self.OUTPUT, scoped) if scoped else self._run_ / self.OUTPUT
         return inspect_destination(request, temporary)
 
     def _export_(self, tables: dict) -> None:
+        """Writes the tables as CSV files.
+
+        A table whose name holds `/` goes in a subfolder. A run with a folder writes into its `Output/Export`, any other run into a new stamped folder.
+        Failures are logged and recorded in `_failures_`, and the other tables are still written.
+
+        Args:
+            tables: The tables by name.
+        """
         try:
             ident = getattr(self, "_iid_", None) or self.__class__.__name__
             destination = self._destination_(self._exporting_, self.Exports, "Export")
@@ -451,6 +606,14 @@ class SystemAPI(ServiceAPI, ABC):
             self._failures_.append(f"Export: {error}")
 
     def _bars_(self, market: Union[MarketAPI, Missing] = MISSING) -> list:
+        """Lists a market's bars for the plot.
+
+        Args:
+            market: The market; the run's own when missing.
+
+        Returns:
+            The tuples of time, open, high, low and close bids, the open's time and the volume when present; empty when the market has no such columns.
+        """
         market = self.market if market is MISSING else market
         if market is None: return []
         frame = market.dataframe()
@@ -462,6 +625,15 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _curves_(book: BookAPI, trades: pl.DataFrame) -> tuple[list, list]:
+        """Builds the equity and balance curves of a book.
+
+        Args:
+            book: The book.
+            trades: Its trades table.
+
+        Returns:
+            The equity track, and the balance at the opening and after each trade.
+        """
         equity = book.EquityCurve.Track
         balance = []
         exit_stamp, exit_balance = str(TradeAPI.ID.ExitTimestamp), str(TradeAPI.ID.ExitBalance)
@@ -473,37 +645,97 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _label_at_(stamp, bars: list):
+        """Finds the bar a moment falls in.
+
+        Args:
+            stamp: The moment.
+            bars: The bars from `_bars_`.
+
+        Returns:
+            The bar's time, or `None`.
+        """
         if stamp is None or not bars: return None
         index = bisect.bisect_right(bars, stamp, key=lambda bar: bar[5]) - 1
         return bars[index][0] if index >= 0 else None
 
     def _prices_(self, markets: dict) -> dict:
+        """Lists the bars of every market.
+
+        Args:
+            markets: The markets by name.
+        """
         return {name: self._bars_(market) for name, market in markets.items()}
 
     def _markers_(self, trades: pl.DataFrame, bars: list) -> list:
+        """Lists the trades as markers on the price chart.
+
+        Args:
+            trades: The trades table.
+            bars: The bars the markers refer to.
+
+        Returns:
+            One tuple per trade: its UID, direction, entry and exit bars, entry and exit prices and net P&L.
+        """
         if trades.is_empty(): return []
         fields = (str(TradeAPI.ID.UID), str(TradeAPI.ID.Direction), str(TradeAPI.ID.EntryTimestamp), str(TradeAPI.ID.ExitTimestamp), str(TradeAPI.ID.EntryPrice), str(TradeAPI.ID.ExitPrice), str(TradeAPI.ID.NetPnL))
         if any(field not in trades.columns for field in fields): return []
         return [(row[0], str(row[1]), self._label_at_(row[2], bars), self._label_at_(row[3], bars), row[4], row[5], row[6] or 0.0) for row in zip(*(trades[field].to_list() for field in fields))]
 
     def _units_(self, account: Union[AccountAPI, None], security: Union[SecurityAPI, Missing] = MISSING) -> tuple:
+        """Names the units a report denominates in.
+
+        Args:
+            account: The account.
+            security: The security; the run's own when missing.
+
+        Returns:
+            The account's asset, the security's unit and its quote asset.
+        """
         ticker = getattr(self._security_ if security is MISSING else security, "Ticker", None)
         return getattr(account, "Asset", None) or None, getattr(ticker, "Unit", None), getattr(ticker, "QuoteAsset", None)
 
     @staticmethod
     def _ticker_(security: SecurityAPI) -> str:
+        """Returns a security's ticker as text, `Security` when it has none.
+
+        Args:
+            security: The security.
+        """
         return str(getattr(getattr(security, "Ticker", None), "UID", None) or "Security")
 
     @staticmethod
     def _securitize_(frame: pl.DataFrame, ticker: str) -> pl.DataFrame:
+        """Puts a `Security` column first in a table.
+
+        Args:
+            frame: The table.
+            ticker: The security's ticker.
+        """
         return frame.select(pl.lit(ticker, dtype=pl.String).alias(str(PositionAPI.ID.Security)), pl.all())
 
     @staticmethod
     def _travels_(ticker: str, bars: list, marked: list, currency: str) -> list:
+        """Computes the excursions of a security's trades, each row led by the security.
+
+        Args:
+            ticker: The security's ticker.
+            bars: The bars.
+            marked: The trade markers.
+            currency: The account's asset.
+        """
         return [{str(PositionAPI.ID.Security): ticker, **row} for row in excursion(bars, marked, currency)]
 
     @staticmethod
     def _label_(security: SecurityAPI, suffix: Union[str, None] = None) -> str:
+        """Names a security for the reports.
+
+        Args:
+            security: The security.
+            suffix: Appended to the name, if any.
+
+        Returns:
+            The ticker, its description, its contract's type and the suffix, joined by ` · `.
+        """
         ticker = security.Ticker if security else None
         contract = security.Contract if security else None
         kind = contract.Type if contract else None
@@ -515,20 +747,51 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _measure_(indicator: IndicatorAPI) -> int:
+        """Returns the warmup an indicator set needs: the largest window of its technical, fundamental and sentimental indicators.
+
+        Args:
+            indicator: The indicator set.
+        """
         return max(getattr(indicator.Technical, "Window", 0) or 0, getattr(indicator.Fundamental, "Window", 0) or 0, getattr(indicator.Sentimental, "Window", 0) or 0)
 
     @classmethod
     def _widest_(cls, parameters: Parameter) -> int:
+        """Returns the largest warmup any market of a parameter set needs.
+
+        Args:
+            parameters: The resolved parameters.
+        """
         sections = [parameters.TechnicalManagement, parameters.FundamentalManagement, parameters.SentimentalManagement]
         nested = [name for section in sections if section for name, value in section.items() if isinstance(value, dict)]
         if not nested: return cls._measure_(IndicatorAPI(technical=sections[0], fundamental=sections[1], sentimental=sections[2]))
         return max(cls._measure_(IndicatorAPI(*(section[name] if section and name in section.keys() else None for section in sections))) for name in dict.fromkeys(nested))
 
     def _indicator_window_(self, timeframe: Union[str, Missing] = MISSING) -> int:
+        """Returns the warmup the indicators of a timeframe need.
+
+        Args:
+            timeframe: The timeframe's UID; the run's when missing.
+
+        Returns:
+            The largest window among the markets on that timeframe.
+        """
         clock = timeframe if timeframe is not MISSING else self._timeframe_.UID
         return max((self._measure_(self.indicators[name]) for name, each in self._timeframes_.items() if each.UID == clock), default=self._measure_(self.indicator))
 
     def _benchmarks_(self, start, stop, holds: list) -> dict:
+        """Builds the benchmark series of the report.
+
+        Each security held contributes its buy and hold; each named benchmark is read from the database at the run's timeframe.
+        A benchmark that cannot be read is skipped with a warning.
+
+        Args:
+            start: The first day.
+            stop: The last day.
+            holds: The `(security, bars)` of each lane.
+
+        Returns:
+            The closes by time, by benchmark label.
+        """
         benchmarks = {self._label_(security, "Buy & Hold"): [(bar[0], bar[4]) for bar in bars] for security, bars in holds if bars}
         database = getattr(self, "_db_", None)
         if not self._benchmark_: return benchmarks
@@ -549,18 +812,56 @@ class SystemAPI(ServiceAPI, ABC):
         return benchmarks
 
     def _workspace_(self, workspace):
+        """Lets an engine add its search space to the plot's workspace; the base adds nothing.
+
+        Args:
+            workspace: The workspace.
+        """
         return workspace
 
     def _analysis_(self) -> dict:
+        """Lets an engine add its own tables to the report; the base adds none."""
         return {}
 
     def _plot_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop, benchmarks: dict, tables: dict, bars: list, trades: pl.DataFrame, strategy: Union[StrategyAPI, None], marked: list, travels: list) -> None:
+        """Draws the plot of the run, logging a failure instead of raising it.
+
+        Args:
+            book: The book.
+            account: The account.
+            start: The first day.
+            stop: The last day.
+            benchmarks: The benchmark series.
+            tables: The tables.
+            bars: The price bars.
+            trades: The trades table.
+            strategy: The strategy.
+            marked: The trade markers.
+            travels: The trades' excursions.
+        """
         try: self._draw_(book, account, start, stop, benchmarks, tables, bars, trades, strategy, marked, travels)
         except Exception as error:
             self._log_.error(lambda error=error: f"Plot Operation: Failed · {error}")
             self._failures_.append(f"Plot: {error}")
 
     def _draw_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop, benchmarks: dict, tables: dict, bars: list, trades: pl.DataFrame, strategy: Union[StrategyAPI, None], marked: list, travels: list) -> None:
+        """Builds the run's workspace and renders it.
+
+        The workspace is always encoded into the run's result file; the HTML plot is rendered only when plotting was asked for.
+
+        Args:
+            book: The book.
+            account: The account.
+            start: The first day.
+            stop: The last day.
+            benchmarks: The benchmark series.
+            tables: The tables.
+            bars: The price bars.
+            trades: The trades table.
+            strategy: The strategy.
+            marked: The trade markers.
+            travels: The trades' excursions.
+        """
         equity, balance = self._curves_(book, trades)
         ticker = " · ".join(lane.Ticker for lane in self.lanes) if self._several_ else self._ticker_(self._security_)
         title = f"{self.__class__.__name__} · {self._strategy_.__name__} · {ticker} {self._timeframe_.UID} · {start} → {stop}"
@@ -588,6 +889,11 @@ class SystemAPI(ServiceAPI, ABC):
         self._log_.info(lambda: f"Plot Operation: Rendered · {path}")
 
     def _result_(self, workspace) -> None:
+        """Writes the workspace's payload to the run's `Result.json`, which the web app reads. A failure is logged and recorded.
+
+        Args:
+            workspace: The workspace.
+        """
         if self._run_ is None: return
         try:
             path = self._output_(self.RESULT, write_text, workspace.encode())
@@ -598,6 +904,14 @@ class SystemAPI(ServiceAPI, ABC):
 
     @contextmanager
     def quieted(self, level: VerboseLevel = VerboseLevel.Warning):
+        """Lowers the console and file sinks to a level for the duration of a block, unless the run is delivering something.
+
+        Args:
+            level: The level to lower both sinks to.
+
+        Yields:
+            The system.
+        """
         if self._reporting_ or self._exporting_ or self._plotting_:
             yield self
             return
@@ -605,6 +919,16 @@ class SystemAPI(ServiceAPI, ABC):
 
     @contextmanager
     def deliverables(self, report: bool, export: bool, plot: bool):
+        """Sets the report, export and plot flags for the duration of a block, so only the run that delivers produces output.
+
+        Args:
+            report: Whether to print the report.
+            export: Whether to export the tables.
+            plot: Whether to plot.
+
+        Yields:
+            The system.
+        """
         restored = (self._reporting_, self._exporting_, self._plotting_)
         self._reporting_, self._exporting_, self._plotting_ = report, export, plot
         try: yield self
@@ -612,16 +936,38 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _render_(frame: pl.DataFrame) -> str:
+        """Renders a table as text, breaking it where the metrics change group.
+
+        Args:
+            frame: The table.
+        """
         return DataframeAPI.render(frame, metric_breaks(frame[STATISTICS_METRICS_LABEL].to_list()) if STATISTICS_METRICS_LABEL in frame.columns else ())
 
     @staticmethod
     def _equity_(book: BookAPI) -> pl.DataFrame:
+        """Builds the equity table of a book: its equity curve and, when tracked, the margin used, the free margin and the margin level.
+
+        Args:
+            book: The book.
+        """
         equity = pl.DataFrame(book.EquityCurve.Track, schema={"Timestamp": pl.Datetime("us"), "Equity": pl.Float64}, orient="row")
         if not book.MarginTrack: return equity
         used = pl.DataFrame(book.MarginTrack, schema={"Timestamp": pl.Datetime("us"), "Used Margin": pl.Float64}, orient="row")
         return equity.join(used, on="Timestamp", how="left", maintain_order="left").with_columns((pl.col("Equity") - pl.col("Used Margin")).alias("Free Margin"), pl.when(pl.col("Used Margin") > EPSILON).then(pl.col("Equity") / pl.col("Used Margin") * 100.0).alias("Margin Level"))
 
     def _tables_(self, book: BookAPI, trades: pl.DataFrame, net: pl.DataFrame, ticker: str, units: tuple) -> dict:
+        """Builds the report tables of one book.
+
+        Args:
+            book: The book.
+            trades: The trades table.
+            net: The net report.
+            ticker: The security's ticker.
+            units: The units to denominate in.
+
+        Returns:
+            The orders, positions, trades, deals and net tables, led by the security except the net one.
+        """
         return {
             "Orders": self._securitize_(denominate(order_view(book.Orders), *units), ticker),
             "Positions": self._securitize_(denominate(position_view(book.Positions), *units), ticker),
@@ -631,11 +977,25 @@ class SystemAPI(ServiceAPI, ABC):
         }
 
     def _announce_(self, tables: dict) -> None:
+        """Logs each non-empty table.
+
+        Args:
+            tables: The tables by name.
+        """
         for name, table in tables.items():
             if table.is_empty(): continue
             self._log_.info(lambda n=name, t=table: f"Report {n}: {self._render_(t)}")
 
     def _report_lanes_(self, account: Union[AccountAPI, None], start, stop) -> None:
+        """Reports a run of several securities: each lane's tables and series, then the account's.
+
+        The account's tables (net, margin, benchmark and equity) come last, so the terminal report ends on its totals.
+
+        Args:
+            account: The account.
+            start: The first day.
+            stop: The last day.
+        """
         ledger = self.ledger
         net = generate_net_report(ledger.Positions, ledger.Trades, account, start, stop, (ledger.BuyEquityCurve, ledger.SellEquityCurve, ledger.EquityCurve))
         self.statistics, self.benchmarks = net, None
@@ -667,6 +1027,19 @@ class SystemAPI(ServiceAPI, ABC):
         self._delivered_()
 
     def _report_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop) -> None:
+        """Reports the run: computes its statistics and, as asked, prints, exports and plots them.
+
+        The statistics are always computed, since a fitness reads them. Failures of the outputs are collected and raised together.
+
+        Args:
+            book: The book; nothing is done without one.
+            account: The account.
+            start: The first day.
+            stop: The last day.
+
+        Raises:
+            RuntimeError: If an output failed.
+        """
         if book is None: return
         if self._several_: return self._report_lanes_(account, start, stop)
         positions, trades = book.Positions, book.Trades
@@ -694,6 +1067,16 @@ class SystemAPI(ServiceAPI, ABC):
         self._delivered_()
 
     def _series_(self, book: BookAPI, prices: dict, strategy: Union[StrategyAPI, Missing] = MISSING) -> dict:
+        """Builds the time series of a book to export: the equity, each market's prices from the first equity point and the strategy's signals.
+
+        Args:
+            book: The book.
+            prices: The price bars by market name.
+            strategy: The strategy whose signals to export; the run's own when missing.
+
+        Returns:
+            The tables by name; a run with several markets names them `Prices/<market>`.
+        """
         series = {"Equity": self._equity_(book)}
         for name, bars in prices.items():
             if not bars or not series["Equity"].height: continue
@@ -704,11 +1087,17 @@ class SystemAPI(ServiceAPI, ABC):
         return series
 
     def _identity_(self) -> str:
+        """Names the run for logs and progress: its tickers and timeframe."""
         ticker = " · ".join(lane.Ticker for lane in self.lanes) if self._several_ else self._ticker_(self._security_)
         frame = getattr(self._timeframe_, "UID", None)
         return f"{ticker} {frame}" if frame else ticker
 
     def _delivered_(self) -> None:
+        """Raises the failures the outputs collected, then forgets them.
+
+        Raises:
+            RuntimeError: If any output failed.
+        """
         if not self._failures_: return
         summary = " · ".join(self._failures_)
         self._failures_ = []
@@ -716,54 +1105,108 @@ class SystemAPI(ServiceAPI, ABC):
 
     @abstractmethod
     def send_action(self, action: ActionAPI) -> None:
+        """Sends an action to the broker or the simulation.
+
+        Args:
+            action: The action.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def receive_update_id(self) -> UpdateID:
+        """Reads the identifier of the next update.
+
+        Returns:
+            The update.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def _receive_update_init_(self, offset: int = 1) -> InitUpdateAPI:
+        """Reads the handshake update's payload.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def receive_update_account(self, offset: int = 1) -> AccountAPI:
+        """Reads the account of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_account_(self) -> AccountAPI:
+        """Reads the account of an update, where a subclass may hook in."""
         return self.receive_update_account()
 
     @abstractmethod
     def receive_update_security(self, offset: int = 1) -> SecurityAPI:
+        """Reads the security of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_security_(self) -> SecurityAPI:
+        """Reads the security of an update, where a subclass may hook in."""
         return self.receive_update_security()
 
     @abstractmethod
     def receive_update_tick(self, offset: int = 1) -> TickAPI:
+        """Reads the tick of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_tick_(self) -> TickAPI:
+        """Reads the tick of an update, where a subclass may hook in."""
         return self.receive_update_tick()
 
     @abstractmethod
     def receive_update_bar(self, offset: int = 1) -> BarAPI:
+        """Reads the bar of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_bar_(self) -> BarAPI:
+        """Reads the bar of an update, where a subclass may hook in."""
         return self.receive_update_bar()
 
     def _receive_update_market_bar_(self) -> tuple[str, BarAPI]:
+        """Reads the market and the bar of a bar update.
+
+        Returns:
+            The market's name, which is the first market's when the engine does not name one, and the bar.
+        """
         return self._markets_[0].Name, self._receive_update_bar_()
 
     def _bar_update_(self, closed: bool) -> BarUpdateAPI:
+        """Builds the update of a bar.
+
+        Args:
+            closed: Whether the bar closed; a closed bar becomes its market's last bar.
+        """
         name, bar = self._receive_update_market_bar_()
         market, indicator = self.markets[name], self.indicators[name]
         if closed: market.Bar = bar
         return BarUpdateAPI(Account=self.account, Security=self.security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.book, Bar=bar)
 
     def _initialize_(self, warmups: dict) -> None:
+        """Starts the markets and their indicators from their warmup bars.
+
+        Args:
+            warmups: The warmup table of each market by name; a market without one starts empty.
+        """
         for name, market in self.markets.items():
             warmup, indicator = warmups.get(name), self.indicators[name]
             if warmup is not None and warmup.height: market.init_data(warmup)
@@ -773,51 +1216,110 @@ class SystemAPI(ServiceAPI, ABC):
 
     @abstractmethod
     def receive_update_order(self, offset: int = 1) -> OrderAPI:
+        """Reads the order of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_order_(self) -> OrderAPI:
+        """Reads the order of an update, where a subclass may hook in."""
         return self.receive_update_order()
 
     @abstractmethod
     def receive_update_position(self, offset: int = 1) -> PositionAPI:
+        """Reads the position of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_position_(self) -> PositionAPI:
+        """Reads the position of an update, where a subclass may hook in."""
         return self.receive_update_position()
 
     @abstractmethod
     def receive_update_trade(self, offset: int = 1) -> TradeAPI:
+        """Reads the trade of an update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def receive_update_position_trade(self, offset: int = 1) -> tuple[PositionAPI, TradeAPI]:
+        """Reads the position and the trade of an update that carries both.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     def _receive_update_position_trade_(self, status: PositionStatus) -> tuple[PositionAPI, TradeAPI]:
+        """Reads the position and trade of an update and marks the position's status.
+
+        Args:
+            status: The status to give the position.
+        """
         pos, trade = self.receive_update_position_trade()
         pos.Status = status
         return pos, trade
 
     def _receive_update_trade_(self) -> TradeAPI:
+        """Reads the trade of an update, where a subclass may hook in."""
         return self.receive_update_trade()
 
     @abstractmethod
     def receive_update_denied(self, offset: int = 1) -> tuple[ActionID, str]:
+        """Reads the action and the reason of a refusal.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def receive_update_exception(self, offset: int = 1) -> str:
+        """Reads the message of an exception update.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def receive_update_margin_call(self, offset: int = 1) -> tuple[float, float]:
+        """Reads the margin level and the threshold of a margin call.
+
+        Args:
+            offset: Where the payload starts, for engines that read from a message.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def system_management(self) -> MachineAPI:
+        """Builds the machine that governs the run itself: its initialization, execution and termination.
+
+        Returns:
+            The machine.
+        """
         raise NotImplementedError
 
     def _process_updates_(self, engine: LifecycleAPI) -> list[ActionAPI]:
+        """Receives updates and hands them to the machines until a cycle ends.
+
+        A cycle ends at `Complete` or `Shutdown`. Updates bound to a security are routed to its lane, the others reach every lane.
+        Several bars that close together are handed over as one: settled in timeframe order, then decided in the markets' order.
+
+        Args:
+            engine: The lifecycle engine.
+
+        Returns:
+            The actions the machines produced.
+        """
         actions: list[ActionAPI] = []
         pending = None
         while True:
@@ -1048,17 +1550,38 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _wide_(update_id: UpdateID) -> bool:
+        """Tells whether an update concerns the whole account rather than one security, so it does not name a lane.
+
+        Args:
+            update_id: The update.
+        """
         return update_id in (UpdateID.Complete, UpdateID.Account, UpdateID.Execution, UpdateID.Shutdown, UpdateID.Init, UpdateID.Exception)
 
     def _receive_update_lane_(self) -> int:
+        """Reads the lane the next update belongs to; the base has one lane."""
         return 0
 
     def _everyone_(self, engine: LifecycleAPI, update_id: UpdateID, update) -> list[ActionAPI]:
+        """Hands an update to every lane, each with its own security, market, indicators and book.
+
+        Args:
+            engine: The lifecycle engine.
+            update_id: The update.
+            update: The update's payload, for lane 0.
+
+        Returns:
+            The actions produced.
+        """
         if not self._several_: return engine.perform(update_id, update)
         return engine.broadcast(update_id, [replace(update, Security=lane.Security, Market=lane.Market, Technical=lane.Technical, Fundamental=lane.Fundamental, Sentimental=lane.Sentimental, Book=lane.Book) for lane in self.lanes])
 
     @staticmethod
     def _plain_(value):
+        """Unwraps a price, a P&L or a timestamp to its plain value.
+
+        Args:
+            value: Any value; others pass unchanged.
+        """
         if isinstance(value, PriceAPI): return value.Price
         if isinstance(value, PnLAPI): return value.PnL
         if isinstance(value, TimestampAPI): return value.DateTime
@@ -1066,9 +1589,20 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _decimals_(security: Union[SecurityAPI, None]) -> Union[int, None]:
+        """Returns a security's price digits, or `None` when it has no contract.
+
+        Args:
+            security: The security.
+        """
         return getattr(getattr(security, "Contract", None), "Digits", None)
 
     def _shown_(self, value, digits: Union[int, None, Missing] = MISSING) -> str:
+        """Writes a value for the logs: a time to the microsecond, an enumeration by name, a float on the security's point grid.
+
+        Args:
+            value: The value.
+            digits: The digits for a float; the current security's when missing.
+        """
         value = self._plain_(value)
         if isinstance(value, datetime): return f"{value:%Y-%m-%d %H:%M:%S.%f}"
         if isinstance(value, EnumerationAPI): return value.name
@@ -1077,28 +1611,62 @@ class SystemAPI(ServiceAPI, ABC):
         return repr(value if digits is None else round(value, digits))
 
     def _figures_(self, item, names: tuple) -> dict:
+        """Writes the named fields of an object for the logs.
+
+        Args:
+            item: The object.
+            names: The fields.
+        """
         return {name: self._shown_(getattr(item, name)) for name in names}
 
     def _position_figures_(self, position: PositionAPI) -> dict:
+        """Writes the volume and levels of a position for the logs.
+
+        Args:
+            position: The position.
+        """
         return self._figures_(position, ("Volume", "StopLossPrice", "TakeProfitPrice"))
 
     @staticmethod
     def _change_(before: Union[dict, None], after: dict, name: str, collapse: bool = False) -> str:
+        """Writes a figure as it was and is.
+
+        Args:
+            before: The figures last logged, or `None`.
+            after: The current figures.
+            name: The figure.
+            collapse: Whether to write only the current value when it did not change.
+        """
         if before is None: return after[name]
         return after[name] if collapse and before[name] == after[name] else f"{before[name]} → {after[name]}"
 
     def _where_(self) -> str:
+        """Names the security the current update concerns."""
         return self._ticker_(self.security)
 
     def _lane_note_(self) -> str:
+        """Returns the security as a suffix for a log line when the run has several, otherwise nothing."""
         return f" · {self._where_()}" if self._several_ else ""
 
     def _position_line_(self, update_id: UpdateID, position: PositionAPI) -> str:
+        """Builds the log line of a position update and remembers its figures, so the next one shows what changed.
+
+        Args:
+            update_id: The update.
+            position: The position.
+        """
         key, after = ("Position", position.UID), self._position_figures_(position)
         before, self._traces_[key] = self._traces_.get(key), after
         return f"Position Operation: {update_id.name} ({self._where_()} · {position.UID} · Entry {self._shown_(position.EntryTimestamp)} at {self._shown_(position.EntryPrice)} · Volume {self._change_(before, after, 'Volume', True)} · Stop {self._change_(before, after, 'StopLossPrice')} · Target {self._change_(before, after, 'TakeProfitPrice')} · Margin {self._shown_(position.UsedMargin, getattr(self.account, 'AssetDigits', None))})"
 
     def _trade_line_(self, update_id: UpdateID, position: PositionAPI, trade: TradeAPI) -> str:
+        """Builds the log line of an update that closes a volume of a position, with its exit and net result.
+
+        Args:
+            update_id: The update.
+            position: The position.
+            trade: The trade.
+        """
         decreased, key = update_id in (UpdateID.DecreasedBuyPositionVolume, UpdateID.DecreasedSellPositionVolume), ("Position", position.UID)
         if decreased: self._traces_[key] = self._position_figures_(position)
         else: self._traces_.pop(key, None)
@@ -1107,12 +1675,23 @@ class SystemAPI(ServiceAPI, ABC):
         return f"Position Operation: {update_id.name} ({self._where_()} · {position.UID} · Entry {self._shown_(trade.EntryTimestamp)} at {self._shown_(trade.EntryPrice)} · Exit {self._shown_(trade.ExitTimestamp)} at {self._shown_(trade.ExitPrice)} · Volume {self._shown_(trade.Volume)}{left} · Net {money})"
 
     def _order_line_(self, update_id: UpdateID, order: OrderAPI) -> str:
+        """Builds the log line of an order update and remembers its figures until the order ends.
+
+        Args:
+            update_id: The update.
+            order: The order.
+        """
         key, after = ("Order", order.UID), self._figures_(order, ("Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice"))
         before = self._traces_.pop(key, None)
         if not update_id.name.startswith(("Closed", "Filled", "Expired")): self._traces_[key] = after
         return f"Order Operation: {update_id.name} ({self._where_()} · {order.UID} · {self._shown_(order.OrderType)} · Volume {self._change_(before, after, 'Volume', True)} · Limit {self._change_(before, after, 'LimitPrice', True)} · Trigger {self._change_(before, after, 'StopPrice', True)} · Stop {self._change_(before, after, 'StopLossPrice')} · Target {self._change_(before, after, 'TakeProfitPrice')} · Expiry {self._shown_(order.ExpirationTimestamp)})"
 
     def _action_line_(self, action: ActionAPI) -> str:
+        """Builds the log line of an action the strategy sends.
+
+        Args:
+            action: The action.
+        """
         security = next((lane.Security for lane in self.lanes if lane.Ticker == action.Security), self.security)
         digits = self._decimals_(security)
         details = " · ".join(f"{each.name} {self._shown_(getattr(action, each.name), digits)}" for each in fields(action) if each.name != "Security" and getattr(action, each.name) is not MISSING)
@@ -1121,33 +1700,93 @@ class SystemAPI(ServiceAPI, ABC):
         return f"{kind} Operation: {outcome} ({name} · {action.Security or self._ticker_(security)}{' · ' + details if details else ''})"
 
     def _traced_position_(self, update_id: UpdateID, position: PositionAPI) -> PositionAPI:
+        """Logs a position update at the debug level.
+
+        Args:
+            update_id: The update.
+            position: The position.
+
+        Returns:
+            The position.
+        """
         self._log_.debug(lambda: self._position_line_(update_id, position))
         return position
 
     def _traced_trade_(self, update_id: UpdateID, received: tuple) -> tuple:
+        """Logs a position-and-trade update at the debug level.
+
+        Args:
+            update_id: The update.
+            received: The position and the trade.
+
+        Returns:
+            The same pair.
+        """
         self._log_.debug(lambda: self._trade_line_(update_id, *received))
         return received
 
     def _traced_order_(self, update_id: UpdateID, order: OrderAPI) -> OrderAPI:
+        """Logs an order update at the debug level.
+
+        Args:
+            update_id: The update.
+            order: The order.
+
+        Returns:
+            The order.
+        """
         self._log_.debug(lambda: self._order_line_(update_id, order))
         return order
 
     def _hit_(self, update_id: UpdateID, tick: TickAPI) -> TickAPI:
+        """Logs the tick that reached a price target at the debug level.
+
+        Args:
+            update_id: The update.
+            tick: The tick.
+
+        Returns:
+            The tick.
+        """
         self._log_.debug(lambda: f"Trigger Operation: Hit ({update_id.name} · {self._where_()} · {self._shown_(tick.Timestamp)} · Ask {self._shown_(tick.Ask)} · Bid {self._shown_(tick.Bid)})")
         return tick
 
     def _position_mode_(self, parameters: Union[Parameter, Missing] = MISSING) -> PositionMode:
+        """Reads the position mode a strategy declares; `Hedging` when it declares none.
+
+        Args:
+            parameters: The parameters to read; the run's when missing.
+        """
         node = (self._parameters_ if parameters is MISSING else parameters).PortfolioManagement
         value = node.first("PositionMode", MISSING) if node else MISSING
         if value is MISSING: return PositionMode.Hedging
         return value if isinstance(value, PositionMode) else PositionMode[str(value)]
 
     def _admit_(self, account: AccountType) -> None:
+        """Refuses the run when a lane's position mode does not accept the account's type.
+
+        Args:
+            account: The account's type.
+
+        Raises:
+            ValueError: If a mode needs another account type.
+        """
         for parameters in (self._lane_parameters_ if self._several_ else (self._parameters_,)):
             mode = self._position_mode_(parameters)
             if not mode.accepts(account): raise ValueError(f"Position Mode {mode.name}: Refused · Needs a {mode.account().name} account · Got {account.name}")
 
     def _offset_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Turns the opens marked `Net` into the closes they imply.
+
+        On a netted account the action passes through. On a hedged one, an open under the `Hybrid` mode closes the oldest
+        opposite positions first, reducing the one where the volume ends inside it, and opens any remainder; outside `Hybrid` it is refused.
+
+        Args:
+            actions: The strategy's actions.
+
+        Returns:
+            The actions to send.
+        """
         offset, taken = [], {}
         for action in actions:
             if not getattr(action, "Net", False) or self.account is None or self.account.AccountType is AccountType.Netted:
@@ -1164,17 +1803,45 @@ class SystemAPI(ServiceAPI, ABC):
         return offset
 
     def _lane_at_(self, ticker: Union[str, None]) -> LaneAPI:
+        """Finds the lane of a ticker.
+
+        Args:
+            ticker: The ticker.
+
+        Raises:
+            ValueError: If the ticker is not one of the run's securities.
+        """
         lane = next((lane for lane in self.lanes if lane.Ticker == ticker), None)
         if lane is None: raise ValueError(f"Action Routing: Refused · {ticker} is not one of the run's securities · {' · '.join(lane.Ticker for lane in self.lanes)}")
         return lane
 
     def _parameters_of_(self, action: ActionAPI) -> Parameter:
+        """Returns the parameters of the lane an action belongs to.
+
+        Args:
+            action: The action.
+        """
         return self._lane_at_(action.Security).Parameters if self._several_ else self._parameters_
 
     def _book_of_(self, action: ActionAPI) -> BookAPI:
+        """Returns the book of the lane an action belongs to.
+
+        Args:
+            action: The action.
+        """
         return self._lane_at_(action.Security).Book if self._several_ else self.book
 
     def _judge_(self, engine: LifecycleAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
+        """Submits the proposed actions to the portfolio machine for review.
+
+        Args:
+            engine: The lifecycle engine.
+            actions: The proposed trading actions.
+            event: The update they answer.
+
+        Returns:
+            The actions the portfolio lets through.
+        """
         lanes = [self._lane_at_(action.Security) if self._several_ else self.lanes[0] for action in actions]
         proposals = [ProposalAPI(Lane=lane.Index, Ticker=lane.Ticker, Action=action, Signal=lane.Strategy.Signal) for lane, action in zip(lanes, actions)]
         update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.ledger, Event=event, Proposals=proposals,
@@ -1183,9 +1850,25 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _trading_(action: ActionAPI) -> bool:
+        """Tells whether an action opens, changes or closes a position or an order.
+
+        Args:
+            action: The action.
+        """
         return action.ActionID.name.startswith(("Open", "Modify", "Close", "Increase", "Decrease"))
 
     def _review_(self, engine: LifecycleAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Passes the trading actions of a run with a portfolio machine through its review.
+
+        Actions proposed as bars close are held until every lane has reached that bar, then reviewed together.
+
+        Args:
+            engine: The lifecycle engine.
+            actions: The strategy's actions.
+
+        Returns:
+            The actions to send.
+        """
         reviewed = [action for action in actions if not self._trading_(action)]
         trading = [action for action in actions if self._trading_(action)]
         if not self._closures_: return reviewed + (self._judge_(engine, trading, self._event_) if trading else [])
@@ -1201,12 +1884,23 @@ class SystemAPI(ServiceAPI, ABC):
         return reviewed
 
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
+        """Sends a cycle's actions, then `Complete` or, when the strategy ended, `Shutdown`.
+
+        Args:
+            actions: The actions.
+            terminated: Whether the strategy has terminated.
+        """
         for action in self._offset_(actions):
             if action.ActionID is not ActionID.Complete: self._log_.debug(lambda action=action: self._action_line_(action))
             self.send_action(action)
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())
 
     def _wire_(self, engine: LifecycleAPI) -> None:
+        """Logs how the strategy's machines receive the bars of the markets, warning when a machine would receive several markets without naming one.
+
+        Args:
+            engine: The lifecycle engine.
+        """
         markets = list(self.markets)
         for machine in engine.Deciders:
             for event in (UpdateID.BarOpened, UpdateID.BarClosed):
@@ -1216,6 +1910,15 @@ class SystemAPI(ServiceAPI, ABC):
 
     @classmethod
     def _plain_record_(cls, item, names: tuple) -> dict:
+        """Writes the named fields of an object as plain values, for a snapshot.
+
+        Args:
+            item: The object.
+            names: The fields.
+
+        Returns:
+            Enumerations as their names, times as ISO text.
+        """
         record = {}
         for name in names:
             value = cls._plain_(getattr(item, name))
@@ -1224,9 +1927,20 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _moment_(value: Union[str, None]) -> Union[datetime, None]:
+        """Reads an ISO time back, `None` for an empty value.
+
+        Args:
+            value: The text.
+        """
         return datetime.fromisoformat(value) if value else None
 
     def _position_of_(self, lane: LaneAPI, record: dict) -> PositionAPI:
+        """Rebuilds an open position from its record.
+
+        Args:
+            lane: The position's lane.
+            record: The record `_lane_state_` wrote.
+        """
         return PositionAPI(
             UID=record["UID"],
             Account=self.account,
@@ -1251,6 +1965,12 @@ class SystemAPI(ServiceAPI, ABC):
         )
 
     def _order_of_(self, lane: LaneAPI, record: dict) -> OrderAPI:
+        """Rebuilds a pending order from its record.
+
+        Args:
+            lane: The order's lane.
+            record: The record `_lane_state_` wrote.
+        """
         return OrderAPI(
             UID=record["UID"],
             Account=self.account,
@@ -1267,6 +1987,11 @@ class SystemAPI(ServiceAPI, ABC):
         )
 
     def _lane_state_(self, lane: LaneAPI) -> dict:
+        """Captures a lane's state: its machines' states, its strategy's memory, its open positions and orders and the last bar of each market.
+
+        Args:
+            lane: The lane.
+        """
         book = lane.Book
         positions = sorted(book.BuyPositions + book.SellPositions, key=lambda position: position.UID)
         orders = sorted(book.BuyOrders + book.SellOrders, key=lambda order: order.UID)
@@ -1280,6 +2005,11 @@ class SystemAPI(ServiceAPI, ABC):
         }
 
     def capture(self) -> dict:
+        """Captures the state of the run, from which `restore` can bring it back.
+
+        Returns:
+            Every lane's state, the portfolio machine's state and the proposals held for review.
+        """
         portfolio = self._engine_.Portfolio
         return {
             "Lanes": [self._lane_state_(lane) for lane in self.lanes],
@@ -1291,6 +2021,12 @@ class SystemAPI(ServiceAPI, ABC):
         }
 
     def restore(self, state: dict, book: bool = True) -> None:
+        """Brings the run back to a captured state.
+
+        Args:
+            state: What `capture` returned.
+            book: Whether to rebuild each lane's positions and orders; false keeps the book as it is.
+        """
         for lane, record in zip(self.lanes, state["Lanes"]):
             if self.account is not None: lane.Book.Account = self.account
             for machine, name in zip(self._engine_.lane(lane.Index), record["Machines"]): machine.restore(name)
@@ -1305,6 +2041,14 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _jsonable_(value):
+        """Encodes the values a snapshot holds that JSON cannot: times, enumerations and numpy values.
+
+        Args:
+            value: The value.
+
+        Raises:
+            TypeError: If the value is of another type.
+        """
         if isinstance(value, datetime): return value.isoformat()
         if isinstance(value, Enum): return value.name
         if hasattr(value, "tolist"): return value.tolist()
@@ -1312,9 +2056,17 @@ class SystemAPI(ServiceAPI, ABC):
         raise TypeError(f"Snapshot Encode: Refused · {type(value).__name__}")
 
     def _saved_state_(self) -> dict:
+        """Returns the captured state after a round trip through JSON, as a snapshot stores it."""
         return json.loads(json.dumps(self.capture(), default=self._jsonable_))
 
     def revive(self) -> None:
+        """Replaces each lane's strategy with a new one restored from the captured state, as a restart would.
+
+        The crash laboratory: nothing but the captured state survives.
+
+        Raises:
+            RuntimeError: If the restored state differs from the saved one.
+        """
         state = self._saved_state_()
         for lane in self.lanes:
             parameters, old = lane.Parameters, lane.Strategy
@@ -1341,12 +2093,26 @@ class SystemAPI(ServiceAPI, ABC):
         if self._saved_state_() != state: raise RuntimeError("Revive Operation: Failed · The restored strategy differs from the one saved")
 
     def layout(self) -> str:
+        """Fingerprints the structure of the run's strategies: their machines, states and memory fields.
+
+        A saved state is restored only when the fingerprint is the same.
+
+        Returns:
+            A short hash.
+        """
         parts = [f"{type(lane.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.lane(lane.Index)) + ":" + ",".join(lane.Strategy.memory()) for lane in self.lanes]
         portfolio = self._engine_.Portfolio
         if portfolio is not None: parts.append(f"{portfolio.Name}={','.join(portfolio.states())}")
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
     def deploy(self) -> None:
+        """Runs the strategy: builds the machines and cycles through updates and actions until they all terminate.
+
+        A cycle receives updates, has the portfolio review the actions of a run with one, sends them and, when asked, revives the strategy.
+
+        Raises:
+            RuntimeError: If the system shuts down while a machine has not reached its end state.
+        """
         if self.strategy is None: return
         for lane in self.lanes:
             lane.Strategy.Recording = self._plotting_ or self._exporting_
@@ -1380,6 +2146,7 @@ class SystemAPI(ServiceAPI, ABC):
 
     @abstractmethod
     def run(self) -> None:
+        """Runs the system from start to end."""
         raise NotImplementedError
 
 __all__ = ["SystemType", "SystemAPI"]

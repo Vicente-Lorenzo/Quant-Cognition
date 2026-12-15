@@ -1,3 +1,4 @@
+"""The command line of the system: `SystemCommandAPI` parses a run's arguments, resolves its strategy, securities and parameters, builds the engine of the chosen `SystemType` and runs it inside a run folder."""
 import sys
 import json
 import uuid
@@ -25,12 +26,29 @@ from Library.Utility.Path import traceback_root
 from Library.Utility.Runtime import find_packages, find_revision, join_arguments
 
 class SystemCommandAPI(CommandAPI):
+    """The `System` command: one subcommand per `SystemType` (`Live`, `Simulation`, `Testing`, `Backtesting`, `Optimization`, `Learning`).
+
+    Every run owns a folder (`--run`, or a new temporary one) holding its manifest, log, input snapshot and output.
+    """
 
     def __init__(self) -> None:
+        """Names the command `System`, with no refusals."""
         super().__init__(name="System", refusals=())
 
     @classmethod
     def _system_(cls, args: Namespace, strategy: type[StrategyAPI], security: SecurityAPI, timeframe: TimeframeAPI, resolve) -> Union[SystemAPI, None]:
+        """Builds the engine a run asks for.
+
+        Args:
+            args: The parsed arguments.
+            strategy: The strategy class.
+            security: The traded security, or the list of them for a run of several.
+            timeframe: The chart's timeframe.
+            resolve: Resolves the parameters of a kind (`Realtime`, `Backtesting`, `Optimization` or `Learning`), optionally pinned to a file.
+
+        Returns:
+            The `RealtimeAPI`, `BacktestingAPI`, `OptimizationAPI` or `LearningAPI` the subcommand names.
+        """
         system = SystemType(args.system)
         match system:
             case SystemType.Live | SystemType.Simulation | SystemType.Testing:
@@ -161,10 +179,34 @@ class SystemCommandAPI(CommandAPI):
 
     @staticmethod
     def _pinned_(pinned: str, ticker: str) -> Union[str, Path]:
+        """Locates the pinned file of a ticker.
+
+        Args:
+            pinned: A file, or a folder holding one `<ticker>.yml` per security.
+            ticker: The ticker whose file is wanted.
+
+        Returns:
+            The file inside the folder, or the path unchanged when it is a file.
+        """
         return Path(pinned) / f"{ticker}.yml" if Path(pinned).is_dir() else pinned
 
     @classmethod
     def _parameters_(cls, ladder: LadderAPI, strategy: type[StrategyAPI], rungs: tuple, trails: dict, folder: Path, kind: str, pinned: Union[str, Missing] = MISSING, several: bool = False) -> Parameter:
+        """Resolves the parameters of one security and records where they came from.
+
+        Args:
+            ladder: The parameter ladder.
+            strategy: The strategy class.
+            rungs: The scope of the security: provider, category, ticker and timeframe.
+            trails: Receives the provenance of the resolved kind, under the kind's name.
+            folder: The run folder, which receives the copy a pinned file resolves to.
+            kind: The kind of parameters.
+            pinned: A file or folder to use in place of the ladder.
+            several: Whether the run trades several securities, in which case a pinned folder gives each its own file and the copy goes under `Input/Parameters/`.
+
+        Returns:
+            The resolved parameters.
+        """
         if pinned is MISSING: parameters, trails[kind] = ladder.parameterize(strategy, kind, *rungs)
         elif not several: parameters, trails[kind] = ladder.pin(strategy, kind, pinned, folder / SystemAPI.INPUT / SystemAPI.PARAMETERS)
         else: parameters, trails[kind] = ladder.pin(strategy, kind, cls._pinned_(pinned, rungs[2]), folder / SystemAPI.INPUT / Path(SystemAPI.PARAMETERS).stem / f"{rungs[2]}.yml")
@@ -172,16 +214,44 @@ class SystemCommandAPI(CommandAPI):
 
     @classmethod
     def _contract_(cls, security: SecurityAPI, pinned: Union[str, Missing] = MISSING) -> None:
+        """Replaces a security's contract terms with those of a pinned file.
+
+        Args:
+            security: The security.
+            pinned: A file or folder to read the terms from; nothing is done when it is missing.
+
+        Raises:
+            ValueError: If the security has no contract.
+        """
         if pinned is MISSING: return
         if security.Contract is None: raise ValueError(f"Contract Pin: Failed · Due to {security.Ticker.UID if security.Ticker else 'the security'} having no contract")
         security.Contract.pin(read_yaml(Path(cls._pinned_(pinned, security.Ticker.UID)), safe=False))
 
     @staticmethod
     def _scope_(provider, category, ticker, timeframe) -> tuple:
+        """Names the scope that selects a security's parameters.
+
+        Args:
+            provider: The security's provider.
+            category: The security's category.
+            ticker: The security's ticker.
+            timeframe: The chart's timeframe.
+
+        Returns:
+            The four UIDs, the timeframe normalized.
+        """
         return (provider.UID, category.UID, ticker.UID, TimeframeAPI.normalize(timeframe.UID))
 
     @staticmethod
     def _kind_(args: Namespace) -> tuple[str, Union[str, Missing]]:
+        """Tells which kind of parameters a system reads.
+
+        Args:
+            args: The parsed arguments.
+
+        Returns:
+            The kind (`Realtime`, `Learning` or `Backtesting`) and the pinned parameters argument.
+        """
         match SystemType(args.system):
             case SystemType.Live | SystemType.Simulation | SystemType.Testing: return "Realtime", args.parameters
             case SystemType.Learning: return "Learning", args.parameters
@@ -189,12 +259,31 @@ class SystemCommandAPI(CommandAPI):
 
     @classmethod
     def _declared_(cls, ladder: LadderAPI, strategy: type[StrategyAPI], args: Namespace, rungs: tuple) -> Parameter:
+        """Resolves the parameters the run's chart would use, before the securities are known.
+
+        Args:
+            ladder: The parameter ladder.
+            strategy: The strategy class.
+            args: The parsed arguments.
+            rungs: The chart's scope.
+
+        Returns:
+            The parameters, from the ladder or from the pinned file.
+        """
         kind, pinned = cls._kind_(args)
         if pinned is MISSING: return ladder.parameterize(strategy, kind, *rungs)[0]
         return ladder.pin(strategy, kind, cls._pinned_(pinned, rungs[2]), Path(pinned))[0]
 
     @staticmethod
     def _defaults_(parameters: Parameter) -> list:
+        """Reads the tickers a strategy trades by default.
+
+        Args:
+            parameters: The resolved parameters.
+
+        Returns:
+            The `Tickers` of `PortfolioManagement` as a list of stripped names, empty when none is declared.
+        """
         node = parameters.PortfolioManagement
         value = node["Tickers"] if node else None
         if not value: return []
@@ -202,15 +291,47 @@ class SystemCommandAPI(CommandAPI):
 
     @staticmethod
     def _tickers_(chart: str, defaults: list, given: list) -> list:
+        """Merges the chart, the default tickers and the given ones into the run's tickers.
+
+        Args:
+            chart: The chart's ticker.
+            defaults: The strategy's default tickers.
+            given: The tickers of the command line.
+
+        Returns:
+            Each ticker once, in that order and so with the chart first; a repeated ticker keeps the spelling of the later list.
+        """
         spelled = {TickerAPI.normalize(name): name for name in [*reversed(defaults), *reversed([chart, *given])]}
         return [spelled[key] for key in dict.fromkeys(TickerAPI.normalize(name) for name in [chart, *defaults, *given])]
 
     @staticmethod
     def _frames_(parameters: Parameter, timeframe: TimeframeAPI) -> int:
+        """Counts the timeframes a strategy's markets use.
+
+        Args:
+            parameters: The resolved parameters.
+            timeframe: The chart's timeframe.
+
+        Returns:
+            The number of distinct timeframes.
+        """
         return len({each for market in MarketsAPI.declare(parameters.MarketManagement, timeframe.UID) for each in market.Timeframes})
 
     @staticmethod
     def _snapshot_(folder: Path, args: Namespace, parameters, log: LoggingAPI, trails: Union[dict, None] = None, rungs: Union[tuple, dict] = ()) -> None:
+        """Writes the run's input and manifest into its folder.
+
+        The snapshot keeps what the run actually resolved, so a later change of the defaults cannot rewrite its history. A
+        failure is logged and does not stop the run.
+
+        Args:
+            folder: The run folder.
+            args: The parsed arguments.
+            parameters: The resolved parameters, or a dictionary of them by ticker for a run of several securities.
+            log: The logger that receives a failure.
+            trails: The provenance of the parameters.
+            rungs: The scope of the security, or of each security.
+        """
         try:
             entry = folder / SystemAPI.INPUT
             mkdir(entry, safe=False)
@@ -235,6 +356,13 @@ class SystemCommandAPI(CommandAPI):
             log.warning(lambda error=error: f"Snapshot Operation: Failed · {error}")
 
     def arguments(self, parser: ArgumentParser) -> None:
+        """Declares the subcommands and their arguments.
+
+        Each argument group is its own parser, combined per subcommand as its parents, so a flag has one definition wherever it applies.
+
+        Args:
+            parser: The command's parser.
+        """
         identity_parser = ArgumentParser(add_help=False)
         identity_parser.add_argument("--strategy", type=str, default=StrategyType.Trend.name, choices=StrategyType.names())
         identity_parser.add_argument("--provider", type=str, default="Spotware")
@@ -335,10 +463,35 @@ class SystemCommandAPI(CommandAPI):
 
     @staticmethod
     def _tracked_(security: SecurityAPI) -> SecurityAPI:
+        """Checks that the Market service records a security's ticks.
+
+        Args:
+            security: The security.
+
+        Returns:
+            The same security.
+
+        Raises:
+            ValueError: If the security is not tracked, because a run on it would have no tape.
+        """
         if not security.Tracked: raise ValueError(f"Security Lookup: Refused ({security.Provider.UID} {security.Ticker.UID}) · Not tracked · Track it on the Universe page so the Market service keeps its ticks")
         return security
 
     def run(self, args: Namespace) -> int:
+        """Runs the system a subcommand names.
+
+        Sets up logging, creates the run folder, resolves the securities and parameters, snapshots the input and runs the engine.
+        When an engine cannot start, a live run's refusal is passed on to the cBot that launched it.
+
+        Args:
+            args: The parsed arguments.
+
+        Returns:
+            The exit code, 0 on success.
+
+        Raises:
+            ValueError: If no chart or ticker is given, or a security has no category or is not tracked.
+        """
         ladder: LadderAPI = LadderAPI()
         log: LoggingAPI = LoggingAPI("Execution Management")
         log.set_shared_tags(args.provider)
@@ -354,6 +507,7 @@ class SystemCommandAPI(CommandAPI):
         @timer
         @log.guard
         def execute() -> None:
+            """Does the run's work under the logger's guard and the timer."""
             bound = False
             try:
                 with PostgresDatabaseAPI(database="Quant") as db:

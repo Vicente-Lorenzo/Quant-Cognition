@@ -1,3 +1,4 @@
+"""A deployment's settings: `DeploymentAPI` parses the arguments of a task into them, and `Transport` names how the live run talks to the platform."""
 from argparse import ArgumentParser, Namespace
 
 from Library.Recovery.Snapshot import CatchUp
@@ -6,14 +7,21 @@ from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Runtime import split_arguments
 
 class Transport(EnumerationAPI):
+    """How a deployment reaches the platform: through cTrader's command line or through its Open API."""
 
     Command = 0
     OpenAPI = 1
 
 class DeploymentAPI:
+    """A live deployment's settings, read from the arguments of its scheduled task."""
 
     @staticmethod
     def parser() -> ArgumentParser:
+        """Builds the parser of a deployment's arguments.
+
+        Returns:
+            The parser, without a help option.
+        """
         parser = ArgumentParser(prog="Deployment", add_help=False)
         parser.add_argument("--strategy", required=True)
         parser.add_argument("--ticker", required=True)
@@ -40,19 +48,55 @@ class DeploymentAPI:
 
     @classmethod
     def parse(cls, arguments: str) -> Namespace:
+        """Parses the argument text of a task.
+
+        Args:
+            arguments: The task's arguments as one string.
+
+        Returns:
+            The settings.
+        """
         return cls.parser().parse_args(split_arguments(arguments))
 
     @staticmethod
     def tickers(settings: Namespace) -> list[str]:
+        """Lists the securities a deployment trades.
+
+        Args:
+            settings: The parsed settings.
+
+        Returns:
+            The tickers of `--ticker`, split on `,` or `;`, stripped and without empty entries.
+        """
         return [ticker.strip() for ticker in settings.ticker.replace(";", ",").split(",") if ticker.strip()]
 
     @staticmethod
     def limits(settings: Namespace) -> dict:
+        """Collects the limits a deployment sets for its `GuardAPI`.
+
+        Args:
+            settings: The parsed settings.
+
+        Returns:
+            The limits that were given, keyed as `GuardAPI` reads them.
+        """
         pairs = (("Volume", settings.max_volume), ("Positions", settings.max_positions), ("DailyLoss", settings.daily_loss), ("TotalLoss", settings.total_loss), ("StartBalance", settings.start_balance), ("Zone", settings.zone))
         return {key: value for key, value in pairs if value is not None}
 
     @classmethod
     def load(cls, db, uid: str) -> tuple[dict, Namespace]:
+        """Reads a deployment's task and parses its arguments.
+
+        Args:
+            db: The database holding the scheduler's tasks.
+            uid: The task's UID.
+
+        Returns:
+            The task's row and its parsed settings.
+
+        Raises:
+            LookupError: If no task has that UID.
+        """
         row = db.first(schema=TaskAPI.Schema, table=TaskAPI.Table, condition='"UID" = :uid:', parameters={"uid": uid})
         if row is None: raise LookupError(f"Deployment Lookup: Refused · No task {uid}")
         return row, cls.parse(row["Arguments"])

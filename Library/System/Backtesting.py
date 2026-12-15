@@ -1,3 +1,7 @@
+"""The offline engine: `BacktestingAPI` replays a strategy over stored ticks and computes its own fills, fees, swaps, margin and stop-outs, and `DatasetAPI` holds the data of one run, all read from one tape.
+
+`Optimization` and `Learning` build on it by running many backtests over walk-forward folds.
+"""
 from __future__ import annotations
 
 import math
@@ -52,6 +56,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class ContextAPI:
+    """The bars of a coarser timeframe that a strategy's market reads besides the executed one.
+
+    `Warmup` is the history before the first executed bar, `Rows` and `Bars` the bars that close during the run, and `Positions` where
+    each one falls among the executed bars' closes.
+    """
 
     Warmup: pl.DataFrame
     Rows: pl.DataFrame
@@ -60,6 +69,13 @@ class ContextAPI:
 
 @dataclass(frozen=True, slots=True)
 class DatasetAPI:
+    """Everything one run reads from the database: the bars, the tape and the rates that convert P&L.
+
+    `WarmupBars` are the bars before the start, `ExecutionBars` the bars the run executes on, `Ticks` the tape walked and
+    `Conversions` the base, quote and minimum-commission rate sources. `Points` holds the points of a finer resolution,
+    `ExecutionRows` the executed bars as rows, `IndicatorResults` any indicator output computed ahead and `Contexts` the
+    coarser timeframes' `ContextAPI`.
+    """
 
     WarmupBars: Union[pl.DataFrame, None]
     ExecutionBars: list[BarAPI]
@@ -71,6 +87,13 @@ class DatasetAPI:
     Contexts: Union[dict, None] = None
 
 class BacktestingAPI(SystemAPI):
+    """The offline engine, a sibling of `RealtimeAPI` under `SystemAPI` with no reference between them.
+
+    It walks each executed bar through the tick filter (`--resolution`), fills orders at the prices cTrader would, charges
+    commission and swap, tracks margin and stops positions out. Several securities run as one executor each on a merged clock.
+    The dataset is memoized per run key and the tape per key without the warmup window, so the runs of an optimization
+    share their reads.
+    """
 
     _PRELOAD_CACHE_: dict = {}
     _PRELOAD_LOCK_ = threading.Lock()
@@ -113,6 +136,34 @@ class BacktestingAPI(SystemAPI):
                  history: Union[dict, Missing] = MISSING,
                  spans: Union[dict, Missing] = MISSING,
                  revival: int = 0) -> None:
+        """Reads the run's settings and starts empty.
+
+        Args:
+            strategy: The strategy class.
+            security: The traded security, or the list of them for a run of several.
+            timeframe: The execution timeframe.
+            resolution: The source of the walk: a timeframe, its UID, `Auto` (the default when missing) or a tick resolution.
+            parameters: The resolved parameters.
+            start: The first day.
+            stop: The last day, taken to its end.
+            account: The asset, the starting balance and the leverage, then optionally the bridge asset, the account type, its digits, the stop-out level, the margin mode, the stop-out mode and the margin-call levels.
+            spread: The spread type, its value and optionally a seed for the `Random` type.
+            commission: The commission type and its value.
+            swap: The swap type and the long and short values.
+            risk_free: The annual risk-free rate the ratios use.
+            benchmark: The benchmark securities of the report.
+            report: Whether to print the report.
+            export: Whether to export the tables.
+            plot: Whether to plot the run.
+            run: The run folder.
+            description: The run's description.
+            dataset: A dataset to use in place of reading one.
+            readers: The most connections and threads the tape's reads use.
+            shelf: The shared tapes by security, as the parent of a worker published them.
+            history: The shared warmup history by start, as the parent published it.
+            spans: The shared execution bars by `(start, stop)`, as the parent published them.
+            revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
+        """
         super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival)
         self._injected_: Union[DatasetAPI, None] = dataset
         self._readers_: int = max(1, readers)
@@ -188,6 +239,14 @@ class BacktestingAPI(SystemAPI):
         self._preload_seconds_: float = 0.0
 
     def _connect_(self) -> None:
+        """Prepares the run: opens the database, builds the account, loads the data and creates the feed.
+
+        The account type defaults to what the strategy's position mode needs, and the run is refused before any tape is read when
+        the mode cannot run on it. A failure closes the database before it propagates.
+
+        Raises:
+            ValueError: If the resolution is coarser than the execution timeframe, or the account digits are neither given nor stored.
+        """
         if self._spawns_(): self._shelve_()
         if self._stack_ is None:
             self._stack_ = contextlib.ExitStack()
@@ -224,6 +283,11 @@ class BacktestingAPI(SystemAPI):
         super()._connect_()
 
     def _ready_(self) -> None:
+        """Reads the traded security's contract and derives what a run needs from it.
+
+        That is the digits, the base and quote assets, whether P&L needs a conversion, the indicators' warmup window and the swap
+        roll schedule.
+        """
         self._contract_ = self._security_.Contract
         self._record_contract_()
         self._digits_ = int(self._contract_.Digits) if getattr(self._contract_, "Digits", None) else 5
@@ -235,6 +299,10 @@ class BacktestingAPI(SystemAPI):
         self._rolls_ = self._schedule_()
 
     def _reset_(self) -> None:
+        """Returns the run's state to its beginning, so the same engine can replay a window again.
+
+        Clears the positions, orders, margin, armed levels and the walk's cursors, and seeds the spread generator again.
+        """
         self._rng_ = np.random.default_rng(self._spread_seed_)
         self._advances_ = {}
         self._descended_, self._skipped_ = 0, 0
@@ -255,6 +323,17 @@ class BacktestingAPI(SystemAPI):
         self._roll_rates_ = TapeAPI.rates(self._rolls_[0], self._dataset_.Conversions[1])[1] if self._dataset_.Conversions else np.ones(self._rolls_[0].size)
 
     def _executor_(self, lane: LaneAPI) -> BacktestingAPI:
+        """Builds the executor of one lane of a run of several securities.
+
+        The executor is a shallow copy of the system that shares its account, queues and counters and carries its own security,
+        strategy, book and data.
+
+        Args:
+            lane: The lane.
+
+        Returns:
+            The executor, loaded and reset.
+        """
         executor = object.__new__(BacktestingAPI)
         executor.__dict__.update(self.__dict__)
         executor._tag_, executor._lane_, executor._contract_snapshot_ = lane.Index, lane.Index, None
@@ -266,19 +345,34 @@ class BacktestingAPI(SystemAPI):
         return executor
 
     def _hangup_(self) -> None:
+        """Closes the database connection, leaving the engine able to connect again."""
         if self._stack_ is not None: self._stack_.__exit__(None, None, None)
         self._stack_ = None
 
     def _disconnect_(self) -> None:
+        """Disconnects the system and closes the database connection."""
         super()._disconnect_()
         self._hangup_()
 
     def _stored_digits_(self) -> int:
+        """Reads the digits of the latest stored account in the account asset.
+
+        Returns:
+            The digits.
+
+        Raises:
+            ValueError: If no account is stored in that asset.
+        """
         rows = self._db_.records(schema=AccountAPI.Schema, table=AccountAPI.Table, columns=[str(AccountAPI.ID.AssetDigits)], condition='"Asset" = :asset: AND "AssetDigits" IS NOT NULL', order='"Timestamp" DESC', limit=1, parameters={"asset": self._account_asset_})
         if not rows: raise ValueError(f"Account Digits: Failed · No stored account in {self._account_asset_} · Pass --account-digits")
         return int(rows[0][str(AccountAPI.ID.AssetDigits)])
 
     def _build_account_(self) -> AccountAPI:
+        """Builds the simulated account from the run's settings.
+
+        Returns:
+            A demo account with the starting balance and no margin used.
+        """
         return AccountAPI(
             Timestamp=self._start_,
             Provider=self._security_.Provider if self._security_ else None,
@@ -299,28 +393,86 @@ class BacktestingAPI(SystemAPI):
         )
 
     def _row_to_bar_(self, row: dict) -> BarAPI:
+        """Builds a bar from a materialized row.
+
+        Args:
+            row: The row.
+
+        Returns:
+            The bar of the traded security and the execution timeframe.
+        """
         return BarAPI.row(row, self._security_, self._timeframe_)
 
     def _source_(self, asset: str, tape: TapeAPI) -> Union[tuple[TapeAPI, bool], None]:
+        """Finds the rates that convert an asset into the account's.
+
+        Args:
+            asset: The asset to convert.
+            tape: The tape of the traded security.
+
+        Returns:
+            The tape of the conversion pair and whether it is inverted, or `None` when no conversion is needed.
+        """
         return TapeAPI.source(self._db_, self._security_, asset, self._account_asset_, tape, workers=self._readers_, shelf=self._shelf_, bridge=self._bridge_)
 
     def _minimum_asset_(self, contract: Any) -> Union[str, None]:
+        """Finds the asset a minimum commission is charged in when it differs from the others.
+
+        Args:
+            contract: The security's contract.
+
+        Returns:
+            The asset, or `None` when commission is not accurate, has no minimum or is charged in an asset the run already converts.
+        """
         if self._commission_type_ != CommissionType.Accurate or contract is None or not contract.MinCommission: return None
         ticker = self._security_.Ticker
         return None if contract.MinCommissionAsset in (self._account_asset_, ticker.BaseAsset, ticker.QuoteAsset) else contract.MinCommissionAsset
 
     def _contexts_(self) -> dict:
+        """Lists the strategy's markets that run on another timeframe than the execution's.
+
+        Returns:
+            The timeframes by market name.
+        """
         return {name: timeframe for name, timeframe in self._timeframes_.items() if timeframe.UID != self._timeframe_.UID}
 
     def _coarsest_(self) -> TimeframeAPI:
+        """Finds the coarsest timeframe the strategy uses.
+
+        Returns:
+            The coarsest of its markets' timeframes, or the execution timeframe when it has none.
+        """
         return max(self._timeframes_.values(), default=self._timeframe_)
 
     def _bounded_(self, db: PostgresDatabaseAPI, start: datetime, stop: datetime, timeframe: TimeframeAPI, shelf: Union[TapeAPI, Missing]) -> TapeAPI:
+        """Reads the tape of a window and cuts it at its end.
+
+        Args:
+            db: The database.
+            start: The window's first moment.
+            stop: The window's last moment.
+            timeframe: The coarsest timeframe the window's bars use; the read reaches back to the start of the first bar.
+            shelf: The shared tape to read from when it covers the window.
+
+        Returns:
+            The tape from the start of the first bar to the stop.
+        """
         first, last = TapeAPI.reach(start, stop, timeframe)
         tape = TapeAPI.read(db, self._security_.UID, first, last, self._readers_, shelf)
         return tape.cut(datetime_to_epoch(first), datetime_to_epoch(stop))
 
     def _share_(self, start: datetime, stop: datetime) -> ShareAPI:
+        """Reads the tapes of the whole run into shared memory.
+
+        The traded tape covers the run and each conversion leg a week more, so a worker can cut any window of it.
+
+        Args:
+            start: The run's first moment.
+            stop: The run's last moment.
+
+        Returns:
+            The block owner; its handles go to the workers.
+        """
         first, last = TapeAPI.reach(start, stop, self._coarsest_())
         ticker = self._security_.Ticker
         with PostgresDatabaseAPI(database="Quant") as db:
@@ -336,15 +488,34 @@ class BacktestingAPI(SystemAPI):
         return share
 
     def _spawns_(self) -> bool:
+        """Tells whether the run fans out to worker processes, which makes it publish its tapes first.
+
+        Returns:
+            `False`; `OptimizationAPI` and `LearningAPI` override it.
+        """
         return False
 
     def _shelve_(self) -> ShareAPI:
+        """Publishes the shared tapes once and adds them to the run's own shelf.
+
+        Returns:
+            The block owner.
+        """
         if self._shared_ is None:
             self._shared_ = self._share_(self._range_start_, self._range_stop_)
             self._shelf_ = {**self._shelf_, **self._shared_.tapes()}
         return self._shared_
 
     def _shared_bars_(self, share: ShareAPI, scopes: list) -> dict:
+        """Builds the execution bars of each scope once, for the workers to share.
+
+        Args:
+            share: The published tapes.
+            scopes: The `(start, stop)` windows the workers will run.
+
+        Returns:
+            The bars by scope.
+        """
         shelf, spans = share.tapes().get(self._security_.UID, MISSING), {}
         with PostgresDatabaseAPI(database="Quant") as db:
             for start, stop in dict.fromkeys(scopes): spans[(start, stop)] = self._bounded_(db, start, stop, self._timeframe_, shelf).bars(self._timeframe_, workers=self._readers_).filter(pl.col("Timestamp") <= datetime_to_epoch(stop))
@@ -352,6 +523,16 @@ class BacktestingAPI(SystemAPI):
         return spans
 
     def _histories_(self, share: ShareAPI, starts: list, window: int) -> dict:
+        """Reads the warmup history before each start once, for the workers to share.
+
+        Args:
+            share: The published tapes.
+            starts: The windows' first moments.
+            window: The most bars any candidate needs before its start.
+
+        Returns:
+            The history and its length by start; empty when no warmup is needed.
+        """
         if window <= 0: return {}
         shelf, histories = share.tapes().get(self._security_.UID, MISSING), {}
         with PostgresDatabaseAPI(database="Quant") as db:
@@ -362,18 +543,41 @@ class BacktestingAPI(SystemAPI):
         return histories
 
     def _finer_(self) -> bool:
+        """Tells whether the walk's resolution is finer than the execution timeframe and not the plain tick."""
         return self._resolution_ < self._timeframe_ and not (self._resolution_.IsTick and (self._resolution_.Value or 1) == 1)
 
     def _walks_ticks_(self) -> bool:
+        """Tells whether the walk visits the tape's ticks: under `Auto` and at the tick resolution `T1`."""
         return self._auto_ or (self._resolution_.IsTick and (self._resolution_.Value or 1) == 1)
 
     @staticmethod
     def _reduce_(source: Union[tuple, None], stamps: np.ndarray) -> Union[tuple, None]:
+        """Keeps a conversion source only at the instants a coarser walk can visit.
+
+        Args:
+            source: The conversion source, or `None`.
+            stamps: The instants.
+
+        Returns:
+            The source resampled at the stamps, so the tick tape can be released.
+        """
         if source is None: return None
         asks, bids = TapeAPI.rates(stamps, source)
         return TapeAPI(Security=source[0].Security, Stamps=stamps, Asks=asks, Bids=bids, Volumes=np.zeros(stamps.size)), False
 
     def _load_context_(self, tape: TapeAPI, timeframe: TimeframeAPI, closes: np.ndarray, conversions: tuple, window: int) -> ContextAPI:
+        """Loads the bars of a coarser timeframe a market reads.
+
+        Args:
+            tape: The tape of the run.
+            timeframe: The market's timeframe.
+            closes: The executed bars' close instants.
+            conversions: The conversion sources.
+            window: The warmup the market's indicators need.
+
+        Returns:
+            The warmup, the bars of the run and where each falls among the executed closes; a warmup the tape cannot supply is read from before it.
+        """
         bars = tape.bars(timeframe, workers=self._readers_).filter(pl.col("Timestamp") <= datetime_to_epoch(self._stop_))
         settled = bars["Close"].to_numpy() <= closes[0]
         early, later = bars.filter(settled), bars.filter(~settled)
@@ -388,6 +592,11 @@ class BacktestingAPI(SystemAPI):
         return ContextAPI(Warmup=warmup.tail(window), Rows=rows, Bars=[BarAPI.row(row, self._security_, timeframe) for row in rows.to_dicts()], Positions=positions)
 
     def _load_tape_(self) -> tuple:
+        """Reads the run's tape and builds everything the walk needs from it.
+
+        Returns:
+            The warmup rows, the conversion sources, the executed rows, the executed bars, the tape to walk, the finer resolution's points, the warmup history cell and the coarser timeframes' contexts. A run with fewer than two executed bars gets empty data.
+        """
         contexts = self._contexts_()
         tape = self._bounded_(self._db_, self._start_, self._stop_, self._coarsest_() if contexts else self._timeframe_, self._shelf_.get(self._security_.UID, MISSING))
         bars = self._spans_.get((self._start_, self._stop_)) if not contexts and (self._start_, self._stop_) in self._spans_ else tape.bars(self._timeframe_, workers=self._readers_).filter(pl.col("Timestamp") <= datetime_to_epoch(self._stop_))
@@ -410,6 +619,18 @@ class BacktestingAPI(SystemAPI):
         return early, tuple(self._reduce_(source, stamps) for source in conversions), rows, walked, TapeAPI.empty(tape.Security), points, [None], loaded
 
     def _load_warmup_(self, early: pl.DataFrame, rows: Union[pl.DataFrame, None], history: list) -> pl.DataFrame:
+        """Builds the warmup rows of the run.
+
+        Reads the history before the start once and each window takes its own tail, reading further back only when a longer window needs it.
+
+        Args:
+            early: The bars before the start that the tape already holds.
+            rows: The executed rows; the first one is appended, as the strategy sees it before the walk.
+            history: A cell holding the shared history and its length, filled in place.
+
+        Returns:
+            The last `window` rows.
+        """
         count = max(self._window_ - early.height, 0)
         if history[0] is None: history[0] = self._history_.get(self._start_)
         if history[0] is None or history[0][1] < count:
@@ -420,17 +641,39 @@ class BacktestingAPI(SystemAPI):
         return warmup if rows is None else pl.concat([warmup, rows.head(1)], how="vertical_relaxed")
 
     def _scope_(self) -> tuple:
+        """Builds the key that identifies the data of a run.
+
+        Returns:
+            The security, the window, the timeframes, the account asset, the bridge and the coarser markets with their warmups; everything the data depends on except the warmup of the executed timeframe.
+        """
         contexts = tuple((name, timeframe.UID, self._indicator_window_(timeframe.UID)) for name, timeframe in self._contexts_().items())
         return self._security_.UID, self._start_, self._stop_, self._timeframe_.UID, self._resolution_.UID, self._account_asset_, self._bridge_ or None, contexts
 
     def extract(self) -> DatasetAPI:
+        """Returns the run's loaded dataset, to reuse it in another run."""
         return self._dataset_
 
     def inject(self, dataset: DatasetAPI) -> None:
+        """Sets a dataset to use in place of reading one.
+
+        Args:
+            dataset: The dataset, loaded by a run of the same scope.
+        """
         self._injected_ = dataset
 
     @staticmethod
     def _memoize_(cache: dict, lock: threading.Lock, key: tuple, build) -> tuple[Any, bool]:
+        """Builds a value once per key, keeping only the latest key.
+
+        Args:
+            cache: The cache, shared by the class.
+            lock: The lock guarding the cache.
+            key: The value's key.
+            build: Builds the value when the key is new.
+
+        Returns:
+            The value and whether it was already cached.
+        """
         with lock:
             reused = key in cache
             if not reused:
@@ -439,15 +682,30 @@ class BacktestingAPI(SystemAPI):
             return cache[key], reused
 
     def _tape_(self) -> tuple:
+        """Returns the run's tape data, reading it once per scope."""
         return self._memoize_(self._TAPE_CACHE_, self._TAPE_LOCK_, self._scope_(), self._load_tape_)[0]
 
     def _build_dataset_(self) -> DatasetAPI:
+        """Builds the dataset of the run from its tape data and its warmup.
+
+        Returns:
+            The dataset; with no executed bars it holds only the warmup.
+        """
         early, conversions, rows, executed, window, points, history, contexts = self._tape_()
         warmup = self._load_warmup_(early, rows, history)
         if not executed: return DatasetAPI(WarmupBars=warmup, ExecutionBars=[], Ticks=window, Conversions=conversions)
         return DatasetAPI(WarmupBars=warmup, ExecutionBars=executed, Ticks=window, Conversions=conversions, Points=points, ExecutionRows=rows.slice(1), Contexts=contexts or None)
 
     def _metric_(self, label: str, column: str = NET_TOTAL_AGGREGATED) -> float:
+        """Reads a statistic of the run.
+
+        Args:
+            label: The statistic's label.
+            column: The statistics column to read.
+
+        Returns:
+            The statistic, or the account's return when the table has no value for it.
+        """
         statistics = self.statistics
         if statistics is not None and not statistics.is_empty() and STATISTICS_METRICS_LABEL in statistics.columns and column in statistics.columns:
             row = statistics.filter(pl.col(STATISTICS_METRICS_LABEL) == label)
@@ -457,13 +715,30 @@ class BacktestingAPI(SystemAPI):
         return self._account_return_()
 
     def _record_(self, **fields) -> None:
+        """Adds a row to the journal of the optimization's trials.
+
+        Args:
+            **fields: The row's columns.
+        """
         self._journal_.append(fields)
 
     def _tracked_(self) -> list:
+        """Returns the book's equity curve, empty without a book."""
         return self.book.EquityCurve.Track if self.book is not None else []
 
     def _stitch_(self, fold: int, label: str, window: tuple, score, equity: Union[list, None] = None,
                  training: Union[float, None] = None, settings: Union[dict, None] = None) -> None:
+        """Records the out-of-sample window of a fold, for the walk-forward equity.
+
+        Args:
+            fold: The fold's number.
+            label: The elected parameters' label.
+            window: The window's `(start, stop)`.
+            score: The window's fitness.
+            equity: The equity curve; the book's when missing.
+            training: The fitness on the fold's training window.
+            settings: The elected parameters.
+        """
         curve = self._tracked_() if equity is None else equity
         if not curve: return
         self._folded_.append({"Fold": fold, "Parameters": label, "Start": window[0], "Stop": window[1],
@@ -471,22 +746,59 @@ class BacktestingAPI(SystemAPI):
                               "Settings": settings or {}, "Equity": curve})
 
     def _analysis_(self) -> dict:
+        """Builds the walk-forward analysis tables from the journal and the stitched folds.
+
+        Returns:
+            The non-empty sheets by name.
+        """
         _, sheets = analysis(self._journal_, self._folded_)
         return {sheet.name: pl.DataFrame([dict(zip([column.name for column in sheet.columns], row)) for row in sheet.rows], strict=False)
                 for sheet in sheets if sheet.rows}
 
     def _workspace_(self, workspace):
+        """Builds the search-space workspace of the run.
+
+        Args:
+            workspace: The workspace to fill.
+
+        Returns:
+            The workspace holding the journal, the folds and the elected run's curve.
+        """
         return searchspace(workspace=workspace, journal=self._journal_, folds=self._folded_, elected=self._tracked_())
 
     def _account_return_(self) -> float:
+        """Returns the account's return over the run: final equity over the initial balance, less one; 0 without a balance."""
         balance = self.book.InitialBalance if self.book is not None else None
         return self.book.Equity / balance - 1.0 if balance else 0.0
 
     def _fitness_(self) -> float:
+        """Scores the run that just ended by the chosen fitness.
+
+        Returns:
+            The account's return for `AccountReturn`, otherwise the statistic of that label.
+        """
         if self._fitness_label_ == FitnessType.AccountReturn.value: return self._account_return_()
         return self._metric_(self._fitness_label_)
 
     def _walk_forward_(self, deliverables: tuple[bool, bool, bool], fitness: Union[str, FitnessType], selection: Union[str, SelectionMode], election: Union[str, ElectionMode], training: int, validation: int, testing: int, rolling: bool, continuous: bool, purge: Union[int, None], embargo: Union[int, None]) -> None:
+        """Stores the settings of a walk-forward run.
+
+        Args:
+            deliverables: Whether to report, export and plot, for the run that delivers.
+            fitness: The fitness type or its name.
+            selection: The selection mode or its name.
+            election: The election mode or its name.
+            training: The training window's length.
+            validation: The validation window's length.
+            testing: The held-out window's length.
+            rolling: Whether the training window rolls instead of growing.
+            continuous: Whether each fold starts from the previous winner.
+            purge: Bars dropped before a window; `None` takes the default.
+            embargo: Bars dropped after a window; `None` takes the default.
+
+        Raises:
+            ValueError: If the fitness is unknown.
+        """
         self._deliverables_: tuple[bool, bool, bool] = deliverables
         try: fitness_type = FitnessType(fitness)
         except ValueError: raise ValueError(f"Unknown fitness metric: {fitness} · Expected one of {FitnessType.names()}")
@@ -499,9 +811,26 @@ class BacktestingAPI(SystemAPI):
         self._range_start_, self._range_stop_ = self._start_, self._stop_
 
     def _folds_(self) -> tuple[list, Union[tuple, None]]:
+        """Splits the run's range into walk-forward folds.
+
+        Returns:
+            The `(training, validation)` windows of each fold and the held-out window, `None` when there is none.
+        """
         return SplitAPI.walk_forward_folds(self._range_start_, self._range_stop_, self._training_, self._validation_, self._testing_, self._rolling_, self._purge_, self._embargo_)
 
     def _replay_(self, start: datetime, stop: datetime) -> float:
+        """Runs the strategy again over a window and scores it.
+
+        The system is disconnected and connected again with the window's bounds, keeping the database connection and the loaded
+        tape, with logging quieted.
+
+        Args:
+            start: The window's first moment.
+            stop: The window's last moment.
+
+        Returns:
+            The run's fitness.
+        """
         super()._disconnect_()
         self._start_, self._stop_ = start, stop
         with self.quieted():
@@ -510,6 +839,16 @@ class BacktestingAPI(SystemAPI):
         return self._fitness_()
 
     def _dispatch_(self, parameters: Parameter, start, stop) -> dict:
+        """Builds the payload a worker needs to rebuild this run.
+
+        Args:
+            parameters: The parameters to run with.
+            start: The window's first moment.
+            stop: The window's last moment.
+
+        Returns:
+            The strategy, the security and timeframe names, the parameters, the settings of the account, costs and contract, all picklable.
+        """
         return {
             "strategy": self._strategy_,
             "provider": self._security_._provider_.UID,
@@ -529,6 +868,14 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _resolve_(payload: dict) -> tuple:
+        """Rebuilds the security and timeframe of a payload in a worker.
+
+        Args:
+            payload: The dictionary `_dispatch_` built.
+
+        Returns:
+            The security, with the parent's contract pinned, and the timeframe.
+        """
         with PostgresDatabaseAPI(database="Quant") as db:
             security = SecurityAPI(Provider=payload["provider"], Ticker=payload["ticker"], db=db, autoload=True)
             if payload.get("contract") is not None: security.Contract.pin(payload["contract"])
@@ -536,10 +883,23 @@ class BacktestingAPI(SystemAPI):
 
     @classmethod
     def _worker_(cls, payload: dict, log: LoggingAPI) -> tuple:
+        """Rebuilds the security of a worker, with only warnings logged.
+
+        Args:
+            payload: The dictionary `_dispatch_` built.
+            log: The worker's logger.
+
+        Returns:
+            The security and the timeframe.
+        """
         log.console.set_level(VerboseLevel.Warning)
         return cls._resolve_(payload)
 
     def _preload_(self) -> None:
+        """Loads the run's dataset, from the cache when the scope was loaded before.
+
+        An injected dataset is used as it is. The time taken is kept in `_preload_seconds_` and logged.
+        """
         watch = Timer().start()
         if self._injected_ is not None:
             self._dataset_ = self._injected_
@@ -554,13 +914,34 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _mid_rate_(tick: TickAPI) -> float:
+        """Returns the middle of a tick's ask and bid.
+
+        Args:
+            tick: The tick.
+        """
         return (tick.Ask.Price + tick.Bid.Price) / 2.0
 
     @staticmethod
     def _stored_(price: Union[PriceAPI, None]) -> Union[float, None]:
+        """Reads a price's value.
+
+        Args:
+            price: A price, or `None`.
+
+        Returns:
+            Its value, or `None` when absent.
+        """
         return price.Price if price else None
 
     def _conversions_(self, tick: TickAPI) -> tuple[float, float]:
+        """Returns the rates that convert the base and the quote asset into the account's at a tick.
+
+        Args:
+            tick: The tick.
+
+        Returns:
+            The base and quote conversions: the tick's stored rates, or, when none is stored, the price of the pair itself or 1 as the account's asset implies.
+        """
         base = self._stored_(tick.BidBaseConversion)
         quote = self._stored_(tick.BidQuoteConversion)
         if base is None: base = tick.Bid.Price if self._account_asset_ == self._quote_asset_ else 1.0
@@ -568,6 +949,15 @@ class BacktestingAPI(SystemAPI):
         return base, quote
 
     def _spread_value_amount_(self, raw_ask: float, raw_bid: float) -> float:
+        """Computes the spread the run's spread type produces.
+
+        Args:
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+
+        Returns:
+            The spread in price: points, a percentage of the bid, a random one up to a number of points, the tape's plus a markup, none, or the tape's own for `Accurate`.
+        """
         match self._spread_type_:
             case SpreadType.Points: return (self._spread_value_ or 0.0) * self._contract_.PointSize
             case SpreadType.Percentage: return (self._spread_value_ or 0.0) / 100.0 * raw_bid
@@ -577,19 +967,53 @@ class BacktestingAPI(SystemAPI):
             case _: return raw_ask - raw_bid
 
     def _round_(self, price: float) -> float:
+        """Rounds a price to the contract's digits.
+
+        Args:
+            price: The price.
+        """
         return round(price, self._digits_)
 
     def _span_pips_(self, pips: float) -> float:
+        """Converts a distance in pips to a price distance rounded to the digits the pip implies.
+
+        Args:
+            pips: The distance in pips.
+        """
         return round(pips, max(0, round(math.log10(self._contract_.PipSize * 10 ** self._digits_)))) * self._contract_.PipSize
 
     def _effective_ask_bid_(self, raw_ask: float, raw_bid: float) -> tuple[float, float]:
+        """Applies the run's spread to a raw quote.
+
+        Args:
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+
+        Returns:
+            The ask and bid; the bid stays and the ask moves unless the spread is `Accurate`.
+        """
         if self._spread_type_ == SpreadType.Accurate: return self._round_(raw_ask), self._round_(raw_bid)
         return self._round_(raw_bid + self._spread_value_amount_(raw_ask, raw_bid)), self._round_(raw_bid)
 
     def _ask_bid_(self, tick: TickAPI) -> tuple[float, float]:
+        """Returns a tick's ask and bid with the run's spread applied.
+
+        Args:
+            tick: The tick.
+        """
         return self._effective_ask_bid_(tick.Ask.Price, tick.Bid.Price)
 
     def _minimum_(self, tick: TickAPI, base_conversion: float, quote_conversion: float) -> float:
+        """Computes the minimum commission of a deal in the account's asset.
+
+        Args:
+            tick: The tick of the deal.
+            base_conversion: The base asset's rate.
+            quote_conversion: The quote asset's rate.
+
+        Returns:
+            The minimum, 0 when commission is not accurate or the contract has none; a minimum charged in another asset is converted at the tick's time.
+        """
         amount, asset = self._contract_.MinCommission or 0.0, self._contract_.MinCommissionAsset
         if not amount or self._commission_type_ != CommissionType.Accurate: return 0.0
         if asset == self._account_asset_: return amount
@@ -598,6 +1022,18 @@ class BacktestingAPI(SystemAPI):
         return amount * float(TapeAPI.rates(np.array([datetime_to_epoch(tick.Timestamp.DateTime)], dtype=np.int64), self._dataset_.Conversions[2])[1][0])
 
     def _commission_(self, volume: float, rate: float, base_conversion: float, quote_conversion: float, minimum: float = 0.0) -> float:
+        """Computes the commission of a deal in the account's asset.
+
+        Args:
+            volume: The deal's volume in units.
+            rate: The deal's price.
+            base_conversion: The base asset's rate.
+            quote_conversion: The quote asset's rate.
+            minimum: The minimum commission.
+
+        Returns:
+            The commission, negative; under `Accurate`, the contract's mode, never smaller in size than the minimum.
+        """
         match self._commission_type_:
             case CommissionType.Points:
                 return volume * (-(self._commission_value_ or 0.0) * self._contract_.PointSize) * quote_conversion
@@ -623,14 +1059,37 @@ class BacktestingAPI(SystemAPI):
         return 0.0
 
     def _fee_(self, volume: float, tick: TickAPI) -> float:
+        """Computes the commission of a deal at a tick, quantized to the account's digits.
+
+        Args:
+            volume: The deal's volume in units.
+            tick: The tick of the deal.
+        """
         base_conversion, quote_conversion = self._conversions_(tick)
         return quantize(self._commission_(volume, self._mid_rate_(tick), base_conversion, quote_conversion, self._minimum_(tick, base_conversion, quote_conversion)), self._account_digits_)
 
     def _schedule_(self) -> tuple[np.ndarray, np.ndarray]:
+        """Lists the swap rolls inside the run.
+
+        Returns:
+            The instants of the rolls and the days each one charges.
+        """
         rolls = self._contract_.rolls(self._start_, self._stop_) if self._contract_ is not None else []
         return np.array([datetime_to_epoch(moment) for moment, _ in rolls], dtype=np.int64), np.array([days for _, days in rolls], dtype=np.int64)
 
     def _swap_amount_(self, long: bool, volume: float, price: float, days: int, quote_conversion: float) -> float:
+        """Computes the swap of one roll for a position.
+
+        Args:
+            long: Whether the position is a buy.
+            volume: The position's volume.
+            price: The price the percentage type applies to.
+            days: The days the roll charges.
+            quote_conversion: The quote asset's rate.
+
+        Returns:
+            The swap in the account's asset, by the run's swap type.
+        """
         match self._swap_type_:
             case SwapType.Points: return volume * ((self._swap_long_ if long else self._swap_short_) or 0.0) * self._contract_.PointSize * days * quote_conversion
             case SwapType.Percentage: return volume * price * (((self._swap_long_ if long else self._swap_short_) or 0.0) / 100.0) * (days / 365.0) * quote_conversion
@@ -641,6 +1100,10 @@ class BacktestingAPI(SystemAPI):
         return 0.0
 
     def _charge_(self) -> None:
+        """Applies the next swap roll to the open positions.
+
+        A position pays only if it opened before the roll and has seen more rolls than the contract skips.
+        """
         moment, count, quote = int(self._rolls_[0][self._roll_index_]), int(self._rolls_[1][self._roll_index_]), float(self._roll_rates_[self._roll_index_])
         self._roll_index_ += 1
         if not self._positions_: return
@@ -651,10 +1114,23 @@ class BacktestingAPI(SystemAPI):
                 self.book.charge(position, swap=quantize(self._swap_amount_(position.Direction == Direction.Buy, position.Volume, price, count, quote if quote == quote else 1.0), self._account_digits_))
 
     def _accrue_(self, stamp: int) -> None:
+        """Applies every roll up to an instant.
+
+        Args:
+            stamp: The instant.
+        """
         stamps = self._rolls_[0]
         while self._roll_index_ < stamps.size and stamps[self._roll_index_] <= stamp: self._charge_()
 
     def _roll_through_(self, bar: BarAPI, stamp: int) -> None:
+        """Applies every roll up to an instant, closing the bar's segment at each one first.
+
+        The book receives the segment of the bar before the roll, so the position's P&L is as the roll found it.
+
+        Args:
+            bar: The bar being walked.
+            stamp: The instant.
+        """
         stamps = self._rolls_[0]
         while self._roll_index_ < stamps.size and stamps[self._roll_index_] <= stamp:
             moment = int(stamps[self._roll_index_])
@@ -665,13 +1141,32 @@ class BacktestingAPI(SystemAPI):
             self._charge_()
 
     def _next_pid_(self) -> int:
+        """Returns the next position identifier, advancing the trade counter with it."""
         next(self._tids_)
         return next(self._pids_)
 
     def _quantity_(self, volume: float) -> float:
+        """Converts a volume in units to lots.
+
+        Args:
+            volume: The volume in units.
+        """
         return volume / self._contract_.LotSize if self._contract_.LotSize else 0.0
 
     def _build_position_(self, direction: Direction, position_type: PositionType, volume: float, tick: TickAPI, sl_price: Union[float, None], tp_price: Union[float, None]) -> PositionAPI:
+        """Builds a position as it opens, charged its spread and commission.
+
+        Args:
+            direction: The side.
+            position_type: The kind of position.
+            volume: The volume in units.
+            tick: The tick it opens on.
+            sl_price: The stop loss price, if any.
+            tp_price: The take profit price, if any.
+
+        Returns:
+            The position, with the spread as its first loss.
+        """
         ask, bid = self._ask_bid_(tick)
         entry_price = ask if direction == Direction.Buy else bid
         quote_conversion = self._conversions_(tick)[1]
@@ -700,9 +1195,26 @@ class BacktestingAPI(SystemAPI):
         )
 
     def _margin_(self, volume: float, tick: TickAPI) -> float:
+        """Computes the margin a volume holds at a tick.
+
+        Args:
+            volume: The volume in units.
+            tick: The tick whose base conversion prices it.
+
+        Returns:
+            The margin in the account's asset, by the contract's tiers and the account's leverage.
+        """
         return self._contract_.margin(volume, self._conversions_(tick)[0], self._account_leverage_)
 
     def _combined_(self, margins: list) -> float:
+        """Combines the margins of a symbol's positions by the account's margin mode.
+
+        Args:
+            margins: The `(direction, margin)` of each position.
+
+        Returns:
+            The larger side for `Max`, the difference of the sides for `Net`, the sum otherwise.
+        """
         buys = sum(margin for direction, margin in margins if direction == Direction.Buy)
         sells = sum(margin for direction, margin in margins if direction == Direction.Sell)
         match self.account.MarginMode:
@@ -711,13 +1223,40 @@ class BacktestingAPI(SystemAPI):
             case _: return buys + sells
 
     def _side_(self, direction: Direction, replaced: Union[PositionAPI, None] = None) -> list:
+        """Lists the margins of every position as they would stand after a change on one side.
+
+        Args:
+            direction: The side being changed; its positions are priced again at the current tick.
+            replaced: A position left out, because the change replaces it.
+
+        Returns:
+            The `(direction, margin)` pairs; the other side keeps the price it was last held at.
+        """
         return [(position.Direction, self._margin_(position.Volume, self._tick_) if position.Direction == direction else self._priced_.get(position.UID, 0.0)) for position in self._positions_.values() if position is not replaced]
 
     def _affords_(self, direction: Direction, margin: float, replaced: Union[PositionAPI, None] = None) -> bool:
+        """Tells whether the free margin covers a new or larger position.
+
+        Args:
+            direction: The position's side.
+            margin: The margin the position would hold.
+            replaced: The position it enlarges, if any.
+
+        Returns:
+            `True` when the extra margin the account would hold does not exceed its free equity.
+        """
         needed = self._combined_([*self._side_(direction, replaced), (direction, margin)]) - self._held_
         return needed <= self.ledger.Equity - (self.account.MarginUsed or 0.0) + EPSILON
 
     def _hold_(self, direction: Direction) -> None:
+        """Prices the margin of one side's positions at the current tick and updates the account.
+
+        The other side keeps its price. Each position shows its margin truncated and the account holds the unrounded sum
+        truncated once, summed over the lanes, as cTrader does.
+
+        Args:
+            direction: The side whose volume changed.
+        """
         for position in self._positions_.values():
             if position.Direction != direction: continue
             self._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
@@ -731,19 +1270,40 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _pnl_at_(position: PositionAPI, tick: TickAPI, quote: float) -> float:
+        """Computes a position's net P&L at a tick.
+
+        Args:
+            position: The position.
+            tick: The tick; a buy closes at its bid and a sell at its ask.
+            quote: The quote asset's conversion rate.
+
+        Returns:
+            The price move over the average entry, plus the commission and swap so far.
+        """
         entry = position._average_price_ or position.EntryPrice.Price
         move = tick.Bid.Price - entry if position.Direction == Direction.Buy else entry - tick.Ask.Price
         return move * position.Volume * quote + (position.CommissionPnL.PnL if position.CommissionPnL else 0.0) + (position.SwapPnL.PnL if position.SwapPnL else 0.0)
 
     def _floating_(self, tick: TickAPI) -> float:
+        """Sums the net P&L of this security's open positions at a tick.
+
+        Args:
+            tick: The tick.
+        """
         quote = self._conversions_(tick)[1]
         return sum(self._pnl_at_(position, tick, quote) for position in self._positions_.values())
 
     def _settled_(self) -> float:
+        """Returns the account's equity without this lane's floating P&L, where the other lanes count at their own latest tick."""
         others = sum(sibling._floating_(sibling._tick_) for sibling in self._siblings_ if sibling is not self and sibling._positions_)
         return self.ledger.Equity - self.ledger.UnrealizedPnL + others
 
     def _exposure_(self) -> Union[tuple[float, float, float, float], None]:
+        """Bounds the account's equity linearly in the current bid and ask, for the tick filter.
+
+        Returns:
+            `(constant, long units, short units, floor)` so that equity is `constant + long * bid - short * ask`, and `floor` is the equity at which a stop-out or an armed margin call can fire, widened by 5% of the gross exposure and the account's last digit so the filter never misses a tick; `None` when nothing can fire.
+        """
         if not self._positions_ or not (self._account_stop_out_ or self._armed_): return None
         used = self.account.MarginUsed or 0.0
         if used <= EPSILON: return None
@@ -758,18 +1318,48 @@ class BacktestingAPI(SystemAPI):
         return self._settled_() + fees - quote * cost, quote * longs, quote * shorts, floor
 
     def _equity_at_(self, tick: TickAPI) -> float:
+        """Returns the account's equity at a tick.
+
+        Args:
+            tick: The tick.
+        """
         return self._settled_() + self._floating_(tick)
 
     def _level_at_(self, tick: TickAPI) -> float:
+        """Returns the margin level, in percent, at a tick.
+
+        Args:
+            tick: The tick.
+        """
         return self._equity_at_(tick) / self.account.MarginUsed * 100.0
 
     def _restores_(self, executor: BacktestingAPI, position: PositionAPI, volume: float, equity: float) -> bool:
+        """Tells whether closing a volume of a position lifts the margin level above the stop-out level.
+
+        Args:
+            executor: The position's lane.
+            position: The position.
+            volume: The volume to close.
+            equity: The equity before the close.
+        """
         remaining = position.Volume - volume
         margins = [(held.Direction, executor._margin_(remaining if held is position else held.Volume, executor._tick_) if held.Direction == position.Direction else executor._priced_.get(held.UID, 0.0)) for held in executor._positions_.values() if held is not position or remaining > EPSILON]
         used = truncate(sum(other._held_ for other in self._siblings_ or [self] if other is not executor) + executor._combined_(margins), self._account_digits_)
         return used <= EPSILON or (equity + executor._fee_(volume, executor._tick_)) / used * 100.0 > self._account_stop_out_ + EPSILON
 
     def _smart_volume_(self, executor: BacktestingAPI, position: PositionAPI, equity: float) -> float:
+        """Finds the least volume of a position whose closing restores the margin level.
+
+        Searches in steps of the contract's volume step; a remainder below the minimum volume closes the whole position.
+
+        Args:
+            executor: The position's lane.
+            position: The position.
+            equity: The equity before the close.
+
+        Returns:
+            The volume to close.
+        """
         step = executor._contract_.VolumeStep or position.Volume
         low, high = 1, max(1, math.ceil(position.Volume / step - EPSILON))
         while low < high:
@@ -780,11 +1370,33 @@ class BacktestingAPI(SystemAPI):
         return position.Volume if position.Volume - volume < (executor._contract_.VolumeMin or 0.0) - EPSILON else volume
 
     def _stop_out_(self, position: PositionAPI, volume: float) -> None:
+        """Closes or reduces a position as a margin call.
+
+        Args:
+            position: The position.
+            volume: The volume to close; the whole of it closes the position.
+        """
         buy = position.Direction == Direction.Buy
         if volume < position.Volume - EPSILON: self._emit_reduce_(position, volume, UpdateID.MarginCallDecreasedBuyPositionVolume if buy else UpdateID.MarginCallDecreasedSellPositionVolume)
         else: self._emit_close_(position, self._tick_, UpdateID.MarginCallBuyPosition if buy else UpdateID.MarginCallSellPosition)
 
     def _liquidate_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> Iterator:
+        """Closes positions while the margin level is at or below the stop-out level.
+
+        The stop-out mode chooses what closes: every position, the one with the largest loss, or the one holding the most margin
+        (`Smart` also finds the least volume that lifts the level). Positions of other lanes are caught up to the same moment
+        first.
+
+        Args:
+            timestamp: The tick's time.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+
+        Yields:
+            After each close, so the caller can process its updates before the next one.
+        """
         while (self.account.MarginUsed or 0.0) > EPSILON:
             tick = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             equity = self._equity_at_(tick)
@@ -809,6 +1421,20 @@ class BacktestingAPI(SystemAPI):
             if self._stop_out_mode_ is StopOutMode.All: return
 
     def _alarm_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> Iterator:
+        """Raises a margin call for every armed level the margin level has fallen to.
+
+        Each level fires once and is armed again by `_rearm_`.
+
+        Args:
+            timestamp: The tick's time.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+
+        Yields:
+            After each level raised.
+        """
         if (self.account.MarginUsed or 0.0) <= EPSILON: return
         tick = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
         level = self._level_at_(tick)
@@ -823,6 +1449,7 @@ class BacktestingAPI(SystemAPI):
             yield
 
     def _rearm_(self) -> None:
+        """Arms again the margin-call levels the margin level has risen above."""
         disarmed = [threshold for threshold in self._margin_calls_ if threshold not in self._armed_]
         if not disarmed: return
         level = self._level_at_(self._tick_) if (self.account.MarginUsed or 0.0) > EPSILON else math.inf
@@ -830,15 +1457,38 @@ class BacktestingAPI(SystemAPI):
         self._armed_.sort(reverse=True)
 
     def _deny_(self, action: ActionAPI, reason: str) -> None:
+        """Refuses an action and tells the strategy.
+
+        Args:
+            action: The refused action.
+            reason: Why, such as `NoMoney` or `BadVolume`.
+        """
         self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self.ledger.Equity - (self.account.MarginUsed or 0.0):.2f}")
         self._enqueue_(UpdateID.Denied, action.ActionID, reason)
 
     def _lots_of_(self, position: PositionAPI) -> list:
+        """Returns a position's lots, the fills it is made of, creating the record from the position on first use.
+
+        Args:
+            position: The position.
+
+        Returns:
+            The lots, oldest first, each `[time, price, volume, commission, spread]`.
+        """
         lots = self._lots_.get(position.UID)
         if lots is None: lots = self._lots_[position.UID] = [[position.EntryTimestamp.DateTime, position.EntryPrice.Price, position.Volume, position.CommissionPnL.PnL if position.CommissionPnL else 0.0, position.SpreadPnL.PnL if position.SpreadPnL else 0.0]]
         return lots
 
     def _consume_(self, position: PositionAPI, volume: float) -> tuple[datetime, float, float, float]:
+        """Takes a volume from the oldest lots of a position, first in first out.
+
+        Args:
+            position: The position.
+            volume: The volume to take.
+
+        Returns:
+            The first lot's opening time, the average entry price of the lots taken, and their commission and spread.
+        """
         lots, left, portions, commission, spread = self._lots_of_(position), volume, [], 0.0, 0.0
         while left > EPSILON and lots:
             stamp, price, size, fee, paid = lots[0]
@@ -852,6 +1502,16 @@ class BacktestingAPI(SystemAPI):
         return portions[0][0], entry, commission, spread
 
     def _build_trade_(self, position: PositionAPI, volume: float, tick: TickAPI, exit_price: float) -> TradeAPI:
+        """Builds the trade a close or reduction makes.
+
+        The entry is the average of the lots consumed; the commission adds the closing fee and the conversion fee of the contract.
+
+        Args:
+            position: The position.
+            volume: The volume closed.
+            tick: The tick it closes on.
+            exit_price: The closing price.
+        """
         direction = position.Direction
         quote_conversion = self._conversions_(tick)[1]
         opened, entry, commission, spread = self._consume_(position, volume)
@@ -884,16 +1544,32 @@ class BacktestingAPI(SystemAPI):
         )
 
     def _exit_price_(self, position: PositionAPI, tick: TickAPI) -> float:
+        """Returns the price a position closes at: the bid for a buy, the ask for a sell.
+
+        Args:
+            position: The position.
+            tick: The tick.
+        """
         ask, bid = self._ask_bid_(tick)
         return bid if position.Direction == Direction.Buy else ask
 
     def _closing_(self) -> dict:
+        """Groups the bars of the coarser timeframes by the executed bar they close with.
+
+        Returns:
+            The `(market name, bar)` pairs by position among the executed bars.
+        """
         closing = {}
         for name, context in (self._dataset_.Contexts or {}).items():
             for index, position in enumerate(context.Positions.tolist()): closing.setdefault(position, []).append((name, context.Bars[index]))
         return closing
 
     def _enqueue_closes_(self, closes: list) -> None:
+        """Queues the closes of the coarser bars that complete with an executed bar, then `Complete`.
+
+        Args:
+            closes: The `(market name, bar)` pairs.
+        """
         for name, bar in closes:
             self._uid_queue_.append(UpdateID.BarClosed)
             if self._tag_ is not None: self._arg_queue_.append(self._tag_)
@@ -902,15 +1578,34 @@ class BacktestingAPI(SystemAPI):
         self._uid_queue_.append(UpdateID.Complete)
 
     def _enqueue_(self, update_id: UpdateID, *args: Any) -> None:
+        """Queues an update for the strategy, then `Complete`.
+
+        Args:
+            update_id: The update.
+            *args: Its arguments; a lane's tag goes first.
+        """
         self._uid_queue_.append(update_id)
         if self._tag_ is not None: self._arg_queue_.append(self._tag_)
         for arg in args: self._arg_queue_.append(arg)
         self._uid_queue_.append(UpdateID.Complete)
 
     def _net_position_(self) -> Union[PositionAPI, None]:
+        """Returns the single position of a netted account, or `None`."""
         return next(iter(self._positions_.values()), None)
 
     def _emit_increase_(self, action: ActionAPI, position: PositionAPI, direction: Direction, volume: float, sl_price: Union[float, None], tp_price: Union[float, None]) -> None:
+        """Adds volume to an open position of a netted account.
+
+        The new volume must be affordable; otherwise the action is denied. The entry price becomes the volume-weighted average.
+
+        Args:
+            action: The open action.
+            position: The position.
+            direction: The side, equal to the position's.
+            volume: The volume to add.
+            sl_price: The stop loss price, if any.
+            tp_price: The take profit price, if any.
+        """
         margin = self._margin_(position.Volume + volume, self._tick_)
         if not self._affords_(direction, margin, position): self._deny_(action, "NoMoney"); return
         if sl_price is not None: position.StopLossPrice = sl_price
@@ -933,6 +1628,13 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(update_id, self._bar_, position)
 
     def _emit_reduce_(self, position: PositionAPI, volume: float, update_id: Union[UpdateID, Missing] = MISSING) -> None:
+        """Closes part of a position.
+
+        Args:
+            position: The position.
+            volume: The volume to close.
+            update_id: The update to send; the plain decrease when missing.
+        """
         remaining = position.Volume - volume
         trade = self._build_trade_(position, volume, self._tick_, self._exit_price_(position, self._tick_))
         lots = self._lots_of_(position)
@@ -952,6 +1654,17 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(update_id, position, trade, self._bar_)
 
     def _emit_net_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction, volume: float, sl_price, tp_price) -> None:
+        """Opens on a netted account, where an open nets against the position.
+
+        Same side increases it, a smaller opposite volume reduces it, and a larger one closes it and opens the remainder.
+
+        Args:
+            action: The open action.
+            direction: The side.
+            volume: The volume.
+            sl_price: The stop loss price, if any.
+            tp_price: The take profit price, if any.
+        """
         position = self._net_position_()
         if position is None:
             self._emit_plain_open_(action, direction, volume, sl_price, tp_price); return
@@ -966,6 +1679,15 @@ class BacktestingAPI(SystemAPI):
             self._emit_plain_open_(action, direction, remainder, sl_price, tp_price)
 
     def _emit_plain_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction, volume: float, sl_price, tp_price) -> None:
+        """Opens a new position if the account affords it, denying the action otherwise.
+
+        Args:
+            action: The open action.
+            direction: The side.
+            volume: The volume.
+            sl_price: The stop loss price, if any.
+            tp_price: The take profit price, if any.
+        """
         margin = self._margin_(volume, self._tick_)
         if not self._affords_(direction, margin): self._deny_(action, "NoMoney"); return
         position = self._build_position_(direction, action.PositionType, volume, self._tick_, sl_price, tp_price)
@@ -979,6 +1701,14 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(update_id, self._bar_, position)
 
     def _emit_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction) -> None:
+        """Opens a position at the market.
+
+        The stop loss and take profit given in pips become prices around the entry.
+
+        Args:
+            action: The open action.
+            direction: The side.
+        """
         volume = action.Volume
         if not self._valid_volume_(volume): self._deny_(action, "BadVolume"); return
         ask, bid = self._ask_bid_(self._tick_)
@@ -990,6 +1720,13 @@ class BacktestingAPI(SystemAPI):
         else: self._emit_plain_open_(action, direction, volume, sl_price, tp_price)
 
     def _emit_close_(self, position: PositionAPI, tick: TickAPI, update_id: UpdateID) -> None:
+        """Closes a position in full.
+
+        Args:
+            position: The position.
+            tick: The tick it closes on.
+            update_id: The update to send.
+        """
         trade = self._build_trade_(position, position.Volume, tick, self._exit_price_(position, tick))
         del self._positions_[position.UID]
         self._lots_.pop(position.UID, None)
@@ -1000,6 +1737,13 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(update_id, position, trade, self._bar_)
 
     def _emit_target_volume_(self, action: ActionAPI, direction: Direction, intent: int) -> None:
+        """Moves a position's volume to the target an action names.
+
+        Args:
+            action: The action; its `Volume` is the target.
+            direction: The position's side.
+            intent: 1 for an increase, -1 for a decrease, 0 for a modification that may go either way; a target on the wrong side of the current volume is an error, and a zero target closes the position.
+        """
         position = self._positions_.get(action.PositionID)
         if position is None: self._log_.error(lambda: "Action Modify Volume: Failed · Due to Position not found"); return
         if equals(action.Volume, 0.0):
@@ -1014,6 +1758,17 @@ class BacktestingAPI(SystemAPI):
         else: self._emit_reduce_(position, -delta)
 
     def _emit_modify_(self, position_id: int, field: str, level: Union[float, None], update_id: UpdateID, label: str) -> None:
+        """Changes a position's stop loss or take profit.
+
+        A trailing stop that is moved by hand trails at its new distance from the price of that moment, and one that is removed stops trailing.
+
+        Args:
+            position_id: The position.
+            field: The position's field to set.
+            level: The new price, or `None` to remove it.
+            update_id: The update to send.
+            label: The level's name for the error message.
+        """
         position = self._positions_.get(position_id)
         if position is None: self._log_.error(lambda: f"Action Modify {label}: Failed · Due to Position not found"); return
         setattr(position, field, level)
@@ -1025,6 +1780,15 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(update_id, self._bar_, position)
 
     def _trail_(self, ask: float, bid: float) -> Iterator:
+        """Moves the trailing stops that the price has improved.
+
+        Args:
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+
+        Yields:
+            After each stop moved, so the caller can process its update.
+        """
         for uid, distance in list(self._trailing_.items()):
             position = self._positions_.get(uid)
             if position is None or position.StopLossPrice is None: continue
@@ -1038,26 +1802,61 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _order_kind_(action_id: ActionID) -> tuple[Direction, OrderType]:
+        """Reads the side and type of a pending order from its action.
+
+        Args:
+            action_id: An action that opens a pending order.
+        """
         name = action_id.name
         kind = OrderType.StopLimit if "StopLimit" in name else OrderType.Limit if "Limit" in name else OrderType.Stop
         return (Direction.Buy if "Buy" in name else Direction.Sell), kind
 
     @staticmethod
     def _order_update_(verb: str, order: OrderAPI, field: str = "") -> UpdateID:
+        """Names the update of an order.
+
+        Args:
+            verb: What happened, such as `Opened`, `Modified`, `Filled`, `Closed` or `Expired`.
+            order: The order.
+            field: The modified field, if any.
+        """
         return UpdateID[f"{verb}{order.Direction.name}{order.OrderType.name}Order{field}"]
 
     def _valid_volume_(self, volume: float) -> bool:
+        """Tells whether a volume lies within the contract's limits and on its step.
+
+        Args:
+            volume: The volume in units.
+        """
         steps = volume / self._contract_.VolumeStep
         return self._contract_.VolumeMin <= volume <= self._contract_.VolumeMax and equals(steps, round(steps))
 
     def _level_(self, price: Union[float, None]) -> Union[float, None]:
+        """Rounds a price level to the contract's digits.
+
+        Args:
+            price: The price, or `None`.
+        """
         return None if price is None else self._round_(price)
 
     @staticmethod
     def _target_(order: OrderAPI) -> float:
+        """Returns the price at which a pending order's trigger fires: the limit price of a limit and the stop price of the others.
+
+        Args:
+            order: The order.
+        """
         return order.LimitPrice.Price if order.OrderType == OrderType.Limit else order.StopPrice.Price
 
     def _shift_(self, order: OrderAPI, price: float) -> None:
+        """Moves a pending order's trigger price and its levels with it.
+
+        The stop loss and take profit then follow the fill, as cAlgo's `ModifyTargetPrice` does.
+
+        Args:
+            order: The order.
+            price: The new trigger price.
+        """
         delta = price - self._target_(order)
         if order.OrderType == OrderType.StopLimit: order.LimitPrice = self._level_(order.LimitPrice.Price + delta)
         if order.StopLossPrice is not None: order.StopLossPrice = self._level_(order.StopLossPrice.Price + delta)
@@ -1065,6 +1864,12 @@ class BacktestingAPI(SystemAPI):
         self._relative_[order.UID] = {"StopLoss", "TakeProfit"}
 
     def _affordable_(self, direction: Direction, volume: float) -> bool:
+        """Tells whether the account affords filling a pending order, counting what it nets against on a netted account.
+
+        Args:
+            direction: The order's side.
+            volume: The order's volume.
+        """
         position = self._net_position_() if self._netting_ else None
         if position is None: return self._affords_(direction, self._margin_(volume, self._tick_))
         if position.Direction == direction: return self._affords_(direction, self._margin_(position.Volume + volume, self._tick_), position)
@@ -1072,6 +1877,11 @@ class BacktestingAPI(SystemAPI):
         return remainder <= EPSILON or self._affords_(direction, self._margin_(remainder, self._tick_), position)
 
     def _emit_order_(self, action: ActionAPI) -> None:
+        """Places a pending order.
+
+        Args:
+            action: The action that opens it.
+        """
         if not self._valid_volume_(action.Volume): self._deny_(action, "BadVolume"); return
         direction, kind = self._order_kind_(action.ActionID)
         stamp = self._tick_.Timestamp.DateTime
@@ -1084,6 +1894,12 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(self._order_update_("Opened", order), self._bar_, order)
 
     def _emit_amend_(self, action: ActionAPI, field: str) -> None:
+        """Changes one field of a pending order.
+
+        Args:
+            action: The action.
+            field: The field: `Volume`, `StopPrice`, `LimitPrice`, `StopLoss`, `TakeProfit` or `Expiry`. Setting a level by hand makes it absolute again.
+        """
         order = self._orders_.get(action.OrderID)
         if order is None: self._log_.error(lambda: f"Action Modify Order {field}: Failed · Due to Order not found"); return
         match field:
@@ -1110,6 +1926,11 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(self._order_update_("Modified", order, field), self._bar_, order)
 
     def _emit_cancel_(self, action: ActionAPI) -> None:
+        """Cancels a pending order.
+
+        Args:
+            action: The action naming the order.
+        """
         order = self._orders_.pop(action.OrderID, None)
         if order is None: self._log_.error(lambda: "Action Cancel Order: Failed · Due to Order not found"); return
         self._relative_.pop(order.UID, None)
@@ -1118,9 +1939,16 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
 
     def _expiry_(self) -> Union[int, None]:
+        """Returns the earliest expiration among the pending orders, or `None`."""
         return min((datetime_to_epoch(order.ExpirationTimestamp.DateTime) for order in self._orders_.values() if order.ExpirationTimestamp is not None), default=None)
 
     def _expire_(self, order: OrderAPI, timestamp: Union[int, datetime]) -> None:
+        """Expires a pending order.
+
+        Args:
+            order: The order.
+            timestamp: The moment it expires.
+        """
         del self._orders_[order.UID]
         self._relative_.pop(order.UID, None)
         self._arm_version_ += 1
@@ -1129,11 +1957,31 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _triggered_(order: OrderAPI, ask: float, bid: float) -> bool:
+        """Tells whether the prices have reached a pending order's trigger.
+
+        Args:
+            order: The order.
+            ask: The ask.
+            bid: The bid.
+        """
         buy = order.Direction == Direction.Buy
         if order.OrderType == OrderType.Limit: return ask <= order.LimitPrice.Price if buy else bid >= order.LimitPrice.Price
         return ask >= order.StopPrice.Price if buy else bid <= order.StopPrice.Price
 
     def _fill_order_(self, order: OrderAPI, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> None:
+        """Fills a pending order at the tick that triggered it, or closes it.
+
+        A stop-limit whose tick is already beyond its limit is cancelled, and an order the account cannot afford is rejected with
+        no fill, as cTrader removes it. A filled order opens its position, its levels staying relative to the fill when they moved with the order.
+
+        Args:
+            order: The order.
+            timestamp: The tick's time.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+        """
         buy = order.Direction == Direction.Buy
         self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
         del self._orders_[order.UID]
@@ -1159,6 +2007,13 @@ class BacktestingAPI(SystemAPI):
         else: self._emit_plain_open_(opening, order.Direction, order.Volume, stop, target)
 
     def send_action(self, action: ActionAPI) -> None:
+        """Executes an action of the strategy.
+
+        An action for another lane goes to that lane's executor, which first catches up to the moment of the running one.
+
+        Args:
+            action: The action.
+        """
         if self._executors_ and action.ActionID not in (ActionID.Complete, ActionID.Init, ActionID.Execution, ActionID.Shutdown):
             executor = self._executors_[self._lane_at_(action.Security).Index]
             if executor._lane_ != self._running_:
@@ -1202,11 +2057,26 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _intrabar_(bar: BarAPI) -> list[TickAPI]:
+        """Lists a bar's six reference ticks in time order: open, ask and bid high, ask and bid low, close.
+
+        Args:
+            bar: The bar.
+        """
         ticks = {tick.Timestamp.DateTime: tick for tick in (bar.OpenPoint.BidTick, bar.HighPoint.AskTick, bar.HighPoint.BidTick, bar.LowPoint.AskTick, bar.LowPoint.BidTick, bar.ClosePoint.BidTick)}
         return [ticks[stamp] for stamp in sorted(ticks)]
 
     @staticmethod
     def _stop_level_(position: PositionAPI, ask: float, bid: float) -> tuple[Union[float, None], Union[UpdateID, None]]:
+        """Checks whether a position's stop loss or take profit is reached.
+
+        Args:
+            position: The position.
+            ask: The ask.
+            bid: The bid.
+
+        Returns:
+            The level and the update that closes the position, or `(None, None)`.
+        """
         sl = position.StopLossPrice.Price if position.StopLossPrice else None
         tp = position.TakeProfitPrice.Price if position.TakeProfitPrice else None
         if position.Direction == Direction.Buy:
@@ -1218,6 +2088,22 @@ class BacktestingAPI(SystemAPI):
         return None, None
 
     def _fill_stop_(self, position: PositionAPI, timestamp: Union[int, datetime], level: float, raw_ask: float, raw_bid: float, ask: float, bid: float, spread: float, update_id: UpdateID) -> None:
+        """Closes a position at its stop loss or take profit.
+
+        A stop loss fills at the market price of the tick and a take profit at its level, unless the walk visits every tick, where
+        it fills as the tick shows.
+
+        Args:
+            position: The position.
+            timestamp: The tick's time.
+            level: The stop or target price.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+            spread: The spread to keep around a take profit's level.
+            update_id: The update to send.
+        """
         if update_id in (UpdateID.StopLossBuyPosition, UpdateID.StopLossSellPosition) or self._walks_ticks_():
             fill_ask, fill_bid = ask, bid
         elif position.Direction == Direction.Buy:
@@ -1230,17 +2116,45 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _epoch_(timestamp: Union[int, datetime]) -> int:
+        """Converts a moment to epoch time.
+
+        Args:
+            timestamp: An epoch time or a datetime.
+        """
         return timestamp if isinstance(timestamp, int) else datetime_to_epoch(timestamp)
 
     @staticmethod
     def _datetime_(timestamp: Union[int, datetime]) -> datetime:
+        """Converts a moment to a datetime.
+
+        Args:
+            timestamp: An epoch time or a datetime.
+        """
         return epoch_to_datetime(timestamp) if isinstance(timestamp, int) else timestamp
 
     def _conversion_at_(self, timestamp: Union[int, datetime]) -> tuple:
+        """Looks up the conversion rates of the base and quote asset at a moment.
+
+        Args:
+            timestamp: The moment.
+
+        Returns:
+            The ask and bid of the base, then of the quote; `None` where the pair has no rate yet.
+        """
         stamps, (base, quote) = np.array([self._epoch_(timestamp)], dtype=np.int64), self._dataset_.Conversions[:2]
         return tuple(None if math.isnan(rate[0]) else float(rate[0]) for rate in (*TapeAPI.rates(stamps, base), *TapeAPI.rates(stamps, quote)))
 
     def _rates_(self, stamps: np.ndarray, asks: np.ndarray, bids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Computes the conversion rates of the base and quote asset for a set of ticks.
+
+        Args:
+            stamps: The ticks' times.
+            asks: The ticks' asks.
+            bids: The ticks' bids.
+
+        Returns:
+            The ask and bid of the base, then of the quote: from the conversion tapes when the account asset is neither, the pair itself when the account asset is one of them, and ones otherwise.
+        """
         ones = np.ones(stamps.size)
         if self._needs_conversion_: return (*TapeAPI.rates(stamps, self._dataset_.Conversions[0]), *TapeAPI.rates(stamps, self._dataset_.Conversions[1]))
         if self._account_asset_ == self._quote_asset_: return asks, bids, ones, ones
@@ -1248,16 +2162,40 @@ class BacktestingAPI(SystemAPI):
         return ones, ones, ones, ones
 
     def _tick_conversions_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float) -> tuple:
+        """Computes the conversion rates of a single tick, as `_rates_` does for many.
+
+        Args:
+            timestamp: The tick's time.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+        """
         if self._needs_conversion_: return self._conversion_at_(timestamp)
         if self._account_asset_ == self._quote_asset_: return raw_ask, raw_bid, 1.0, 1.0
         if self._account_asset_ == self._base_asset_: return 1.0, 1.0, 1.0 / raw_bid, 1.0 / raw_ask
         return 1.0, 1.0, 1.0, 1.0
 
     def _synth_tick_(self, timestamp: Union[int, datetime], ask: float, bid: float, raw_ask: float, raw_bid: float) -> TickAPI:
+        """Builds a tick from walked prices.
+
+        Args:
+            timestamp: The tick's time.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+            raw_ask: The tape's ask, which prices the conversions.
+            raw_bid: The tape's bid, which prices the conversions.
+        """
         ask_base, bid_base, ask_quote, bid_quote = self._tick_conversions_(timestamp, raw_ask, raw_bid)
         return TickAPI(Security=self._security_, Timestamp=self._datetime_(timestamp), Ask=ask, Bid=bid, AskBaseConversion=ask_base, BidBaseConversion=bid_base, AskQuoteConversion=ask_quote, BidQuoteConversion=bid_quote, Volume=1.0)
 
     def _span_(self, bar: BarAPI) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Returns the points a bar is walked over.
+
+        Args:
+            bar: The bar.
+
+        Returns:
+            The times, asks and bids: the tape's ticks, or the finer resolution's points, or the bar's six reference ticks.
+        """
         if self._walks_ticks_() or self._finer_():
             source = self._dataset_.Ticks if self._walks_ticks_() else self._dataset_.Points
             start, stop = self._bounds_(source.Stamps, bar.OpenPoint.BidTick.Timestamp.DateTime, bar.ClosePoint.BidTick.Timestamp.DateTime)
@@ -1266,6 +2204,19 @@ class BacktestingAPI(SystemAPI):
         return np.array([datetime_to_epoch(tick.Timestamp.DateTime) for tick in ticks], dtype=np.int64), np.array([tick.Ask.Price for tick in ticks]), np.array([tick.Bid.Price for tick in ticks])
 
     def _segment_(self, bar: BarAPI, first: int, last: int) -> Union[BarAPI, None]:
+        """Builds the bar of the part of a walked bar between two instants.
+
+        The book reads the segment's extremes to mark the open positions, so only the extremes a position can reach are searched:
+        the ask highs for shorts and the bid lows for longs.
+
+        Args:
+            bar: The walked bar.
+            first: The first instant.
+            last: The last instant.
+
+        Returns:
+            The segment, or `None` when no point of the bar lies between them.
+        """
         stamps, asks, bids = self._span_(bar)
         low, high = int(np.searchsorted(stamps, first, side="left")), int(np.searchsorted(stamps, last, side="right"))
         if high <= low: return None
@@ -1286,6 +2237,11 @@ class BacktestingAPI(SystemAPI):
                       HighPoint=PointAPI(AskTick=high_ask, BidTick=high_bid), LowPoint=PointAPI(AskTick=low_ask, BidTick=low_bid), ClosePoint=PointAPI(AskTick=closed, MidTick=closed, BidTick=closed), Volume=float(high - low))
 
     def _cut_(self, stamp: int) -> None:
+        """Hands the book the walked bar's part since the last cut, and moves the cut to an instant.
+
+        Args:
+            stamp: The instant.
+        """
         self._roll_through_(self._walked_, stamp)
         if self._segmented_ and self._mark_ == stamp: return
         segment = self._segment_(self._walked_, self._mark_, stamp)
@@ -1295,11 +2251,27 @@ class BacktestingAPI(SystemAPI):
         self._mark_, self._segmented_ = stamp, True
 
     def _touch_(self) -> None:
+        """Prepares the book for an action that changes a position.
+
+        While walking a bar it cuts the bar here; otherwise it applies the swap rolls up to now.
+        """
         stamp = datetime_to_epoch(self._tick_.Timestamp.DateTime)
         if self._walking_: self._cut_(stamp)
         else: self._accrue_(stamp)
 
     def _walk_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float) -> Iterator:
+        """Processes one walked tick: moves trailing stops, closes positions at their levels, expires and fills orders, raises margin calls and stop-outs and fires price targets.
+
+        Each event cuts the walked bar at the tick first, so the book sees the bar up to it.
+
+        Args:
+            timestamp: The tick's time.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+
+        Yields:
+            After each update queued, so the caller can hand it to the strategy before the walk goes on.
+        """
         ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
         spread = (raw_ask - raw_bid) if self._spread_type_ == SpreadType.Accurate else self._spread_value_amount_(raw_ask, raw_bid)
         stamp = self._epoch_(timestamp)
@@ -1339,10 +2311,29 @@ class BacktestingAPI(SystemAPI):
 
     @classmethod
     def _bounds_(cls, array: np.ndarray, open_ts: Union[int, datetime], close_ts: Union[int, datetime]) -> tuple[int, int]:
+        """Finds the slice of a sorted array that lies between two moments, both included.
+
+        Args:
+            array: The sorted epoch times.
+            open_ts: The first moment.
+            close_ts: The last moment.
+
+        Returns:
+            The start and stop indexes.
+        """
         if array.size == 0: return 0, 0
         return int(np.searchsorted(array, cls._epoch_(open_ts), side="left")), int(np.searchsorted(array, cls._epoch_(close_ts), side="right"))
 
     def _effective_bounds_(self, raw_ask: Union[float, np.ndarray], raw_bid: Union[float, np.ndarray]) -> tuple:
+        """Bounds the spread-adjusted prices by the raw ones, for the tick filter.
+
+        Args:
+            raw_ask: The tape's ask, or an array of them.
+            raw_bid: The tape's bid, or an array of them.
+
+        Returns:
+            The bid, the lowest the adjusted ask can be and the highest it can be, so the filter never misses a tick; `Random` is bounded by its largest spread.
+        """
         match self._spread_type_:
             case SpreadType.Points:
                 ask = raw_bid + (self._spread_value_ or 0.0) * self._contract_.PointSize
@@ -1361,6 +2352,20 @@ class BacktestingAPI(SystemAPI):
                 return raw_bid, raw_ask, raw_ask
 
     def _reachable_(self, bid_low: Union[float, np.ndarray], bid_high: Union[float, np.ndarray], ask_low: Union[float, np.ndarray], ask_high: Union[float, np.ndarray]) -> Union[bool, np.ndarray]:
+        """Tells which prices could reach something armed.
+
+        The levels are the price targets, the pending orders, the trailing stops, the stop-out and margin-call floor and every
+        position's stop loss and take profit, each with a margin of one point of the digits.
+
+        Args:
+            bid_low: The lowest bid, or an array of them.
+            bid_high: The highest bid.
+            ask_low: The lowest ask.
+            ask_high: The highest ask.
+
+        Returns:
+            A boolean, or an array of them, true where an armed level can be reached.
+        """
         pad, reach = 10.0 ** -self._digits_, False
         if self._ask_above_ is not None: reach = reach | (ask_high >= self._ask_above_ - pad)
         if self._ask_below_ is not None: reach = reach | (ask_low <= self._ask_below_ + pad)
@@ -1392,12 +2397,34 @@ class BacktestingAPI(SystemAPI):
         return reach
 
     def _gate_(self, bar: BarAPI) -> bool:
+        """Asks the tick filter's question of a whole bar through its extremes.
+
+        Args:
+            bar: The bar.
+
+        Returns:
+            `True` when the bar may reach an armed level or hold an expiry, so its ticks must be walked.
+        """
         bid_low, ask_low, _ = self._effective_bounds_(bar.LowPoint.AskTick.Ask.Price, bar.LowPoint.BidTick.Bid.Price)
         bid_high, _, ask_high = self._effective_bounds_(bar.HighPoint.AskTick.Ask.Price, bar.HighPoint.BidTick.Bid.Price)
         expiry = self._expiry_()
         return bool(self._reachable_(bid_low, bid_high, ask_low, ask_high)) or (expiry is not None and expiry <= datetime_to_epoch(bar.ClosePoint.BidTick.Timestamp.DateTime))
 
     def _stream_(self, ticks: TapeAPI, bar: BarAPI, paced: bool = False, since: Union[int, None] = None) -> Iterator[Union[int, tuple[int, float, float]]]:
+        """Yields the ticks of a bar that can reach something armed.
+
+        The candidates are found again only when an action changes what is armed. When paced, each candidate's time is announced
+        first, and the consumer may answer with a later time to skip to.
+
+        Args:
+            ticks: The tape or points to read.
+            bar: The bar.
+            paced: Whether to announce each candidate before yielding it.
+            since: A time; only later ticks are yielded.
+
+        Yields:
+            The candidate's time when paced, then its `(time, ask, bid)`.
+        """
         start, stop = self._bounds_(ticks.Stamps, bar.OpenPoint.BidTick.Timestamp.DateTime, bar.ClosePoint.BidTick.Timestamp.DateTime)
         if since is not None: start = max(start, int(np.searchsorted(ticks.Stamps, since, side="right")))
         if stop <= start: return
@@ -1424,6 +2451,15 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _points_(tape: TapeAPI, bars: pl.DataFrame) -> TapeAPI:
+        """Reduces the bars of a finer resolution to their distinct points.
+
+        Args:
+            tape: The tape the bars were built from.
+            bars: The bars, whose columns index the tape.
+
+        Returns:
+            The tape of the open, the highs, the lows and the close of each bar, each tick once, in time order.
+        """
         rows = np.sort(np.column_stack((bars["Open"].to_numpy(), bars["HighAsk"].to_numpy(), bars["HighBid"].to_numpy(), bars["LowAsk"].to_numpy(), bars["LowBid"].to_numpy(), bars["Close"].to_numpy())), axis=1)
         distinct = np.ones(rows.shape, dtype=bool)
         distinct[:, 1:] = rows[:, 1:] != rows[:, :-1]
@@ -1431,6 +2467,19 @@ class BacktestingAPI(SystemAPI):
         return TapeAPI(Security=tape.Security, Stamps=tape.Stamps[index], Asks=tape.Asks[index], Bids=tape.Bids[index], Volumes=tape.Volumes[index])
 
     def _intrabar_source_(self, bar: BarAPI, paced: bool = False, since: Union[int, None] = None) -> Iterator[Union[int, tuple[Union[int, datetime], float, float]]]:
+        """Chooses the ticks of a bar the walk visits.
+
+        `Auto` walks the tape's ticks only when the gate says the bar may reach a level; the tick resolution walks them all, a
+        finer resolution walks its points, and the bar level walks the bar's six reference ticks.
+
+        Args:
+            bar: The bar.
+            paced: Whether to announce each tick before yielding it.
+            since: A time; only later ticks are yielded.
+
+        Yields:
+            The ticks as `(time, ask, bid)`, each preceded by its time when paced.
+        """
         if self._auto_:
             if not self._gate_(bar):
                 self._skipped_ += 1
@@ -1453,10 +2502,28 @@ class BacktestingAPI(SystemAPI):
 
     @staticmethod
     def _advance_(source: Iterator, received: Union[int, None] = None) -> Union[int, tuple, None]:
+        """Takes the next item of a generator, optionally sending it a value.
+
+        Args:
+            source: The generator.
+            received: The value to send, if any.
+
+        Returns:
+            The item, or `None` when the generator ended.
+        """
         try: return source.send(received) if received is not None else next(source)
         except StopIteration: return None
 
     def _paced_walk_(self, bar: BarAPI, since: Union[int, None] = None) -> Iterator:
+        """Walks a bar, announcing each tick's time first so the clock of the lanes can interleave.
+
+        Args:
+            bar: The bar.
+            since: A time; only later ticks are walked.
+
+        Yields:
+            The time of each coming tick, and `None` after each update the walk queues.
+        """
         source = self._intrabar_source_(bar, True, since)
         item = self._advance_(source)
         while item is not None:
@@ -1466,12 +2533,26 @@ class BacktestingAPI(SystemAPI):
                 item = self._advance_(source)
 
     def _rewalk_(self, since: int, close: int) -> Iterator:
+        """Walks the current bar again from an instant, when another lane's action may have changed what is armed.
+
+        Args:
+            since: The instant to walk from.
+            close: The time to announce afterwards.
+
+        Returns:
+            What the clock sends back after the announcement.
+        """
         self._walking_ = True
         yield from self._paced_walk_(self._walked_, since)
         self._walking_ = False
         return (yield close)
 
     def _catch_up_(self, stamp: int) -> None:
+        """Brings the lane's tick and book to an instant that another lane has reached.
+
+        Args:
+            stamp: The instant.
+        """
         stamps, asks, bids = self._span_(self._walked_)
         index = int(np.searchsorted(stamps, stamp, side="left")) - 1
         if index < 0 or stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime): return
@@ -1481,6 +2562,7 @@ class BacktestingAPI(SystemAPI):
         self._cut_(stamp)
 
     def _generate_(self) -> Iterator:
+        """Generates the updates of a single-security run: the account, the security and the start of execution, then one for each bar."""
         self._enqueue_(UpdateID.Account, self.account)
         yield
         self._enqueue_(UpdateID.Security, self.security)
@@ -1492,6 +2574,18 @@ class BacktestingAPI(SystemAPI):
         tracker.close()
 
     def _traverse_(self, tracker: ProgressAPI, paced: bool) -> Iterator[Union[int, None]]:
+        """Walks the execution bars one by one.
+
+        At each bar's close it settles the bar into the book and queues the closes of every market that completes with it; it then
+        walks the next bar's ticks, which can queue updates of their own.
+
+        Args:
+            tracker: The progress of the run.
+            paced: Whether to announce the time of the next event before taking it, so several lanes can be merged on one clock.
+
+        Yields:
+            The time of the next event when paced, otherwise `None` after each update.
+        """
         bars = self._dataset_.ExecutionBars
         total = len(bars)
         clock, closing = [name for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID], self._closing_()
@@ -1525,6 +2619,11 @@ class BacktestingAPI(SystemAPI):
             self._walking_ = False
 
     def _merge_(self) -> Iterator:
+        """Generates the updates of a run of several securities on one clock.
+
+        Each lane announces the time of its next event, the earliest goes first and ties go in run order. A lane that another's
+        action reached is asked to announce again.
+        """
         self._enqueue_(UpdateID.Account, self.account)
         yield
         for executor in self._executors_:
@@ -1550,6 +2649,7 @@ class BacktestingAPI(SystemAPI):
         tracker.close()
 
     def _settle_(self) -> None:
+        """Settles the run at its end as cTrader does: updates the book with the last bar, applies the remaining swaps and charges the closing commission of the open positions."""
         if self._executors_:
             for executor in self._executors_: executor._settle_()
             self.ledger.settle()
@@ -1561,54 +2661,126 @@ class BacktestingAPI(SystemAPI):
         self.book.settle()
 
     def receive_update_id(self) -> UpdateID:
+        """Returns the identifier of the next update, advancing the feed when none is queued.
+
+        Returns:
+            The next update, or `Shutdown` when the feed is exhausted.
+        """
         if not self._uid_queue_:
             try: next(self._feed_)
             except StopIteration: return UpdateID.Shutdown
         return self._uid_queue_.popleft() if self._uid_queue_ else UpdateID.Shutdown
 
     def _receive_update_lane_(self) -> int:
+        """Pops the lane the next update belongs to."""
         return self._arg_queue_.popleft()
 
     def _receive_update_market_bar_(self) -> tuple[str, BarAPI]:
+        """Pops the market name and the bar of a closed bar."""
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
     def _receive_update_init_(self, offset: int = 1) -> InitUpdateAPI:
+        """Builds the update that starts the strategy.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return InitUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ProcessID=0)
 
     def receive_update_account(self, offset: int = 1) -> AccountAPI:
+        """Pops the account of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_security(self, offset: int = 1) -> SecurityAPI:
+        """Pops the security of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_tick(self, offset: int = 1) -> TickAPI:
+        """Pops the tick of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_bar(self, offset: int = 1) -> BarAPI:
+        """Pops the bar of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_order(self, offset: int = 1) -> Any:
+        """Pops the order of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_position(self, offset: int = 1) -> PositionAPI:
+        """Pops the position of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_trade(self, offset: int = 1) -> TradeAPI:
+        """Pops the trade of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft()
 
     def receive_update_position_trade(self, offset: int = 1) -> tuple[PositionAPI, TradeAPI]:
+        """Pops the position and the trade of the next update.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
     def receive_update_denied(self, offset: int = 1) -> tuple[ActionID, str]:
+        """Pops the action and the reason of a refusal.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
     def receive_update_exception(self, offset: int = 1) -> str:
+        """Returns an empty message: the offline engine raises no exception updates.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return ""
 
     def receive_update_margin_call(self, offset: int = 1) -> tuple[float, float]:
+        """Pops the margin level and the threshold of a margin call.
+
+        Args:
+            offset: Unused; the live engine reads its payload from it.
+        """
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
     def system_management(self) -> MachineAPI:
+        """Builds the system machine: it initializes the markets with their warmup, feeds each closed bar to its market and reports when the run ends.
+
+        Returns:
+            The machine.
+        """
         system_engine = MachineAPI(Name="System Management", Events=len(UpdateID))
 
         initialization = system_engine.state(name="Initialization")
@@ -1616,6 +2788,7 @@ class BacktestingAPI(SystemAPI):
         termination = system_engine.state(name="Termination", end=True)
 
         def execute(update: CompleteUpdateAPI):
+            """Initializes the markets of every lane with their warmup bars when execution starts."""
             for executor in reversed(self._executors_ or [self]):
                 self._enter_(executor._lane_)
                 warmup = executor._dataset_.WarmupBars
@@ -1625,6 +2798,7 @@ class BacktestingAPI(SystemAPI):
             self._transition_(self._initialization_timer_, "Initialization", self._execution_timer_)
 
         def advance(update: BarUpdateAPI):
+            """Appends the closed bar to its market, from the preloaded rows when the indicators were not computed ahead."""
             executor = self._executors_[self._lane_] if self._executors_ else self
             if executor._dataset_.IndicatorResults is None:
                 name = update.Market.Name
@@ -1638,6 +2812,7 @@ class BacktestingAPI(SystemAPI):
                 executor._advances_[name] = index + 1
 
         def report(update: CompleteUpdateAPI):
+            """Settles the run and reports its results when the strategy shuts down."""
             self._settle_()
             self._transition_(self._execution_timer_, "Execution", self._finalization_timer_)
             if self._auto_: self._log_.debug(lambda: f"Phase Resolution: Completed · Auto · {sum(executor._descended_ for executor in self._executors_ or [self])} Descended · {sum(executor._skipped_ for executor in self._executors_ or [self])} Skipped")
@@ -1653,6 +2828,7 @@ class BacktestingAPI(SystemAPI):
 
     @timer
     def run(self) -> None:
+        """Runs the strategy over the whole window."""
         self.deploy()
 
 __all__ = ["DatasetAPI", "BacktestingAPI"]

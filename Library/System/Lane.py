@@ -1,3 +1,4 @@
+"""One security of a run: `LaneAPI` bundles what a system holds per traded security."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,6 +17,11 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class LaneAPI:
+    """The parts of a run that belong to one traded security: its parameters, strategy, markets, indicators and book.
+
+    `Index` is the lane's position in the run (lane 0 is the chart's security); the optional fields are the lane's main
+    market and indicators and the technical, fundamental and sentimental ones, which a run fills in once built.
+    """
 
     Index: int
     Ticker: str
