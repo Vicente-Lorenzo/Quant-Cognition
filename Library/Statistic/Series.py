@@ -1,8 +1,20 @@
+"""Derived series of an equity curve: underwater and overwater, monthly returns, rolling Sharpe, volatility and beta, and the return distribution.
+
+Every function takes the equity as `(timestamp, value)` pairs and returns pairs, rows or buckets ready to plot.
+"""
 from Library.Database.Dataframe import np
 from Library.Statistic.Metric import series_returns
 from Library.Utility.Math import EPSILON
 
 def underwater(equity: list) -> list:
+    """Computes the drawdown of an equity curve from its running peak.
+
+    Args:
+        equity: Pairs of timestamp and equity; pairs with a None value are skipped.
+
+    Returns:
+        Pairs of timestamp and drawdown in percent (zero or negative).
+    """
     peak, series = None, []
     for stamp, value in equity:
         if value is None: continue
@@ -11,6 +23,14 @@ def underwater(equity: list) -> list:
     return series
 
 def overwater(equity: list) -> list:
+    """Computes the run-up of an equity curve from its running trough, which resets at every new peak.
+
+    Args:
+        equity: Pairs of timestamp and equity; pairs with a None value are skipped.
+
+    Returns:
+        Pairs of timestamp and run-up in percent (zero or positive).
+    """
     peak, trough, series = None, None, []
     for stamp, value in equity:
         if value is None: continue
@@ -20,6 +40,16 @@ def overwater(equity: list) -> list:
     return series
 
 def periodic(equity: list) -> list:
+    """Builds the monthly return table of an equity curve.
+
+    Each month's return is measured from the previous month's last equity, the first one from the first equity.
+
+    Args:
+        equity: Pairs of timestamp and equity; entries whose timestamp has no year and month are skipped.
+
+    Returns:
+        One row per year with the month columns `Jan` to `Dec` (None for a missing month) and the compounded `Year Total`, all in percent rounded to two decimals; empty when no timestamp qualifies.
+    """
     closes, order = {}, []
     for stamp, value in equity:
         if value is None: continue
@@ -49,11 +79,31 @@ def periodic(equity: list) -> list:
     return rows
 
 def _windows_(values: list, window: int, chunk: int = 16384):
+    """Yields the rolling windows of a series as strided views, a chunk at a time to bound memory.
+
+    Args:
+        values: The series.
+        window: The window length.
+        chunk: The number of windows per block.
+
+    Yields:
+        The offset of the block's first window and a matrix with one window per row.
+    """
     array = np.asarray(values, dtype=np.float64)
     for offset in range(0, array.size - window + 1, chunk):
         yield offset, np.lib.stride_tricks.sliding_window_view(array[offset:offset + chunk + window - 1], window)
 
 def rolling(equity: list, window: int = 63, periods: float = 252.0) -> tuple:
+    """Computes the rolling annualized Sharpe ratio and volatility of an equity curve.
+
+    Args:
+        equity: Pairs of timestamp and equity; pairs with a None value are skipped.
+        window: The number of returns per window.
+        periods: The number of periods in a year.
+
+    Returns:
+        The Sharpe pairs (zero when the window has no deviation) and the volatility pairs in percent, each stamped at the window's last return; both empty when the curve is not longer than the window.
+    """
     values = [(stamp, value) for stamp, value in equity if value is not None]
     if len(values) <= window: return [], []
     returns = [(values[index][0], values[index][1] / values[index - 1][1] - 1.0)
@@ -67,6 +117,16 @@ def rolling(equity: list, window: int = 63, periods: float = 252.0) -> tuple:
     return sharpes, volatilities
 
 def covariant(equity: list, benchmark: list, window: int = 63) -> list:
+    """Computes the rolling beta of an equity curve against a benchmark.
+
+    Args:
+        equity: Pairs of timestamp and equity.
+        benchmark: Pairs of timestamp and benchmark level; only timestamps present in both are used.
+        window: The number of returns per window.
+
+    Returns:
+        Pairs of timestamp and beta (zero when the benchmark has no variance in the window); empty when either input is empty or the paired series is not longer than the window.
+    """
     if not equity or not benchmark: return []
     reference = dict(benchmark)
     paired = [(stamp, value, reference[stamp]) for stamp, value in equity if value is not None and reference.get(stamp) is not None]
@@ -86,6 +146,15 @@ def covariant(equity: list, benchmark: list, window: int = 63) -> list:
     return betas
 
 def distribution(equity: list, buckets: int = 41) -> list:
+    """Buckets the period returns of an equity curve into a histogram.
+
+    Args:
+        equity: Pairs of timestamp and equity.
+        buckets: The number of equal-width buckets.
+
+    Returns:
+        Pairs of bucket center in percent and return count; empty with fewer returns than buckets or no spread.
+    """
     values = [value for _, value in equity if value is not None]
     returns = [value for value in series_returns(values) if value is not None]
     if len(returns) < buckets: return []

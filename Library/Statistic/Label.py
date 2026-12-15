@@ -1,3 +1,7 @@
+"""The metric-name constants of the statistics reports, and the sets that give each metric its unit.
+
+A label is built from fixed words and never carries its unit; `MONEY_METRICS`, `POINT_METRICS`, `COUNT_METRICS`, `PERCENT_METRICS` and `DAY_METRICS` hold the metrics of each unit, and every other metric is a ratio. A constants-only module, so consumers may star-import it.
+"""
 STATISTICS_METRICS_LABEL = "Statistical Metrics"
 REALIZED_BUY_INDIVIDUAL = "Realized Buy Metrics (Individual)"
 REALIZED_SELL_INDIVIDUAL = "Realized Sell Metrics (Individual)"

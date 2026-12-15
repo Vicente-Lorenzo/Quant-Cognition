@@ -1,3 +1,7 @@
+"""Compositions that turn run data into chart panes and sheets of a `WorkspaceAPI`.
+
+The trade views (`excursion`), the search and walk-forward views (`walkforward`, `convergence`, `sensitivity`, `generalization`, `drift`, `episodes`, `leaderboard` and their gatherer `analysis`, joined to a workspace by `searchspace`) and the two whole-workspace builders, `backtest` for one run and `compare` for several. Every function is pure: it reads plain lists and dictionaries and returns specs, never touching the database or Dash.
+"""
 import bisect
 from statistics import fmean
 
@@ -52,6 +56,16 @@ from Library.Statistic.Workspace import (
 from Library.Utility.Typing import MISSING
 
 def excursion(bars: list, trades: list, currency: str = "") -> list:
+    """Measures how far each trade ran in its favor and against it.
+
+    Args:
+        bars: Bar rows `(time, open, high, low, close, ...)`.
+        trades: Rows `(uid, direction, entry, exit, entry_price, exit_price, net)`; an open trade (no exit) runs to the last bar.
+        currency: The account currency, named in the net column.
+
+    Returns:
+        One row per trade with its maximum favorable and adverse excursion and its result, in percent of the entry price, and its efficiency (result over favorable excursion); empty when there are no bars or trades.
+    """
     if not bars or not trades: return []
     spine = [PointAPI.epoch(bar[0]) for bar in bars]
     outcome = f"Net ({currency})" if currency else "Net"
@@ -99,6 +113,15 @@ _BENCHMARKED_ = (
 _TINTS_ = ("equity", "benchmark0", "benchmark1", "benchmark2", "benchmark3", "balance", "long", "short")
 
 def walkforward(folds: list, elected: list = MISSING) -> tuple[list, list]:
+    """Builds the walk-forward view: the out-of-sample curves of the folds joined end to end.
+
+    Args:
+        folds: The fold records.
+        elected: The curve of the single elected model, shown rebased over the same window when it overlaps.
+
+    Returns:
+        The panes and the sheets; both empty when no fold has an equity curve.
+    """
     curve, marks = stitch(folds)
     if not curve: return [], []
     series = [SeriesAPI(key="rolling", name="Rolling Refit", color="equity", width=2, data=PointAPI.line(curve))]
@@ -111,6 +134,11 @@ def walkforward(folds: list, elected: list = MISSING) -> tuple[list, list]:
 _SEARCH_ = ("accent", "band", "up", "exit", "benchmark2", "benchmark1", "long", "short")
 
 def convergence(journal: list) -> list:
+    """Builds the pane of the best fitness found so far and the fitness of each trial, in trial order.
+
+    Returns:
+        The pane in a list; empty with fewer than two scored trials.
+    """
     trials = scored(journal)
     if len(trials) < 2: return []
     running, summit = [], None
@@ -131,6 +159,15 @@ def convergence(journal: list) -> list:
     return [PaneAPI(id="convergence", scale="index", title=f"Search Convergence · {len(trials)} Scored Trials", flex=18, format=FormatType.Value, series=trace)]
 
 def sensitivity(journal: list, budget: int = 6) -> list:
+    """Builds one pane per searched parameter showing the best and mean fitness of each value tried.
+
+    Args:
+        journal: The trial records.
+        budget: The most parameters to show.
+
+    Returns:
+        The panes; a parameter with fewer than two distinct values is skipped. Numeric values are ordered by number, the rest by text after them.
+    """
     trials = scored(journal)
     panes = []
     for name in searched(trials)[:budget]:
@@ -171,10 +208,20 @@ def sensitivity(journal: list, budget: int = 6) -> list:
     return panes
 
 def _numeric_(label: str):
+    """Parses a label as a float.
+
+    Returns:
+        The number, or None when the label is not numeric.
+    """
     try: return float(label)
     except (TypeError, ValueError): return None
 
 def generalization(folds: list) -> list:
+    """Builds the pane comparing the training and the validation fitness of each fold.
+
+    Returns:
+        The pane in a list; empty with fewer than two folds that have either score.
+    """
     marks = [record for record in folds if record.get("Training") is not None or record.get("Validation") is not None]
     if len(marks) < 2: return []
     return [PaneAPI(id="generalization", scale="index", flex=16, format=FormatType.Value, datum=0.0,
@@ -184,6 +231,13 @@ def generalization(folds: list) -> list:
                     labels=[f"Fold {record.get('Fold')}" for record in marks])]
 
 def drift(folds: list) -> list:
+    """Builds the pane following how each numeric setting elected by the folds changes from fold to fold.
+
+    Only the part after the last slash of a setting is read, and at most six settings are drawn.
+
+    Returns:
+        The pane in a list; empty with fewer than two folds or no numeric setting.
+    """
     names, marks = [], []
     for record in folds:
         settings = record.get("Settings") or {}
@@ -208,6 +262,11 @@ def drift(folds: list) -> list:
     )]
 
 def episodes(journal: list) -> list:
+    """Builds the learning-curve pane: the validation fitness per episode, one line per seed and fold.
+
+    Returns:
+        The pane in a list, limited to the first eight lines; empty with fewer than two episode records.
+    """
     passes = [record for record in journal if record.get("Episode") is not None]
     if len(passes) < 2: return []
     series = []
@@ -219,6 +278,11 @@ def episodes(journal: list) -> list:
                     title="Learning Curves · validation fitness per episode", series=series)]
 
 def leaderboard(journal: list) -> list:
+    """Lists the scored trials, best first, with their coordinates, fitness and parameters.
+
+    Returns:
+        The sheet in a list; empty when no trial is scored.
+    """
     trials = scored(journal)
     if not trials: return []
     names = searched(trials)
@@ -229,6 +293,15 @@ def leaderboard(journal: list) -> list:
     return [SheetAPI.frame(name="Candidates", columns=[*axes, "Fitness", *names], rows=rows)]
 
 def analysis(journal: list, folds: list) -> tuple[list, list]:
+    """Gathers the search diagnostics of a run: the fitness panes, and the stage, round and episode sheets that apply to its journal, then the leaderboard.
+
+    Args:
+        journal: The trial records.
+        folds: The fold records.
+
+    Returns:
+        The panes and the sheets; both empty without a journal.
+    """
     panes, sheets = [], []
     if not journal: return panes, sheets
     staged = any(record.get("Stage") is not None for record in journal)
@@ -257,6 +330,13 @@ def analysis(journal: list, folds: list) -> tuple[list, list]:
 _HEADLINES_ = {"walkforward": ("rolling", "Walk-Forward"), "growth": ("strategy", "Growth")}
 
 def headline(payload: dict) -> tuple:
+    """Picks the curve that stands for a run.
+
+    The payload's own choice (walk-forward or growth) is tried first, then growth; when neither pane has data the account equity is rebased to 100.
+
+    Returns:
+        The points and their label.
+    """
     wanted = payload.get("headline") or "growth"
     for pane in (wanted, "growth"):
         key, label = _HEADLINES_.get(pane, ("strategy", "Growth"))
@@ -266,6 +346,15 @@ def headline(payload: dict) -> tuple:
     return PointAPI.line(PointAPI.rebase(equity)), "Growth"
 
 def compare(entries: list, title: str = "Run Comparison") -> WorkspaceAPI:
+    """Builds a workspace that overlays the headline curves of several runs, rebased to 100 and thinned to one point per day, with a table of their key metrics.
+
+    Args:
+        entries: Pairs of run name and stored payload; runs without a curve are left out.
+        title: The workspace title.
+
+    Returns:
+        The workspace; with no usable run it has no panes and no sheets.
+    """
     lifted = []
     for name, payload in entries:
         points, kind = headline(payload)
@@ -292,6 +381,19 @@ def compare(entries: list, title: str = "Run Comparison") -> WorkspaceAPI:
     return WorkspaceAPI(title=title, panes=panes, sheets=sheets)
 
 def searchspace(*, workspace: WorkspaceAPI, journal: list, folds: list, elected: list = MISSING) -> WorkspaceAPI:
+    """Adds the walk-forward and search views to a workspace.
+
+    Time-scaled panes are placed before the index-scaled ones, and the headline switches to the walk-forward curve when there is one.
+
+    Args:
+        workspace: The workspace to extend; it is changed in place.
+        journal: The trial records.
+        folds: The fold records.
+        elected: The elected model's curve.
+
+    Returns:
+        The same workspace.
+    """
     walked, folded = walkforward(folds or [], elected)
     panes, sheets = analysis(journal or [], folds or [])
     timed = [pane for pane in (*walked, *panes, *workspace.panes) if pane.scale == "time"]
@@ -305,6 +407,31 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
              bars: list, equity: list, balance: list, signals=(), trades=(),
              benchmarks: dict = MISSING, directional: tuple = MISSING, volumetric: tuple = MISSING, sheets: dict = MISSING, excursions: list = MISSING,
              markers: bool = False, dealmap: bool = True, deals: int = 400, rows: int = 500) -> WorkspaceAPI:
+    """Builds the workspace of one backtest: price with trade markers, signals, balance and equity, drawdown, growth against benchmarks, rolling statistics and the tables.
+
+    Args:
+        title: The workspace title.
+        description: The subtitle.
+        currency: The account currency.
+        anchor: The moment the growth curves are rebased from.
+        bars: Bar rows `(time, open, high, low, close, ...)`; their times form the spine every series is aligned to.
+        equity: Pairs of timestamp and equity.
+        balance: Pairs of timestamp and balance.
+        signals: Rows `(time, direction signal, direction delta, volume signal, volume delta)`; the signal panes are left out when empty.
+        trades: Rows `(uid, direction, entry, exit, entry_price, exit_price, net)`.
+        benchmarks: Benchmark curves by name.
+        directional: The `(entry, exit)` threshold pairs, each `(lower, upper)`, drawn on the direction pane.
+        volumetric: The threshold pairs drawn on the volume pane.
+        sheets: Extra frames by name, shown as sheets.
+        excursions: The excursion rows; computed from the trades when missing.
+        markers: Whether the trade markers are shown by default.
+        dealmap: Whether the deal lines are shown by default.
+        deals: The most deals drawn.
+        rows: The most rows kept per sheet.
+
+    Returns:
+        The workspace.
+    """
     spine = [bar[0] for bar in bars]
     spans = {str(uid): SpanAPI(direction=direction, entry=entry, exit=exit, entryPrice=entry_price, exitPrice=exit_price, net=net)
              for uid, direction, entry, exit, entry_price, exit_price, net in trades if uid is not None and entry is not None}
@@ -317,6 +444,7 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
         if exit is not None:
             stamps.append(MarkerAPI(time=exit, position="aboveBar" if long else "belowBar", uid=uid,
                                     color="up" if long else "down", shape="square", size=0.9))
+    # The viewer requires markers in time order
     stamps.sort(key=lambda marker: PointAPI.epoch(marker.time))
     map = [DealAPI(uid=uid, color="up" if (net or 0.0) > 0.0 else "down", side=direction,
                    points=[{"time": PointAPI.epoch(entry), "value": entry_price}, {"time": PointAPI.epoch(exit), "value": exit_price}])
@@ -324,6 +452,14 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
            if None not in (entry, exit, entry_price, exit_price)]
 
     def thresholds(bounds) -> list:
+        """Builds the horizontal lines of an entry and an exit threshold pair.
+
+        Args:
+            bounds: The `(entry, exit)` pairs of `(lower, upper)`, or empty.
+
+        Returns:
+            A buy line at each upper bound and a sell line at each lower bound.
+        """
         if not bounds: return []
         lines = []
         for pair, kind, color in ((bounds[0], "Entry", "entry"), (bounds[1], "Exit", "exit")):

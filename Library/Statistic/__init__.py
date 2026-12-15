@@ -1,3 +1,7 @@
+"""Context-free trading statistics: metric labels, pure calculations, the equity curve, equity series, plot payload readers, the Dash-free workspace specs and their compositions.
+
+A foundation layer beside `Utility`: it imports nothing from Market, Book, App or System.
+"""
 from Library.Statistic.Label import (
     STATISTICS_METRICS_LABEL,
     REALIZED_BUY_INDIVIDUAL,
