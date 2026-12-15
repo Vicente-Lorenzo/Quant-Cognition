@@ -1,5 +1,8 @@
+import os
 import sys
 import json
+import time
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -139,6 +142,19 @@ def test_only_a_daemon_counts_as_a_running_scheduler(monkeypatch):
             {"Name": "System", "ProcessId": 4, "ExecutablePath": None, "CommandLine": None}]
     monkeypatch.setattr(Launcher, "processes", lambda: rows)
     assert Launcher.daemons(environment) == ["pythonw.exe 1"]
+
+def test_the_launcher_waits_for_the_processes_themselves_and_asks_again(monkeypatch):
+    found, waited = [["python.exe 41", "pythonw.exe 42"], ["python.exe 43"], []], []
+    monkeypatch.setattr(Launcher, "execute", lambda command: waited.append(command[-1]))
+    assert Launcher.settle(lambda: found.pop(0), 30.0) == []
+    assert [command.split(" -Timeout")[0] for command in waited] == ["Wait-Process -Id 41,42", "Wait-Process -Id 43"]
+    assert Launcher.settle(lambda: ["python.exe 44"], 0) == ["python.exe 44"] and len(waited) == 2
+
+@pytest.mark.skipif(os.name != "nt", reason="The launcher waits through PowerShell")
+def test_the_wait_ends_with_the_process(tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])
+    clock = time.monotonic()
+    assert Launcher.settle(lambda: [f"python.exe {child.pid}"] if child.poll() is None else [], 60.0) == [] and time.monotonic() - clock < 30
 
 def test_the_base_is_the_conda_root_above_any_environment(monkeypatch, tmp_path):
     base = tmp_path / "conda"

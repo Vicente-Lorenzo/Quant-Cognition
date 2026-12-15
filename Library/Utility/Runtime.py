@@ -407,6 +407,33 @@ def terminate(pid: Union[int, None]) -> None:
         try: process.kill()
         except psutil.Error: pass
 
+def await_exit(pids: list[int], timeout: float) -> list[int]:
+    """Waits until every given process has ended, returning the moment the last one does.
+
+    Args:
+        pids: The process ids; one already gone is ignored.
+        timeout: The longest wait in seconds.
+
+    Returns:
+        The ids still running when the time is up.
+    """
+    import psutil
+    processes = []
+    for pid in pids:
+        try: processes.append(psutil.Process(pid))
+        except psutil.Error: pass
+    return [process.pid for process in psutil.wait_procs(processes, timeout=max(timeout, 0))[1]]
+
+def subordinate(pid: Union[int, None] = None) -> None:
+    """Lowers a process's priority, so it and the processes it starts later never slow the rest of the machine down.
+
+    Args:
+        pid: The process id; this process when not given.
+    """
+    import psutil
+    try: psutil.Process(pid).nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if is_windows() else 10)
+    except (psutil.Error, OSError): pass
+
 def tether(process: subprocess.Popen) -> Union[int, None]:
     """Ties a child process to this one, so the child dies even when this process is killed outright.
 

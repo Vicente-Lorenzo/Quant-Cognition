@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import math
 import time
 import shutil
 import subprocess
@@ -62,8 +63,11 @@ def daemons(environment: Path) -> list:
     return [f"{row['Name']} {row['ProcessId']}" for row in processes() if row.get("ExecutablePath") and Path(row["ExecutablePath"]).is_relative_to(environment) and "Scheduler.py" in (row.get("CommandLine") or "") and "--daemon" in (row.get("CommandLine") or "")]
 
 def settle(probe: Callable, patience: float) -> list:
+    """Waits for the processes a probe finds to end, for at most the patience in seconds, and returns the ones still running."""
     deadline = time.monotonic() + patience
-    while (busy := probe()) and time.monotonic() < deadline: time.sleep(2)
+    # Asked again after each wait: a process that ended may have left another behind
+    while (busy := probe()) and (left := deadline - time.monotonic()) > 0:
+        execute(["powershell", "-NoProfile", "-NonInteractive", "-Command", f"Wait-Process -Id {','.join(entry.rsplit(' ', 1)[1] for entry in busy)} -Timeout {math.ceil(left)} -ErrorAction SilentlyContinue; exit 0"])
     return busy
 
 def remove(path: Path) -> bool:

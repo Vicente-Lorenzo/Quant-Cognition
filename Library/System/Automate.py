@@ -21,7 +21,7 @@ from Library.Utility.Datetime import utc_now
 from Library.Utility.IO import mkdir, read_json, write_json
 from Library.Utility.Path import inspect_local, inspect_temporary, traceback_root
 from Library.Utility.Pipe import PipeAPI
-from Library.Utility.Runtime import terminate, windowless
+from Library.Utility.Runtime import await_exit, terminate, windowless
 from Library.Utility.Typing import MISSING, Missing
 
 @dataclass(frozen=True)
@@ -155,9 +155,9 @@ class AutomateAPI:
     def _settle_(self, runs: list[Path]) -> None:
         deadline = time.monotonic() + self._timeout_
         for identifier in filter(None, map(self._identifier_, runs)):
-            while self._alive_(identifier):
-                if time.monotonic() > deadline: raise TimeoutError(f"Automate Run: Failed · Python still running after {self._timeout_:.0f}s ({identifier})")
-                time.sleep(1.0)
+            # Asked again after each wait: a process that ended may have left another behind
+            while alive := self._alive_(identifier):
+                if await_exit(alive, deadline - time.monotonic()): raise TimeoutError(f"Automate Run: Failed · Python still running after {self._timeout_:.0f}s ({identifier})")
 
     def _interrupt_(self, process: subprocess.Popen, runs: list[Path]) -> None:
         if any([TransportAPI.stop(identifier) for identifier in filter(None, map(self._identifier_, runs))]):

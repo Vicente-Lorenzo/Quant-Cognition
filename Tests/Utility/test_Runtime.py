@@ -17,7 +17,7 @@ import pytest
 
 from Library.Utility.Path import traceback_root
 import Library.Utility.Runtime as runtime
-from Library.Utility.Runtime import find_frame_package, find_host_port, find_notebook, find_packages, find_revision, find_root_package, is_linux, is_mac, is_windows, join_arguments, release, split_arguments, tether
+from Library.Utility.Runtime import await_exit, find_frame_package, find_host_port, find_notebook, find_packages, find_revision, find_root_package, is_linux, is_mac, is_windows, join_arguments, release, split_arguments, subordinate, tether
 
 def reference(arguments):
     """Splits a command line with the standard library's non-POSIX `shlex` and strips the outer quotes: the behavior `split_arguments` must match."""
@@ -92,6 +92,31 @@ def test_releasing_a_job_ends_what_is_left_in_it():
     release(job)
     child.wait(timeout=10)
     assert child.returncode is not None
+
+def test_the_wait_for_processes_ends_with_the_last_of_them_or_at_its_limit():
+    """The wait returns as soon as every process has ended, and names the ones still running when its time is up."""
+    short = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    long = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        assert set(await_exit([short.pid, long.pid], 0.1)) == {short.pid, long.pid}
+        short.stdin.close()
+        clock = time.monotonic()
+        assert await_exit([short.pid], 60) == [] and time.monotonic() - clock < 30
+    finally:
+        long.kill()
+        long.wait(timeout=10)
+    assert await_exit([long.pid, short.pid], 60) == []
+
+def test_a_subordinate_process_runs_below_the_normal_priority():
+    """The priority of the named process drops, and one already gone is ignored."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        subordinate(child.pid)
+        assert psutil.Process(child.pid).nice() == (psutil.BELOW_NORMAL_PRIORITY_CLASS if is_windows() else 10)
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+    subordinate(child.pid)
 
 def test_release_accepts_no_job():
     """Releasing None does nothing, so a caller need not check whether tethering succeeded."""

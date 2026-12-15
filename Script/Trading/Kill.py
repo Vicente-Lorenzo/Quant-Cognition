@@ -1,10 +1,7 @@
 import sys
-import time
 from pathlib import Path
 from argparse import ArgumentParser, Namespace
 from typing import Union
-
-import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -15,6 +12,7 @@ from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Run import RunAPI
 from Library.System.Deployment import DeploymentAPI
 from Library.Utility.Command import CommandAPI
+from Library.Utility.Runtime import await_exit
 from Script.Trading.Deployment import DeploymentServiceAPI
 
 class KillCommandAPI(CommandAPI):
@@ -60,17 +58,13 @@ class KillCommandAPI(CommandAPI):
             self._log_.error(lambda error=error: f"Kill Switch: Failed ({task['Name']}) · {error}")
             return None
 
-    def _settle_(self, pids: list[int]) -> None:
-        deadline = time.monotonic() + self._wait_
-        while time.monotonic() < deadline and any(psutil.pid_exists(pid) for pid in pids): time.sleep(1.0)
-
     def run(self, args: Namespace) -> int:
         manager, broker, notification = ManagerAPI(database=args.database), BrokerAPI(database=args.database), NotificationAPI(database=args.database)
         deployments = self._deployments_(manager, args.deployment)
         pids = [pid for task, _ in deployments if (pid := self._pid_(manager, task["UID"])) is not None]
         for task, _ in deployments: manager.halt(task["UID"], "Killed", by=args.user)
         closed = {task["UID"]: self._close_(broker, task, settings) or (0, 0) for task, settings in deployments}
-        self._settle_(pids)
+        await_exit(pids, self._wait_)
         failed = 0
         for task, settings in deployments:
             remaining = self._close_(broker, task, settings)
