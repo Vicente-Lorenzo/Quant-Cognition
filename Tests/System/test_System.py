@@ -1,9 +1,11 @@
+"""Tests for `SystemAPI` helpers: exporting nested columns, recording the contract, position-mode admission and netting offsets."""
 import json
 
 from Library.Database.Dataframe import pl
 from Library.System.System import SystemAPI
 
 def test_stringify_encodes_list_columns_as_json():
+    """List columns are encoded as JSON text that decodes back to the lists."""
     df = pl.DataFrame({"UID": [[2, 3], [5]]}, schema={"UID": pl.List(pl.Int64)})
     encoded = SystemAPI._stringify_(df)
     assert encoded.schema["UID"] == pl.String
@@ -11,19 +13,23 @@ def test_stringify_encodes_list_columns_as_json():
     assert [json.loads(value) for value in encoded["UID"]] == [[2, 3], [5]]
 
 def test_stringify_never_emits_a_series_repr():
+    """Encoded list cells never contain a `Series` representation."""
     df = pl.DataFrame({"UID": [[2, 3]]}, schema={"UID": pl.List(pl.Int64)})
     assert "Series" not in SystemAPI._stringify_(df)["UID"][0]
 
 def test_stringify_encodes_struct_columns_as_json():
+    """Struct columns are encoded as JSON text that decodes back to the struct."""
     df = pl.DataFrame({"Detail": [{"Position": 1, "Direction": "Sell"}]})
     encoded = SystemAPI._stringify_(df)
     assert json.loads(encoded["Detail"][0]) == {"Position": 1, "Direction": "Sell"}
 
 def test_stringify_leaves_flat_frames_untouched():
+    """A frame without nested columns keeps its schema."""
     df = pl.DataFrame({"UID": [1, 2], "Volume": [1000.0, 2000.0]})
     assert SystemAPI._stringify_(df).schema == df.schema
 
 def test_stringify_survives_a_csv_round_trip(tmp_path):
+    """Encoded columns survive a CSV write and read."""
     df = pl.DataFrame({"UID": [[2, 3], [5]], "Position": [1, 2]}, schema={"UID": pl.List(pl.Int64), "Position": pl.Int64})
     path = tmp_path / "deals.csv"
     SystemAPI._stringify_(df).write_csv(str(path))
@@ -31,6 +37,7 @@ def test_stringify_survives_a_csv_round_trip(tmp_path):
     assert [json.loads(value) for value in restored["UID"]] == [[2, 3], [5]]
 
 def test_a_run_records_its_contract_once_and_again_only_when_the_terms_change(tmp_path):
+    """The contract is written once per run and rewritten only when its terms change."""
     from types import SimpleNamespace
     from Library.Logging import LoggingAPI
     from Library.Universe.Contract import ContractAPI
@@ -50,6 +57,7 @@ def test_a_run_records_its_contract_once_and_again_only_when_the_terms_change(tm
     assert read_yaml(path, safe=False)["SwapLong"] == -3.0
 
 def test_a_run_without_a_folder_records_nothing(tmp_path):
+    """A run without a folder records no contract snapshot."""
     from types import SimpleNamespace
     from Library.Universe.Contract import ContractAPI
     system = SimpleNamespace(_security_=SimpleNamespace(Contract=ContractAPI()), _run_=None, _contract_snapshot_=None)
@@ -57,6 +65,14 @@ def test_a_run_without_a_folder_records_nothing(tmp_path):
     assert system._contract_snapshot_ is None
 
 def _book_(*positions):
+    """Build a book that holds the given positions.
+
+    Args:
+        *positions: `(UID, direction, volume, minute)` tuples.
+
+    Returns:
+        The book.
+    """
     from datetime import datetime
     from Library.Book.Book import BookAPI
     from Library.Book.Position import PositionAPI
@@ -65,12 +81,23 @@ def _book_(*positions):
     return book
 
 def _policy_(account_type, mode, book):
+    """Build a stand-in system for the offset policy, with a book, an account type and a position mode.
+
+    Args:
+        account_type: Type of the account.
+        mode: Position mode of every action.
+        book: Book that every action resolves to.
+
+    Returns:
+        The stand-in system.
+    """
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from Library.Book.Account import AccountAPI
     return SimpleNamespace(account=AccountAPI(AccountType=account_type), book=book, _book_of_=lambda action: book, _parameters_of_=lambda action: None, _position_mode_=lambda parameters=None: mode, _log_=MagicMock())
 
 def test_a_position_mode_accepts_only_the_accounts_it_can_trade_on():
+    """Each position mode accepts only the account types it can trade on and maps to the account type it needs."""
     from Library.Book.Account import AccountType
     from Library.Book.Position import PositionMode
     assert [mode.name for mode in PositionMode if mode.accepts(AccountType.Netted)] == ["Netting", "Native"]
@@ -78,6 +105,7 @@ def test_a_position_mode_accepts_only_the_accounts_it_can_trade_on():
     assert [mode.account().name for mode in PositionMode] == ["Hedged", "Netted", "Hedged", "Hedged"]
 
 def test_a_strategy_is_refused_on_an_account_its_position_mode_cannot_trade_on():
+    """Admission raises `ValueError` when the account type does not suit the position mode."""
     import pytest
     from types import SimpleNamespace
     from Library.Book.Account import AccountType
@@ -87,6 +115,7 @@ def test_a_strategy_is_refused_on_an_account_its_position_mode_cannot_trade_on()
     SystemAPI._admit_(system, AccountType.Hedged)
 
 def test_each_security_is_offset_and_admitted_under_its_own_position_mode():
+    """With several securities, each is offset under its own position mode, and admission refuses a netted account for the hybrid one."""
     import pytest
     from types import MethodType, SimpleNamespace
     from unittest.mock import MagicMock
@@ -110,6 +139,7 @@ def test_each_security_is_offset_and_admitted_under_its_own_position_mode():
     with pytest.raises(ValueError, match="Position Mode Hybrid: Refused · Needs a Hedged account · Got Netted"): SystemAPI._admit_(system, AccountType.Netted)
 
 def test_offsets_take_the_oldest_opposite_positions_first():
+    """A net open offsets the oldest opposite positions first and reports the volume left over."""
     from Library.Market.Price import Direction
     book = _book_((3, Direction.Buy, 5000.0, 2), (1, Direction.Buy, 10000.0, 0), (7, Direction.Sell, 4000.0, 1))
     plan, left = book.offsets(Direction.Sell, 12000.0, {})
@@ -118,6 +148,7 @@ def test_offsets_take_the_oldest_opposite_positions_first():
     assert ([(position.UID, volume) for position, volume in plan], left) == ([(3, 5000.0)], 15000.0)
 
 def test_a_hybrid_net_open_closes_the_oldest_opposite_positions_and_opens_the_remainder():
+    """Under the hybrid mode a net open closes or reduces the oldest opposite positions and opens only the remainder."""
     from dataclasses import replace
     from Library.Book.Account import AccountType
     from Library.Book.Position import PositionMode, PositionType
@@ -133,6 +164,7 @@ def test_a_hybrid_net_open_closes_the_oldest_opposite_positions_and_opens_the_re
     assert steps(SystemAPI._offset_(system, [replace(sell, Volume=1000.0, Net=False)])) == [("OpenSellPositionActionAPI", None, 1000.0)]
 
 def test_a_net_open_is_left_to_a_netted_account_and_refused_outside_the_hybrid_mode():
+    """A net open passes through on a netted account, is refused under hedging, and loses its net flag under hybrid when nothing offsets."""
     from Library.Book.Account import AccountType
     from Library.Book.Position import PositionMode, PositionType
     from Library.Market.Price import Direction

@@ -1,3 +1,4 @@
+"""Tests for margin in the backtesting engine: tiered leverage, used margin per position, free-margin denials, margin calls and every stop-out mode."""
 from types import SimpleNamespace
 from datetime import datetime
 
@@ -12,16 +13,37 @@ from Tests.System.test_Hedging import _hedging_, _open_
 from Tests.System.test_Netting import _Tick_
 
 def _account_(engine, equity: float, asset: str = "EUR", mode: MarginMode = MarginMode.Max, digits: int = 2):
+    """Give a test engine a stub ledger and the account settings margin depends on.
+
+    Args:
+        engine: Test engine.
+        equity: Equity of the stub ledger.
+        asset: Account asset.
+        mode: Margin mode of the account.
+        digits: Decimals of the account asset.
+
+    Returns:
+        The same engine.
+    """
     engine.ledger = SimpleNamespace(Equity=equity)
     engine.account.MarginMode = mode
     engine._account_asset_, engine._account_digits_ = asset, digits
     return engine
 
 def _denied_(engine) -> list:
+    """Collect the `NoMoney` denials queued after an action.
+
+    Args:
+        engine: Test engine.
+
+    Returns:
+        One `NoMoney` entry per denied action.
+    """
     queue = list(engine._arg_queue_)
     return [queue[index + 1] for index, item in enumerate(queue[:-1]) if item in tuple(ActionID) and queue[index + 1] == "NoMoney"]
 
 def test_the_first_tier_caps_the_leverage_and_holds_every_volume():
+    """The first leverage tier caps the leverage for every volume, and a contract without tiers uses its default leverage."""
     assert ContractAPI(Leverage="25:20").margin(1.0, 15049.5, 100.0) == pytest.approx(752.475)
     assert ContractAPI(Leverage="1000000:500|5000000:200|10000000:100").margin(2_000_000.0, 1.0, 1000.0) == pytest.approx(2_000_000 / 500)
     assert ContractAPI(Leverage="1000000:500|5000000:200|10000000:100").margin(44_000.0, 1.0, 100.0) == pytest.approx(440.0)
@@ -29,6 +51,7 @@ def test_the_first_tier_caps_the_leverage_and_holds_every_volume():
     assert ContractAPI().margin(41_000.0, 1.07319, 100.0) == pytest.approx(440.0079)
 
 def test_a_position_holds_its_volume_at_the_base_rate_over_the_leverage_rounded_down():
+    """A position's used margin is its volume at the base rate over the leverage, rounded down to the account decimals."""
     engine = _account_(_hedging_(), 1_000_000.0, asset="EUR")
     assert engine._positions_[_open_(engine, Direction.Sell, 44_000.0)].UsedMargin == 440.0
     engine = _account_(_hedging_(), 1_000_000.0, asset="USD")
@@ -37,6 +60,7 @@ def test_a_position_holds_its_volume_at_the_base_rate_over_the_leverage_rounded_
     assert engine.account.MarginUsed == 440.27
 
 def test_an_open_beyond_the_free_margin_is_denied_as_no_money():
+    """An open that exceeds the free margin is denied as `NoMoney` and leaves the positions and used margin as they were."""
     engine = _account_(_hedging_(), 1_000.0)
     _open_(engine, Direction.Buy, 60_000.0)
     before = dict(engine._positions_)
@@ -45,6 +69,7 @@ def test_an_open_beyond_the_free_margin_is_denied_as_no_money():
     assert UpdateID.Denied in engine._uid_queue_ and engine.account.MarginUsed == 600.0
 
 def test_under_max_margin_an_opposite_position_up_to_the_larger_side_needs_no_free_margin():
+    """Under max margin mode an opposite position up to the larger side adds no margin, while under sum mode it is denied."""
     engine = _account_(_hedging_(), 1_000.0)
     _open_(engine, Direction.Buy, 100_000.0)
     assert engine.account.MarginUsed == 1_000.0
@@ -56,6 +81,7 @@ def test_under_max_margin_an_opposite_position_up_to_the_larger_side_needs_no_fr
     assert len(engine._positions_) == 1 and _denied_(engine) == ["NoMoney"]
 
 def test_a_volume_change_reprices_the_whole_position_at_the_current_rate():
+    """A volume change reprices the whole position's margin at the current rate, for a decrease and for an increase."""
     engine = _account_(_hedging_(), 1_000_000.0, asset="USD")
     uid = _open_(engine, Direction.Buy, 40_000.0, ask=1.07367, bid=1.07365)
     engine._tick_ = _Tick_(1.07202, 1.07200, datetime(2024, 1, 1, 13, 0))
@@ -64,6 +90,15 @@ def test_a_volume_change_reprices_the_whole_position_at_the_current_rate():
     engine._emit_target_volume_(IncreaseBuyPositionVolumeActionAPI(PositionID=uid, Volume=50_000.0), Direction.Buy, 1)
     assert engine._positions_[uid].UsedMargin == 536.0 and engine.account.MarginUsed == 536.0
 def _stop_out_(equity: float, level: float = 30.0):
+    """Build a hedging engine with a stop-out level and the tick machinery stubbed for direct liquidation.
+
+    Args:
+        equity: Account equity.
+        level: Stop-out margin level in percent.
+
+    Returns:
+        The engine.
+    """
     engine = _account_(_hedging_(), equity)
     engine._account_stop_out_ = level
     engine.ledger = SimpleNamespace(Equity=equity, UnrealizedPnL=0.0)
@@ -74,10 +109,21 @@ def _stop_out_(equity: float, level: float = 30.0):
     return engine
 
 def _liquidate_(engine, ask: float, bid: float) -> list:
+    """Run the stop-out check at the given prices.
+
+    Args:
+        engine: Test engine.
+        ask: Ask price.
+        bid: Bid price.
+
+    Returns:
+        The margin-call updates that closed whole positions.
+    """
     list(engine._liquidate_(datetime(2024, 1, 2), ask, bid, ask, bid))
     return [item for item in engine._uid_queue_ if item in (UpdateID.MarginCallBuyPosition, UpdateID.MarginCallSellPosition)]
 
 def test_a_stop_out_closes_at_the_first_tick_at_or_below_the_level_and_not_before():
+    """A stop-out closes the position at the first tick at or below the stop-out level and does nothing before it."""
     engine = _stop_out_(1_000.0)
     _open_(engine, Direction.Sell, 90_000.0, ask=1.06618, bid=1.06616)
     assert engine.account.MarginUsed == 900.0
@@ -85,6 +131,7 @@ def test_a_stop_out_closes_at_the_first_tick_at_or_below_the_level_and_not_befor
     assert _liquidate_(engine, 1.0750, 1.0749) == [UpdateID.MarginCallSellPosition] and not engine._positions_
 
 def test_a_fair_stop_out_closes_the_position_holding_most_margin_first_and_stops_once_the_level_recovers():
+    """A fair stop-out closes the position holding the most margin first and stops once the margin level recovers."""
     engine = _stop_out_(1_000.0)
     big = _open_(engine, Direction.Sell, 50_000.0, ask=1.06669, bid=1.06667)
     _open_(engine, Direction.Sell, 40_000.0, ask=1.06704, bid=1.06702)
@@ -93,12 +140,14 @@ def test_a_fair_stop_out_closes_the_position_holding_most_margin_first_and_stops
     assert big not in engine._positions_ and len(engine._positions_) == 2 and engine.account.MarginUsed == 400.0
 
 def test_the_gate_walks_a_bar_whose_worst_price_reaches_the_stop_out():
+    """The bar gate reports a bar as reachable only when its worst price reaches the stop-out level."""
     engine = _stop_out_(1_000.0)
     _open_(engine, Direction.Sell, 90_000.0, ask=1.06618, bid=1.06616)
     assert not engine._reachable_(1.0700, 1.0710, 1.0701, 1.0711)
     assert engine._reachable_(1.0700, 1.0760, 1.0701, 1.0761)
 
 def test_a_stop_out_counts_the_other_lanes_at_their_own_latest_tick():
+    """The margin level counts the other lanes' floating PnL at each lane's own latest tick."""
     engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
     engine.account = sibling.account
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
@@ -111,6 +160,7 @@ def test_a_stop_out_counts_the_other_lanes_at_their_own_latest_tick():
     assert engine._level_at_(engine._tick_) == pytest.approx(alone + sibling._floating_(sibling._tick_) / engine.account.MarginUsed * 100.0)
 
 def test_the_side_that_changes_is_repriced_at_the_current_rate_and_the_other_side_keeps_its_price():
+    """Under sum margin only the side that changes is repriced at the current rate, and the other side keeps its margin."""
     engine = _account_(_hedging_(), 1_000_000.0, asset="USD", mode=MarginMode.Sum)
     first = _open_(engine, Direction.Buy, 41_000.0, ask=1.07321, bid=1.07319)
     sell = _open_(engine, Direction.Sell, 41_000.0, ask=1.07321, bid=1.07319)
@@ -119,10 +169,26 @@ def test_the_side_that_changes_is_repriced_at_the_current_rate_and_the_other_sid
     assert (engine._positions_[first].UsedMargin, engine._positions_[sell].UsedMargin, engine.account.MarginUsed) == (442.8, 440.0, 1325.6)
 
 def _calls_(engine) -> list:
+    """Collect the margin-call stop-out updates the engine has queued.
+
+    Args:
+        engine: Test engine.
+
+    Returns:
+        The queued updates that closed or reduced a position.
+    """
     stop_outs = (UpdateID.MarginCallBuyPosition, UpdateID.MarginCallSellPosition, UpdateID.MarginCallDecreasedBuyPositionVolume, UpdateID.MarginCallDecreasedSellPositionVolume)
     return [item for item in engine._uid_queue_ if item in stop_outs]
 
 def _two_sells_(mode: StopOutMode):
+    """Open two sell positions, one with the larger margin and one with the larger loss, under a stop-out mode.
+
+    Args:
+        mode: Stop-out mode of the engine.
+
+    Returns:
+        The engine, the larger position's UID and the more losing position's UID.
+    """
     engine = _stop_out_(1_000.0)
     engine._stop_out_mode_ = mode
     large = _open_(engine, Direction.Sell, 50_000.0, ask=1.07602, bid=1.0760)
@@ -130,6 +196,7 @@ def _two_sells_(mode: StopOutMode):
     return engine, large, losing
 
 def test_a_smart_stop_out_closes_the_least_volume_in_steps_that_lifts_the_level_above_the_stop_out():
+    """A smart stop-out reduces the position by the least volume, in steps, that lifts the margin level above the stop-out."""
     engine = _stop_out_(1_000.0)
     engine._stop_out_mode_, engine._commission_value_ = StopOutMode.Smart, 0.0
     uid = _open_(engine, Direction.Sell, 90_000.0, ask=1.06618, bid=1.06616)
@@ -138,6 +205,7 @@ def test_a_smart_stop_out_closes_the_least_volume_in_steps_that_lifts_the_level_
     assert engine._positions_[uid].Volume == 86_000.0 and engine.account.MarginUsed == 860.0
 
 def test_a_smart_stop_out_closes_the_whole_position_when_a_part_cannot_lift_the_level():
+    """A smart stop-out closes the whole position when no partial reduction can lift the margin level."""
     engine = _stop_out_(1_000.0)
     engine._stop_out_mode_ = StopOutMode.Smart
     _open_(engine, Direction.Sell, 90_000.0, ask=1.06618, bid=1.06616)
@@ -145,6 +213,7 @@ def test_a_smart_stop_out_closes_the_whole_position_when_a_part_cannot_lift_the_
     assert _calls_(engine) == [UpdateID.MarginCallSellPosition] and not engine._positions_
 
 def test_a_fair_stop_out_closes_the_most_margin_and_a_loss_stop_out_the_largest_loss():
+    """A fair stop-out closes the position with the most margin first, and a loss stop-out the one with the largest loss."""
     engine, large, losing = _two_sells_(StopOutMode.Fair)
     list(engine._liquidate_(datetime(2024, 1, 2), 1.0810, 1.0809, 1.0810, 1.0809))
     assert list(engine._positions_) == [losing]
@@ -153,11 +222,13 @@ def test_a_fair_stop_out_closes_the_most_margin_and_a_loss_stop_out_the_largest_
     assert list(engine._positions_) == [large]
 
 def test_an_all_stop_out_closes_every_position_at_once():
+    """An all stop-out closes every position in one pass."""
     engine, large, losing = _two_sells_(StopOutMode.All)
     list(engine._liquidate_(datetime(2024, 1, 2), 1.0810, 1.0809, 1.0810, 1.0809))
     assert _calls_(engine) == [UpdateID.MarginCallSellPosition, UpdateID.MarginCallSellPosition] and not engine._positions_
 
 def test_a_stop_out_closes_the_position_holding_most_margin_on_any_lane():
+    """A stop-out closes the position holding the most margin on any lane, and the other lane is caught up to that moment."""
     engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
     engine.account = sibling.account
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
@@ -172,12 +243,21 @@ def test_a_stop_out_closes_the_position_holding_most_margin_on_any_lane():
     assert caught == [engine._epoch_(datetime(2024, 1, 2))] and engine._resend_ == {1: caught[0]}
 
 def _alarmed_(levels: tuple):
+    """Build a stop-out engine with margin-call levels armed and a sell position open.
+
+    Args:
+        levels: Margin-call levels in percent, highest first.
+
+    Returns:
+        The engine.
+    """
     engine = _stop_out_(1_000.0)
     engine._margin_calls_, engine._armed_ = levels, list(levels)
     _open_(engine, Direction.Sell, 90_000.0, ask=1.06618, bid=1.06616)
     return engine
 
 def test_a_margin_call_triggers_once_as_the_level_falls_through_each_armed_level_and_rearms_above_it():
+    """A margin call triggers once as the level falls through each armed level and rearms once the level is back above it."""
     engine = _alarmed_((100.0, 50.0))
     assert engine._level_at_(engine._tick_) > 100.0
     list(engine._alarm_(datetime(2024, 1, 2), 1.0680, 1.0679, 1.0680, 1.0679))
@@ -191,6 +271,7 @@ def test_a_margin_call_triggers_once_as_the_level_falls_through_each_armed_level
     assert engine._armed_ == [100.0, 50.0]
 
 def test_the_gate_walks_a_bar_that_reaches_an_armed_margin_call_level():
+    """The bar gate reports a bar as reachable only when margin-call levels are armed and the bar reaches one."""
     engine = _alarmed_(())
     assert not engine._reachable_(1.0670, 1.0681, 1.0671, 1.0682)
     engine = _alarmed_((100.0,))

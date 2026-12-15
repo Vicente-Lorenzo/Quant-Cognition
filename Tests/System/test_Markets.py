@@ -1,3 +1,4 @@
+"""Tests for named markets in a realtime system: their declaration, validation, bar delivery order and indicator window sizing."""
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,16 +11,36 @@ from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Timeframe import Timeframe, TimeframeAPI
 
 class _Stub_(StrategyAPI):
+    """Strategy with one signal state that waits for a closed bar on the `Signal` market and no risk management."""
 
     def risk_management(self) -> None:
+        """Declare no risk management.
+
+        Returns:
+            `None`.
+        """
         return None
 
     def signal_management(self):
+        """Build the signal machine that waits for a bar closed on the `Signal` market.
+
+        Returns:
+            The machine.
+        """
         machine = self.machine("Signal Management")
         machine.state(name="Waiting").on(market="Signal", event=UpdateID.BarClosed, action=lambda update: None)
         return machine
 
 def _system_(sections: dict, timeframe: str = "H1") -> RealtimeAPI:
+    """Build a live realtime system over mocked transport and database, without assembling it.
+
+    Args:
+        sections: Parameter sections of the run.
+        timeframe: Timeframe of the run's security.
+
+    Returns:
+        The system.
+    """
     security = MagicMock()
     security.Ticker.UID = "EURUSD"
     system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=security, timeframe=TimeframeAPI(UID=timeframe), parameters=Parameter(sections, "test.yml"), iid="12345", database="Quant")
@@ -27,24 +48,36 @@ def _system_(sections: dict, timeframe: str = "H1") -> RealtimeAPI:
     return system
 
 def _connected_(sections: dict, timeframe: str = "H1") -> RealtimeAPI:
+    """Build a realtime system and run its assembly and connection.
+
+    Args:
+        sections: Parameter sections of the run.
+        timeframe: Timeframe of the run's security.
+
+    Returns:
+        The connected system.
+    """
     system = _system_(sections, timeframe)
     system._assemble_()
     SystemAPI._connect_(system)
     return system
 
 def test_a_strategy_without_markets_runs_on_one_market_named_default():
+    """A strategy that declares no markets runs on a single market named `Default`."""
     system = _connected_({"TechnicalManagement": {"ATR": ["ATR", 14]}})
     assert system.market.Name == "Default" and system.market.Default is system.market
     assert system.technical.Default is system.technical and system.technical.ATR.Name == "ATR"
     assert list(system.strategy.Markets) == ["Default"] and system.strategy.Markets["Default"].Timeframes == (Timeframe.H1,)
 
 def test_a_declared_market_names_the_update_and_wires_its_transitions():
+    """A declared market names the update's source, and a transition bound to it fires only for that market."""
     system = _connected_({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}}})
     assert system.market.Signal is system.market and system.technical.Signal.ATR is system.technical.ATR
     machine = system.strategy.signal_management()
     assert machine.handles(UpdateID.BarClosed, "Signal") and not machine.handles(UpdateID.BarClosed, "Default")
 
 def test_an_unknown_market_name_is_still_an_attribute_error():
+    """An unknown market name raises `AttributeError`."""
     system = _connected_({})
     with pytest.raises(AttributeError, match="no attribute or market 'Daily'"):
         system.market.Daily
@@ -59,16 +92,24 @@ def test_an_unknown_market_name_is_still_an_attribute_error():
                                                ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Daily": {"ATR": ["ATR", 14]}}}, "Daily names no market"),
                                                ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}, "SMA": ["SMA", 20]}}, "SMA names no market")])
 def test_what_one_market_cannot_hold_yet_is_refused_by_name(sections, refusal):
+    """Unsupported market declarations are refused with a `ValueError` that names the reason.
+
+    Args:
+        sections: Parameter sections that declare the market.
+        refusal: Text the error must match.
+    """
     with pytest.raises(ValueError, match=refusal):
         _system_(sections)._assemble_()
 
 def test_a_market_named_like_an_indicator_is_refused():
+    """A market whose name collides with an indicator raises `ValueError` on connection."""
     system = _system_({"MarketManagement": {"ATR": "H1"}, "TechnicalManagement": {"ATR": {"ATR": ["ATR", 14]}}})
     system._assemble_()
     with pytest.raises(ValueError, match="already has an attribute or indicator named ATR"):
         SystemAPI._connect_(system)
 
 def test_a_closed_bar_becomes_the_markets_last_bar_and_names_its_source():
+    """A closed bar becomes its market's last bar and the event is performed with that market as source."""
     system = _connected_({"MarketManagement": {"Signal": "H1"}})
     bar, seen = MagicMock(), []
     system.receive_update_id = MagicMock(side_effect=[UpdateID.BarClosed, UpdateID.Complete])
@@ -79,6 +120,7 @@ def test_a_closed_bar_becomes_the_markets_last_bar_and_names_its_source():
     assert system.market.Bar is bar and seen[0] == (UpdateID.BarClosed, "Signal")
 
 def test_several_timeframes_on_the_runs_security_get_a_market_and_indicators_each():
+    """Several timeframes of the run's security each get a market and indicators, with an indicator window sized per market."""
     system = _connected_({"MarketManagement": {"Daily": "D1", "Signal": "H1", "Hour": "H4"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}, "Daily": {"Trend": ["SMA", 20]}}})
     assert list(system.markets) == ["Daily", "Signal", "Hour"] and system.market is system.markets["Daily"]
     assert system.markets["Signal"].Daily is system.markets["Daily"] and system.indicators["Signal"].Technical.Daily.Trend.Name == "Trend"
@@ -87,6 +129,7 @@ def test_several_timeframes_on_the_runs_security_get_a_market_and_indicators_eac
     assert system._settling_ == {"Signal": 0, "Hour": 1, "Daily": 2} and system._deciding_ == {"Daily": 0, "Signal": 1, "Hour": 2}
 
 def test_the_system_initializes_every_markets_data_and_indicators():
+    """Initialization loads the data of the markets that have a frame and initializes every market's indicators."""
     system = _connected_({"MarketManagement": {"Signal": "H1", "Daily": "D1"}})
     for name in system.markets:
         system.markets[name] = MagicMock()
@@ -98,6 +141,7 @@ def test_the_system_initializes_every_markets_data_and_indicators():
     for name in system.markets: system.indicators[name].Technical.init_data.assert_called_once_with(system.markets[name])
 
 def test_bars_closing_together_settle_finest_first_and_decide_in_declaration_order():
+    """Bars that close together settle from the finest market and then decide in declaration order."""
     system = _connected_({"MarketManagement": {"Daily": "D1", "Signal": "H1"}})
     queue = [("Daily", "daily bar"), ("Signal", "hourly bar")]
     system.receive_update_id = MagicMock(side_effect=[UpdateID.BarClosed, UpdateID.BarClosed, UpdateID.Complete])
@@ -112,10 +156,12 @@ def test_bars_closing_together_settle_finest_first_and_decide_in_declaration_ord
     assert system.markets["Daily"].Bar == "daily bar" and system.markets["Signal"].Bar == "hourly bar"
 
 def test_a_timeframe_that_would_close_inside_the_finest_is_refused():
+    """A timeframe that does not nest in the finest raises `ValueError`."""
     with pytest.raises(ValueError, match="M45 does not nest in M30"):
         _system_({"MarketManagement": {"Fast": "M30", "Slow": "M45"}}, "M30")._assemble_()
 
 def test_a_strategy_whose_machine_never_ends_fails_at_shutdown_instead_of_spinning():
+    """A machine that never reaches an end state raises `RuntimeError` at shutdown instead of looping."""
     system = _connected_({"MarketManagement": {"Signal": "H1"}})
     system.receive_update_id = MagicMock(return_value=UpdateID.Shutdown)
     machine = system.strategy.machine("Signal Management")

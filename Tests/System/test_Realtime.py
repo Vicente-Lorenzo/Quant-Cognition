@@ -1,3 +1,4 @@
+"""Tests for `RealtimeAPI`: its state machine and warmup, decoding of wire updates (ticks, bars, orders, positions, accounts and securities), action encoding, lanes and the contract and manifest records."""
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,14 +16,35 @@ from Library.System.System import SystemType
 from Library.Universe.Timeframe import TimeframeAPI
 
 class _Stub_(StrategyAPI):
+    """Strategy without risk or signal management."""
 
     def risk_management(self) -> None:
+        """Declare no risk management.
+
+        Returns:
+            `None`.
+        """
         return None
 
     def signal_management(self) -> None:
+        """Declare no signal management.
+
+        Returns:
+            `None`.
+        """
         return None
 
 def _make_system_(system: SystemType = SystemType.Live, database: str = "Quant", **kwargs) -> RealtimeAPI:
+    """Build a realtime system over a mocked security, transport and database.
+
+    Args:
+        system: System type.
+        database: Database name.
+        **kwargs: Further arguments of the system.
+
+    Returns:
+        The system.
+    """
     p = Parameter({}, "test.yml")
     system = RealtimeAPI(
         system=system,
@@ -40,9 +62,11 @@ def _make_system_(system: SystemType = SystemType.Live, database: str = "Quant",
 
 @pytest.fixture
 def realtime_system():
+    """A live realtime system over mocked transport and database."""
     return _make_system_()
 
 def test_receive_update_id_reads_one_record(realtime_system):
+    """`receive_update_id` reads one record, keeps it as the last update and returns its identity."""
     from Library.Protocol.Update import UpdateID
     record = bytes([UpdateID.Tick.value, 1, 2, 3])
     realtime_system._receive_ = MagicMock(side_effect=[record, bytes([UpdateID.Complete.value])])
@@ -52,18 +76,22 @@ def test_receive_update_id_reads_one_record(realtime_system):
     assert realtime_system._receive_.call_count == 2
 
 def test_realtime_system_initialization(realtime_system):
+    """The system keeps the instance identifier it is given."""
     assert realtime_system._iid_ == "12345"
 
 def test_realtime_system_management_initial_state(realtime_system):
+    """The system machine starts in `Initialization`."""
     engine = realtime_system.system_management()
     assert engine.At.Name == "Initialization"
 
 def test_realtime_system_management_has_three_states(realtime_system):
+    """The system machine has the states `Initialization`, `Execution` and `Termination`."""
     engine = realtime_system.system_management()
     names = {s for s in engine._states_}
     assert names == {"Initialization", "Execution", "Termination"}
 
 def test_direct_attribute_state(realtime_system):
+    """Before a run starts, the account, book and analyses are unset and the security is the one given."""
     assert realtime_system.account is None
     assert realtime_system.security is realtime_system._security_
     assert realtime_system.market is None
@@ -73,9 +101,11 @@ def test_direct_attribute_state(realtime_system):
     assert realtime_system.book is None
 
 def test_a_cbot_run_keeps_no_write_buffer(realtime_system):
+    """A cBot run holds no book, universe or session to write to."""
     assert not hasattr(realtime_system, "_book_") and not hasattr(realtime_system, "_universe_") and not hasattr(realtime_system, "_session_")
 
 def test_market_updates_are_never_stored(realtime_system):
+    """Tick and bar updates are returned as received and never stored."""
     tick, bar = MagicMock(), MagicMock()
     realtime_system.receive_update_tick = MagicMock(return_value=tick)
     realtime_system.receive_update_bar = MagicMock(return_value=bar)
@@ -83,6 +113,7 @@ def test_market_updates_are_never_stored(realtime_system):
     assert not hasattr(realtime_system, "_market_")
 
 def test_book_updates_pass_through_without_being_stored(realtime_system):
+    """Order, position, trade, account and security updates are returned without being saved."""
     order, position, trade, account, security = MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock()
     realtime_system.receive_update_order = MagicMock(return_value=order)
     realtime_system.receive_update_position = MagicMock(return_value=position)
@@ -95,6 +126,7 @@ def test_book_updates_pass_through_without_being_stored(realtime_system):
     security.save.assert_not_called()
 
 def test_warmup_leaves_buffering_to_the_bar_receiver(realtime_system):
+    """The warmup transition reads the bar the receiver already buffered."""
     realtime_system._db_ = None
     realtime_system._indicator_window_ = lambda: 999
     bar = MagicMock()
@@ -106,6 +138,12 @@ def test_warmup_leaves_buffering_to_the_bar_receiver(realtime_system):
     assert realtime_system._warmups_[0].Bars == [bar]
 
 def test_warmup_reuses_the_database_frame_at_execution(realtime_system, monkeypatch):
+    """The history pulled at warmup is reused at execution and spliced with the buffered bars, with one database pull in all.
+
+    Args:
+        realtime_system: System under test.
+        monkeypatch: Pytest fixture that stubs the bar pull.
+    """
     from datetime import datetime, timedelta
     from Library.Database.Dataframe import pl
     from Library.Market.Market import MarketAPI
@@ -131,6 +169,7 @@ def test_warmup_reuses_the_database_frame_at_execution(realtime_system, monkeypa
     assert update.Market.init_data.call_args.args[0]["Timestamp"].to_list() == stamps
 
 def test_warmup_emits_execution_when_window_reached(realtime_system):
+    """Warmup marks the lane ready and emits `Execution` once the indicator window is reached."""
     realtime_system._db_ = None
     realtime_system._indicator_window_ = lambda: 1
     bar = MagicMock()
@@ -143,6 +182,7 @@ def test_warmup_emits_execution_when_window_reached(realtime_system):
     assert actions[0].ActionID == ActionID.Execution
 
 def test_init_market_clears_sync_buffer(realtime_system):
+    """Entering execution clears the warmup bar buffer."""
     bar = MagicMock()
     bar.Timestamp.DateTime = "ts"
     bar.dict.return_value = {}
@@ -156,6 +196,7 @@ def test_init_market_clears_sync_buffer(realtime_system):
     assert realtime_system._warmups_[0].Bars == []
 
 def test_send_serializes_to_transport(realtime_system):
+    """An action is serialized to bytes, led by its identity and lane, and sent through the transport."""
     from Library.Protocol.Action import CompleteActionAPI
     realtime_system.send_action(CompleteActionAPI())
     realtime_system._transport_.send.assert_called_once()
@@ -164,6 +205,7 @@ def test_send_serializes_to_transport(realtime_system):
     assert sent_payload[:2] == bytes((ActionID.Complete.value, 0))
 
 def test_receive_update_denied_returns_action_id_and_reason(realtime_system):
+    """A denied update decodes to the denied action's identity and the reason."""
     denied_codec = BinaryAPI('B', 'B', 'B', 's')
     realtime_system._last_update_data_ = denied_codec.pack(77, 0, ActionID.OpenBuyPosition.value, "no margin")
     action_id, reason = realtime_system.receive_update_denied()
@@ -171,20 +213,37 @@ def test_receive_update_denied_returns_action_id_and_reason(realtime_system):
     assert reason == "no margin"
 
 def test_receive_update_exception_returns_reason(realtime_system):
+    """An exception update decodes to its reason."""
     exception_codec = BinaryAPI('B', 'B', 's')
     realtime_system._last_update_data_ = exception_codec.pack(78, 0, "disconnect")
     assert realtime_system.receive_update_exception() == "disconnect"
 
 def _security_payload_(extra_day: int = 3, trading_mode: int = 0, leverage: str = "1000000:500|5000000:200") -> bytes:
+    """Build a security update as the connector sends it.
+
+    Args:
+        extra_day: Triple swap weekday, or -1 for none.
+        trading_mode: cTrader trading mode code.
+        leverage: Leverage tiers.
+
+    Returns:
+        The packed update.
+    """
     return b'\x00\x00' + RealtimeAPI._binary_security_.pack(1, "EUR", "USD", "Euro vs US Dollar", 5, 0.00001, 0.0001, 100000, 1000.0, 10000000.0, 1000.0, 1, 30.0, 0, -1.5, -1.2, extra_day, trading_mode, leverage)
 
 def _stored_security_():
+    """Build a stored EURUSD security with an empty contract.
+
+    Returns:
+        The security.
+    """
     from Library.Universe.Contract import ContractAPI
     from Library.Universe.Security import SecurityAPI
     from Library.Universe.Ticker import ContractType
     return SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(UID=1))
 
 def test_receive_update_security_updates_and_returns_security(realtime_system):
+    """A security update fills the stored security's ticker and contract and returns it."""
     from Library.Universe.Contract import CommissionMode, SwapMode, TradingMode
     from Library.Utility.Datetime import Weekday
     realtime_system._security_ = _stored_security_()
@@ -200,6 +259,7 @@ def test_receive_update_security_updates_and_returns_security(realtime_system):
     assert sec.Contract.Leverage == "1000000:500|5000000:200" and sec.Contract.tiers() == [(1000000.0, 500.0), (5000000.0, 200.0)]
 
 def test_a_security_update_reads_ctraders_own_trading_modes_and_a_missing_triple_swap_day(realtime_system):
+    """A security update maps cTrader's trading modes and reads a missing triple-swap day as `None`."""
     from Library.Universe.Contract import TradingMode
     expected = {0: TradingMode.Enabled, 1: TradingMode.CloseOnlyMode, 2: TradingMode.DisabledWithPendingsExecution, 3: TradingMode.DisabledWithoutPendingsExecution}
     for mode, trading in expected.items():
@@ -209,6 +269,7 @@ def test_a_security_update_reads_ctraders_own_trading_modes_and_a_missing_triple
         assert contract.TradingMode == trading and contract.SwapExtraDay is None
 
 def test_a_security_without_stored_terms_takes_the_ones_the_connector_sends(realtime_system):
+    """A security without a stored contract takes the one the connector sends."""
     security = _stored_security_()
     security._contract_ = None
     realtime_system._security_ = security
@@ -217,6 +278,7 @@ def test_a_security_without_stored_terms_takes_the_ones_the_connector_sends(real
     assert contract is not None and contract.Digits == 5 and contract._owner_ is security
 
 def test_a_stop_limit_order_takes_its_limit_from_the_trigger_and_the_range_and_a_limit_order_from_its_price(realtime_system):
+    """A stop-limit order's limit is its stop price offset by the limit range, and a limit order's limit is its own price."""
     from Library.Book.Order import OrderType
     from Library.Market.Price import Direction
     realtime_system._security_ = _stored_security_()
@@ -233,6 +295,7 @@ def test_a_stop_limit_order_takes_its_limit_from_the_trigger_and_the_range_and_a
     assert (order.OrderType, order.LimitPrice.Price, order.StopPrice) == (OrderType.Limit, 1.06953, None)
 
 def test_a_position_update_carries_the_accounts_used_margin_and_its_trade_follows(realtime_system):
+    """A position update sets the position's margin and the account's used margin, and the trade record after it is decoded together."""
     from Library.Book.Account import AccountAPI
     realtime_system._security_ = _stored_security_()
     realtime_system._last_update_data_ = _security_payload_()
@@ -246,6 +309,7 @@ def test_a_position_update_carries_the_accounts_used_margin_and_its_trade_follow
     assert (closed.UID, closed.Position.UID, closed.ExitPrice.Price, closed.Label) == (9, 7, 1.075, "lb")
 
 def test_exit_closes_the_stack():
+    """Leaving the system closes its stack and marks it disconnected."""
     system = _make_system_()
     calls = []
     system._connected_ = True
@@ -255,6 +319,11 @@ def test_exit_closes_the_stack():
     assert calls == ["stack_exit"] and system._connected_ is False
 
 def test_a_wire_contract_is_recorded_with_its_own_provenance(tmp_path):
+    """A contract received from the wire is written to the run's input with the connector as its source.
+
+    Args:
+        tmp_path: Run folder.
+    """
     from datetime import datetime
     from types import SimpleNamespace
     from Library.Universe.Contract import ContractAPI
@@ -272,6 +341,7 @@ def test_a_wire_contract_is_recorded_with_its_own_provenance(tmp_path):
     assert written["UpdatedAt"] > datetime(2026, 9, 10, 18, 30)
 
 def test_a_wire_bar_carries_both_sides_and_the_mid_of_each_extreme(realtime_system):
+    """A wire bar carries the ask and bid sides and the mid of each extreme point."""
     import struct
     from Library.Protocol.Update import UpdateID
     realtime_system._security_ = None
@@ -287,6 +357,7 @@ def test_a_wire_bar_carries_both_sides_and_the_mid_of_each_extreme(realtime_syst
     assert bar.OpenPoint.MidTick is bar.OpenPoint.AskTick and bar.GapPoint.MidTick is bar.GapPoint.BidTick
 
 def test_the_market_prices_at_the_side_its_strategy_declares():
+    """The market prices at the bid by default and at the mid when the strategy declares it."""
     from Library.Market.Price import PriceMode
     system = _make_system_()
     system._assemble_()
@@ -296,6 +367,7 @@ def test_the_market_prices_at_the_side_its_strategy_declares():
     assert system.market.ClosePoints.Price is system.market.ClosePoints.Mid and system.market.Ticks.Price is system.market.Ticks.Mid
 
 def test_a_wire_bar_names_its_market_and_carries_that_markets_timeframe(realtime_system):
+    """A wire bar names its market by index and carries that market's timeframe."""
     import struct
     from Library.Protocol.Update import UpdateID
     from Library.Strategy.Markets import MarketsAPI
@@ -307,6 +379,7 @@ def test_a_wire_bar_names_its_market_and_carries_that_markets_timeframe(realtime
     assert name == "Daily" and bar.Timeframe.UID == "D1" and bar.ClosePoint.Bid.Price == ticks[8][2] and bar.Volume == 42.0
 
 def test_the_handshake_names_the_markets_and_the_tickers_in_order(realtime_system):
+    """The handshake lists the markets and the broker symbols in order."""
     from types import SimpleNamespace
     from Library.Strategy.Markets import MarketsAPI
     realtime_system._markets_ = MarketsAPI.declare({"Signal": "H1", "Daily": "D1", "Minute": "M1"}, "M1")
@@ -318,6 +391,7 @@ def test_the_handshake_names_the_markets_and_the_tickers_in_order(realtime_syste
     assert (actions[0].Markets, actions[0].Tickers) == ("H1|D1|M1", "EURUSD|US 500")
 
 def test_a_refused_run_reads_the_handshake_and_answers_shutdown(realtime_system):
+    """A refused run reads the handshake, arms the watchdog and answers shutdown, and tolerates a transport timeout."""
     from Library.Protocol.Update import UpdateID
     realtime_system._transport_.receive.side_effect = [bytes([UpdateID.Init.value, 0]) + RealtimeAPI._binary_init_.pack(4242), bytes([UpdateID.Account.value, 0]), bytes([UpdateID.Complete.value, 0])]
     realtime_system._refuse_()
@@ -327,9 +401,21 @@ def test_a_refused_run_reads_the_handshake_and_answers_shutdown(realtime_system)
     realtime_system._refuse_()
 
 def test_the_spread_cost_follows_each_fill_like_the_broker_mirror(realtime_system):
+    """The spread cost of a position follows each fill, as the broker mirror computes it."""
     from Library.Protocol.Binary import BinaryAPI
     from Library.Protocol.Update import UpdateID
     def prefix(update_id, ask, bid, rate):
+        """Build the head of a bar-style update that holds nine identical ticks.
+
+        Args:
+            update_id: Update identity.
+            ask: Ask price of every tick.
+            bid: Bid price of every tick.
+            rate: Quote conversion of every tick.
+
+        Returns:
+            The packed bytes.
+        """
         ticks = b"".join(RealtimeAPI._binary_tick_.pack(0, ask, bid, 1.0, 1.0, rate, rate, 1.0) for _ in range(9))
         return bytes([update_id.value, 0]) + BinaryAPI.INT64.pack(0) + ticks + BinaryAPI.FLOAT64.pack(0.0)
     held = MagicMock(Volume=10000.0, SpreadPnL=MagicMock(PnL=-1.0))
@@ -343,6 +429,7 @@ def test_the_spread_cost_follows_each_fill_like_the_broker_mirror(realtime_syste
     assert realtime_system._position_spread_(9, 4000.0) is None and realtime_system._trade_spread_(9, 4000.0) is None
 
 def test_a_context_warmup_keeps_one_bar_per_label_and_prefers_the_wire():
+    """Splicing the database history with the wire bars keeps one bar per label and prefers the wire's."""
     from datetime import datetime
     from Library.Database.Dataframe import pl
     hours = [datetime(2026, 10, 7, hour) for hour in (19, 20, 21)]
@@ -353,6 +440,12 @@ def test_a_context_warmup_keeps_one_bar_per_label_and_prefers_the_wire():
     assert RealtimeAPI._splice_(frame, None) is frame and RealtimeAPI._splice_(frame.clear(), stream) is stream
 
 def test_an_account_update_records_its_currency_type_digits_and_margin_terms_in_the_manifest(realtime_system, tmp_path):
+    """An account update records the currency, account type, digits, leverage, stop-out and margin mode in the run manifest.
+
+    Args:
+        realtime_system: System under test.
+        tmp_path: Run folder.
+    """
     import json
     from Library.Book.Account import AccountType
     realtime_system._run_ = tmp_path
@@ -364,12 +457,19 @@ def test_an_account_update_records_its_currency_type_digits_and_margin_terms_in_
     assert json.loads((tmp_path / "Run.json").read_text(encoding="utf-8")) == {"System": "Live", "Currency": "EUR", "AccountType": "Netted", "AssetDigits": 2, "Leverage": 100.0, "StopOut": 50.0, "MarginMode": "Max"}
 
 def test_an_account_the_strategy_cannot_trade_on_is_refused_before_any_action(realtime_system):
+    """An account the strategy's position mode cannot trade on is refused with `ValueError` before any action."""
     realtime_system._refuse_ = MagicMock()
     realtime_system._last_update_data_ = b'\x00\x00' + RealtimeAPI._binary_account_.pack("1", "Demo", 1, "EUR", 2, 10000.0, 10000.0, 0.0, 100.0, 0.0, 10000.0, 0.0, 50.0, 1)
     with pytest.raises(ValueError, match="Position Mode Hedging: Refused · Needs a Hedged account · Got Netted"): realtime_system.receive_update_account()
     realtime_system._refuse_.assert_called_once()
 
 def test_a_currency_without_decimals_records_zero_digits(realtime_system, tmp_path):
+    """A currency without decimals records zero digits.
+
+    Args:
+        realtime_system: System under test.
+        tmp_path: Run folder.
+    """
     import json
     realtime_system._run_ = tmp_path
     (tmp_path / "Run.json").write_text(json.dumps({"System": "Live"}), encoding="utf-8")
@@ -378,6 +478,11 @@ def test_a_currency_without_decimals_records_zero_digits(realtime_system, tmp_pa
     assert json.loads((tmp_path / "Run.json").read_text(encoding="utf-8"))["AssetDigits"] == 0
 
 def _lanes_system_() -> RealtimeAPI:
+    """Build a two-lane realtime system for EURUSD and GBPUSD.
+
+    Returns:
+        The assembled system.
+    """
     securities = [_stored_security_(), _stored_security_()]
     securities[1].Ticker.UID = "GBPUSD"
     system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=securities, timeframe=TimeframeAPI(UID="H1"), parameters=Parameter({}, "test.yml"), iid="12345", database="Quant")
@@ -386,12 +491,14 @@ def _lanes_system_() -> RealtimeAPI:
     return system
 
 def test_a_record_names_its_lane_in_the_byte_after_its_identity():
+    """A record names its lane in the byte after its identity."""
     from Library.Protocol.Update import UpdateID
     system = _lanes_system_()
     system._last_update_data_ = bytes([UpdateID.Tick.value, 1])
     assert system._receive_update_lane_() == 1 and [lane.Ticker for lane in system.lanes] == ["EURUSD", "GBPUSD"]
 
 def test_an_action_carries_the_lane_of_its_security():
+    """A sent action carries the lane of its security, and lane 0 without one."""
     from Library.Protocol.Action import CloseBuyPositionActionAPI
     system = _lanes_system_()
     system.send_action(CloseBuyPositionActionAPI(PositionID=5, Security="GBPUSD"))
@@ -400,6 +507,7 @@ def test_an_action_carries_the_lane_of_its_security():
     assert system._transport_.send.call_args.args[0][:2] == bytes((ActionID.CloseBuyPosition.value, 0))
 
 def test_execution_waits_for_every_lane_to_warm_up():
+    """Execution starts only once every lane has warmed up."""
     system = _lanes_system_()
     system._indicator_window_ = lambda *args: 1
     warmup = next(transition for transition in system.system_management().state(name="Initialization")._transitions_ if transition is not None and getattr(transition.Action, "__name__", "") == "warmup")
@@ -409,6 +517,7 @@ def test_execution_waits_for_every_lane_to_warm_up():
     assert [state.Ready for state in system._warmups_] == [True, True]
 
 def test_a_security_update_fills_its_own_lanes_contract():
+    """A security update fills the contract of the lane it names and leaves the others."""
     system = _lanes_system_()
     system._enter_(1)
     system._last_update_data_ = _security_payload_()

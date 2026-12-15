@@ -1,3 +1,4 @@
+"""Tests for pending orders in the backtesting engine: levels carried through moves and fills, affordability, volume checks and expiry."""
 from itertools import count
 from datetime import datetime
 
@@ -15,6 +16,14 @@ from Tests.System.test_Netting import _Tick_, _fill_ as _net_
 MOMENT = datetime(2024, 1, 1, 12, 0)
 
 def _book_(equity: float = 1_000_000.0):
+    """Build a hedging engine with an account and the order machinery stubbed for direct calls.
+
+    Args:
+        equity: Account equity.
+
+    Returns:
+        The engine; order ids count down from -1.
+    """
     engine = _account_(_hedging_(), equity)
     engine._oids_ = count(start=-1, step=-1)
     engine._synth_tick_ = lambda timestamp, ask, bid, raw_ask, raw_bid: _Tick_(ask, bid, timestamp)
@@ -23,17 +32,46 @@ def _book_(equity: float = 1_000_000.0):
     return engine
 
 def _place_(engine, action) -> int:
+    """Place a pending order through the engine.
+
+    Args:
+        engine: Test engine.
+        action: Order action to place.
+
+    Returns:
+        The UID of the placed order.
+    """
     engine._emit_order_(action)
     return next(reversed(engine._orders_))
 
 def _fill_(engine, uid: int, ask: float, bid: float):
+    """Fill an order at the given prices.
+
+    Args:
+        engine: Test engine.
+        uid: UID of the order to fill.
+        ask: Ask price of the fill.
+        bid: Bid price of the fill.
+
+    Returns:
+        The newest position, or `None` when the fill opened none.
+    """
     engine._fill_order_(engine._orders_[uid], MOMENT, ask, bid, ask, bid)
     return next(reversed(engine._positions_.values()), None)
 
 def _levels_(item) -> tuple:
+    """Read the stop loss and take profit prices of an order or a position.
+
+    Args:
+        item: Order or position.
+
+    Returns:
+        The `(stop loss, take profit)` prices.
+    """
     return item.StopLossPrice.Price, item.TakeProfitPrice.Price
 
 def test_a_moved_order_carries_its_stop_and_target_and_its_position_takes_them_from_the_fill():
+    """Moving an order's limit price shifts its stop and target by the same distance, and the position takes levels from the fill price."""
     engine = _book_()
     uid = _place_(engine, OpenBuyLimitOrderActionAPI(Volume=10_000.0, LimitPrice=1.06953, StopLoss=1.06753, TakeProfit=1.07353))
     engine._emit_amend_(ModifyBuyLimitOrderLimitPriceActionAPI(OrderID=uid, LimitPrice=1.07128), "LimitPrice")
@@ -42,12 +80,14 @@ def test_a_moved_order_carries_its_stop_and_target_and_its_position_takes_them_f
     assert position.EntryPrice.Price == 1.0711 and _levels_(position) == (1.0691, 1.0751)
 
 def test_an_untouched_order_keeps_its_levels_through_a_fill_with_slippage():
+    """An unmoved order keeps its stop and target absolute through a fill at a slipped price."""
     engine = _book_()
     uid = _place_(engine, OpenSellStopOrderActionAPI(Volume=10_000.0, StopPrice=1.0685, StopLoss=1.0705, TakeProfit=1.0645))
     position = _fill_(engine, uid, 1.0684, 1.0683)
     assert position.EntryPrice.Price == 1.0683 and _levels_(position) == (1.0705, 1.0645)
 
 def test_a_moved_stop_limit_keeps_its_range_and_a_stop_set_after_the_move_stays_where_it_was_set():
+    """Moving a stop-limit order shifts its limit, stop and target together, while a stop loss set afterwards stays as set."""
     engine = _book_()
     uid = _place_(engine, OpenBuyStopLimitOrderActionAPI(Volume=10_000.0, StopPrice=1.07753, LimitPrice=1.07803, StopLoss=1.07553, TakeProfit=1.08153))
     engine._emit_amend_(ModifyBuyStopLimitOrderStopPriceActionAPI(OrderID=uid, StopPrice=1.07853), "StopPrice")
@@ -58,6 +98,7 @@ def test_a_moved_stop_limit_keeps_its_range_and_a_stop_set_after_the_move_stays_
     assert _levels_(position) == (1.076, 1.0826)
 
 def test_a_triggered_order_the_account_cannot_afford_is_closed_without_a_fill_or_a_denial():
+    """A triggered order the account cannot afford is closed as rejected, with neither a fill nor a denial queued."""
     engine = _book_(equity=50.0)
     uid = _place_(engine, OpenBuyLimitOrderActionAPI(Volume=10_000.0, LimitPrice=1.07, StopLoss=None, TakeProfit=None))
     order = engine._orders_[uid]
@@ -67,6 +108,7 @@ def test_a_triggered_order_the_account_cannot_afford_is_closed_without_a_fill_or
 
 @pytest.mark.parametrize("held, volume, affordable", [(None, 10_000.0, False), (Direction.Buy, 1_000.0, True), (Direction.Buy, 2_000.0, False), (Direction.Sell, 1_000.0, True), (Direction.Sell, 20_000.0, False)])
 def test_a_netted_fill_needs_margin_only_for_what_it_adds(held, volume, affordable):
+    """Under netting a fill needs margin only for the volume it adds beyond what offsets the held position."""
     engine = _book_(equity=60.0)
     engine._netting_ = True
     if held is not None:
@@ -75,6 +117,7 @@ def test_a_netted_fill_needs_margin_only_for_what_it_adds(held, volume, affordab
         engine.ledger.Equity = 60.0
     assert engine._affordable_(Direction.Buy, volume) is affordable
 def test_a_volume_outside_the_contract_is_denied_as_bad_volume_on_every_path():
+    """An open, an order amendment and a position volume change outside the contract limits are each denied as `BadVolume` and change nothing."""
     engine = _book_()
     contract = engine._contract_
     engine._emit_open_(OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=contract.VolumeMax + contract.VolumeStep, StopLoss=None, TakeProfit=None), Direction.Buy)
@@ -86,6 +129,7 @@ def test_a_volume_outside_the_contract_is_denied_as_bad_volume_on_every_path():
     assert engine._orders_[uid].Volume == 10_000.0 and engine._positions_[held].Volume == 10_000.0 and len(engine._positions_) == 1
 
 def test_an_order_expires_at_the_first_tick_at_or_after_its_expiry_before_its_trigger_is_checked():
+    """An order expires at the first tick at or after its expiry, before its trigger is checked, and never fills."""
     engine = _book_()
     uid = _place_(engine, OpenBuyLimitOrderActionAPI(Volume=10_000.0, LimitPrice=1.07, StopLoss=None, TakeProfit=None, Expiry=datetime(2024, 1, 1, 14)))
     order = engine._orders_[uid]
@@ -97,6 +141,7 @@ def test_an_order_expires_at_the_first_tick_at_or_after_its_expiry_before_its_tr
     assert UpdateID.ExpiredBuyLimitOrder in engine._uid_queue_ and UpdateID.FilledBuyLimitOrder not in engine._uid_queue_
 
 def test_an_order_expiry_can_be_moved_or_removed():
+    """An order's expiry can be moved, which postpones expiration, or removed, which makes it good till cancel."""
     engine = _book_()
     uid = _place_(engine, OpenBuyLimitOrderActionAPI(Volume=10_000.0, LimitPrice=1.07, StopLoss=None, TakeProfit=None, Expiry=datetime(2024, 1, 1, 14)))
     engine._emit_amend_(ModifyBuyLimitOrderExpiryActionAPI(OrderID=uid, Expiry=datetime(2024, 1, 1, 16)), "Expiry")

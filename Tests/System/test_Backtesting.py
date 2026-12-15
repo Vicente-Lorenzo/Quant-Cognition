@@ -1,3 +1,4 @@
+"""Tests for `BacktestingAPI`: spread, commission and swap models, the roll schedule, stop levels, currency conversion, intrabar walking and its gate, dataset caching and sharing, account settings, deliverable scoping and the worker payload."""
 import pytest
 import random
 
@@ -20,6 +21,14 @@ from Library.Utility.Math import quantize
 from Library.Utility.Typing import MISSING
 
 def _dataset_(**overrides):
+    """Build a dataset with empty defaults.
+
+    Args:
+        **overrides: Fields that replace the defaults.
+
+    Returns:
+        The dataset.
+    """
     fields = dict(
         WarmupBars=None,
         ExecutionBars=[],
@@ -30,25 +39,64 @@ def _dataset_(**overrides):
     return DatasetAPI(**fields)
 
 def _nights_(engine, entry, exit):
+    """Count the swap rolls between two moments.
+
+    Args:
+        engine: Test engine.
+        entry: Entry moment.
+        exit: Exit moment.
+
+    Returns:
+        The number of nights charged.
+    """
     stamps, days = engine._rolls_
     return int(days[np.searchsorted(stamps, datetime_to_epoch(entry), side="right"):np.searchsorted(stamps, datetime_to_epoch(exit), side="left")].sum())
 
 def _contract_():
+    """Build an EURUSD-like contract with swap in pips rolling at 20:59 UTC and triple on Wednesday.
+
+    Returns:
+        The contract.
+    """
     return ContractAPI(PointSize=0.00001, PipSize=0.0001, LotSize=100000, Commission=45.0, CommissionMode=CommissionMode.BaseAssetPerMillionVolume, SwapLong=-2.445, SwapShort=-0.105, SwapMode=SwapMode.Pips, SwapPeriod=24, SwapTime=1259, SwapExtraDay=Weekday.Wednesday, SwapWeekends=False)
 
 class _Price_:
+    """Stub price that wraps a value."""
 
     def __init__(self, price):
+        """Wrap a price.
+
+        Args:
+            price: Price value.
+        """
         self.Price = price
 
 class _Position_:
+    """Stub position with a direction and optional stop levels."""
 
     def __init__(self, direction, stop_loss=None, take_profit=None):
+        """Build the position.
+
+        Args:
+            direction: Side of the position.
+            stop_loss: Stop loss price, or `None`.
+            take_profit: Take profit price, or `None`.
+        """
         self.Direction = direction
         self.StopLossPrice = _Price_(stop_loss) if stop_loss is not None else None
         self.TakeProfitPrice = _Price_(take_profit) if take_profit is not None else None
 
 def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accurate, None), swap=(SwapType.Accurate, None, None)):
+    """Build a bare backtesting engine with a contract, a roll schedule and fee models, and no data.
+
+    Args:
+        spread: Spread type and value.
+        commission: Commission type and value.
+        swap: Swap type, long value and short value.
+
+    Returns:
+        The engine.
+    """
     engine = object.__new__(BacktestingAPI)
     engine._contract_ = _contract_()
     engine._start_, engine._stop_ = datetime(2015, 1, 1), datetime(2024, 1, 1)
@@ -63,62 +111,75 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     return engine
 
 def test_spread_points():
+    """A points spread is a fixed number of points above the bid."""
     engine = _engine_(spread=(SpreadType.Points, 2.0))
     assert engine._spread_value_amount_(1.10005, 1.10000) == pytest.approx(2.0 * 0.00001)
     assert engine._effective_ask_bid_(1.10005, 1.10000) == pytest.approx((1.10000 + 2.0 * 0.00001, 1.10000))
 
 def test_spread_percentage():
+    """A percentage spread is that percentage of the bid."""
     engine = _engine_(spread=(SpreadType.Percentage, 0.01))
     assert engine._spread_value_amount_(1.2, 1.1) == pytest.approx(0.01 / 100.0 * 1.1)
 
 def test_spread_accurate_takes_the_tape():
+    """An accurate spread is the recorded ask minus bid, and prices pass through unchanged."""
     engine = _engine_(spread=(SpreadType.Accurate, None))
     assert engine._spread_value_amount_(1.10005, 1.10000) == pytest.approx(1.10005 - 1.10000)
     assert engine._effective_ask_bid_(1.10005, 1.10000) == (1.10005, 1.10000)
 
 def test_spread_random_bounded_and_reproducible():
+    """A random spread stays within its bound and repeats for the same seed."""
     engine = _engine_(spread=(SpreadType.Random, 3.0))
     values = [engine._spread_value_amount_(1.1, 1.1) for _ in range(100)]
     assert all(0.0 <= v <= 3.0 * 0.00001 for v in values)
     assert _engine_(spread=(SpreadType.Random, 3.0))._spread_value_amount_(1.1, 1.1) == values[0]
 
 def test_commission_points():
+    """A points commission charges the points on the volume, converted to the account currency."""
     engine = _engine_(commission=(CommissionType.Points, 1.0))
     assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(10000.0 * (-1.0 * 0.00001) * (1.0 / 1.1))
 
 def test_commission_percentage():
+    """A percentage commission charges that percentage of the volume."""
     engine = _engine_(commission=(CommissionType.Percentage, 1.0))
     assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-1.0 / 100.0 * 10000.0)
 
 def test_commission_amount():
+    """An amount commission charges the same amount per deal."""
     engine = _engine_(commission=(CommissionType.Amount, 5.0))
     assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-5.0)
 
 def test_commission_per_unit_is_charged_on_the_volume_in_the_account_currency():
+    """A per-unit commission charges on the volume, in the account currency."""
     engine = _engine_(commission=(CommissionType.Units, 0.000035))
     assert engine._commission_(100000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-3.5)
     assert engine._commission_(250000.0, 150.0, 1.0, 1.0 / 150.0) == pytest.approx(-8.75)
 
 def test_commission_per_lot_is_the_same_amount_on_every_pair():
+    """A per-lot commission charges the same amount on every pair."""
     engine = _engine_(commission=(CommissionType.Lots, 3.5))
     assert engine._commission_(100000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-3.5)
     assert engine._commission_(250000.0, 150.0, 1.0, 1.0 / 150.0) == pytest.approx(-8.75)
 
 def test_commission_accurate_base_per_million():
+    """An accurate base-asset-per-million commission follows the contract."""
     engine = _engine_()
     assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(10000.0 * (-45.0 / 1_000_000) * 1.0)
 
 def test_commission_accurate_per_lot():
+    """An accurate per-lot commission follows the contract."""
     engine = _engine_()
     engine._contract_.CommissionMode = CommissionMode.BaseAssetPerOneLot
     assert engine._commission_(100000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(1.0 * -45.0 * 1.0)
 
 def test_commission_accurate_percentage_of_value():
+    """An accurate percentage-of-volume commission follows the contract."""
     engine = _engine_()
     engine._contract_.CommissionMode, engine._contract_.Commission = CommissionMode.PercentageOfVolume, 0.01
     assert engine._commission_(10.0, 4000.0, 1.0, 0.9) == pytest.approx(-0.0001 * 10.0 * 4000.0 * 0.9)
 
 def test_commission_minimum_is_charged_per_side_in_its_asset():
+    """The minimum commission is charged per side, in its own asset, converted to the account currency."""
     engine = _engine_()
     engine._contract_.CommissionMode, engine._contract_.Commission = CommissionMode.PercentageOfVolume, 0.01
     engine._contract_.MinCommission, engine._contract_.MinCommissionAsset = 4.0, "USD"
@@ -128,6 +189,7 @@ def test_commission_minimum_is_charged_per_side_in_its_asset():
     assert engine._fee_(20.0, tick) == pytest.approx(quantize(-0.0001 * 20.0 * 7670.7 / 1.1363))
 
 def test_commission_minimum_through_its_own_conversion():
+    """The minimum commission converts through the rates of its own asset's source."""
     engine = _engine_()
     engine._contract_.CommissionMode, engine._contract_.Commission = CommissionMode.PercentageOfVolume, 0.01
     engine._contract_.MinCommission, engine._contract_.MinCommissionAsset = 4.0, "USD"
@@ -137,14 +199,17 @@ def test_commission_minimum_through_its_own_conversion():
     assert engine._minimum_(tick, 1.0, 0.95) == pytest.approx(4.0 * 0.79)
 
 def test_overnights_zero_when_not_held():
+    """A position opened and closed at the same moment is charged no night."""
     engine = _engine_()
     assert _nights_(engine, datetime(2023, 6, 1, 12), datetime(2023, 6, 1, 12)) == 0
 
 def test_overnights_positive_for_multiday():
+    """A multi-day position is charged nights."""
     engine = _engine_()
     assert _nights_(engine, datetime(2023, 6, 5, 12), datetime(2023, 6, 9, 12)) > 0
 
 def test_overnights_roll_at_the_contract_swap_time_in_utc_all_year():
+    """Nights roll at the contract's swap time in UTC all year, with the triple day charged as three."""
     engine = _engine_()
     assert _nights_(engine, datetime(2015, 4, 1, 21, 0, 0, 303000), datetime(2015, 4, 2, 13, 49)) == 0
     assert _nights_(engine, datetime(2015, 4, 1, 20, 58, 59), datetime(2015, 4, 1, 20, 59, 1)) == 3
@@ -153,12 +218,14 @@ def test_overnights_roll_at_the_contract_swap_time_in_utc_all_year():
     assert _nights_(engine, datetime(2023, 6, 9, 12), datetime(2023, 6, 12, 12)) == 1
 
 def test_no_swap_time_means_no_roll():
+    """A contract without a swap time charges no nights."""
     engine = _engine_()
     engine._contract_.SwapTime = None
     engine._rolls_ = engine._schedule_()
     assert _nights_(engine, datetime(2023, 6, 5, 12), datetime(2023, 6, 9, 12)) == 0
 
 def test_skipped_periods_spare_a_position_its_first_charges():
+    """A contract's skipped swap periods spare a position its first charges."""
     engine = _engine_()
     engine._contract_.SwapSkip = 1
     engine._rolls_ = engine._schedule_()
@@ -172,23 +239,28 @@ def test_skipped_periods_spare_a_position_its_first_charges():
     assert len(charged) == 1
 
 def test_swap_amount_is_charged_per_day_in_the_account_currency():
+    """An amount swap is charged per day, per side, in the account currency."""
     engine = _engine_(swap=(SwapType.Amount, -2.0, -3.0))
     assert engine._swap_amount_(True, 10000.0, 1.1, 2, 0.5) == pytest.approx(-4.0)
     assert engine._swap_amount_(False, 10000.0, 1.1, 3, 0.5) == pytest.approx(-9.0)
 
 def test_swap_zero_intraday():
+    """A position held within one day is charged no swap."""
     assert _nights_(_engine_(), datetime(2023, 6, 5, 12), datetime(2023, 6, 5, 18)) == 0
 
 def test_swap_accurate_pips_are_converted_from_the_quote():
+    """An accurate swap in pips is converted from the quote currency."""
     engine = _engine_()
     assert engine._swap_amount_(True, 10000.0, 1.1, 1, 1.0 / 1.1) == pytest.approx(10000.0 * -2.445 * 0.0001 / 1.1)
     assert engine._swap_amount_(False, 10000.0, 1.1, 3, 1.0 / 1.1) == pytest.approx(3 * 10000.0 * -0.105 * 0.0001 / 1.1)
 
 def test_swap_points_and_percentage_follow_their_own_terms():
+    """Points and percentage swaps follow their own formulas."""
     assert _engine_(swap=(SwapType.Points, -5.0, 2.0))._swap_amount_(True, 10000.0, 1.1, 2, 1.0) == pytest.approx(10000.0 * -5.0 * 0.00001 * 2)
     assert _engine_(swap=(SwapType.Percentage, -3.65, 1.0))._swap_amount_(True, 10000.0, 1.1, 1, 1.0) == pytest.approx(10000.0 * 1.1 * -0.0365 / 365.0)
 
 def test_the_roll_schedule_comes_from_the_contract():
+    """The roll schedule follows the contract's weekend and extra-day settings."""
     engine = _engine_()
     engine._contract_.SwapWeekends = True
     engine._rolls_ = engine._schedule_()
@@ -198,6 +270,7 @@ def test_the_roll_schedule_comes_from_the_contract():
     assert _nights_(engine, datetime(2023, 6, 9, 12), datetime(2023, 6, 12, 12)) == 3 and _nights_(engine, datetime(2023, 6, 6, 12), datetime(2023, 6, 8, 12)) == 2
 
 def test_stop_level_buy():
+    """A buy position stops at its stop loss and takes profit at its take profit, and otherwise reports no level."""
     engine = _engine_()
     buy = _Position_(Direction.Buy, stop_loss=1.0950, take_profit=1.1050)
     assert engine._stop_level_(buy, 1.0951, 1.0949) == (1.0950, UpdateID.StopLossBuyPosition)
@@ -205,6 +278,7 @@ def test_stop_level_buy():
     assert engine._stop_level_(buy, 1.1000, 1.1000) == (None, None)
 
 def test_stop_level_sell():
+    """A sell position stops at its stop loss and takes profit at its take profit, and otherwise reports no level."""
     engine = _engine_()
     sell = _Position_(Direction.Sell, stop_loss=1.1050, take_profit=1.0950)
     assert engine._stop_level_(sell, 1.1051, 1.1049) == (1.1050, UpdateID.StopLossSellPosition)
@@ -212,6 +286,7 @@ def test_stop_level_sell():
     assert engine._stop_level_(sell, 1.1000, 1.1000) == (None, None)
 
 def test_levels_are_rounded_to_the_point_as_the_live_server_stores_them():
+    """Stop and target prices are rounded to the point, as the live server stores them."""
     engine = _engine_()
     assert engine._round_(1.12136 - engine._span_pips_(1.7724283098326823)) == 1.12118
     assert engine._round_(1.12126 + engine._span_pips_(2.9961218523695963)) == 1.12156
@@ -219,6 +294,7 @@ def test_levels_are_rounded_to_the_point_as_the_live_server_stores_them():
     assert engine._stop_level_(_Position_(Direction.Buy, stop_loss=engine._round_(1.05157 - engine._span_pips_(1.4))), 1.05151, 1.05143) == (1.05143, UpdateID.StopLossBuyPosition)
 
 def test_a_tick_bar_keeps_the_ask_extremes_where_the_spread_widens():
+    """A tick bar keeps the ticks that hold the ask extremes, including where the spread widens."""
     bids = np.array([1.1000, 1.1002, 1.1001, 1.0999, 1.1000, 1.1003, 1.1001, 1.1002, 1.1000, 1.1001])
     asks = bids + np.array([0.2, 0.2, 1.5, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2]) / 1000
     tape = TapeAPI(Security=1, Stamps=np.arange(10, dtype=np.int64) * 1000, Asks=asks, Bids=bids, Volumes=np.ones(10))
@@ -226,8 +302,19 @@ def test_a_tick_bar_keeps_the_ask_extremes_where_the_spread_widens():
     assert (points.Stamps // 1000).tolist() == [0, 1, 2, 3, 4, 5, 8, 9]
 
 class _ConvTick_:
+    """Stub tick with ask, bid and optional conversion rates."""
 
     def __init__(self, ask, bid, abc=None, bbc=None, aqc=None, bqc=None):
+        """Build the tick.
+
+        Args:
+            ask: Ask price.
+            bid: Bid price.
+            abc: Ask base conversion, or `None`.
+            bbc: Bid base conversion, or `None`.
+            aqc: Ask quote conversion, or `None`.
+            bqc: Bid quote conversion, or `None`.
+        """
         self.Ask = _Price_(ask)
         self.Bid = _Price_(bid)
         self.AskBaseConversion = _Price_(abc) if abc is not None else None
@@ -236,6 +323,7 @@ class _ConvTick_:
         self.BidQuoteConversion = _Price_(bqc) if bqc is not None else None
 
 def test_conversions_uses_stored_bid_fields():
+    """Conversions read the bid fields stored on the tick."""
     engine = _engine_()
     tick = _ConvTick_(1.06929, 1.06927, abc=1.0, bbc=1.0, aqc=0.93522, bqc=0.93520)
     base, quote = engine._conversions_(tick)
@@ -243,42 +331,66 @@ def test_conversions_uses_stored_bid_fields():
     assert quote == pytest.approx(0.93520)
 
 def test_conversions_fallback_is_bid_side():
+    """Without stored conversions the engine falls back to the tick's bid side."""
     engine = _engine_()
     base, quote = engine._conversions_(_ConvTick_(1.10005, 1.10000))
     assert base == pytest.approx(1.0)
     assert quote == pytest.approx(1.0 / 1.10005)
 
 def _source_(asks: list, bids: list) -> tuple:
+    """Build a conversion source of three ticks.
+
+    Args:
+        asks: Ask prices.
+        bids: Bid prices.
+
+    Returns:
+        The tape and a flag that it is not inverted.
+    """
     stamps = np.array([100, 200, 300], dtype=np.int64)
     return TapeAPI(Security=2, Stamps=stamps, Asks=np.array(asks), Bids=np.array(bids), Volumes=np.ones(3)), False
 
 def _conversion_engine_(base=([0.80, 0.81, 0.82], [0.79, 0.80, 0.81]), quote=([0.90, 0.91, 0.92], [0.89, 0.90, 0.91])):
+    """Build an engine that needs conversion, with base and quote sources.
+
+    Args:
+        base: Asks and bids of the base source.
+        quote: Asks and bids of the quote source.
+
+    Returns:
+        The engine.
+    """
     engine = _engine_()
     engine._needs_conversion_ = True
     engine._dataset_ = _dataset_(Conversions=(_source_(*base), _source_(*quote)))
     return engine
 
 def test_conversion_at_without_a_source_is_one():
+    """Without conversion sources every rate is one."""
     engine = _engine_()
     engine._dataset_ = _dataset_()
     assert engine._conversion_at_(150) == (1.0, 1.0, 1.0, 1.0)
 
 def test_conversion_at_inverts_an_inverse_source():
+    """An inverse source is inverted into the rate."""
     engine = _engine_()
     engine._dataset_ = _dataset_(Conversions=(None, (_source_([1.25, 1.25, 1.25], [1.0, 1.0, 1.0])[0], True)))
     assert engine._conversion_at_(200) == pytest.approx((1.0, 1.0, 1.0, 0.8))
 
 def test_conversion_at_indexes_latest_at_or_before():
+    """A conversion reads the latest tick at or before the stamp."""
     engine = _conversion_engine_()
     assert engine._conversion_at_(200) == pytest.approx((0.81, 0.80, 0.91, 0.90))
     assert engine._conversion_at_(250) == pytest.approx((0.81, 0.80, 0.91, 0.90))
     assert engine._conversion_at_(300) == pytest.approx((0.82, 0.81, 0.92, 0.91))
 
 def test_conversion_at_before_first_tick_is_none():
+    """A stamp before the first tick has no rate."""
     engine = _conversion_engine_()
     assert engine._conversion_at_(50) == (None, None, None, None)
 
 def test_a_conversion_kept_only_at_the_walked_stamps_reads_the_same_rates():
+    """A conversion reduced to the walked stamps reads the same rates as the full one."""
     source = TapeAPI(Security=2, Stamps=np.array([100, 150, 300], dtype=np.int64), Asks=np.array([0.80, 0.81, 0.82]), Bids=np.array([0.79, 0.80, 0.81]), Volumes=np.ones(3))
     stamps = np.array([90, 120, 150, 299, 300], dtype=np.int64)
     reduced = BacktestingAPI._reduce_((source, True), stamps)
@@ -288,27 +400,32 @@ def test_a_conversion_kept_only_at_the_walked_stamps_reads_the_same_rates():
     assert BacktestingAPI._reduce_(None, stamps) is None
 
 def test_conversion_at_nan_falls_back_to_none():
+    """A NaN ask or bid reads as `None`, while the other side still reads."""
     engine = _conversion_engine_(base=([np.nan, 0.81, 0.82], [0.79, 0.80, 0.81]), quote=([np.nan, 0.91, 0.92], [0.89, 0.90, 0.91]))
     assert engine._conversion_at_(100) == (None, 0.79, None, 0.89)
 
 def test_tick_conversions_account_is_base_uses_raw():
+    """When the account asset is the base, the conversions come from the tick's own prices."""
     engine = _engine_()
     engine._needs_conversion_ = False
     assert engine._tick_conversions_(0, 1.10005, 1.10000) == pytest.approx((1.0, 1.0, 1.0 / 1.10000, 1.0 / 1.10005))
 
 def test_tick_conversions_account_is_quote_uses_raw():
+    """When the account asset is the quote, the conversions come from the tick's own prices."""
     engine = _engine_()
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "USD", "GBP", "USD"
     engine._needs_conversion_ = False
     assert engine._tick_conversions_(0, 1.30010, 1.30000) == pytest.approx((1.30010, 1.30000, 1.0, 1.0))
 
 def test_commission_accurate_is_rounded_half_up_per_deal():
+    """An accurate commission is rounded half up per deal."""
     engine = _engine_()
     raw = engine._commission_(7000.0, 1.1, 1.0, 1.0 / 1.1)
     assert raw == pytest.approx(7000.0 * (-45.0 / 1_000_000) * 1.0)
     assert quantize(raw) == pytest.approx(-0.32)
 
 def test_a_partial_close_takes_the_rounded_share_of_its_lot_fee():
+    """Partial closes take rounded shares of a lot's fee that add up to the whole fee."""
     engine = _engine_()
     engine._lots_ = {7: [[datetime(2026, 9, 29), 1.13693, 10000.0, -0.45, 0.0]]}
     position = SimpleNamespace(UID=7)
@@ -317,12 +434,18 @@ def test_a_partial_close_takes_the_rounded_share_of_its_lot_fee():
     assert (first[2], second[2]) == (pytest.approx(-0.23), pytest.approx(-0.22)) and not engine._lots_[7]
 
 def _walk_engine_():
+    """Build an engine with no positions and no armed price levels.
+
+    Returns:
+        The engine.
+    """
     engine = _engine_()
     engine._positions_ = {}
     engine._ask_above_ = engine._ask_below_ = engine._bid_above_ = engine._bid_below_ = None
     return engine
 
 def test_effective_bounds_accurate_is_raw_ask():
+    """With an accurate spread the effective bounds are the raw ask and bid."""
     engine = _walk_engine_()
     ask, bid = np.array([1.10002, 1.10502]), np.array([1.10000, 1.10500])
     eb, ask_low, ask_high = engine._effective_bounds_(ask, bid)
@@ -330,12 +453,14 @@ def test_effective_bounds_accurate_is_raw_ask():
     assert ask_low.tolist() == ask.tolist() and ask_high.tolist() == ask.tolist()
 
 def test_nothing_is_reachable_when_nothing_is_armed():
+    """No tick is reachable when no position or level is armed."""
     engine = _walk_engine_()
     bid = np.array([1.10000, 1.10500, 1.09500])
     eb, ask_low, ask_high = engine._effective_bounds_(bid + 0.00002, bid)
     assert not np.any(engine._reachable_(eb, eb, ask_low, ask_high))
 
 def test_only_the_ticks_that_reach_a_buy_stop_are_walked():
+    """Only the ticks that reach a buy position's stop are reachable."""
     engine = _walk_engine_()
     engine._positions_ = {1: _Position_(Direction.Buy, stop_loss=1.10000)}
     bid = np.array([1.10100, 1.10000, 1.10050])
@@ -343,11 +468,25 @@ def test_only_the_ticks_that_reach_a_buy_stop_are_walked():
     assert engine._reachable_(eb, eb, ask_low, ask_high).tolist() == [False, True, False]
 
 def _bar_(asks: np.ndarray, bids: np.ndarray) -> SimpleNamespace:
+    """Build a stub bar whose low and high points hold the extremes of the given prices.
+
+    Args:
+        asks: Ask prices of the bar's ticks.
+        bids: Bid prices of the bar's ticks.
+
+    Returns:
+        The bar.
+    """
     point = lambda ask, bid: SimpleNamespace(AskTick=SimpleNamespace(Ask=SimpleNamespace(Price=float(ask))), BidTick=SimpleNamespace(Bid=SimpleNamespace(Price=float(bid))))
     return SimpleNamespace(LowPoint=point(asks.min(), bids.min()), HighPoint=point(asks.max(), bids.max()))
 
 @pytest.mark.parametrize("spread", [(SpreadType.Accurate, None), (SpreadType.Points, 7.0), (SpreadType.Percentage, 0.01), (SpreadType.Random, 5.0)])
 def test_the_auto_gate_skips_a_bar_only_when_no_tick_of_it_would_be_walked(spread):
+    """On random bars and levels the gate walks a bar exactly when one of its ticks is reachable, for every spread type.
+
+    Args:
+        spread: Spread type and value.
+    """
     generator = np.random.default_rng(7)
     engine = _walk_engine_()
     engine._spread_type_, engine._spread_value_ = spread
@@ -365,6 +504,7 @@ def test_the_auto_gate_skips_a_bar_only_when_no_tick_of_it_would_be_walked(sprea
         assert engine._gate_(_bar_(asks, bids)) == bool(np.any(engine._reachable_(bid, bid, ask_low, ask_high)))
 
 def test_a_finer_bar_is_walked_open_then_its_extremes_in_time_then_close():
+    """A finer bar is walked from its open through its extremes in time order to its close."""
     tape = TapeAPI(Security=1, Stamps=np.arange(10, dtype=np.int64) * 1000, Asks=np.arange(10) / 10 + 1.0, Bids=np.arange(10) / 10 + 0.9, Volumes=np.ones(10))
     bars = pl.DataFrame({"Open": [0, 5], "HighAsk": [3, 9], "HighBid": [1, 9], "LowAsk": [2, 6], "LowBid": [2, 7], "Close": [4, 9]})
     points = BacktestingAPI._points_(tape, bars)
@@ -372,24 +512,51 @@ def test_a_finer_bar_is_walked_open_then_its_extremes_in_time_then_close():
     assert points.Asks.tolist() == tape.Asks[[0, 1, 2, 3, 4, 5, 6, 7, 9]].tolist()
 
 def test_a_bar_is_walked_through_its_distinct_ticks_in_time():
+    """A bar is walked through its distinct ticks in time order."""
     tick = lambda second: SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime(2024, 1, 2, 10, 0, second)))
     first, low, high, last = tick(0), tick(20), tick(40), tick(59)
     bar = SimpleNamespace(OpenPoint=SimpleNamespace(BidTick=first), HighPoint=SimpleNamespace(AskTick=high, BidTick=first), LowPoint=SimpleNamespace(AskTick=low, BidTick=low), ClosePoint=SimpleNamespace(BidTick=last))
     assert BacktestingAPI._intrabar_(bar) == [first, low, high, last]
 
 def test_auto_walks_nothing_in_a_bar_the_gate_closes(monkeypatch):
+    """In auto resolution a bar the gate closes is skipped and counted.
+
+    Args:
+        monkeypatch: Pytest fixture that closes the gate.
+    """
     engine = _walk_engine_()
     engine._auto_, engine._resolution_, engine._descended_, engine._skipped_ = True, None, 0, 0
     monkeypatch.setattr(engine, "_gate_", lambda bar: False)
     assert list(engine._intrabar_source_(None)) == [] and engine._skipped_ == 1
 
 class _LogStub_:
+    """Logger that discards every message."""
 
-    def info(self, fn): pass
+    def info(self, fn):
+        """Discard an info message.
 
-    def debug(self, fn): pass
+        Args:
+            fn: Lazy message.
+        """
+        pass
+
+    def debug(self, fn):
+        """Discard a debug message.
+
+        Args:
+            fn: Lazy message.
+        """
+        pass
 
 def _preload_stub_(window: int = 20):
+    """Build an engine with only the state that preloading reads.
+
+    Args:
+        window: Warmup window in bars.
+
+    Returns:
+        The engine.
+    """
     engine = object.__new__(BacktestingAPI)
     engine._injected_ = None
     engine._window_ = window
@@ -404,9 +571,22 @@ def _preload_stub_(window: int = 20):
     return engine
 
 def _loaded_(bars: list) -> tuple:
+    """Build the result of a tape load.
+
+    Args:
+        bars: Execution bars.
+
+    Returns:
+        The tuple that `_load_tape_` returns.
+    """
     return pl.DataFrame(), (None, None), pl.DataFrame({"Row": [0, 1]}), bars, TapeAPI.empty(1), None, [None], {}
 
 def test_preload_cache_reuses_across_instances(monkeypatch):
+    """Engines with the same range and window share one preloaded dataset, and a different range loads again.
+
+    Args:
+        monkeypatch: Pytest fixture that stubs the loaders.
+    """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     BacktestingAPI._TAPE_CACHE_.clear()
     bars = [object()]
@@ -426,6 +606,11 @@ def test_preload_cache_reuses_across_instances(monkeypatch):
     BacktestingAPI._PRELOAD_CACHE_.clear()
 
 def test_preload_rebuilds_per_window_but_loads_the_tape_once(monkeypatch):
+    """A different warmup window rebuilds the dataset but reuses the loaded tape.
+
+    Args:
+        monkeypatch: Pytest fixture that stubs the loaders.
+    """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     BacktestingAPI._TAPE_CACHE_.clear()
     bars = [object()]
@@ -444,6 +629,11 @@ def test_preload_rebuilds_per_window_but_loads_the_tape_once(monkeypatch):
     BacktestingAPI._TAPE_CACHE_.clear()
 
 def test_preload_injects_dataset_without_loading(monkeypatch):
+    """An injected dataset is used without any load.
+
+    Args:
+        monkeypatch: Pytest fixture that stubs the loaders.
+    """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     calls = []
     monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, rows, history: calls.append("bars"))
@@ -460,11 +650,33 @@ def test_preload_injects_dataset_without_loading(monkeypatch):
     assert engine._dataset_.Ticks is ticks
 
 def test_a_run_that_fans_out_publishes_its_tapes_once_and_reads_them_itself(monkeypatch):
+    """A run that fans out publishes its tapes once and reads them from the shelf itself.
+
+    Args:
+        monkeypatch: Pytest fixture that stubs the share.
+    """
     shares = []
     class _Share_:
+        """Stub share that serves one tape."""
+
         def tapes(self) -> dict:
+            """Serve the shared tapes.
+
+            Returns:
+                The tapes by security.
+            """
             return {1: "Shared"}
     def share(self, start, stop):
+        """Record the shared range.
+
+        Args:
+            self: Engine.
+            start: Start of the range.
+            stop: End of the range.
+
+        Returns:
+            The stub share.
+        """
         shares.append((start, stop))
         return _Share_()
     monkeypatch.setattr(BacktestingAPI, "_share_", share)
@@ -475,9 +687,11 @@ def test_a_run_that_fans_out_publishes_its_tapes_once_and_reads_them_itself(monk
     assert not BacktestingAPI._spawns_(engine)
 
 def test_every_offline_system_publishes_its_run_files_through_the_system():
+    """Backtesting, optimization and learning all use the base system's publishing."""
     assert BacktestingAPI._publish_ is SystemAPI._publish_ and OptimizationAPI._publish_ is SystemAPI._publish_ and LearningAPI._publish_ is SystemAPI._publish_
 
 def test_no_offline_system_shadows_a_private_method_of_its_engine():
+    """No optimization or learning method shadows a private method of the engine or the system, except the documented overrides."""
     engine = {name for name in vars(BacktestingAPI) if name.startswith("_") and name.endswith("_") and not name.startswith("__") and callable(vars(BacktestingAPI)[name])}
     system = {name for name in vars(SystemAPI) if name.startswith("_") and name.endswith("_") and not name.startswith("__") and callable(vars(SystemAPI)[name])}
     for child in (OptimizationAPI, LearningAPI):
@@ -485,6 +699,11 @@ def test_no_offline_system_shadows_a_private_method_of_its_engine():
         assert not shadowed, (child.__name__, sorted(shadowed))
 
 def test_a_published_history_serves_every_window_without_a_read(monkeypatch):
+    """A published history serves any warmup window without a database read.
+
+    Args:
+        monkeypatch: Pytest fixture that forbids the read.
+    """
     history = pl.DataFrame({"Timestamp": [1, 2, 3, 4, 5], "Close": [1.0, 2.0, 3.0, 4.0, 5.0]})
     early = pl.DataFrame({"Timestamp": [6], "Close": [6.0]})
     monkeypatch.setattr(TapeAPI, "before", classmethod(lambda cls, *args, **kwargs: pytest.fail("Read the database")))
@@ -496,9 +715,28 @@ def test_a_published_history_serves_every_window_without_a_read(monkeypatch):
     assert cell[0][0] is history
 
 def test_a_start_without_a_published_history_reads_its_own(monkeypatch):
+    """A start without a published history reads its own warmup from the database.
+
+    Args:
+        monkeypatch: Pytest fixture that stubs the read.
+    """
     history = pl.DataFrame({"Timestamp": [4, 5], "Close": [4.0, 5.0]})
     reads = []
     def before(cls, db, security, timeframe, stop, count, **kwargs):
+        """Record the read and return a stub history.
+
+        Args:
+            cls: Tape class.
+            db: Database.
+            security: Security.
+            timeframe: Timeframe.
+            stop: End of the read.
+            count: Number of bars.
+            **kwargs: Remaining arguments.
+
+        Returns:
+            A stub that materializes the history and `None`.
+        """
         reads.append((stop, count))
         return SimpleNamespace(materialize=lambda bars, timeframe: history), None
     monkeypatch.setattr(TapeAPI, "before", classmethod(before))
@@ -508,6 +746,7 @@ def test_a_start_without_a_published_history_reads_its_own(monkeypatch):
     assert reads == [(engine._start_, 2)]
 
 def test_extract_inject_round_trips_state():
+    """A dataset extracted from one engine and injected into another is used as is."""
     ticks = TapeAPI.empty(1)
     bars = [object()]
     source = _preload_stub_()
@@ -520,6 +759,7 @@ def test_extract_inject_round_trips_state():
     assert target._dataset_.Ticks is ticks
 
 def test_auto_fee_types_resolve_to_accurate():
+    """Accurate fee types are kept and the resolution is left unset."""
     engine = BacktestingAPI(
         strategy=type("Strategy", (), {}),
         security=object(),
@@ -541,8 +781,18 @@ def test_auto_fee_types_resolve_to_accurate():
     assert engine._resolution_arg_ is MISSING
 
 def test_an_account_type_is_left_to_the_strategy_unless_its_settings_name_one():
+    """The account type stays unset unless the account settings name one, and the digits are taken from the settings when given."""
     from Library.Book.Account import AccountType
-    def engine(account): return BacktestingAPI(strategy=type("Strategy", (), {}), security=object(), timeframe=object(), resolution=MISSING, parameters=object(), start="2023-01-01", stop="2024-01-01", account=account, spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False)
+    def engine(account):
+        """Build an engine for the given account settings.
+
+        Args:
+            account: Account settings tuple.
+
+        Returns:
+            The engine.
+        """
+        return BacktestingAPI(strategy=type("Strategy", (), {}), security=object(), timeframe=object(), resolution=MISSING, parameters=object(), start="2023-01-01", stop="2024-01-01", account=account, spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False)
     assert engine(("EUR", 10000.0, 30.0))._account_type_ is MISSING and engine(("EUR", 10000.0, 30.0, None, None))._account_type_ is MISSING
     netted = engine(("EUR", 10000.0, 30.0, None, "Netted"))
     assert netted._account_type_ is AccountType.Netted and netted._bridge_ is MISSING and netted._account_digits_ is MISSING
@@ -550,6 +800,7 @@ def test_an_account_type_is_left_to_the_strategy_unless_its_settings_name_one():
     assert engine(("EUR", 10000.0, 30.0, None, "Hedged", None))._account_digits_ is MISSING
 
 def test_money_is_rounded_to_the_account_currencys_digits():
+    """Money is rounded to the digits of the account currency."""
     engine = _engine_()
     tick = _ConvTick_(1.06896, 1.06886, abc=140.023, bbc=140.003)
     engine._account_digits_ = 0
@@ -558,24 +809,37 @@ def test_money_is_rounded_to_the_account_currencys_digits():
     assert engine._fee_(26000.0, tick) == -163.8
 
 def _artifact_stub_(report=False, export=False, plot=False) -> BacktestingAPI:
+    """Build an engine with only the deliverable flags and a logger.
+
+    Args:
+        report: Whether the report is on.
+        export: Whether the export is on.
+        plot: Whether the plots are on.
+
+    Returns:
+        The engine.
+    """
     engine = object.__new__(BacktestingAPI)
     engine._reporting_, engine._exporting_, engine._plotting_ = report, export, plot
     engine._log_ = LoggingAPI()
     return engine
 
 def test_deliverables_scopes_the_flags_and_restores_them():
+    """`deliverables` sets the flags inside its block and restores them afterwards."""
     engine = _artifact_stub_()
     with engine.deliverables(True, True, False):
         assert (engine._reporting_, engine._exporting_, engine._plotting_) == (True, True, False)
     assert (engine._reporting_, engine._exporting_, engine._plotting_) == (False, False, False)
 
 def test_deliverables_restores_even_when_the_block_raises():
+    """`deliverables` restores the flags when its block raises."""
     engine = _artifact_stub_()
     with pytest.raises(RuntimeError):
         with engine.deliverables(True, True, True): raise RuntimeError("boom")
     assert (engine._reporting_, engine._exporting_, engine._plotting_) == (False, False, False)
 
 def test_quieted_lowers_both_sinks_when_nothing_is_delivered():
+    """`quieted` lowers both log sinks to warning when nothing is delivered, and restores them afterwards."""
     engine = _artifact_stub_()
     console, file = engine._log_.console.Level, engine._log_.file.Level
     with engine.quieted():
@@ -584,12 +848,18 @@ def test_quieted_lowers_both_sinks_when_nothing_is_delivered():
     assert (engine._log_.console.Level, engine._log_.file.Level) == (console, file)
 
 def test_quieted_stays_transparent_while_delivering():
+    """`quieted` leaves the log levels unchanged while a deliverable is on."""
     engine = _artifact_stub_(report=True)
     console, file = engine._log_.console.Level, engine._log_.file.Level
     with engine.quieted():
         assert (engine._log_.console.Level, engine._log_.file.Level) == (console, file)
 
 def test_a_worker_payload_carries_the_contract_and_the_whole_account_and_the_worker_pins_it(monkeypatch):
+    """A worker payload carries the contract and the whole account, and the worker pins the contract to the security it resolves.
+
+    Args:
+        monkeypatch: Pytest fixture that stubs the database and universe lookups.
+    """
     from types import SimpleNamespace
     from Library.Universe.Contract import ContractAPI
     from Library.Book.Account import AccountType, MarginMode, StopOutMode
@@ -604,9 +874,32 @@ def test_a_worker_payload_carries_the_contract_and_the_whole_account_and_the_wor
     assert payload["contract"] == parent.snapshot() and payload["risk_free"] == 0.02 and payload["account"][5:] == (2, 30.0, "Sum", "Loss", (100.0, 60.0))
     stored = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-2.445)).Contract
     class _Database_:
-        def __init__(self, **kwargs): pass
-        def __enter__(self): return self
-        def __exit__(self, *exc): return False
+        """Stub database context that connects to nothing."""
+
+        def __init__(self, **kwargs):
+            """Accept and ignore the connection arguments.
+
+            Args:
+                **kwargs: Connection arguments.
+            """
+            pass
+        def __enter__(self):
+            """Enter the context.
+
+            Returns:
+                The stub.
+            """
+            return self
+        def __exit__(self, *exc):
+            """Leave the context without suppressing errors.
+
+            Args:
+                *exc: Exception information.
+
+            Returns:
+                `False`.
+            """
+            return False
     monkeypatch.setattr(module, "PostgresDatabaseAPI", _Database_)
     monkeypatch.setattr(module, "SecurityAPI", lambda **kwargs: SimpleNamespace(Contract=stored))
     monkeypatch.setattr(module, "TimeframeAPI", lambda **kwargs: SimpleNamespace(UID=kwargs["UID"]))
