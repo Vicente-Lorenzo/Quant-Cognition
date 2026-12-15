@@ -24,6 +24,31 @@ def test_only_a_profile_untouched_past_the_horizon_is_stale(tmp_path):
     (tmp_path / "Loose.txt").write_text("x", encoding="utf-8")
     assert DiskAPI(temporary=tmp_path, days=1).profiles() == [stale] and fresh.exists()
 
+def _age_(*paths, days: float) -> None:
+    """Sets the modification time of each path the given number of days back; a link's own time where the platform can."""
+    moment = time.time() - days * 86_400
+    for path in paths: os.utime(path, (moment, moment), **({"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}))
+
+def test_a_profile_a_running_browser_holds_is_never_stale(tmp_path):
+    """An old profile whose lock is held stays; once released it goes. Windows holds an open `lockfile`, elsewhere a `SingletonLock` link names a live process."""
+    profile = _profile_(tmp_path / "tmpheld", 3)
+    check = DiskAPI(temporary=tmp_path, days=1)
+    if os.name == "nt":
+        lock = profile / "lockfile"
+        with open(lock, "w", encoding="utf-8"):
+            _age_(lock, profile, days=3)
+            assert check.profiles() == []
+        _age_(lock, profile, days=3)
+    else:
+        lock = profile / "SingletonLock"
+        os.symlink(f"host-{os.getpid()}", lock)
+        _age_(lock, profile, days=3)
+        assert check.profiles() == []
+        lock.unlink()
+        os.symlink("host-999999999", lock)
+        _age_(lock, profile, days=3)
+    assert check.profiles() == [profile]
+
 def test_deleting_the_stale_profiles_counts_what_they_held(tmp_path):
     """The stale profile goes and its bytes are counted; the fresh one stays."""
     _profile_(tmp_path / "tmpold", 3)

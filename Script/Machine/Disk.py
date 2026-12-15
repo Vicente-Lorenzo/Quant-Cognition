@@ -13,6 +13,8 @@ import tempfile
 import subprocess
 from pathlib import Path
 
+import psutil
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Library.Logging import LoggingAPI
@@ -55,13 +57,30 @@ class DiskAPI:
             except OSError: pass
         return max(stamps)
 
+    @staticmethod
+    def _held_(profile: Path) -> bool:
+        """
+        Tells whether a running browser still holds a profile, however old its files look.
+
+        Chromium keeps `lockfile` open while it runs on Windows, so removing it fails (and succeeds harmlessly when no
+        one holds it); on Linux and macOS it keeps `SingletonLock`, a link naming `<host>-<pid>`.
+        """
+        lock = profile / "lockfile"
+        if lock.exists():
+            try: lock.unlink()
+            except OSError: return True
+        link = profile / "SingletonLock"
+        if not link.is_symlink(): return False
+        try: return psutil.pid_exists(int(os.readlink(link).rsplit("-", 1)[1]))
+        except (OSError, ValueError, IndexError): return False
+
     def profiles(self) -> list[Path]:
-        """Lists the stale browser profiles: top-level folders of the temporary folder holding `Local State`, untouched past the horizon."""
+        """Lists the stale browser profiles: top-level folders of the temporary folder holding `Local State`, untouched past the horizon and held by no running browser."""
         horizon = time.time() - self._days_ * 86_400
         found = []
         for entry in self._temporary_.iterdir():
             try:
-                if entry.is_dir() and (entry / "Local State").is_file() and self._touched_(entry) < horizon: found.append(entry)
+                if entry.is_dir() and (entry / "Local State").is_file() and self._touched_(entry) < horizon and not self._held_(entry): found.append(entry)
             except OSError: continue
         return sorted(found)
 
