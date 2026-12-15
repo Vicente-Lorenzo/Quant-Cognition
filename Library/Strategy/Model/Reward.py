@@ -1,9 +1,18 @@
+"""The per-step reward of the direct-reinforcement trading agents.
+
+Main classes: `RewardType` (the reward family) and `RewardAPI` (the stateful encoder).
+"""
 import math
 
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Math import EPSILON
 
 class RewardType(EnumerationAPI):
+    """
+    The reward family.
+
+    `LogReturn` is the raw equity log-return; the two differential types are the online Sharpe and Sortino ratios.
+    """
 
     LogReturn = 0
     DifferentialSharpe = 1
@@ -44,6 +53,15 @@ class RewardAPI:
     """
 
     def __init__(self, kind: RewardType = RewardType.LogReturn, scale: float = 1.0, clip: float = 1.0, decay: float = 0.01) -> None:
+        """
+        Creates the encoder with empty accumulators.
+
+        Args:
+            kind: The reward type.
+            scale: The factor applied to the encoded reward.
+            clip: The absolute bound of the reward after scaling; 0 or less disables clipping.
+            decay: The EWMA rate of the running moments.
+        """
         self._kind_ = kind
         self._scale_ = scale
         self._clip_ = clip
@@ -51,6 +69,7 @@ class RewardAPI:
         self.reset()
 
     def reset(self) -> None:
+        """Zeroes the running moments for a new episode."""
         self._mean_ = 0.0
         self._square_ = 0.0
         self._downside_ = 0.0
@@ -66,6 +85,17 @@ class RewardAPI:
         self._downside_ = memory["Downside"]
 
     def reward(self, equity: float, previous_equity: float, hedge: float = 0.0) -> float:
+        """
+        Computes the reward of one step.
+
+        Args:
+            equity: The equity at the end of the step.
+            previous_equity: The equity at the start of the step.
+            hedge: The market log-return to subtract from the equity log-return (0.0 for none).
+
+        Returns:
+            The scaled and clipped reward; the log-return counts as 0.0 when either equity is missing or not positive.
+        """
         if previous_equity is None or previous_equity <= 0.0 or equity is None or equity <= 0.0:
             log_return = 0.0
         else:
@@ -82,12 +112,30 @@ class RewardAPI:
         return value
 
     def _encode_(self, log_return: float) -> float:
+        """
+        Encodes a log-return as the reward of the configured type.
+
+        Args:
+            log_return: The step's equity log-return, net of the hedge.
+
+        Returns:
+            The unscaled reward.
+        """
         if self._kind_ == RewardType.LogReturn: return log_return
         if self._kind_ == RewardType.DifferentialSharpe: return self._sharpe_(log_return)
         if self._kind_ == RewardType.DifferentialSortino: return self._sortino_(log_return)
         return log_return
 
     def _sharpe_(self, log_return: float) -> float:
+        """
+        Computes the differential Sharpe reward and then updates the running mean and square.
+
+        Args:
+            log_return: The step's equity log-return.
+
+        Returns:
+            The reward; 0.0 while the variance is not above EPSILON.
+        """
         variance = self._square_ - self._mean_ * self._mean_
         if variance > EPSILON:
             differential = (self._square_ * (log_return - self._mean_) - 0.5 * self._mean_ * (log_return * log_return - self._square_)) / (variance ** 1.5)
@@ -98,6 +146,15 @@ class RewardAPI:
         return differential
 
     def _sortino_(self, log_return: float) -> float:
+        """
+        Computes the differential Sortino reward and then updates the running mean and downside.
+
+        Args:
+            log_return: The step's equity log-return.
+
+        Returns:
+            The reward; 0.0 while the downside deviation is not above EPSILON.
+        """
         downside = math.sqrt(self._downside_)
         if downside > EPSILON:
             if log_return > 0.0:

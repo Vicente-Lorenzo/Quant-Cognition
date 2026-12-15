@@ -1,3 +1,7 @@
+"""The trend-following rule strategy: entries and exits from the baseline, filter and volume indicators of the NNFX method.
+
+Main class: `TrendStrategyAPI`, which adds the indicator signal machine to the NNFX risk base.
+"""
 from __future__ import annotations
 
 from typing import ClassVar, Union, TYPE_CHECKING
@@ -14,6 +18,14 @@ if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
 
 class TrendStrategyAPI(NNFXStrategyAPI):
+    """
+    Trades the signals of a baseline and up to two filters and a volume indicator, with the NNFX risk management.
+
+    Each indicator has a mode triple in the signal parameters: how it gates a normal entry, a continuation entry and a normal exit.
+    A mode is `Signal` (the indicator's crossing), `Filter` (its state) or off. A normal entry needs every gate on and opens against no open position
+    on that side; a normal exit needs any gate on the opposite side; a continuation entry re-enters in the direction of the last position.
+    `Defaults` holds the default parameters of the realtime and optimization runs.
+    """
 
     Defaults: ClassVar[dict] = {
         "Realtime": {
@@ -80,6 +92,19 @@ class TrendStrategyAPI(NNFXStrategyAPI):
                  sentimental_management: Parameter,
                  portfolio_management: Parameter,
                  market_management: Union[Parameter, None] = None) -> None:
+        """
+        Builds the entry and exit conditions from the signal modes.
+
+        Args:
+            money_management: The money parameters.
+            risk_management: The risk parameters.
+            signal_management: The signal parameters: the mode triple of the baseline, both filters and the volume indicator.
+            technical_management: The technical indicator parameters.
+            fundamental_management: The fundamental indicator parameters.
+            sentimental_management: The sentimental indicator parameters.
+            portfolio_management: The portfolio parameters.
+            market_management: The market declaration; None for the run's own security alone.
+        """
         super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management, market_management)
         modes = {
             "Baseline": self.SignalManagement.BaselineMode,
@@ -112,15 +137,44 @@ class TrendStrategyAPI(NNFXStrategyAPI):
 
     @staticmethod
     def _gates_(name: str, mode) -> Union[tuple, None]:
+        """
+        Builds the buy and sell gates of one indicator.
+
+        Args:
+            name: The indicator's name in the technical section.
+            mode: The mode, `Filter` or `Signal`; anything else (such as False) switches the gate off.
+
+        Returns:
+            The buy and the sell condition, each taking a bar update; None when the gate is off.
+        """
         match mode:
             case IndicatorMode.Filter.name: return lambda update: getattr(update.Technical, name).filter_buy(update.Market), lambda update: getattr(update.Technical, name).filter_sell(update.Market)
             case IndicatorMode.Signal.name: return lambda update: getattr(update.Technical, name).signal_buy(update.Market), lambda update: getattr(update.Technical, name).signal_sell(update.Market)
         return None
 
     def update_position(self, update: BarUpdateAPI) -> Union[list, None]:
+        """
+        Decides the positions of a closed bar and records the signal.
+
+        Args:
+            update: The bar update.
+
+        Returns:
+            The actions to run, or None.
+        """
         return self._emit_(update, self._signal_position_(update))
 
     def _signal_position_(self, update: BarUpdateAPI) -> Union[list, None]:
+        """
+        Decides the action of a closed bar, in priority order: normal entries, normal exits, continuation entries.
+
+        Args:
+            update: The bar update carrying the book and indicators.
+
+        Returns:
+            The actions of the first rule that fires, or None.
+        """
+        # Priority: normal entries, normal exits, then continuation entries; an entry closes the opposite side itself
         if not update.Book.BuyPositions and self._normal_entry_buy_(update):
             return self.open_buy_position(update, PositionType.Normal)
         if not update.Book.SellPositions and self._normal_entry_sell_(update):
@@ -136,6 +190,12 @@ class TrendStrategyAPI(NNFXStrategyAPI):
         return None
 
     def signal_management(self) -> MachineAPI:
+        """
+        Builds the signal machine, which decides on every closed bar.
+
+        Returns:
+            The signal machine.
+        """
         signal_engine = self.machine("Signal Management")
 
         initialization = signal_engine.state(name="Initialization")

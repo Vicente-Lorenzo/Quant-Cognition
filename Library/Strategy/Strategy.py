@@ -1,3 +1,9 @@
+"""The strategy base: `StrategyAPI`, which owns the parameter sections, the signal bookkeeping and the strategy state machine.
+
+The state machine keeps the book, account and indicators current on every update; subclasses add the risk and signal machines.
+
+Main classes: `StrategyType` (the strategy keys mirrored to C#), `Threshold` (a neutral band) and `StrategyAPI`.
+"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -46,6 +52,11 @@ if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
 
 class StrategyType(EnumerationAPI):
+    """
+    The strategy kinds, numbered as in the C# enumeration.
+
+    Never renumber: the values are mirrored to C#.
+    """
 
     NNFX = 2
     DDPG = 3
@@ -55,11 +66,23 @@ class StrategyType(EnumerationAPI):
     Script = 7
 
 class Threshold(NamedTuple):
+    """
+    A neutral band of a signal: values strictly between `Lower` and `Upper` count as neutral.
+
+    A missing bound is None.
+    """
 
     Lower: Union[float, None] = None
     Upper: Union[float, None] = None
 
 class StrategyAPI(ABC):
+    """
+    The base of every strategy: it holds the seven parameter sections and builds the machines the engine runs.
+
+    `Subscription` is the update stream it listens to, `Pricing` the price mode, `Recording` whether it records its signals,
+    `Defaults` the default parameter sections by run kind, and `_EQUIVALENT_` and `_INHERITS_` relate the run kinds
+    (a backtest stands in for a realtime run and refines it).
+    """
 
     Subscription = Stream.All
     Pricing = PriceMode.Bid
@@ -71,10 +94,25 @@ class StrategyAPI(ABC):
 
     @classmethod
     def key(cls) -> str:
+        """
+        Returns the strategy's key.
+
+        Returns:
+            The class name without its `StrategyAPI` suffix.
+        """
         return cls.__name__.removesuffix("StrategyAPI")
 
     @classmethod
     def lineage(cls, kind: str) -> tuple:
+        """
+        Lists the run kinds whose overrides apply to a kind, base first.
+
+        Args:
+            kind: The run kind.
+
+        Returns:
+            The kind's ancestors followed by the kind itself.
+        """
         chain, cursor = [], kind
         while cursor is not None and cursor not in chain:
             chain.append(cursor)
@@ -83,6 +121,15 @@ class StrategyAPI(ABC):
 
     @classmethod
     def defaults(cls, kind: str) -> dict:
+        """
+        Returns a copy of the default parameter sections of a run kind.
+
+        Args:
+            kind: The run kind; an equivalent kind is used when it has no table of its own.
+
+        Returns:
+            The deep-copied defaults, empty when neither kind has any.
+        """
         table = cls.Defaults
         if kind in table: return deepcopy(table[kind])
         alias = cls._EQUIVALENT_.get(kind)
@@ -97,6 +144,19 @@ class StrategyAPI(ABC):
                  sentimental_management: Parameter,
                  portfolio_management: Parameter,
                  market_management: Union[Parameter, None] = None) -> None:
+        """
+        Stores the parameter sections and prepares the signal bookkeeping.
+
+        Args:
+            money_management: The money parameters.
+            risk_management: The risk parameters.
+            signal_management: The signal parameters, including the entry and exit thresholds.
+            technical_management: The technical indicator parameters.
+            fundamental_management: The fundamental indicator parameters.
+            sentimental_management: The sentimental indicator parameters.
+            portfolio_management: The portfolio parameters.
+            market_management: The market declaration; None for the run's own security alone.
+        """
         self.MoneyManagement: Parameter = money_management
         self.RiskManagement: Parameter = risk_management
         self.SignalManagement: Parameter = signal_management
@@ -120,16 +180,44 @@ class StrategyAPI(ABC):
 
     @staticmethod
     def _type_name_(obj: Any) -> str:
+        """
+        Names the type of a position or order for logging.
+
+        Args:
+            obj: A position or order, or None.
+
+        Returns:
+            The type's name, or `Unknown` when there is no object or type.
+        """
         return obj.Type.name if obj is not None and obj.Type is not None else "Unknown"
 
     @staticmethod
     def _neutral_(value: float, threshold: Threshold) -> bool:
+        """
+        Tells whether a value sits inside a neutral band.
+
+        Args:
+            value: The value to test.
+            threshold: The band; a missing bound counts as 0.0 and a band with no bound is never neutral.
+
+        Returns:
+            True when the value is strictly between the bounds.
+        """
         if threshold.Lower is None and threshold.Upper is None: return False
         lower = threshold.Lower if threshold.Lower is not None else 0.0
         upper = threshold.Upper if threshold.Upper is not None else 0.0
         return lower < value < upper
 
     def _threshold_(self, key: str) -> Threshold:
+        """
+        Reads a threshold from the signal parameters.
+
+        Args:
+            key: The signal parameter holding `[lower, upper]`.
+
+        Returns:
+            The threshold, with no bounds when the parameter is absent or empty.
+        """
         bounds = self.SignalManagement[key] if self.SignalManagement is not None else None
         if not bounds: return Threshold()
         lower, upper = (list(bounds) + [None, None])[:2]
@@ -137,16 +225,48 @@ class StrategyAPI(ABC):
 
     @staticmethod
     def _signed_volume_(actions: Union[list, None]) -> float:
+        """
+        Sums the signed volume the actions would open.
+
+        Args:
+            actions: The actions to emit, or None.
+
+        Returns:
+            The volume of the open actions, positive for buys and negative for sells.
+        """
         if not actions: return 0.0
         return sum(action.Direction.value * (action.Volume or 0.0) for action in actions if isinstance(action, (OpenBuyPositionActionAPI, OpenSellPositionActionAPI)))
 
     @staticmethod
     def _net_exposure_(update: BarUpdateAPI) -> float:
+        """
+        Measures the net exposure of the book.
+
+        Args:
+            update: The bar update carrying the book.
+
+        Returns:
+            The buy volume minus the sell volume; 0.0 without a book.
+        """
         book = update.Book
         if book is None: return 0.0
         return sum(position.Volume for position in book.BuyPositions) - sum(position.Volume for position in book.SellPositions)
 
     def _emit_(self, update: BarUpdateAPI, actions: Union[list, None], raw: Union[float, None] = None) -> Union[list, None]:
+        """
+        Passes the actions of a bar on while recording its exposure and signal.
+
+        Counts the bars spent long or short after the actions, sets the current signal and, when recording,
+        appends a row to `Signals`.
+
+        Args:
+            update: The bar update being handled.
+            actions: The actions the strategy emits.
+            raw: The signal value to record; the sign of the exposure when None.
+
+        Returns:
+            The actions, unchanged.
+        """
         delta = self._signed_volume_(actions)
         exposure = self._net_exposure_(update) + delta
         if exposure > 0.0: self._long_bars_ += 1
@@ -159,67 +279,127 @@ class StrategyAPI(ABC):
         return actions
 
     def _log_opened_(self, update: Union[OpenedBuyPositionUpdateAPI, OpenedSellPositionUpdateAPI]) -> None:
+        """Logs the opening of a position."""
         self._log_.alert(lambda: f"Opened {update.Direction.name} ({self._type_name_(update.Position)} Position)")
 
     def _log_increased_volume_(self, update: Union[IncreasedBuyPositionVolumeUpdateAPI, IncreasedSellPositionVolumeUpdateAPI]) -> None:
+        """Logs the volume increase of a position."""
         self._log_.alert(lambda: f"Increased {update.Direction.name} Volume ({update.Position.Volume})")
 
     def _log_decreased_volume_(self, update: Union[DecreasedBuyPositionVolumeUpdateAPI, DecreasedSellPositionVolumeUpdateAPI]) -> None:
+        """Logs the volume decrease of a position."""
         self._log_.alert(lambda: f"Decreased {update.Direction.name} Volume ({update.Position.Volume})")
 
     def _log_modified_stop_loss_(self, update: Union[ModifiedBuyPositionStopLossUpdateAPI, ModifiedSellPositionStopLossUpdateAPI]) -> None:
+        """Logs the stop-loss modification of a position."""
         self._log_.alert(lambda: f"Modified {update.Direction.name} Stop-Loss ({self._type_name_(update.Position)} Position)")
 
     def _log_modified_take_profit_(self, update: Union[ModifiedBuyPositionTakeProfitUpdateAPI, ModifiedSellPositionTakeProfitUpdateAPI]) -> None:
+        """Logs the take-profit modification of a position."""
         self._log_.alert(lambda: f"Modified {update.Direction.name} Take-Profit ({self._type_name_(update.Position)} Position)")
 
     def _log_closed_(self, update: Union[ClosedBuyPositionUpdateAPI, ClosedSellPositionUpdateAPI]) -> None:
+        """Logs the closing of a position."""
         self._log_.alert(lambda: f"Closed {update.Direction.name} ({self._type_name_(update.Position)} Position)")
 
     def _log_stop_loss_(self, update: Union[StopLossBuyPositionUpdateAPI, StopLossSellPositionUpdateAPI]) -> None:
+        """Logs a position hit by its stop-loss."""
         self._log_.alert(lambda: f"Stop-Loss Hit on {update.Direction.name} ({self._type_name_(update.Position)} Position)")
 
     def _log_take_profit_(self, update: Union[TakeProfitBuyPositionUpdateAPI, TakeProfitSellPositionUpdateAPI]) -> None:
+        """Logs a position hit by its take-profit."""
         self._log_.alert(lambda: f"Take-Profit Hit on {update.Direction.name} ({self._type_name_(update.Position)} Position)")
 
     def _log_margin_call_(self, update: Union[MarginCallBuyPositionUpdateAPI, MarginCallSellPositionUpdateAPI]) -> None:
+        """Logs a margin call on a position as an error."""
         self._log_.error(lambda: f"Margin Call on {update.Direction.name} ({self._type_name_(update.Position)} Position)")
 
     def _log_margin_call_decrease_(self, update: Union[MarginCallDecreasedBuyPositionVolumeUpdateAPI, MarginCallDecreasedSellPositionVolumeUpdateAPI]) -> None:
+        """Logs the volume a margin call took from a position as an error."""
         self._log_.error(lambda: f"Margin Call Decreased {update.Direction.name} Volume ({update.Trade.Volume} · {update.Position.Volume} Left)")
 
     def _log_denied_(self, update: DeniedUpdateAPI) -> None:
+        """Logs a denied action: as a debug line for a recovery denial, as an error otherwise."""
         if update.Reason == "Recovery": self._log_.debug(lambda: f"Action Denied: {update.ActionID.name} · {update.Reason}")
         else: self._log_.error(lambda: f"Action Denied: {update.ActionID.name} · {update.Reason}")
 
     def _log_exception_(self, update: ExceptionUpdateAPI) -> None:
+        """Logs an exception update."""
         self._log_.exception(lambda: f"Exception: {update.Reason}")
 
     def memory(self) -> dict:
+        """
+        Snapshots the signal state a restart must recover.
+
+        Returns:
+            The signal, the previous signal and the long and short bar counts.
+        """
         return {"Signal": self.Signal, "PreviousSignal": self._previous_signal_, "LongBars": self._long_bars_, "ShortBars": self._short_bars_}
 
     def recall(self, memory: dict) -> None:
+        """
+        Restores the signal state from a snapshot.
+
+        Args:
+            memory: A snapshot taken by `memory`.
+        """
         self.Signal = memory["Signal"]
         self._previous_signal_ = memory["PreviousSignal"]
         self._long_bars_ = memory["LongBars"]
         self._short_bars_ = memory["ShortBars"]
 
     def tag(self, lane: str) -> None:
+        """
+        Tags the strategy with its lane and logs under it.
+
+        Args:
+            lane: The lane the strategy trades on.
+        """
         self.Lane = lane
         self._log_ = LoggingAPI(lane, "Strategy Management")
 
     def machine(self, name: str) -> MarketMachineAPI:
+        """
+        Builds a market-aware machine for this strategy.
+
+        Args:
+            name: The machine's name.
+
+        Returns:
+            An empty machine with one event slot per update, sharing the strategy's markets and lane.
+        """
         return MarketMachineAPI(Name=name, Events=len(UpdateID), Markets=self.Markets, Lane=self.Lane)
 
     @abstractmethod
     def risk_management(self) -> Union[MachineAPI, None]:
+        """
+        Builds the machine that manages risk.
+
+        Returns:
+            The machine, or None when the strategy has none.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def signal_management(self) -> Union[MachineAPI, None]:
+        """
+        Builds the machine that produces the trading signal.
+
+        Returns:
+            The machine, or None when the strategy has none.
+        """
         raise NotImplementedError
 
     def strategy_management(self) -> Union[MachineAPI, None]:
+        """
+        Builds the machine that keeps the book, account and indicators current.
+
+        It starts initializing, runs on the first execution update, and ends on an exception or shutdown. On execution it refreshes the data on
+        every closed bar and tick, and mirrors each position and order update into the book.
+
+        Returns:
+            The strategy machine.
+        """
         strategy_engine = self.machine("Strategy Management")
 
         initialization = strategy_engine.state(name="Initialization")
@@ -227,81 +407,96 @@ class StrategyAPI(ABC):
         termination = strategy_engine.state(name="Termination", end=True)
 
         def init_account(update: AccountUpdateAPI):
+            """Stores the account in the book."""
             update.Book.Account = update.Account
 
         def init_security(update: SecurityUpdateAPI):
+            """Stores the security in the book."""
             update.Book.Security = update.Security
 
         def update_bar(update: BarUpdateAPI):
+            """Refreshes the indicators and the book with the closed bar."""
             update.Technical.update_data(update.Market)
             update.Fundamental.update_data(update.Market)
             update.Sentimental.update_data(update.Market)
             update.Book.update_data(update.Bar)
 
         def update_target(update: TickUpdateAPI):
+            """Refreshes the book with the tick."""
             update.Book.update_data(update.Tick)
 
         def update_opened(update: Union[OpenedBuyPositionUpdateAPI, OpenedSellPositionUpdateAPI]):
+            """Books the opened position and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.open_position(None, update.Position)
             self._log_opened_(update)
 
         def update_increased_volume(update: Union[IncreasedBuyPositionVolumeUpdateAPI, IncreasedSellPositionVolumeUpdateAPI]):
+            """Books the increased position volume and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.modify_position(update.Position)
             self._log_increased_volume_(update)
 
         def update_decreased_volume(update: Union[DecreasedBuyPositionVolumeUpdateAPI, DecreasedSellPositionVolumeUpdateAPI]):
+            """Books the decreased position volume as a partial close and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.close_position(update.Position.UID, update.Position, update.Trade)
             self._log_decreased_volume_(update)
 
         def update_modified_stop_loss(update: Union[ModifiedBuyPositionStopLossUpdateAPI, ModifiedSellPositionStopLossUpdateAPI]):
+            """Books the modified stop-loss and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.modify_position(update.Position)
             self._log_modified_stop_loss_(update)
 
         def update_modified_take_profit(update: Union[ModifiedBuyPositionTakeProfitUpdateAPI, ModifiedSellPositionTakeProfitUpdateAPI]):
+            """Books the modified take-profit and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.modify_position(update.Position)
             self._log_modified_take_profit_(update)
 
         def update_closed(update: Union[ClosedBuyPositionUpdateAPI, ClosedSellPositionUpdateAPI]):
+            """Books the closed position and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.close_position(update.Position.UID, None, update.Trade)
             self._log_closed_(update)
 
         def update_stop_loss(update: Union[StopLossBuyPositionUpdateAPI, StopLossSellPositionUpdateAPI]):
+            """Books the position closed by its stop-loss and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.close_position(update.Position.UID, None, update.Trade)
             self._log_stop_loss_(update)
 
         def update_take_profit(update: Union[TakeProfitBuyPositionUpdateAPI, TakeProfitSellPositionUpdateAPI]):
+            """Books the position closed by its take-profit and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.close_position(update.Position.UID, None, update.Trade)
             self._log_take_profit_(update)
 
         def update_margin_call(update: Union[MarginCallBuyPositionUpdateAPI, MarginCallSellPositionUpdateAPI]):
+            """Books the position stopped out by a margin call and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.stop_out(update.Position.UID, None, update.Trade)
             self._log_margin_call_(update)
 
         def update_margin_call_decrease(update: Union[MarginCallDecreasedBuyPositionVolumeUpdateAPI, MarginCallDecreasedSellPositionVolumeUpdateAPI]):
+            """Books the volume a margin call took from a position and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.stop_out(update.Position.UID, update.Position, update.Trade)
             self._log_margin_call_decrease_(update)
 
         def update_opened_order(update: Any):
+            """Books the opened order, marking it accepted unless it has a status, and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Order.OrderStatus = update.Order.OrderStatus or OrderStatus.Accepted
@@ -309,12 +504,14 @@ class StrategyAPI(ABC):
             self._log_.alert(lambda: f"Opened {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_modified_order(update: Any):
+            """Books the modified order and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.modify_order(update.Order)
             self._log_.alert(lambda: f"Modified {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_closed_order(update: Any):
+            """Books the closed order as rejected when it was, cancelled otherwise, and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Rejected if update.Order.OrderStatus == OrderStatus.Rejected else OrderStatus.Cancelled
@@ -322,6 +519,7 @@ class StrategyAPI(ABC):
             self._log_.alert(lambda: f"Closed {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_filled_order(update: Any):
+            """Books the filled order and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Filled
@@ -329,6 +527,7 @@ class StrategyAPI(ABC):
             self._log_.alert(lambda: f"Filled {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_expired_order(update: Any):
+            """Books the expired order and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Expired

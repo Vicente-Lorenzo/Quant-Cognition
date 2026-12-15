@@ -1,3 +1,7 @@
+"""The rotation portfolio: holds the strongest momentum securities long and the weakest short.
+
+Main class: `RotationPortfolioAPI`.
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -16,8 +20,20 @@ if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
 
 class RotationPortfolioAPI(PortfolioAPI):
+    """
+    A portfolio that periodically ranks the securities by momentum and rotates into the top and bottom of the ranking.
+
+    Proposals that would grow exposure are dropped; the rotation opens and closes positions itself.
+    """
 
     def __init__(self, portfolio_management: Union[Parameter, None] = None) -> None:
+        """
+        Reads the rotation settings.
+
+        Args:
+            portfolio_management: The portfolio parameters: `Lookback` bars of momentum (20), `Top` securities per side (1),
+                `Period` in bars between rotations (1) and the `Volume` of each position (10000.0).
+        """
         super().__init__(portfolio_management)
         self.Lookback: int = int(self._setting_("Lookback", 20))
         self.Top: int = int(self._setting_("Top", 1))
@@ -26,6 +42,15 @@ class RotationPortfolioAPI(PortfolioAPI):
         self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
 
     def _momentum_(self, update: ProposalsUpdateAPI) -> dict:
+        """
+        Measures the momentum of every market.
+
+        Args:
+            update: The proposals update carrying the markets.
+
+        Returns:
+            The close-to-close return over `Lookback` bars by ticker, leaving out the markets without enough history.
+        """
         momentum = {}
         for ticker, market in update.Markets.items():
             closes = market.ClosePoints.Price.tail(self.Lookback + 1)
@@ -33,10 +58,30 @@ class RotationPortfolioAPI(PortfolioAPI):
         return momentum
 
     def _due_(self, update: ProposalsUpdateAPI) -> bool:
+        """
+        Tells whether the current bar starts a rotation period.
+
+        Args:
+            update: The proposals update carrying the markets.
+
+        Returns:
+            True when the bar's index since the epoch, in bars of its timeframe, is a multiple of `Period`.
+        """
         bar = next((market.Bar for market in update.Markets.values() if market.Bar is not None), None)
         return bar is not None and int((bar.Timestamp.DateTime - datetime(1970, 1, 1)).total_seconds() // (bar.Timeframe.Minutes * 60.0)) % self.Period == 0
 
     def _rotate_(self, update: ProposalsUpdateAPI) -> list:
+        """
+        Plans the rotation.
+
+        Longs are the top securities with positive momentum, shorts the bottom ones with negative momentum.
+
+        Args:
+            update: The proposals update carrying the markets and books.
+
+        Returns:
+            Actions that close every position that is not on its target side and open one on each target without a position.
+        """
         momentum = self._momentum_(update)
         ranked = sorted(momentum, key=lambda ticker: -momentum[ticker])
         longs = {ticker for ticker in ranked[:self.Top] if momentum[ticker] > 0.0}
@@ -52,11 +97,27 @@ class RotationPortfolioAPI(PortfolioAPI):
         return actions
 
     def review(self, update: ProposalsUpdateAPI) -> list:
+        """
+        Reviews the proposals, rotating on a due bar close.
+
+        Args:
+            update: The proposals update.
+
+        Returns:
+            The proposals' actions that do not grow exposure or touch a position the rotation closes, followed by the rotation's actions.
+        """
         rotation = self._rotate_(update) if update.Event is UpdateID.BarClosed and self._due_(update) else []
+        # A rotation close supersedes any proposal on the same position
         closed = {action.PositionID for action in rotation if action.ActionID in (ActionID.CloseBuyPosition, ActionID.CloseSellPosition)}
         return [proposal.Action for proposal in update.Proposals if not self._grows_(update, proposal) and getattr(proposal.Action, "PositionID", None) not in closed] + rotation
 
     def portfolio_management(self) -> MachineAPI:
+        """
+        Builds the machine that reviews the proposals.
+
+        Returns:
+            The portfolio machine.
+        """
         return self._reviewer_()
 
 __all__ = ["RotationPortfolioAPI"]

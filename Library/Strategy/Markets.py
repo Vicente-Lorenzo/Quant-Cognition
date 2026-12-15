@@ -1,3 +1,7 @@
+"""The market declaration of a strategy: named markets, each a set of securities and timeframes.
+
+Main classes: `MarketSpecAPI` (one declared market) and `MarketsAPI` (parsing a declaration and selecting markets).
+"""
 from typing import Any, Union
 from dataclasses import dataclass
 
@@ -5,23 +9,60 @@ from Library.Universe.Timeframe import Timeframe, TimeframeAPI
 
 @dataclass(frozen=True, slots=True)
 class MarketSpecAPI:
+    """
+    One declared market.
+
+    `Name` is the attribute the strategy reaches it by, `Securities` the tickers or categories it covers (empty for the run's own security)
+    and `Timeframes` the timeframes it reads.
+    """
 
     Name: str
     Securities: tuple
     Timeframes: tuple
 
 class MarketsAPI:
+    """
+    Parses market declarations and resolves selectors against them.
+
+    `DEFAULT` is the name of the single market a strategy gets when it declares none.
+    """
 
     DEFAULT = "Default"
 
     @staticmethod
     def _terms_(name: str, securities: Any) -> tuple:
+        """
+        Normalizes the securities of a market declaration.
+
+        Args:
+            name: The market name, for error messages.
+            securities: One ticker or category, or a sequence of them.
+
+        Returns:
+            The stripped terms as a tuple.
+
+        Raises:
+            ValueError: A term is not a non-empty string.
+        """
         terms = tuple(securities) if isinstance(securities, (list, tuple)) else (securities,)
         if not all(isinstance(term, str) and term.strip() for term in terms): raise ValueError(f"Market {name}: Refused · Securities must be tickers or categories")
         return tuple(term.strip() for term in terms)
 
     @staticmethod
     def _timeframes_(name: str, timeframes: Any) -> tuple:
+        """
+        Normalizes the timeframes of a market declaration.
+
+        Args:
+            name: The market name, for error messages.
+            timeframes: One timeframe, or a sequence of them.
+
+        Returns:
+            The distinct timeframes in declaration order.
+
+        Raises:
+            ValueError: A value is not one of cTrader's timeframes, or none is given.
+        """
         found = []
         for given in (tuple(timeframes) if isinstance(timeframes, (list, tuple)) else (timeframes,)):
             timeframe = TimeframeAPI.normalize(given) if given is not None else ""
@@ -32,6 +73,19 @@ class MarketsAPI:
 
     @classmethod
     def declare(cls, section: Union[Any, None], timeframe: Union[str, Timeframe]) -> tuple[MarketSpecAPI, ...]:
+        """
+        Builds the market specs of a strategy from its declaration.
+
+        Args:
+            section: The market parameter section mapping a name to one timeframe or to `[securities, timeframes]`; empty for no declaration.
+            timeframe: The run's timeframe, used for the default market.
+
+        Returns:
+            One spec per declared market, or a single default market on the run's timeframe when nothing is declared.
+
+        Raises:
+            ValueError: A name is not an identifier, or a value is malformed.
+        """
         if not section: return (MarketSpecAPI(Name=cls.DEFAULT, Securities=(), Timeframes=cls._timeframes_(cls.DEFAULT, timeframe)),)
         specs = []
         for name, value in section.items():
@@ -44,6 +98,19 @@ class MarketsAPI:
 
     @classmethod
     def select(cls, specs: dict, selector: Any) -> tuple:
+        """
+        Resolves a selector to market names.
+
+        Args:
+            specs: The declared markets by name.
+            selector: A market name or a timeframe, or a collection of them; a timeframe selects every market reading it.
+
+        Returns:
+            The distinct market names in selector order.
+
+        Raises:
+            ValueError: A selector matches no market.
+        """
         chosen = []
         for each in (selector if isinstance(selector, (list, tuple, set, frozenset)) else (selector,)):
             if not isinstance(each, Timeframe) and each in specs: names = [each]

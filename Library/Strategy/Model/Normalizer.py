@@ -1,3 +1,7 @@
+"""The feature normalizer contract for observations.
+
+Main class: `NormalizerAPI`, the abstract causal standardizer an observation encoder feeds.
+"""
 from abc import ABC, abstractmethod
 
 from Library.Database.Dataframe import np
@@ -16,6 +20,7 @@ class NormalizerAPI(ABC):
     """
 
     def reset(self) -> None:
+        """Clears the running statistics for a new episode; the base keeps none."""
         pass
 
     def memory(self) -> dict:
@@ -28,4 +33,14 @@ class NormalizerAPI(ABC):
 
     @abstractmethod
     def transform(self, values: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """
+        Standardizes the flagged features of one frame.
+
+        Args:
+            values: The raw feature values of the bar.
+            mask: Which features to standardize; the others pass through.
+
+        Returns:
+            The frame with the flagged features standardized by statistics through the previous step.
+        """
         raise NotImplementedError

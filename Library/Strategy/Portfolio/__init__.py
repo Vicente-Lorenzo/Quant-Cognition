@@ -1,3 +1,4 @@
+"""Portfolio strategies that decide which securities trade and at what size: re-exports the base, rotation and limits portfolios."""
 from Library.Strategy.Portfolio import Portfolio
 from Library.Strategy.Portfolio.Portfolio import *
 

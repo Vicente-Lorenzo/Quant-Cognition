@@ -1,3 +1,7 @@
+"""The DDPG strategy: a deep deterministic policy gradient agent that sets the net exposure of one security.
+
+Main classes: `DDPGNormalizationAPI` (causal EWMA z-score), `DDPGObservationAPI` (the scale-free observation vector) and `DDPGStrategyAPI`.
+"""
 from __future__ import annotations
 
 import math
@@ -35,11 +39,18 @@ class DDPGNormalizationAPI(NormalizerAPI):
     """
 
     def __init__(self, window: int) -> None:
+        """
+        Sets the EWMA rate of the running statistics.
+
+        Args:
+            window: The EWMA span in bars; 0 freezes the statistics.
+        """
         self._alpha_ = 1.0 / window if window else 0.0
         self._mean_: Union[np.ndarray, None] = None
         self._variance_: Union[np.ndarray, None] = None
 
     def reset(self) -> None:
+        """Forgets the running mean and variance for a new episode."""
         self._mean_ = None
         self._variance_ = None
 
@@ -53,6 +64,18 @@ class DDPGNormalizationAPI(NormalizerAPI):
         self._variance_ = ObservationAPI.array(memory["Variance"])
 
     def transform(self, values: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """
+        Standardizes the flagged features with the statistics of the previous steps, then folds the frame into them.
+
+        The first frame seeds the statistics and standardizes to 0.0.
+
+        Args:
+            values: The raw feature values of the bar.
+            mask: Which features to standardize; the others pass through.
+
+        Returns:
+            The float32 frame.
+        """
         if self._mean_ is None:
             self._mean_ = values.copy()
             self._variance_ = np.zeros_like(values)
@@ -114,6 +137,17 @@ class DDPGObservationAPI(ObservationAPI):
     _EFFICIENCY_ = "ER"
 
     def __init__(self, reference: Callable[[BarUpdateAPI], float], momentum_features: tuple, overlap_features: tuple, normalize_window: int, window: int, account: bool = True) -> None:
+        """
+        Stores the feature design and the sizer the exposure is measured against.
+
+        Args:
+            reference: Returns the volume of a full action, which scales the signed exposure feature.
+            momentum_features: The names of the momentum indicators, one feature each.
+            overlap_features: The names of the overlap indicators, two features each.
+            normalize_window: The EWMA span of the normalizer.
+            window: The number of frames stacked in an observation.
+            account: Whether the account and open-trade features are included.
+        """
         super().__init__(normalizer=DDPGNormalizationAPI(normalize_window), window=window)
         self._reference_ = reference
         self._account_state_ = account
@@ -124,28 +158,66 @@ class DDPGObservationAPI(ObservationAPI):
         self._position_bars_: int = 0
 
     def _reset_state_(self) -> None:
+        """Forgets the previous close and the tracked position."""
         self._previous_close_ = None
         self._position_uid_ = None
         self._position_bars_ = 0
 
     def _memory_(self) -> dict:
+        """
+        Returns the encoder's own running state as plain values.
+
+        Returns:
+            The previous close, the tracked position and the bars it has been held.
+        """
         return {"PreviousClose": self._previous_close_, "PositionUID": self._position_uid_, "PositionBars": self._position_bars_}
 
     def _recall_(self, memory: dict) -> None:
+        """
+        Restores the encoder's own running state.
+
+        Args:
+            memory: The snapshot taken by `memory`.
+        """
         self._previous_close_ = memory["PreviousClose"]
         self._position_uid_ = memory["PositionUID"]
         self._position_bars_ = memory["PositionBars"]
 
     def _frame_size_(self) -> int:
+        """
+        Returns the number of features of one bar.
+
+        Returns:
+            The sum of the feature groups: timestamp, account (when enabled), position, market and indicator.
+        """
         return 8 + (4 if self._account_state_ else 0) + (5 if self._account_state_ else 1) + 6 + 4 + len(self._momentum_features_) + 2 * len(self._overlap_features_)
 
     @staticmethod
     def _indicator_(update: BarUpdateAPI, name: str):
+        """
+        Reads the latest value of a technical indicator.
+
+        Args:
+            update: The bar update carrying the technicals.
+            name: The indicator's name.
+
+        Returns:
+            The latest result, or None when the indicator is absent.
+        """
         indicator = getattr(update.Technical, name, None)
         return indicator.Result.last() if indicator is not None else None
 
     @staticmethod
     def _open_position_(update: BarUpdateAPI):
+        """
+        Finds the open position the observation describes.
+
+        Args:
+            update: The bar update carrying the book.
+
+        Returns:
+            The first buy position, else the first sell position, else None.
+        """
         buys = update.Book.BuyPositions
         if buys: return buys[0]
         sells = update.Book.SellPositions
@@ -153,6 +225,13 @@ class DDPGObservationAPI(ObservationAPI):
         return None
 
     def _timestamp_features_(self, update: BarUpdateAPI, features: list) -> None:
+        """
+        Appends the calendar features.
+
+        Args:
+            update: The bar update.
+            features: The feature list to extend with the sine and cosine of the month, weekday, hour and minute (none standardized).
+        """
         moment = update.Bar.Timestamp.DateTime
         for value, period in ((moment.month - 1, 12), (moment.weekday(), 7), (moment.hour, 24), (moment.minute, 60)):
             angle = 2.0 * math.pi * value / period
@@ -160,6 +239,14 @@ class DDPGObservationAPI(ObservationAPI):
             features.append((math.cos(angle), False))
 
     def _account_features_(self, update: BarUpdateAPI, features: list) -> None:
+        """
+        Appends the account features.
+
+        Args:
+            update: The bar update carrying the book.
+            features: The feature list to extend with the balance and equity returns from the initial balance, the equity drawdown
+                (bounded, not standardized) and the equity runup.
+        """
         book = update.Book
         initial = book.InitialBalance or 0.0
         balance = book.Account.Balance if book.Account and book.Account.Balance is not None else 0.0
@@ -169,6 +256,14 @@ class DDPGObservationAPI(ObservationAPI):
         features.append((book.EquityRunup, True))
 
     def _position_features_(self, update: BarUpdateAPI, features: list) -> None:
+        """
+        Appends the open-trade features and tracks how long the position has been held.
+
+        Args:
+            update: The bar update carrying the book.
+            features: The feature list to extend with the signed exposure (bounded, not standardized) and, when the account features are on,
+                the unrealized return, the maximum drawdown and runup as fractions of the entry balance and the log of the bars held.
+        """
         position = self._open_position_(update)
         if position is None:
             self._position_uid_ = None
@@ -199,6 +294,14 @@ class DDPGObservationAPI(ObservationAPI):
         features.append((math.log1p(self._position_bars_), True))
 
     def _market_features_(self, update: BarUpdateAPI, features: list) -> None:
+        """
+        Appends the bar geometry and microstructure features.
+
+        Args:
+            update: The bar update.
+            features: The feature list to extend with the open, high, low and close log-moves against the previous close scaled by the fast
+                realized volatility, the log volume and the relative spread of the close; the previous close is then updated.
+        """
         bar = update.Bar
         close_price = bar.ClosePoint.Bid.Price
         realized = self._indicator_(update, self._REALIZED_FAST_)
@@ -222,6 +325,14 @@ class DDPGObservationAPI(ObservationAPI):
         self._previous_close_ = close_price
 
     def _indicator_features_(self, update: BarUpdateAPI, features: list) -> None:
+        """
+        Appends the dimensionless technical features.
+
+        Args:
+            update: The bar update carrying the technicals.
+            features: The feature list to extend with ATR over close, the fast realized volatility, the log of the fast over slow volatility,
+                the efficiency ratio, one feature per momentum indicator and two per overlap indicator; a missing value counts as 0.0.
+        """
         close_price = update.Bar.ClosePoint.Bid.Price
         realized = self._indicator_(update, self._REALIZED_FAST_)
         realized_slow = self._indicator_(update, self._REALIZED_SLOW_)
@@ -247,6 +358,15 @@ class DDPGObservationAPI(ObservationAPI):
             features.append(((average - previous) / scale if valid and previous is not None and math.isfinite(previous) else 0.0, True))
 
     def _features_(self, update: BarUpdateAPI) -> list:
+        """
+        Extracts the features of one bar in the canonical order: timestamp, account, position, market, indicator.
+
+        Args:
+            update: The bar update.
+
+        Returns:
+            The `(value, standardize)` pairs.
+        """
         features: list = []
         self._timestamp_features_(update, features)
         if self._account_state_: self._account_features_(update, features)
@@ -256,9 +376,22 @@ class DDPGObservationAPI(ObservationAPI):
         return features
 
     def layout(self) -> dict:
+        """
+        Describes the observation layout, to check the weights against the encoder that trained them.
+
+        Returns:
+            The account flag, the momentum and overlap indicator names and the base layout.
+        """
         return {"Account": self._account_state_, "Momentum": list(self._momentum_features_), "Overlap": list(self._overlap_features_), **super().layout()}
 
 class DDPGStrategyAPI(StrategyAPI):
+    """
+    Trades one security with a DDPG agent: each decision is a signed target exposure the strategy turns into open actions.
+
+    An action in [-1, 1] scales the volume of a full action (the risk-sized volume of one ATR-scaled stop); the strategy trades the difference from its net exposure.
+    In training it also rewards, memorizes and learns each step. `Defaults` holds the parameters of the realtime and learning runs; the class attributes
+    configure an externally built agent, the weights folder and the learning loop. It sizes by itself, so it has no risk machine.
+    """
 
     Defaults: ClassVar[dict] = {
         "Realtime": {
@@ -397,6 +530,19 @@ class DDPGStrategyAPI(StrategyAPI):
                  sentimental_management: Parameter,
                  portfolio_management: Parameter,
                  market_management: Union[Parameter, None] = None) -> None:
+        """
+        Reads the agent, reward and observation settings and builds the agent, loading its weights when it only acts.
+
+        Args:
+            money_management: The money parameters (`RiskPercentage` and `ATRScale`).
+            risk_management: The risk parameters.
+            signal_management: The signal parameters: the agent's hyperparameters, the decision schedule, thresholds and reward options.
+            technical_management: The technical indicator parameters; the momentum and overlap indicators become observation features.
+            fundamental_management: The fundamental indicator parameters.
+            sentimental_management: The sentimental indicator parameters.
+            portfolio_management: The portfolio parameters.
+            market_management: The market declaration; None for the run's own security alone.
+        """
         super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management, market_management)
         self._risk_percentage_, = self.MoneyManagement.RiskPercentage
         self._atr_scale_, = self.MoneyManagement.ATRScale
@@ -419,6 +565,12 @@ class DDPGStrategyAPI(StrategyAPI):
         self._clear_()
 
     def _observation_features_(self) -> tuple:
+        """
+        Finds the momentum and overlap indicators among the technical parameters.
+
+        Returns:
+            The names of the momentum indicators and of the overlap and baseline indicators.
+        """
         technical = IndicatorAPI.parse_technical(self.TechnicalManagement.data)
         momentum, overlap = [], []
         for name in self.TechnicalManagement.data:
@@ -429,6 +581,16 @@ class DDPGStrategyAPI(StrategyAPI):
         return tuple(momentum), tuple(overlap)
 
     def _create_agent_(self, observation_shape: tuple, action_shape: int) -> AgentAPI:
+        """
+        Builds the DDPG agent from the signal parameters.
+
+        Args:
+            observation_shape: The shape of an observation.
+            action_shape: The shape of an action.
+
+        Returns:
+            The agent, with its weights in the weights folder.
+        """
         from Library.Model import DDPGAgentAPI
         return DDPGAgentAPI(
             path=self._weights_path_(),
@@ -449,21 +611,51 @@ class DDPGStrategyAPI(StrategyAPI):
         )
 
     def _weights_path_(self) -> Path:
+        """
+        Resolves the folder of the weights.
+
+        Returns:
+            The `Weights` attribute, else the configured `Weights` parameter, else the default models folder.
+        """
         if self.Weights is not None: return self.Weights
         if self._configured_weights_ is not None: return Path(self._configured_weights_)
         return self._DEFAULT_WEIGHTS_
 
     def _layout_(self) -> Path:
+        """
+        Returns the file recording the observation layout the weights were trained with.
+
+        Returns:
+            The layout file in the weights folder.
+        """
         return self._weights_path_() / self.LAYOUT
 
     @staticmethod
     def _render_(value: Any) -> str:
+        """
+        Renders a layout value for an error message.
+
+        Args:
+            value: A layout value.
+
+        Returns:
+            A list as space-separated items in brackets, anything else as text.
+        """
         return f"[{' '.join(map(str, value))}]" if isinstance(value, list) else str(value)
 
     def _record_(self) -> None:
+        """Writes the observation layout next to the weights."""
         write_json(self._layout_(), self._observation_.layout(), safe=False)
 
     def _verify_(self) -> None:
+        """
+        Checks the observation layout against the one recorded with the weights.
+
+        A missing record is only warned about.
+
+        Raises:
+            ValueError: The layouts differ, naming each differing key.
+        """
         path, built = self._layout_(), self._observation_.layout()
         if not path.is_file():
             self._log_.warning(lambda: f"Weights Load: Unverified · No observation layout recorded · {path.parent}")
@@ -474,26 +666,60 @@ class DDPGStrategyAPI(StrategyAPI):
         raise ValueError(f"Observation layout differs from the one the weights were trained with · {path} · {differences}")
 
     def save(self) -> None:
+        """Saves the agent's weights and the observation layout."""
         self._agent_.save()
         self._record_()
 
     def load(self) -> None:
+        """Verifies the observation layout and loads the agent's weights."""
         self._verify_()
         self._agent_.load()
 
     def _reference_volume_(self, update: BarUpdateAPI) -> float:
+        """
+        Computes the volume of a full action: the volume a one-ATR-scaled stop risks the configured percentage on.
+
+        Args:
+            update: The bar update carrying the book, the ATR and the closing prices.
+
+        Returns:
+            The volume, or 0.0 when the ATR or the contract is unusable.
+        """
         atr = update.Technical.ATR.Result.last()
         contract = update.Book.Security.Contract
         if not atr or atr <= 0.0 or not contract or not contract.PipSize: return 0.0
         return calculate_fixed_fractional_volume(self._risk_percentage_, self._atr_scale_ * atr / contract.PipSize, update.Book.Account, contract, calculate_conversion_rate(update.Bar.ClosePoint.BidTick.BidQuoteConversion))
 
     def _target_(self, update: BarUpdateAPI, action: float) -> Union[float, None]:
+        """
+        Converts an action into a target net volume.
+
+        Args:
+            update: The bar update.
+            action: The agent's signal in [-1, 1].
+
+        Returns:
+            The reference volume times the clipped signal; None when the signal is inside the entry neutral band or there is no reference volume.
+        """
         if self._neutral_(action, self.DirectionalEntryThreshold): return None
         reference = self._reference_volume_(update)
         if not reference: return None
         return reference * max(-1.0, min(1.0, action))
 
     def _control_(self, update: BarUpdateAPI, action: float) -> Union[list, None]:
+        """
+        Turns a signal into the order that moves the net exposure to its target.
+
+        A signal inside the exit neutral band flattens an open exposure. A move smaller than the minimum volume, or than the rebalance threshold
+        times the reference volume, is not traded.
+
+        Args:
+            update: The bar update.
+            action: The signal in [-1, 1].
+
+        Returns:
+            The open action for the difference (a buy for an increase, a sell for a decrease), or None.
+        """
         if self._neutral_(action, self.DirectionalExitThreshold) and self._net_exposure_(update): target = 0.0
         else: target = self._target_(update, action)
         if target is None: return None
@@ -509,9 +735,25 @@ class DDPGStrategyAPI(StrategyAPI):
                [OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=volume, StopLoss=None, TakeProfit=None)]
 
     def risk_management(self) -> None:
+        """
+        Returns the risk machine.
+
+        Returns:
+            None: the strategy sizes and exits through its actions alone.
+        """
         return None
 
     def _hedge_(self, update: BarUpdateAPI, close: float) -> float:
+        """
+        Computes the market return of the elapsed step to subtract from the reward.
+
+        Args:
+            update: The bar update.
+            close: The step's closing price.
+
+        Returns:
+            The scaled held exposure times the log-return of the close, or 0.0 when the neutralization is off or a price is missing.
+        """
         if not self._neutralize_reward_: return 0.0
         held = self._previous_exposure_
         previous_close = self._previous_bar_close_
@@ -519,15 +761,45 @@ class DDPGStrategyAPI(StrategyAPI):
         return self._neutralize_scale_ * held * math.log(close / previous_close)
 
     def _turnover_(self, update: BarUpdateAPI, close: float) -> float:
+        """
+        Computes the reward penalty for the change in held exposure.
+
+        Args:
+            update: The bar update.
+            close: The step's closing price.
+
+        Returns:
+            The turnover cost times the absolute change in held exposure; 0.0 when the cost is off.
+        """
         if self._turnover_cost_ <= 0.0: return 0.0
         return self._turnover_cost_ * abs(self._held_exposure_(update, close) - self._previous_exposure_)
 
     def _held_exposure_(self, update: BarUpdateAPI, close: float) -> float:
+        """
+        Measures the held exposure as a multiple of equity.
+
+        Args:
+            update: The bar update carrying the book.
+            close: The step's closing price.
+
+        Returns:
+            The net volume at the close price over the equity; 0.0 without equity or price.
+        """
         equity = update.Book.Equity
         if not equity or not close: return 0.0
         return self._net_exposure_(update) * close / equity
 
     def _bucket_(self, update: BarUpdateAPI) -> Union[tuple, None]:
+        """
+        Names the decision period a bar falls in.
+
+        Args:
+            update: The bar update.
+
+        Returns:
+            The ISO week for `W1`, the date for `D1`, the date and the hour block for `H4`, `H8` and `H12` and the date and hour otherwise;
+            None when no schedule is set.
+        """
         if not self._decision_schedule_: return None
         moment = update.Bar.Timestamp.DateTime
         if self._decision_schedule_ == "W1": return moment.isocalendar()[:2]
@@ -536,11 +808,25 @@ class DDPGStrategyAPI(StrategyAPI):
         return (moment.year, moment.month, moment.day, moment.hour // span)
 
     def _step_(self, update: BarUpdateAPI) -> Union[list, None]:
+        """
+        Runs one decision step on a closed bar.
+
+        It adds the step reward, and on a new decision period it memorizes the transition, learns (in training) and asks the agent for the next action;
+        between decisions it holds the last action. The signal may be smoothed before it is turned into an order.
+
+        Args:
+            update: The bar update.
+
+        Returns:
+            The actions to run, or None.
+        """
         observation = self._observation_.encode(update)
         equity = update.Book.Equity
         close = update.Bar.ClosePoint.Bid.Price
+        # The reward of the elapsed step is only needed to train, and only once a previous observation exists
         if self.Training and self._previous_observation_ is not None:
             self._pending_reward_ += self._reward_.reward(equity, self._previous_equity_, self._hedge_(update, close) + self._turnover_(update, close))
+        # A decision is taken once per schedule bucket, or every DecisionInterval bars without a schedule; the other bars hold the last action
         bucket = self._bucket_(update)
         decide = bucket != self._decision_bucket_ if bucket is not None else self._decision_index_ % self._decision_interval_ == 0
         if decide:
@@ -569,6 +855,7 @@ class DDPGStrategyAPI(StrategyAPI):
         return self._emit_(update, self._control_(update, signal), signal)
 
     def _clear_(self) -> None:
+        """Resets the step state: the previous observation, action, equity, close and exposure, the pending reward and the decision counters."""
         self._previous_observation_ = None
         self._previous_action_ = None
         self._previous_equity_: Union[float, None] = None
@@ -582,6 +869,12 @@ class DDPGStrategyAPI(StrategyAPI):
         self._step_index_: int = 0
 
     def _initialize_(self, _: Any) -> None:
+        """
+        Resets the agent, the encoder, the reward and the step state at the start of execution.
+
+        Args:
+            _: The execution update, unused.
+        """
         self._agent_.reset()
         self._observation_.reset()
         self._reward_.reset()
@@ -625,6 +918,12 @@ class DDPGStrategyAPI(StrategyAPI):
         self._step_index_ = memory["StepIndex"]
 
     def signal_management(self) -> MachineAPI:
+        """
+        Builds the signal machine, which decides on every closed bar after the agent and encoder are reset.
+
+        Returns:
+            The signal machine.
+        """
         signal_engine = self.machine("Signal Management")
 
         initialization = signal_engine.state(name="Initialization")

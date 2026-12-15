@@ -1,3 +1,7 @@
+"""State machine classes that can address a named market on a bar event.
+
+Main classes: `MarketStateAPI` and `MarketMachineAPI`, the market-aware counterparts of the engine's `StateAPI` and `MachineAPI`.
+"""
 from typing import Any, Callable, Union
 from typing_extensions import Self
 from dataclasses import dataclass, field
@@ -10,24 +14,58 @@ from Library.Utility.Typing import MISSING, Missing
 
 @dataclass(slots=True)
 class MarketStateAPI(StateAPI):
+    """
+    A machine state whose bar transitions may name the market they react to.
+
+    `Markets` is the strategy's market table, shared with the machine.
+    """
 
     Markets: dict = field(default_factory=dict, repr=False)
 
     def on(self, *, market: Any = MISSING, event: Any, action: Union[Callable[[Any], Union[list, None]], None] = None, to: Union[Self, Missing] = MISSING, reason: Union[str, None] = None) -> None:
+        """
+        Wires a transition, resolving an optional market selector into market names.
+
+        Args:
+            market: The market name, timeframe or collection of them the transition reacts to; no market constraint when omitted.
+            event: The update that triggers the transition.
+            action: The callback run on the event; it may return actions to emit.
+            to: The state entered afterwards; the same state when omitted.
+            reason: The transition's log reason.
+
+        Raises:
+            ValueError: A market is named for an event that is not a bar event, or no market matches the selector.
+        """
         if market is not MISSING and event not in (UpdateID.BarOpened, UpdateID.BarClosed): raise ValueError(f"Strategy Wiring: Refused · {getattr(event, 'name', event)} belongs to the security · only a bar event names its market")
         source = MarketsAPI.select(self.Markets, market) if market is not MISSING else MISSING
         StateAPI.on(self, source=source, event=event, action=action, to=to, reason=reason)
 
 @dataclass(slots=True)
 class MarketMachineAPI(MachineAPI):
+    """
+    A state machine whose states are market-aware.
+
+    `Markets` is the strategy's market table and `Lane` the run lane the machine logs under.
+    """
 
     Markets: dict = field(default_factory=dict, repr=False)
     Lane: Union[str, Missing] = field(default=MISSING, repr=False)
 
     def __post_init__(self) -> None:
+        """Creates the machine's logger under its lane."""
         self._log_ = LoggingAPI(self.Lane, self.Name)
 
     def _state_(self, name: str, end: bool) -> MarketStateAPI:
+        """
+        Creates a market-aware state.
+
+        Args:
+            name: The state's name.
+            end: Whether the state is terminal.
+
+        Returns:
+            The new state, sharing the machine's events and market table.
+        """
         return MarketStateAPI(Name=name, End=end, events=self.Events, Markets=self.Markets)
 
 __all__ = ["MarketStateAPI", "MarketMachineAPI"]

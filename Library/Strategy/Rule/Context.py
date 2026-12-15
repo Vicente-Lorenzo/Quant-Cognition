@@ -1,3 +1,7 @@
+"""The context rule strategy: the trend strategy with a daily trend filter and a one-minute confirmation.
+
+Main class: `ContextStrategyAPI`.
+"""
 from __future__ import annotations
 
 from typing import ClassVar, Union, TYPE_CHECKING
@@ -12,6 +16,11 @@ if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
 
 class ContextStrategyAPI(TrendStrategyAPI):
+    """
+    A trend strategy that enters only when the daily trend and the last minute bar agree with the direction.
+
+    It declares three markets: `Signal` (the traded timeframe, deciding on its bar closes), `Daily` (the trend) and `Minute` (the confirmation).
+    """
 
     Defaults: ClassVar[dict] = {
         "Realtime": {
@@ -87,6 +96,19 @@ class ContextStrategyAPI(TrendStrategyAPI):
                  sentimental_management: Parameter,
                  portfolio_management: Parameter,
                  market_management: Union[Parameter, None] = None) -> None:
+        """
+        Adds the context agreement to every entry condition of the trend strategy.
+
+        Args:
+            money_management: The money parameters.
+            risk_management: The risk parameters.
+            signal_management: The signal parameters.
+            technical_management: The technical indicator parameters.
+            fundamental_management: The fundamental indicator parameters.
+            sentimental_management: The sentimental indicator parameters.
+            portfolio_management: The portfolio parameters.
+            market_management: The market declaration naming the `Signal`, `Daily` and `Minute` markets.
+        """
         super().__init__(money_management, risk_management, signal_management, technical_management, fundamental_management, sentimental_management, portfolio_management, market_management)
         normal_buy, normal_sell = self._normal_entry_buy_, self._normal_entry_sell_
         continuation_buy, continuation_sell = self._continuation_entry_buy_, self._continuation_entry_sell_
@@ -97,6 +119,17 @@ class ContextStrategyAPI(TrendStrategyAPI):
 
     @staticmethod
     def _agrees_(update: BarUpdateAPI, direction: Direction) -> bool:
+        """
+        Tells whether the daily trend and the last minute bar agree with a direction.
+
+        Args:
+            update: The bar update carrying the markets and indicators.
+            direction: The direction of the entry.
+
+        Returns:
+            True when the daily trend filter allows the direction and the minute bar moved with it (closed above its open for a buy, below for a sell);
+            False when there is no minute bar yet.
+        """
         minute = update.Market.Minute.Bar
         if minute is None: return False
         trend = update.Technical.Daily.Trend
@@ -105,6 +138,12 @@ class ContextStrategyAPI(TrendStrategyAPI):
         return trend.filter_buy() and rising if direction is Direction.Buy else trend.filter_sell() and falling
 
     def signal_management(self) -> MachineAPI:
+        """
+        Builds the signal machine, which decides on every closed bar of the `Signal` market.
+
+        Returns:
+            The signal machine.
+        """
         signal_engine = self.machine("Signal Management")
 
         initialization = signal_engine.state(name="Initialization")
