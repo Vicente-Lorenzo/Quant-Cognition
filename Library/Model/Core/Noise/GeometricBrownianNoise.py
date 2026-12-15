@@ -1,3 +1,4 @@
+"""Geometric Brownian motion noise."""
 from typing import Union
 
 from Library.Database.Dataframe import np
@@ -27,6 +28,15 @@ class GeometricBrownianNoiseAPI(NoiseAPI):
                  dt: float = 1e-2,
                  s0: Union[np.ndarray, float, None] = None,
                  seed: Union[int, None] = None):
+        """Stores the parameters and starts the process.
+
+        Args:
+            mu: The drift.
+            sigma: The volatility.
+            dt: The time step.
+            s0: The start; one when None.
+            seed: The seed of the random generator.
+        """
         super().__init__(seed)
         self._mu: Union[np.ndarray, float] = mu
         self._sigma: float = sigma
@@ -36,6 +46,11 @@ class GeometricBrownianNoiseAPI(NoiseAPI):
         self.reset()
 
     def __call__(self) -> Union[np.ndarray, float]:
+        """Multiplies the state by `exp((mu - sigma^2 / 2) dt + sigma sqrt(dt) z)`.
+
+        Returns:
+            The new state.
+        """
         noise = self._sample_()
         drift = (self._mu - 0.5 * self._sigma ** 2) * self._dt
         diffusion = self._sigma * np.sqrt(self._dt) * noise
@@ -43,4 +58,5 @@ class GeometricBrownianNoiseAPI(NoiseAPI):
         return self._s_prev
 
     def reset(self) -> None:
+        """Returns the state to its start."""
         self._s_prev = self._origin_(self._s0, self._mu, np.ones_like)

@@ -25,6 +25,18 @@ from pathlib import Path
 from Library.Model.Core.Network import NetworkAPI
 
 class TD3ActorNetworkAPI(NetworkAPI):
+    """The TD3 policy network: two ReLU hidden layers and a tanh output that bounds the action to [-1, 1].
+
+    Args:
+        model: The model name.
+        role: The network's role, naming its weight file.
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        alpha: The Adam learning rate.
+    """
 
     def __init__(self,
                  model: str,
@@ -35,6 +47,7 @@ class TD3ActorNetworkAPI(NetworkAPI):
                  fc1_shape: int,
                  fc2_shape: int,
                  alpha: float):
+        """Declares the layers and the optimizer, then builds the network."""
 
         super().__init__(model=model, role=role, path=path)
 
@@ -53,12 +66,21 @@ class TD3ActorNetworkAPI(NetworkAPI):
         self.build()
 
     def init(self) -> None:
+        """Keeps the default layer initialization."""
         # The paper does not prescribe a weight initialization. We keep PyTorch's
         # default nn.Linear init (Kaiming-uniform), matching the official
         # implementation (sfujim/TD3). This hook is intentionally a no-op.
         pass
 
     def forward(self, state):
+        """Computes the action.
+
+        Args:
+            state: A batch of states.
+
+        Returns:
+            The actions in [-1, 1].
+        """
         # pi(s) = tanh( fc2( fc1(s) ) ) — plain ReLU MLP, no normalization.
         action = F.relu(self.fc1(state))
         action = F.relu(self.fc2(action))

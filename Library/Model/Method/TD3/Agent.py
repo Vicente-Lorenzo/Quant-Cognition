@@ -51,6 +51,26 @@ from Library.Model.Core.Noise import GaussianNoiseAPI
 from Library.Model.Method.TD3 import TD3ActorNetworkAPI, TD3CriticNetworkAPI
 
 class TD3AgentAPI(OffPolicyAgentAPI):
+    """A TD3 agent: an actor and twin critics with their target networks, a replay memory, Gaussian exploration, target policy smoothing and delayed policy updates.
+
+    Args:
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        alpha: The actor learning rate.
+        beta: The critic learning rate.
+        tau: The soft target update rate.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        memory_size: The replay memory capacity.
+        batch_size: The minibatch size.
+        gamma: The discount factor.
+        exploration_noise: The standard deviation of the noise added to the actions chosen.
+        policy_noise: The standard deviation of the target smoothing noise.
+        noise_clip: The bound of the smoothing noise.
+        policy_delay: The critic updates per actor and target update.
+        seed: The seed of torch, the replay sampling and the exploration noise.
+    """
 
     def __init__(self,
                  path: Path,
@@ -69,6 +89,7 @@ class TD3AgentAPI(OffPolicyAgentAPI):
                  noise_clip: float = 0.5,
                  policy_delay: int = 2,
                  seed: Union[int, None] = None):
+        """Creates the networks, the memory and the noise, then copies the online networks into the targets."""
 
         super().__init__(model="TD3", path=path, input_shape=input_shape, action_shape=action_shape, memory_size=memory_size, seed=seed)
 
@@ -98,6 +119,7 @@ class TD3AgentAPI(OffPolicyAgentAPI):
         self.update(force_tau=1)
 
     def save(self) -> None:
+        """Saves the six networks."""
         self.actor.save()
         self.target_actor.save()
         self.critic_1.save()
@@ -107,6 +129,7 @@ class TD3AgentAPI(OffPolicyAgentAPI):
         super().save()
 
     def load(self) -> None:
+        """Loads the six networks."""
         self.actor.load()
         self.target_actor.load()
         self.critic_1.load()
@@ -116,11 +139,21 @@ class TD3AgentAPI(OffPolicyAgentAPI):
         super().load()
 
     def reset(self) -> None:
+        """Resets the exploration noise, which is stateless and so unchanged."""
         # Gaussian exploration noise is memoryless; nothing to reset between
         # episodes (kept for interface symmetry with the OU-based DDPG).
         self.noise.reset()
 
     def decide(self, state, explore: bool = True):
+        """Chooses an action for a state.
+
+        Args:
+            state: The state to act in.
+            explore: True to add Gaussian noise.
+
+        Returns:
+            The action, clipped to [-1, 1].
+        """
         # Algorithm 1: a = pi(s) + epsilon, epsilon ~ N(0, sigma), bounded to [-1, 1].
         self.actor.eval()
         with T.no_grad():
@@ -133,6 +166,11 @@ class TD3AgentAPI(OffPolicyAgentAPI):
         return mu.cpu().numpy()[0]
 
     def update(self, force_tau=None) -> None:
+        """Moves the target actor and both target critics towards their online networks.
+
+        Args:
+            force_tau: The rate to use in place of `tau`; 1 copies the online weights.
+        """
         # Soft target update (Algorithm 1): theta' <- tau*theta + (1-tau)*theta'.
         # force_tau=1 performs the hard copy used to initialize the targets.
         tau = force_tau if force_tau is not None else self.tau
@@ -141,6 +179,10 @@ class TD3AgentAPI(OffPolicyAgentAPI):
         self._soft_update_(self.actor, self.target_actor, tau)
 
     def learn(self) -> None:
+        """Runs one gradient step on a sampled minibatch: both critics towards the clipped, smoothed target, and every `policy_delay` steps the actor and the soft target update.
+
+        Does nothing until the memory holds a full batch.
+        """
         # Wait until the replay buffer holds at least one full minibatch.
         if self.memory.counter < self.batch_size:
             return

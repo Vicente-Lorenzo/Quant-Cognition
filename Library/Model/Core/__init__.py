@@ -1,3 +1,4 @@
+"""The generic reinforcement-learning building blocks: agents, memories, networks and noise processes."""
 from Library.Model.Core import Agent
 from Library.Model.Core.Agent import *
 

@@ -55,6 +55,25 @@ from Library.Model.Core.Noise import OrnsteinUhlenbeckNoiseAPI
 from Library.Model.Method.DDPG import ActorNetworkAPI, CriticNetworkAPI
 
 class DDPGAgentAPI(OffPolicyAgentAPI):
+    """A DDPG agent: an actor and a critic with their target networks, a replay memory and Ornstein-Uhlenbeck exploration.
+
+    Args:
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        alpha: The actor learning rate.
+        beta: The critic learning rate.
+        tau: The soft target update rate.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        memory_size: The replay memory capacity.
+        batch_size: The minibatch size.
+        gamma: The discount factor.
+        grad_clip: The gradient norm bound; zero disables clipping.
+        actor_regularization: The weight of the pre-tanh penalty of the extended variant; zero keeps the paper's loss.
+        warmup: The transitions to collect with uniform random actions before learning; zero disables it.
+        seed: The seed of torch, the replay sampling, the noise and the warmup actions.
+    """
 
     def __init__(self,
                  path: Path,
@@ -72,6 +91,7 @@ class DDPGAgentAPI(OffPolicyAgentAPI):
                  actor_regularization: float = 0.0,
                  warmup: int = 0,
                  seed: Union[int, None] = None):
+        """Creates the networks and the memory, then copies the online weights into the targets."""
 
         super().__init__(model="DDPG", path=path, input_shape=input_shape, action_shape=action_shape, memory_size=memory_size, seed=seed)
 
@@ -136,6 +156,7 @@ class DDPGAgentAPI(OffPolicyAgentAPI):
         self.update(force_tau=1)
 
     def save(self) -> None:
+        """Saves the four networks."""
         self.actor.save()
         self.target_actor.save()
         self.critic.save()
@@ -143,6 +164,7 @@ class DDPGAgentAPI(OffPolicyAgentAPI):
         super().save()
 
     def load(self) -> None:
+        """Loads the four networks."""
         self.actor.load()
         self.target_actor.load()
         self.critic.load()
@@ -150,10 +172,20 @@ class DDPGAgentAPI(OffPolicyAgentAPI):
         super().load()
 
     def reset(self) -> None:
+        """Resets the exploration noise."""
         # Reset the OU process state between episodes (it is temporally correlated).
         self.noise.reset()
 
     def decide(self, state, explore: bool = True):
+        """Chooses an action for a state.
+
+        Args:
+            state: The state to act in.
+            explore: True to add exploration noise, or to draw a uniform random action during the warmup.
+
+        Returns:
+            The action, clipped to [-1, 1].
+        """
         # Warmup (see module docstring): uniform exploratory actions until the
         # buffer holds `warmup` transitions; never applied to greedy evaluation.
         if explore and self.warmup > 0 and self.memory.counter < self.warmup:
@@ -172,6 +204,11 @@ class DDPGAgentAPI(OffPolicyAgentAPI):
         return mu.cpu().numpy()[0]
 
     def update(self, force_tau=None):
+        """Moves both target networks towards their online networks.
+
+        Args:
+            force_tau: The rate to use in place of `tau`; 1 copies the online weights.
+        """
         # Soft target update (Algorithm 1): theta' <- tau*theta + (1-tau)*theta'.
         # force_tau=1 performs the hard copy used to initialize the targets.
         # Applied in place (no clone/state-dict round-trip) for speed; the
@@ -181,6 +218,10 @@ class DDPGAgentAPI(OffPolicyAgentAPI):
         self._soft_update_(self.actor, self.target_actor, tau)
 
     def learn(self) -> None:
+        """Runs one gradient step on a sampled minibatch: the critic towards the bootstrapped target, then the actor along the critic's gradient, then the soft target update.
+
+        Does nothing until the memory holds a full batch and the warmup transitions.
+        """
         # Wait until the replay buffer holds at least one full minibatch and the
         # warmup transitions have been collected (see module docstring).
         if self.memory.counter < max(self.batch_size, self.warmup):

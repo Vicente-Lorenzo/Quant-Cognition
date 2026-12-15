@@ -1,3 +1,4 @@
+"""The learning methods: DDPG, TD3 and SAC."""
 from Library.Model.Method import DDPG
 from Library.Model.Method.DDPG import *
 

@@ -43,6 +43,24 @@ from Library.Model.Method.SAC import GaussianActorNetworkAPI, SoftCriticNetworkA
 from Library.Utility.IO import mkdir
 
 class SACAgentAPI(OffPolicyAgentAPI):
+    """A soft actor-critic agent: a Gaussian actor, twin critics with their targets, a replay memory and an automatically tuned temperature.
+
+    Args:
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        actor_lr: The actor learning rate.
+        critic_lr: The critic learning rate.
+        temperature_lr: The temperature learning rate.
+        tau: The soft target update rate.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        memory_size: The replay memory capacity.
+        batch_size: The minibatch size.
+        gamma: The discount factor.
+        target_entropy: The entropy the temperature aims at; minus the action size when None.
+        seed: The seed of torch and the replay sampling.
+    """
 
     def __init__(self,
                  path: Path,
@@ -59,6 +77,7 @@ class SACAgentAPI(OffPolicyAgentAPI):
                  gamma: float = 0.99,
                  target_entropy: Union[float, None] = None,
                  seed: Union[int, None] = None):
+        """Creates the networks, the memory and the temperature, then copies the online critics into the targets."""
 
         super().__init__(model="SAC", path=path, input_shape=input_shape, action_shape=action_shape, memory_size=memory_size, seed=seed)
 
@@ -86,6 +105,7 @@ class SACAgentAPI(OffPolicyAgentAPI):
         self.update(force_tau=1)
 
     def save(self) -> None:
+        """Saves the networks and the log temperature."""
         self.actor.save()
         self.critic_1.save()
         self.critic_2.save()
@@ -97,6 +117,7 @@ class SACAgentAPI(OffPolicyAgentAPI):
         super().save()
 
     def load(self) -> None:
+        """Loads the networks and the log temperature."""
         self.actor.load()
         self.critic_1.load()
         self.critic_2.load()
@@ -109,11 +130,21 @@ class SACAgentAPI(OffPolicyAgentAPI):
         super().load()
 
     def reset(self) -> None:
+        """Does nothing: the stochastic policy explores without an external process."""
         # SAC explores intrinsically through its stochastic policy; there is no
         # external noise process to reset between episodes.
         pass
 
     def decide(self, state, explore: bool = True):
+        """Chooses an action for a state.
+
+        Args:
+            state: The state to act in.
+            explore: True to sample the policy, False for its deterministic mean.
+
+        Returns:
+            The action in [-1, 1].
+        """
         # explore=True samples from pi (training); explore=False returns the
         # deterministic mean action tanh(mu) for evaluation/greedy rollouts.
         self.actor.eval()
@@ -128,6 +159,11 @@ class SACAgentAPI(OffPolicyAgentAPI):
         return action.cpu().numpy()[0]
 
     def update(self, force_tau=None) -> None:
+        """Moves both target critics towards their online critics.
+
+        Args:
+            force_tau: The rate to use in place of `tau`; 1 copies the online weights.
+        """
         # Soft target update: theta_target_i <- tau*theta_i + (1-tau)*theta_target_i.
         # force_tau=1 performs the hard copy used to initialize the targets.
         tau = force_tau if force_tau is not None else self.tau
@@ -135,6 +171,10 @@ class SACAgentAPI(OffPolicyAgentAPI):
         self._soft_update_(self.critic_2, self.target_critic_2, tau)
 
     def learn(self) -> None:
+        """Runs one gradient step on a sampled minibatch: the critics towards the entropy-regularized target, the actor, the temperature, then the soft target update.
+
+        Does nothing until the memory holds a full batch.
+        """
         # Wait until the replay buffer holds at least one full minibatch.
         if self.memory.counter < self.batch_size:
             return

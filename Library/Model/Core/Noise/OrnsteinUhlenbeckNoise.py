@@ -1,3 +1,4 @@
+"""Ornstein-Uhlenbeck noise."""
 from typing import Union
 
 from Library.Database.Dataframe import np
@@ -29,6 +30,16 @@ class OrnsteinUhlenbeckNoiseAPI(NoiseAPI):
                  dt: float = 1.0,
                  x0: Union[np.ndarray, float, None] = None,
                  seed: Union[float, None] = None):
+        """Stores the parameters and starts the process.
+
+        Args:
+            mu: The long-term mean.
+            sigma: The volatility.
+            theta: The strength of the pull towards the mean.
+            dt: The time step.
+            x0: The start; zero when None.
+            seed: The seed of the random generator.
+        """
         super().__init__(seed)
         self._mu: Union[np.ndarray, float] = mu
         self._sigma: float = sigma
@@ -39,9 +50,15 @@ class OrnsteinUhlenbeckNoiseAPI(NoiseAPI):
         self.reset()
 
     def __call__(self) -> Union[np.ndarray, float]:
+        """Moves the state by `theta (mu - x) dt + sigma sqrt(dt) z`.
+
+        Returns:
+            The new state.
+        """
         noise = self._theta * (self._mu - self._x_prev) * self._dt + self._sigma * np.sqrt(self._dt) * self._sample_()
         self._x_prev += noise
         return self._x_prev
 
     def reset(self) -> None:
+        """Returns the state to its start."""
         self._x_prev = self._origin_(self._x0, self._mu, np.zeros_like)

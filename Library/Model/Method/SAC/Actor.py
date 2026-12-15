@@ -34,6 +34,18 @@ from pathlib import Path
 from Library.Model.Core.Network import NetworkAPI
 
 class GaussianActorNetworkAPI(NetworkAPI):
+    """The SAC policy network: a Gaussian whose mean and log standard deviation come from two hidden layers, squashed by tanh.
+
+    Args:
+        model: The model name.
+        role: The network's role, naming its weight file.
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        learning_rate: The Adam learning rate.
+    """
 
     _LOG_STD_MIN_ = -20.0
     _LOG_STD_MAX_ = 2.0
@@ -48,6 +60,7 @@ class GaussianActorNetworkAPI(NetworkAPI):
                  fc1_shape: int,
                  fc2_shape: int,
                  learning_rate: float):
+        """Declares the layers and the optimizer, then builds the network."""
 
         super().__init__(model=model, role=role, path=path)
 
@@ -68,12 +81,21 @@ class GaussianActorNetworkAPI(NetworkAPI):
         self.build()
 
     def init(self) -> None:
+        """Keeps the default layer initialization."""
         # The SAC papers do not prescribe a weight initialization. We keep
         # PyTorch's default nn.Linear init (Kaiming-uniform), matching the
         # SpinningUp / CleanRL SAC references. This hook is intentionally a no-op.
         pass
 
     def forward(self, state):
+        """Computes the Gaussian's parameters.
+
+        Args:
+            state: A batch of states.
+
+        Returns:
+            The mean and the log standard deviation, clamped to a stable range.
+        """
         probability = F.relu(self.fc1(state))
         probability = F.relu(self.fc2(probability))
         mu = self.mu(probability)
@@ -82,6 +104,14 @@ class GaussianActorNetworkAPI(NetworkAPI):
         return mu, log_std
 
     def sample(self, state):
+        """Samples a squashed action with the reparameterization trick.
+
+        Args:
+            state: A batch of states.
+
+        Returns:
+            The action in (-1, 1) and its log-probability, corrected for the squashing and summed over the action dimensions.
+        """
         mu, log_std = self.forward(state)
         # Reparameterized sample u = mu + sigma * eps, eps ~ N(0, I) (v2 Eq. 8);
         # rsample() keeps the path differentiable for the policy gradient.

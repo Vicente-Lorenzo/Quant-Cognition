@@ -33,6 +33,18 @@ from pathlib import Path
 from Library.Model.Core.Network import NetworkAPI
 
 class ActorNetworkAPI(NetworkAPI):
+    """The DDPG policy network: two LayerNorm hidden layers and a tanh output that bounds the action to [-1, 1].
+
+    Args:
+        model: The model name.
+        role: The network's role, naming its weight file.
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        alpha: The Adam learning rate.
+    """
 
     def __init__(self,
                  model: str,
@@ -43,6 +55,7 @@ class ActorNetworkAPI(NetworkAPI):
                  fc1_shape: int,
                  fc2_shape: int,
                  alpha: float):
+        """Declares the layers and the optimizer, then builds the network."""
 
         super().__init__(model=model, role=role, path=path)
 
@@ -64,6 +77,7 @@ class ActorNetworkAPI(NetworkAPI):
         self.build()
 
     def init(self) -> None:
+        """Initializes the hidden layers from the fan-in range and the output layer from the small range."""
         # Section 7: hidden layers from U[-1/sqrt(f), 1/sqrt(f)], f = fan-in.
         # For an nn.Linear weight of shape (out, in), fan-in is size()[1].
         self._uniform_(self.fc1)
@@ -72,6 +86,14 @@ class ActorNetworkAPI(NetworkAPI):
         self._uniform_(self.mu, 0.003)
 
     def preactivation(self, state):
+        """Computes the output layer's value before the tanh.
+
+        Args:
+            state: A batch of states.
+
+        Returns:
+            The pre-tanh action.
+        """
         # The pre-tanh activation u(s) = mu_linear( fc2( fc1(s) ) ) with LayerNorm
         # before each ReLU. Exposed separately so the Extended DDPG variant can
         # regularize u directly; forward() is exactly tanh(preactivation).
@@ -84,6 +106,14 @@ class ActorNetworkAPI(NetworkAPI):
         return self.mu(action)
 
     def forward(self, state):
+        """Computes the action as the tanh of the preactivation.
+
+        Args:
+            state: A batch of states.
+
+        Returns:
+            The actions in [-1, 1].
+        """
         # mu(s) = tanh( u(s) ) (paper uses BatchNorm in u; see module docstring).
         # Final tanh bounds the deterministic action to [-1, 1] (Section 7).
         return T.tanh(self.preactivation(state))

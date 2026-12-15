@@ -33,6 +33,18 @@ from pathlib import Path
 from Library.Model.Core.Network import NetworkAPI
 
 class CriticNetworkAPI(NetworkAPI):
+    """The DDPG action-value network: a LayerNorm state pathway merged with an action pathway at the second hidden layer.
+
+    Args:
+        model: The model name.
+        role: The network's role, naming its weight file.
+        path: The folder holding the saved weights.
+        input_shape: The shape of a state.
+        action_shape: The size of an action.
+        fc1_shape: The width of the first hidden layer.
+        fc2_shape: The width of the second hidden layer.
+        beta: The Adam learning rate.
+    """
 
     def __init__(self,
                  model: str,
@@ -43,6 +55,7 @@ class CriticNetworkAPI(NetworkAPI):
                  fc1_shape: int,
                  fc2_shape: int,
                  beta: float):
+        """Declares the layers and the optimizer (with the paper's L2 weight decay), then builds the network."""
 
         super().__init__(model=model, role=role, path=path)
 
@@ -67,6 +80,7 @@ class CriticNetworkAPI(NetworkAPI):
         self.build()
 
     def init(self) -> None:
+        """Initializes the hidden layers from the fan-in range and the Q head from the small range."""
         # Section 7: hidden layers from U[-1/sqrt(f), 1/sqrt(f)], f = fan-in = size()[1].
         self._uniform_(self.fc1)
         self._uniform_(self.fc2)
@@ -76,6 +90,15 @@ class CriticNetworkAPI(NetworkAPI):
         self._uniform_(self.action_value)
 
     def forward(self, state, action):
+        """Computes the action value.
+
+        Args:
+            state: A batch of states.
+            action: A batch of actions.
+
+        Returns:
+            Q(s, a), one value per row.
+        """
         # State pathway (LayerNorm before ReLU; paper uses BatchNorm here).
         state_value = self.fc1(state)
         state_value = self.ln1(state_value)

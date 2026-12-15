@@ -1,3 +1,4 @@
+"""Gaussian white noise."""
 from typing import Union
 
 from Library.Database.Dataframe import np
@@ -24,12 +25,21 @@ class GaussianNoiseAPI(NoiseAPI):
                  mu: Union[np.ndarray, float],
                  sigma: float = 0.15,
                  seed: Union[int, None] = None):
+        """Stores the parameters.
+
+        Args:
+            mu: The mean.
+            sigma: The standard deviation.
+            seed: The seed of the random generator.
+        """
         super().__init__(seed)
         self._mu: Union[np.ndarray, float] = mu
         self._sigma: float = sigma
 
     def __call__(self) -> Union[np.ndarray, float]:
+        """Draws `mu + sigma z`."""
         return self._mu + self._sigma * self._sample_()
 
     def reset(self) -> None:
+        """Does nothing: the process has no state."""
         pass

@@ -1,3 +1,4 @@
+"""The noise processes: the base class and the Gaussian, Brownian, geometric Brownian and Ornstein-Uhlenbeck processes."""
 from Library.Model.Core.Noise.Noise import NoiseAPI
 from Library.Model.Core.Noise.GaussianNoise import GaussianNoiseAPI
 from Library.Model.Core.Noise.BrownianNoise import BrownianNoiseAPI
