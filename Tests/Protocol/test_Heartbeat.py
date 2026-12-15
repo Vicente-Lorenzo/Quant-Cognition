@@ -4,6 +4,10 @@ import uuid
 import pytest
 
 from Library.Protocol.Transport import TransportAPI, PeerExit
+from Library.Utility.Runtime import is_windows
+
+# The transport runs on Windows named shared memory and events, the cTrader bridge's only platform
+pytestmark = pytest.mark.skipif(not is_windows(), reason="The transport needs Windows named shared memory and events")
 
 @pytest.fixture
 def pair():
@@ -14,7 +18,7 @@ def pair():
     python.close()
 
 def _stamp_(transport: TransportAPI, age: float) -> None:
-    TransportAPI._BEAT_.pack_into(transport._beat_buf_, 0, TransportAPI._K32_.GetTickCount64() - int(age * 1000))
+    TransportAPI._BEAT_.pack_into(transport._beat_buf_, 0, TransportAPI._kernel_().GetTickCount64() - int(age * 1000))
 
 def test_a_beat_lands_in_the_slot_the_other_side_reads(pair):
     python, peer = pair

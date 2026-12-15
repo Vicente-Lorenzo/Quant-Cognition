@@ -11,6 +11,7 @@ from Library.Market.Tape import ShareAPI, TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import datetime_to_epoch
+from Library.Utility.Runtime import is_windows
 
 def _tape_(*ticks: tuple, security: int = 1) -> TapeAPI:
     stamps, asks, bids = zip(*ticks)
@@ -151,7 +152,9 @@ def test_closing_a_share_while_a_window_is_still_held_frees_it_with_the_window()
     handle = share.handles()[0]
     del tape
     share.close()
-    assert window.Stamps.tolist() == [2, 3, 4] and TapeAPI.attach(handle).Stamps.tolist() == [1, 2, 3, 4, 5]
+    assert window.Stamps.tolist() == [2, 3, 4]
+    # Windows keeps a named block while any mapping holds it; POSIX drops the name at once and only the mapping lives on
+    if is_windows(): assert TapeAPI.attach(handle).Stamps.tolist() == [1, 2, 3, 4, 5]
     del window
     gc.collect()
     with pytest.raises(FileNotFoundError):

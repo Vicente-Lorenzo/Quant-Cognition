@@ -5,6 +5,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from Library.Protocol.Transport import TransportAPI
+from Library.Utility.Runtime import is_windows
+
+# The transport runs on Windows named shared memory and events, the cTrader bridge's only platform
+pytestmark = pytest.mark.skipif(not is_windows(), reason="The transport needs Windows named shared memory and events")
 
 @pytest.fixture
 def buffers():

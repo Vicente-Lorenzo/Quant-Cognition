@@ -25,8 +25,14 @@ def sibling(environment: Path, suffix: str) -> Path:
 def stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
+def local() -> Path:
+    """Returns the platform's per-user application data folder, as `Library.Utility.Path.inspect_local` does, which the launcher cannot import before the environment is ready."""
+    if os.name == "nt": return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    if sys.platform == "darwin": return Path.home() / "Library" / "Application Support"
+    return Path.home() / ".local" / "share"
+
 def journal(message: str) -> None:
-    path = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / ROOT.name / "Temp" / "Logs" / "Launcher.log"
+    path = local() / ROOT.name / "Temp" / "Logs" / "Launcher.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle: handle.write(f"{stamp()} - {message}\n")
 
