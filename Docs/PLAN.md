@@ -50,7 +50,7 @@ Master (`cAlgo`, `Library`) and Office (`Workarea/tooling`, `Tooling`) share `Ut
 `CLAUDE.md` rule 2, module by module. **Done 2026-12-13:** the shared modules and their tests. **Left:** the rest of `Library` (`App/V2`, `System`, `Web`, `Book`, `Strategy`, `Protocol`, `Indicator`, `Scheduler`, `Market`, `Statistic`, `Spotware`, `Model`, `Universe`, then the small ones), `Script`, `Tests` and the C# `Sources` (XML doc comments), about 6,800 docstrings. Documentation only: compare each file's syntax tree without docstrings against its committed version, and run the suite after each module. **Closes when** every file complies.
 
 ### 0.5 Portability
-**Done 2026-12-13 on Windows:** the shared modules import under another root name with no database driver, their tests pass in a renamed copy holding nothing else, asset names match case for case, and every text read or write names its encoding. **Left:** the same tests on Linux (fork, unwritable roots), on this PC's WSL 2 (Ubuntu 26.04, installed 2026-12-14; its login is in the vault): its own environment, clone and Postgres, then the full suite and the goldens. **Closes when** they pass there.
+**Done 2026-12-13 on Windows:** the shared modules import under another root name with no database driver, their tests pass in a renamed copy holding nothing else, asset names match case for case, and every text read or write names its encoding. **Done 2026-12-15 on Linux** (this PC's WSL 2, Ubuntu 26.04, login in the vault; own environment, clone and Postgres 18 with TimescaleDB, its `Quant` holding the Universe, the accounts and four tick windows): full suite 2833 passed, 25 skipped, 0 failed. **Left:** the goldens there. **Closes when** they pass.
 
 ### 0.6 Defects found while documenting the shared modules
 Found 2026-12-13 by reading, confirmed by running where marked ✓; none fixed. Each fix goes in with its own test.
@@ -579,7 +579,7 @@ Decided 2026-10-21 (Appendix B): this machine hosts everything for good, so its 
 - **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation.
 - **Windows Update:** restarts only in a set window outside market hours, announced to `Operations`.
 - **Internet:** the broker-side stops protect during a cut; a second line (a mobile router) shortens it.
-- **Maintenance (agreed 2026-12-14, after the Linux run):** `Machine`: Disk Cleanup (conda packages, pip, npm, stale browser profiles: 36 GB that day), Startup Check (reports new entries, removes none), Health Check. `Database`: Database Backup (daily, 14 kept, encrypted into OneDrive without the ticks, restored once as proof; its password also in the user's 1Password, as the vault is inside it), finished runs and sent notifications over 90 days in Record Cleanup (never a kept run), Table Optimization.
+- **Maintenance (built and tested 2026-12-15, not yet registered):** run `Script/Install.py --register` with the Scheduler stopped, then check the first night's Backup, Disk, Startup and Health runs. Before it: the user copies the vault's `Framework · Backup` password into 1Password, as the vault is inside the backup.
 - **OneDrive:** a pinned deployment runs from its own code copy (1.2), so editing or syncing the repository never touches a running strategy.
 - **Done when:** pulling the plug with a deployment running brings everything back, recovered, with no hand on the keyboard.
 
