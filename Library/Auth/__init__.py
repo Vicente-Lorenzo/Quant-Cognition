@@ -1,3 +1,4 @@
+"""Server-side authentication and role-based access on the `Auth` schema: roles, ownership rules, users, providers and `AuthAPI`, which wires them into a Flask server."""
 from Library.Auth.Role import RoleAPI
 from Library.Auth.Access import AccessLevel, AccessAPI
 from Library.Auth.Team import TeamAPI

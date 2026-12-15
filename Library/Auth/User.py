@@ -1,3 +1,4 @@
+"""The `Auth.User` table: `UserAPI`."""
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Union, ClassVar
@@ -11,6 +12,25 @@ from Library.Database.Database import PrimaryKey, ForeignKey
 
 @dataclass
 class UserAPI(DatapointAPI):
+    """
+    A user account; its identifier is the username, which other tables reference as owner or auditor.
+
+    Args:
+        UID: The username.
+        Office: The office's identifier.
+        Team: The team's identifier.
+        Provider: The provider that created it, such as `Local`.
+        Active: Whether the user may sign in.
+        Role: The user's role.
+        Name: The display name.
+        Forename: The first name.
+        Middlename: The middle name.
+        Surname: The last name.
+        Email: The e-mail address.
+        Telephone: The telephone number.
+        Password: The Argon2id hash; empty for a user of a single sign-on provider.
+        LastLogin: When the user last signed in, in UTC.
+    """
 
     Schema: ClassVar[str] = "Auth"
     Table: ClassVar[str] = "User"
@@ -33,6 +53,7 @@ class UserAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Office: ForeignKey(pl.String, reference=OfficeAPI.reference()),
@@ -52,4 +73,5 @@ class UserAPI(DatapointAPI):
         }
 
     def authority(self) -> RoleAPI:
+        """Returns the user's role; `Public` when none is stored."""
         return RoleAPI.coerce(self.Role)

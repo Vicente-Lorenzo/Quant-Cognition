@@ -1,3 +1,4 @@
+"""The `Auth.Office` table: `OfficeAPI`."""
 from dataclasses import dataclass
 from typing import Union, ClassVar
 
@@ -7,6 +8,18 @@ from Library.Database.Datapoint import DatapointAPI
 
 @dataclass
 class OfficeAPI(DatapointAPI):
+    """
+    A physical office users work from.
+
+    Args:
+        UID: The identifier.
+        Name: The office's name.
+        Address: Its street address.
+        ZipCode: Its postal code.
+        City: Its city.
+        Region: Its region or state.
+        Country: Its country.
+    """
 
     Schema: ClassVar[str] = "Auth"
     Table: ClassVar[str] = "Office"
@@ -21,6 +34,7 @@ class OfficeAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Name: pl.String(),
