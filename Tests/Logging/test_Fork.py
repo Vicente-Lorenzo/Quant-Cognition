@@ -84,6 +84,29 @@ def test_a_forked_child_uploads_under_its_own_key(tmp_path):
     content = (store.root / parent).read_text(encoding="utf-8")
     assert "Before Fork" in content and "After Fork" in content
 
+def test_a_forked_child_uploads_on_its_cadence_without_closing(tmp_path):
+    """A child that never closes its sinks still uploads on the interval: its first paced flush restarts the upload thread."""
+    store = DiskHandleAPI(tmp_path / "Store")
+    volume = MirrorAPI(lambda: store, "Logs", directory=tmp_path / "Local", interval=0.05, timeout=5.0)
+    LoggingAPI.file.set_volume(volume)
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    log = LoggingAPI("Fork")
+    log.info(lambda: "Before Fork")
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            log.warning(lambda: "Child Cadence")
+            target = store.root / volume.Key
+            arrived = lambda: target.exists() and "Child Cadence" in target.read_text(encoding="utf-8")
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not arrived(): time.sleep(0.02)
+            # 0 is success, 2 no upload in time, 1 an exception before this line; the child never closes, like a pool worker
+            code = 0 if arrived() else 2
+        finally: os._exit(code)
+    assert _wait_(pid) == 0
+    LoggingAPI.file.close()
+
 def test_a_fork_during_writes_never_deadlocks_the_child(tmp_path):
     """A child forked while another thread is writing can still log and flush."""
     LoggingAPI.file.set_path(tmp_path)

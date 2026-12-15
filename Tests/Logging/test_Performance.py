@@ -5,7 +5,7 @@ a regression such as rendering a message that no sink will write.
 """
 import time
 
-from Library.Logging import LoggerAPI, LoggingAPI, VerboseLevel
+from Library.Logging import LoggerAPI, LoggingAPI, MirrorAPI, VerboseLevel
 
 _RUNS_: int = 20000
 
@@ -39,6 +39,18 @@ def test_emitted_records_are_cheap(tmp_path):
     LoggingAPI.file.set_rotation(size=0)
     log = LoggingAPI("Bench")
     assert _measure_(lambda: log.debug(lambda: "Phase Warmup: Completed")) < 8000
+
+def test_the_mirror_costs_no_more_than_local_per_record(tmp_path, handle):
+    """Writing through a mirror costs about what a local file costs: the upload never runs on the caller's thread."""
+    LoggingAPI.console.set_level(VerboseLevel.Silent)
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    LoggingAPI.file.set_rotation(size=0)
+    log = LoggingAPI("Bench")
+    local = min(_measure_(lambda: log.debug(lambda: "Phase Warmup: Completed")) for _ in range(3))
+    LoggingAPI.file.set_volume(MirrorAPI(lambda: handle, "Logs", directory=tmp_path / "Mirror", interval=60.0))
+    mirror = min(_measure_(lambda: log.debug(lambda: "Phase Warmup: Completed")) for _ in range(3))
+    LoggingAPI.file.close()
+    assert mirror < local * 1.5 + 500
 
 def test_timestamp_is_cheap():
     """Rendering a timestamp within a cached second stays under two microseconds."""

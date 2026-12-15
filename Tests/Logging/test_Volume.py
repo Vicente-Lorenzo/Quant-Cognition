@@ -7,6 +7,7 @@ import os
 import re
 import time
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -207,6 +208,22 @@ def test_mirror_uploads_only_when_the_file_changed(handle, tmp_path, eventually)
     time.sleep(0.2)
     assert handle.writes[volume.Key] == 1
 
+def test_mirror_never_reads_an_unchanged_file(handle, tmp_path, eventually, monkeypatch):
+    """Once the current part is sent, cycles compare its size and never read the file again until it grows."""
+    volume = mirror(handle, tmp_path, interval=0.02)
+    LoggingAPI("Mirror").info(lambda: "Once")
+    LoggingAPI.file._flush_()
+    assert _uploaded_(handle, volume, eventually, "Once")
+    reads, original = [], Path.open
+    def counting(self, mode="r", *args, **kwargs):
+        """Counts the binary reads of the log file, then opens as usual."""
+        if self == volume.Path and "r" in mode and "b" in mode: reads.append(mode)
+        return original(self, mode, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", counting)
+    # Several cycles at this interval, none of which may open the unchanged file
+    time.sleep(0.2)
+    assert reads == []
+
 def test_mirror_flush_requests_an_upload(handle, tmp_path, eventually):
     """`flush` uploads at once instead of waiting for the timer."""
     volume = mirror(handle, tmp_path)
@@ -251,13 +268,39 @@ def test_mirror_rotation_uploads_each_sealed_file_once(handle, tmp_path):
     log = LoggingAPI("Mirror")
     for index in range(60): log.info(lambda index=index: f"Rotation Line {index}: {'x' * 40}")
     LoggingAPI.file.close()
-    assert len(handle.writes) > 1 and set(handle.writes.values()) == {1}
+    assert len(handle.writes) > 1
+    # A key may be sent while it grows, but its final content is written exactly once, and last
+    assert all(handle.payloads[key].count(handle.objects[key]) == 1 and handle.payloads[key][-1] == handle.objects[key] for key in handle.writes)
     # The index is the part of the key before the extension; it grows at every rotation
     indexes = [int(key.rsplit(".", 2)[-2]) for key in handle.writes]
     assert len(set(indexes)) == len(indexes)
     # Oldest first: the highest backup number down to the live file, which has none
     local = sorted(tmp_path.glob("Test.log*"), key=lambda path: -int(path.suffix[1:]) if path.suffix[1:].isdigit() else 0)
     assert b"".join(handle.objects[key] for key in sorted(handle.writes, key=lambda key: int(key.rsplit(".", 2)[-2]))) == b"".join(path.read_bytes() for path in local)
+
+def test_mirror_rotation_wakes_the_upload_thread(handle, tmp_path, eventually):
+    """A rotation sends the sealed file at once, without a flush and long before the timer."""
+    volume = mirror(handle, tmp_path, interval=30.0)
+    LoggingAPI.file.set_rotation(size=10, count=3)
+    log = LoggingAPI("Mirror")
+    log.info(lambda: "Sealed Record")
+    sealed = volume.Key
+    log.info(lambda: "Next Record")
+    assert eventually(lambda: sealed in handle.objects and "Sealed Record" in handle.text(sealed))
+
+def test_mirror_rotation_never_resends_a_part_already_sent(handle, tmp_path, eventually):
+    """A sealed part the current-file upload already sent whole is not queued, so its key is written once."""
+    volume = mirror(handle, tmp_path, interval=30.0)
+    LoggingAPI.file.set_rotation(size=10, count=3)
+    log = LoggingAPI("Mirror")
+    log.info(lambda: "First Record")
+    LoggingAPI.file.flush()
+    first = volume.Key
+    assert _uploaded_(handle, volume, eventually, "First Record")
+    log.info(lambda: "Second Record")
+    LoggingAPI.file.close()
+    assert handle.writes[first] == 1
+    assert "Second Record" in handle.text(volume.Key)
 
 def test_mirror_keys_are_distinct_per_host_process_and_start(handle, monkeypatch):
     """Two hosts whose processes share an id, as containers do, still get different keys."""
@@ -327,6 +370,15 @@ def test_mirror_prune_removes_only_keys_past_the_horizon(handle, tmp_path):
     assert sorted(handle.removed) == [f"Logs/App/Alpha.host.7.{old}.1.log", f"Logs/App/Beta.host.8.{old}.3.log"]
     assert f"Logs/App/Gamma.host.9.{recent}.1.log" in handle.objects and "Logs/App/notes.txt" in handle.objects
 
+def test_mirror_prune_wakes_the_upload_thread(handle, tmp_path, eventually):
+    """Retention runs on the store as soon as the sink opens, not at the first timer tick."""
+    old = MirrorAPI._moment_(time.time() - 40 * 86400)
+    handle.objects[f"Logs/App/Alpha.host.7.{old}.1.log"] = b"x"
+    LoggingAPI.file.set_retention(days=30)
+    mirror(handle, tmp_path, interval=30.0)
+    LoggingAPI("Mirror").info(lambda: "Opens The Sink")
+    assert eventually(lambda: handle.removed == [f"Logs/App/Alpha.host.7.{old}.1.log"])
+
 def test_mirror_creates_the_prefix_once(handle, tmp_path, eventually):
     """The folder in the store is checked and created once per connection, not at every upload."""
     volume = mirror(handle, tmp_path)
@@ -364,3 +416,15 @@ def test_mirror_fork_hook_drops_the_connection(handle, tmp_path, counted, eventu
     assert _uploaded_(handle, volume, eventually, "Child Record")
     assert len(counted.calls) == 2
     assert "Parent Record" not in handle.text(volume.Key)
+
+def test_mirror_paced_flush_restarts_the_upload_thread_after_the_fork_hook(handle, tmp_path, eventually):
+    """After the fork hook the first paced flush starts a new upload thread, so a child uploads without an explicit flush."""
+    volume = mirror(handle, tmp_path, interval=0.02)
+    log = LoggingAPI("Mirror")
+    log.info(lambda: "Parent")
+    LoggingAPI.file._forked_()
+    assert volume._thread_ is None
+    # A Warning always paces a flush, which is the only flush a forked worker is sure to run
+    log.warning(lambda: "Child Paced")
+    assert volume._thread_ is not None and volume._thread_.is_alive()
+    assert _uploaded_(handle, volume, eventually, "Child Paced")

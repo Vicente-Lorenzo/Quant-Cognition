@@ -18,11 +18,6 @@ def test_default_directory_is_the_temporary_tier(tmp_path):
     assert LoggingAPI.file.Directory == inspect_temporary("Logs")
     assert LoggingAPI.file.Temporary is True
 
-def test_default_directory_carries_no_product_name():
-    """The default folder does not name the product."""
-    LoggingAPI.file.set_path(None)
-    assert "Quant" not in str(LoggingAPI.file.Directory)
-
 def test_default_directory_is_portable():
     """The default folder is an absolute path on every platform, named Logs."""
     assert FileAPI.folder().is_absolute()
@@ -42,12 +37,12 @@ def test_path_can_return_to_temp(tmp_path):
 
 def test_filename_is_industry_standard(tmp_path):
     """The filename is the plain `<name>.log`."""
-    LoggingAPI.file.set_name("Scheduler")
-    assert LoggingAPI.file.Filename == "Scheduler.log"
+    LoggingAPI.file.set_name("Runner")
+    assert LoggingAPI.file.Filename == "Runner.log"
 
 def test_filename_has_no_path_or_host_decoration(tmp_path):
     """The filename carries neither a folder nor host or user fields."""
-    LoggingAPI.file.set_name("Scheduler")
+    LoggingAPI.file.set_name("Runner")
     assert "__" not in LoggingAPI.file.Filename
     assert os.sep not in LoggingAPI.file.Filename
 
@@ -81,8 +76,8 @@ def test_origin_falls_back_for_interactive_argv(monkeypatch):
 
 def test_origin_uses_the_entry_point_stem(monkeypatch):
     """The log is named after the entry point's file, without folder or extension."""
-    monkeypatch.setattr(sys, "argv", [str(Path("some") / "dir" / "Scheduler.py")])
-    assert FileAPI._origin_() == "Scheduler"
+    monkeypatch.setattr(sys, "argv", [str(Path("some") / "dir" / "Runner.py")])
+    assert FileAPI._origin_() == "Runner"
 
 def test_writes_land_in_the_file(tmp_path, lines):
     """An accepted record is written to the file."""

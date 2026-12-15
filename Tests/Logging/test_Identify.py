@@ -4,6 +4,7 @@
 class methods, static methods, plain and nested functions and module level, and check the frame helpers of
 `Library.Utility.Runtime` the derivation is built on.
 """
+import sys
 import types
 from pathlib import Path
 
@@ -61,6 +62,7 @@ def test_class_comes_from_the_owning_class_in_a_classmethod():
     """A class method yields the class as the owner tag."""
     assert FactoryAPI.build().InstanceTags[0] == "FactoryAPI"
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Code objects carry co_qualname from Python 3.11")
 def test_class_comes_from_the_qualname_in_a_staticmethod():
     """A static method yields the class read from its qualified name."""
     assert FactoryAPI.detached().InstanceTags[0] == "FactoryAPI"
@@ -122,10 +124,10 @@ def test_derivation_never_sees_the_logging_package():
         assert tag not in ("LoggingAPI", "LoggerAPI")
 
 @pytest.mark.parametrize("module,expected", [
-    ("{root}.System.Realtime", "System"),
+    ("{root}.Utility.Runtime", "Utility"),
     ("{root}.Database.Microsoft.Microsoft", "Database"),
-    ("Script.Setup.Universe", "Setup"),
-    ("Script.Environment.Retention", "Environment"),
+    ("Jobs.Daily.Report", "Daily"),
+    ("Jobs.Weekly.Summary", "Weekly"),
     ("Analytics.Report.Daily", "Report"),
     ("Tests.Logging.test_Identify", "Logging"),
     ("Solo", None),
@@ -137,8 +139,8 @@ def test_logger_subsystem_is_resolved_under_the_frames_own_top_package(module, e
 
 def test_logger_subsystem_of_a_main_script_is_its_folder():
     """A script run as `__main__` takes its folder as the subsystem."""
-    frame = types.SimpleNamespace(f_globals={"__name__": "__main__", "__file__": str(Path("Script") / "Setup" / "Market.py")})
-    assert LoggingAPI._subsystem_(frame) == "Setup"
+    frame = types.SimpleNamespace(f_globals={"__name__": "__main__", "__file__": str(Path("Jobs") / "Daily" / "Report.py")})
+    assert LoggingAPI._subsystem_(frame) == "Daily"
 
 def test_name_is_the_derived_class():
     """The logger's `name` is the derived owner."""
@@ -151,8 +153,8 @@ def test_logger_records_carry_the_derived_identity(recorder):
     assert " - Info - OwnerAPI - Logging - message" in recorder.written[0]
 
 @pytest.mark.parametrize("module,expected", [
-    ("{root}.System.Realtime", "System"),
-    ("{root}.Scheduler.Executor", "Scheduler"),
+    ("{root}.Utility.Runtime", "Utility"),
+    ("{root}.Logging.Storage", "Logging"),
     ("{root}.Database.Database", "Database"),
     ("{root}.Database.Microsoft.Microsoft", "Database"),
     ("{root}.App.V1.Page", "App"),
@@ -166,25 +168,25 @@ def test_frame_package_resolution(module, expected):
     assert find_frame_package(types.SimpleNamespace(f_globals={"__name__": module.format(root=find_root_package())})) == expected
 
 @pytest.mark.parametrize("module,expected", [
-    ("Script.Setup.Universe", "Setup"),
-    ("Script.Environment.Retention", "Environment"),
-    ("{root}.System.Realtime", "System")])
+    ("Jobs.Daily.Report", "Daily"),
+    ("Jobs.Weekly.Summary", "Weekly"),
+    ("{root}.Utility.Runtime", "Utility")])
 def test_frame_package_resolution_with_several_roots(module, expected):
     """`find_frame_package` accepts several roots and resolves under whichever one matches."""
     frame = types.SimpleNamespace(f_globals={"__name__": module.format(root=find_root_package())})
-    assert find_frame_package(frame, package=(find_root_package(), "Script")) == expected
+    assert find_frame_package(frame, package=(find_root_package(), "Jobs")) == expected
 
 def test_the_logger_skips_its_own_package_whatever_the_root_is_called():
     """The package the logger skips follows the root package name, so a renamed root still works."""
     assert LoggingAPI._PACKAGE_ == f"{find_root_package()}.Logging"
 
 @pytest.mark.parametrize("module,expected", [
-    ("Library.System.Realtime", "Realtime"),
-    ("Script.Setup.Universe", "Universe"),
+    ("{root}.Database.Query", "Query"),
+    ("Jobs.Daily.Report", "Report"),
     ("Solo", "Solo")])
 def test_frame_module_resolution(module, expected):
     """`find_frame_module` returns the last part of the module name."""
-    assert find_frame_module(types.SimpleNamespace(f_globals={"__name__": module})) == expected
+    assert find_frame_module(types.SimpleNamespace(f_globals={"__name__": module.format(root=find_root_package())})) == expected
 
 def test_frame_module_falls_back_to_the_file_stem():
     """`find_frame_module` of a `__main__` frame is its file stem."""
@@ -199,13 +201,13 @@ def test_frame_helpers_tolerate_a_missing_frame():
 
 def test_frame_package_falls_back_to_the_parent_folder_when_main():
     """`find_frame_package` of a `__main__` frame is the script's parent folder."""
-    frame = types.SimpleNamespace(f_globals={"__name__": "__main__", "__file__": str(Path("Script") / "Environment" / "Retention.py")})
-    assert find_frame_package(frame) == "Environment"
+    frame = types.SimpleNamespace(f_globals={"__name__": "__main__", "__file__": str(Path("Jobs") / "Weekly" / "Summary.py")})
+    assert find_frame_package(frame) == "Weekly"
 
 def test_frame_package_fallback_covers_direct_script_execution():
     """A library module run directly as a script still resolves to its folder."""
-    frame = types.SimpleNamespace(f_globals={"__name__": "__main__", "__file__": str(Path("Library") / "System" / "Realtime.py")})
-    assert find_frame_package(frame) == "System"
+    frame = types.SimpleNamespace(f_globals={"__name__": "__main__", "__file__": str(Path(find_root_package()) / "Database" / "Query.py")})
+    assert find_frame_package(frame) == "Database"
 
 def test_frame_package_without_a_file_is_none():
     """A `__main__` frame without a file (an interactive session) has no package."""
@@ -215,6 +217,18 @@ def test_frame_package_honors_a_custom_root():
     """`find_frame_package` resolves under a root given by the caller."""
     frame = types.SimpleNamespace(f_globals={"__name__": "Vendor.Module.Thing"})
     assert find_frame_package(frame, package="Vendor") == "Module"
+
+def test_frame_package_resolves_under_a_prefixed_root():
+    """A dotted root matches as a whole prefix."""
+    frame = types.SimpleNamespace(f_globals={"__name__": "Acme.Toolkit.Database.Query"})
+    assert find_frame_package(frame, package="Acme.Toolkit") == "Database"
+
+def test_no_root_package_name_is_hard_coded():
+    """No logging module spells the root package name in a string literal, so the package runs under any root name."""
+    root = find_root_package()
+    for source in Path(sys.modules[LoggingAPI.__module__].__file__).parent.glob("*.py"):
+        text = source.read_text(encoding="utf-8")
+        assert f'"{root}' not in text and f"'{root}" not in text, source.name
 
 def test_caller_helpers_describe_their_direct_caller():
     """The caller helpers describe the frame that calls them: its class, module and package."""

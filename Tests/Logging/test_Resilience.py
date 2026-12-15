@@ -118,6 +118,17 @@ def test_sink_that_raises_on_close_leaves_it_closed(recorder, diagnostics):
     assert recorder._opened_ is False
     assert diagnostics.lines == ["Logging Recorder Close: Failed · OSError · cannot close"]
 
+def test_an_interrupted_close_still_marks_the_sink_closed(recorder):
+    """An interrupt raised while closing propagates, and the sink is marked closed all the same."""
+    def interrupt():
+        """Raises an interrupt in place of closing the sink."""
+        raise KeyboardInterrupt
+    recorder.open()
+    recorder._close_ = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        recorder.close()
+    assert recorder._opened_ is False
+
 class FailingVolumeAPI(VolumeAPI):
     """A volume that can never open its file, as on a read-only filesystem."""
 
@@ -210,6 +221,36 @@ def test_guard_still_closes_after_failure(recorder):
     with pytest.raises(RuntimeError):
         failing()
     assert LoggingAPI._depth_ == 0
+
+def test_a_guarded_function_keeps_its_own_exception_when_a_sink_cannot_close(recorder, diagnostics):
+    """A sink failing to close never replaces the guarded function's own exception, and the depth unwinds."""
+    def explode():
+        """Raises in place of closing the sink."""
+        raise OSError("cannot close")
+    recorder._close_ = explode
+    log = LoggingAPI("Guard")
+    @log.guard
+    def failing():
+        """Raises the function's own error."""
+        raise KeyError("own failure")
+    with pytest.raises(KeyError):
+        failing()
+    assert LoggingAPI._depth_ == 0
+    assert diagnostics.matching("Recorder Close: Failed")
+
+def test_nested_contexts_keep_the_depth_with_a_failed_sink(recorder, diagnostics):
+    """A sink that cannot open never unbalances nested contexts, and its failure is reported once."""
+    def explode():
+        """Raises in place of opening the sink."""
+        raise OSError("cannot open")
+    recorder._open_ = explode
+    log = LoggingAPI("Depth")
+    with log:
+        with log:
+            assert LoggingAPI._depth_ == 2
+        assert LoggingAPI._depth_ == 1
+    assert LoggingAPI._depth_ == 0
+    assert len(diagnostics.matching("Recorder Open: Failed")) == 1
 
 def test_unbalanced_exit_cannot_drive_depth_negative(recorder):
     """Exiting a context that was never entered leaves the depth at zero."""

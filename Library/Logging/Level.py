@@ -13,9 +13,8 @@ class VerboseLevel(EnumerationAPI):
     library, where a higher value means more severe; Standard and standard() translate between the
     two conventions.
 
-    The member names and values are mirrored into the C# Connector enumeration by Setup/Enum.py and
-    are therefore a wire contract: neither may be renamed nor renumbered without regenerating and
-    rebuilding the Connector.
+    The member names and values are a contract shared with external consumers: neither may be
+    renamed nor renumbered.
     """
 
     # Each member is (framework value, standard library severity)

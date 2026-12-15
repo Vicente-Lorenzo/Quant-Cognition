@@ -43,7 +43,7 @@ class LoggingAPI(logging.Logger):
     Sinks are shared class attributes, so configuring them through any instance configures them for
     the whole process and a module constructing its own logger inherits that configuration without
     coordination. Entering the context locks that configuration, which is what makes the outermost
-    entry point authoritative when a master script invokes other scripts that configure logging too.
+    entry point authoritative when an outer script invokes other scripts that configure logging too.
 
     Tags are rendered around the level: shared tags identify the run and come first, per instance
     tags identify the caller and follow. The caller identity is resolved from the calling frame, so
@@ -232,11 +232,11 @@ class LoggingAPI(logging.Logger):
         pass
 
     def _debug_(self, content, *args) -> None:
-        """Logs at Debug: everything that is not trading or execution."""
+        """Logs at Debug: everything that is not operational."""
         self._emit_(VerboseLevel.Debug, 6, content, args)
 
     def _info_(self, content, *args) -> None:
-        """Logs at Info: trading, execution, and periodic trader useful information."""
+        """Logs at Info: operational and periodic user-useful information."""
         self._emit_(VerboseLevel.Info, 5, content, args)
 
     def _alert_(self, content, *args) -> None:

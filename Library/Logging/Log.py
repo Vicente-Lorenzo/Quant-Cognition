@@ -151,8 +151,8 @@ class LogAPI(DatapointAPI):
         """
         Deletes log rows whose StoppedAt is older than the retention horizon.
 
-        Rows still referenced by a Scheduler run are removed all the same because that foreign key
-        is declared ON DELETE SET NULL, so run history survives while its bulk content is reclaimed.
+        Rows still referenced by a scheduled run are removed all the same when that foreign key is
+        declared ON DELETE SET NULL, so run history survives while its bulk content is reclaimed.
 
         Args:
             db: An open database handle, of any dialect.

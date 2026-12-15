@@ -199,7 +199,7 @@ class MirrorAPI(VolumeAPI):
 
     Local first: writes go to the local file exactly as `VolumeAPI` writes them, the local file stays
     the source of truth, and no call waits on the store. A daemon thread named LoggingUpload wakes
-    every `interval` seconds, or at once on upload() and stop, and replaces the object
+    every `interval` seconds, or at once on upload(), rotation, prune and stop, and replaces the object
     with the bytes this run appended, since object stores cannot append. Keys are
     `<prefix>/<stem>.<host>.<pid>.<YYYYMMDDTHHMMSS>.<n><suffix>` with the UTC start stamp and an index
     bumped at every start, rotation and fork: container process ids repeat across hosts, so host,
@@ -298,11 +298,30 @@ class MirrorAPI(VolumeAPI):
         return strftime("%Y%m%dT%H%M%S", gmtime(seconds))
 
     @staticmethod
-    def _read_(path: Path, origin: int) -> bytes:
-        """Returns the bytes of a local file from an offset to its end."""
+    def _read_(path: Path, origin: int, sent: int = -1) -> bytes:
+        """
+        Returns the bytes of a local file from an offset to its end, without opening it when that part is empty or unchanged.
+
+        Args:
+            path: The local file.
+            origin: The offset this run's part starts at.
+            sent: The size of that part at the last send, or -1 when none was sent.
+
+        Returns:
+            The part, or empty bytes when it is empty or still `sent` bytes long.
+
+        Raises:
+            FileNotFoundError: The file is gone, as during a rotation.
+        """
+        size = path.stat().st_size - origin
+        if size <= 0 or size == sent: return b""
         with path.open("rb") as handle:
             handle.seek(origin)
             return handle.read()
+
+    def _delivered_(self) -> int:
+        """Returns the size last sent under the current key, or -1 when nothing was sent under it; called under the guard."""
+        return self._sent_[1] if self._sent_ and self._sent_[0] == self.Key else -1
 
     def _connect_(self) -> Any:
         """Returns the cached handle, calling `connect` under a lock when none is cached."""
@@ -332,9 +351,9 @@ class MirrorAPI(VolumeAPI):
         with self._guard_:
             if not self._path_: return
             key = self.Key
-            try: data = self._read_(self._path_, self._origin_)
+            try: data = self._read_(self._path_, self._origin_, self._delivered_())
             except FileNotFoundError: return
-        if not data or self._sent_ == (key, len(data)): return
+        if not data: return
         self._send_(store, key, data)
         self._sent_ = (key, len(data))
 
@@ -451,6 +470,11 @@ class MirrorAPI(VolumeAPI):
         self._thread_, self._halt_ = None, None
         if thread.is_alive(): LoggerAPI._notify_(f"File Upload: Failed · Timeout · {self._timeout_}s")
 
+    def flush(self) -> None:
+        """Pushes buffered text to the local file, restarting the upload thread where a fork left none."""
+        super().flush()
+        if self._handle_ is not None and self._thread_ is None: self._launch_()
+
     def upload(self) -> None:
         """Wakes the upload thread for a cycle now, starting it if needed."""
         if not self._path_: return
@@ -459,14 +483,16 @@ class MirrorAPI(VolumeAPI):
 
     def rotate(self, count: int) -> None:
         """
-        Queues the sealed file's part under its key, rotates locally and starts the next key; the next cycle sends it.
+        Queues the sealed file's part under its key, rotates locally, starts the next key and wakes the upload thread to send it.
+
+        A part the current-file upload already sent whole is not queued again.
 
         Args:
             count: Backups kept locally; zero truncates instead of rotating.
         """
         with self._guard_:
             self._handle_.flush()
-            data = self._read_(self._path_, self._origin_)
+            data = self._read_(self._path_, self._origin_, self._delivered_())
             if data:
                 # A full queue drops its oldest entry on append: count it, the store never sees that file
                 if len(self._sealed_) == self._sealed_.maxlen: self._dropped_ += 1
@@ -475,23 +501,26 @@ class MirrorAPI(VolumeAPI):
             self._index_ += 1
             self._origin_ = 0
             self._sent_ = MISSING
+        self._wake_.set()
 
     def prune(self, days: int) -> None:
         """
-        Prunes the local folder now, and asks the upload thread to remove the objects older than the horizon.
+        Prunes the local folder now, and wakes the upload thread to remove the objects older than the horizon.
 
         Args:
             days: The horizon in days; zero disables pruning.
         """
         super().prune(days)
-        if days: self._horizon_ = days
+        if not days: return
+        self._horizon_ = days
+        self._wake_.set()
 
     def forked(self) -> None:
         """
         Gives a forked child its own upload state.
 
         The child gets new locks and events (the parent's may have been held at the fork), no thread
-        (the next upload or stop starts one), no handle, its own pid, stamp and key, an empty sealed
+        (the next flush, upload or stop starts one), no handle, its own pid, stamp and key, an empty sealed
         queue and zeroed counters, and an origin at the current end of the shared local file, so its
         object holds only what the child appends.
         """

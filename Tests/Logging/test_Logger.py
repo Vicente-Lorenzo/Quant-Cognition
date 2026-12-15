@@ -187,6 +187,11 @@ def test_format_failure_never_propagates(recorder):
     recorder._format_ = explode
     recorder.write(VerboseLevel.Info, "moment", "", "", "message")
 
+def test_stamp_is_utc():
+    """`stamp` renders UTC whatever the local time zone."""
+    assert LoggerAPI.stamp(0.0) == "1970-01-01 00:00:00.000"
+    assert LoggerAPI.stamp(1_700_000_000.0) == "2023-11-14 22:13:20.000"
+
 def test_stamp_is_millisecond_precise():
     """`stamp` renders exactly the milliseconds of the moment."""
     assert LoggerAPI.stamp(1_700_000_000.0).endswith(".000")
@@ -204,3 +209,24 @@ def test_stamp_advances_across_seconds():
     second = LoggerAPI.stamp(1_700_000_001.5)
     assert first != second
     assert first.split(".")[0] != second.split(".")[0]
+
+def test_fork_hooks_reach_every_sink(recorder):
+    """The three fork hooks run the matching hook of every registered sink, in order."""
+    seen = []
+    recorder._suspend_ = lambda: seen.append("suspend")
+    recorder._resume_ = lambda: seen.append("resume")
+    recorder._forked_ = lambda: seen.append("forked")
+    LoggerAPI._before_fork_()
+    LoggerAPI._after_fork_parent_()
+    LoggerAPI._after_fork_child_()
+    assert seen == ["suspend", "resume", "forked"]
+
+def test_fork_hooks_never_raise(recorder):
+    """A sink hook that raises never escapes a fork hook, which runs inside os.fork."""
+    def explode():
+        """Raises in place of a sink hook."""
+        raise RuntimeError("hook failure")
+    recorder._suspend_ = recorder._resume_ = recorder._forked_ = explode
+    LoggerAPI._before_fork_()
+    LoggerAPI._after_fork_parent_()
+    LoggerAPI._after_fork_child_()

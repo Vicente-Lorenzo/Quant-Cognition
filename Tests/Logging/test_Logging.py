@@ -219,7 +219,7 @@ def test_configuration_survives_new_instances(recorder):
 
 def test_with_statement_locks_configuration(recorder):
     """Inside a logging context no other logger can change the sinks' levels."""
-    log = LoggingAPI("Master")
+    log = LoggingAPI("Outer")
     log.set_level(VerboseLevel.Warning)
     with log:
         nested = LoggingAPI("Nested")
@@ -229,7 +229,7 @@ def test_with_statement_locks_configuration(recorder):
 
 def test_with_statement_unlocks_on_exit(recorder):
     """Leaving the logging context lets levels change again."""
-    log = LoggingAPI("Master")
+    log = LoggingAPI("Outer")
     with log:
         pass
     log.set_level(VerboseLevel.Debug)
@@ -237,7 +237,7 @@ def test_with_statement_unlocks_on_exit(recorder):
 
 def test_nested_with_only_outermost_governs(recorder):
     """Leaving an inner context keeps the sinks locked; only leaving the outermost one unlocks them."""
-    log = LoggingAPI("Master")
+    log = LoggingAPI("Outer")
     log.set_level(VerboseLevel.Warning)
     with log:
         with LoggingAPI("Inner"):

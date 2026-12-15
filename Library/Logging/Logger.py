@@ -139,7 +139,7 @@ class LoggerAPI(ABC):
         if not self._opened_: return
         try: self._close_()
         except Exception as error: self._fallback_(error, f"{self.Name} Close")
-        self._opened_ = False
+        finally: self._opened_ = False
 
     def _flush_(self) -> None:
         """Pushes buffered output to the destination; the base sink buffers nothing."""

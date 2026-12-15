@@ -118,13 +118,14 @@ def eventually():
     return poll
 
 class HandleAPI:
-    """An in-memory filesystem-like store: records objects, writes per key, history, folders and removals, and can fail or delay."""
+    """An in-memory filesystem-like store: records objects, writes and payloads per key, history, folders and removals, and can fail or delay."""
 
     def __init__(self):
         """Starts empty, reachable and without delay."""
         self.objects = {}
         self.writes = {}
         self.history = []
+        self.payloads = {}
         self.folders = []
         self.removed = []
         self.exists_calls = 0
@@ -171,12 +172,13 @@ class HandleAPI:
             """A bytes buffer that commits its content to the store on close."""
 
             def close(self):
-                """Stores the content under the key, counts the write and records it in the history."""
+                """Stores the content under the key, counts the write and records it in the history and the key's payloads."""
                 # The upload thread and the test thread both touch the store, so the commit is atomic
                 with handle.lock:
                     handle.objects[path] = self.getvalue()
                     handle.writes[path] = handle.writes.get(path, 0) + 1
                     handle.history.append(path)
+                    handle.payloads.setdefault(path, []).append(self.getvalue())
                 super().close()
         return WriterAPI()
 
