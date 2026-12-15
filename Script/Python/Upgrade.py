@@ -96,7 +96,7 @@ def build(successor: Path, manifest: Path) -> None:
     manage(["env", "create", "--prefix", str(successor), "--file", str(manifest), "--yes"])
 
 def verify(successor: Path) -> str:
-    result = run_manager(["run", "--prefix", str(successor), "python", "-m", "pytest", "Tests/", "--ignore=Tests/Bloomberg", "-q", "-p", "no:cacheprovider"], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    result = run_manager(["run", "--prefix", str(successor), "python", "-m", "pytest", "Tests/", "-q", "-p", "no:cacheprovider"], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode: raise RuntimeError(f"Tests failed on {successor.name} · {summary(result.stdout)}")
     return summary(result.stdout)
 

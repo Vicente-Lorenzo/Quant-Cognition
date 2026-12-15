@@ -1,7 +1,7 @@
 """Main Bloomberg interface backed by the xbbg 1.4.1 engine with optional ZMQ remote calls."""
 from Library.Database.Dataframe import DataframeAPI, pd, pl
-from Library.Utility.Remote import RemoteAPI
 from Library.Utility.Enumeration import EnumerationAPI
+from Library.Utility.Remote import RemoteAPI
 from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 from Library.Bloomberg.Reference import ReferenceAPI

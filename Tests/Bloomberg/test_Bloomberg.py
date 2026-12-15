@@ -28,6 +28,17 @@ from Library.Bloomberg import BloombergAPI, ReferenceAPI, HistoricalAPI, Intrada
 from Library.Bloomberg import Main
 from Library.Bloomberg.Bloomberg import Call
 
+def _zeromq_() -> bool:
+    """Tells whether ZeroMQ is installed and can open a context on this machine."""
+    try:
+        import zmq
+        zmq.Context.instance()
+        return True
+    except Exception:
+        return False
+
+live = pytest.mark.skipif(not _zeromq_(), reason="ZeroMQ cannot open a context here")
+
 def test_wiring():
     """The interface carries its five sub-APIs and starts in local mode."""
     bbg = BloombergAPI()
@@ -157,6 +168,7 @@ def _serve_(engine, port, token):
         threading.Thread(target=lambda: server.serve(port=port, token=token), daemon=True).start()
     return server
 
+@live
 def test_remote_roundtrip_over_loopback():
     """A remote client gets the engine's frame, in Polars or Pandas, and its dates reach the engine as text."""
     engine = MagicMock()
@@ -178,6 +190,7 @@ def test_remote_roundtrip_over_loopback():
     assert args == ("SPX Index", "PX_LAST", "2024-01-01", "2024-01-31")
     assert kwargs["Per"] == "D"
 
+@live
 def test_remote_rejects_invalid_token_and_relays_errors():
     """A wrong token is refused before the engine is called, and the client raises the server's error."""
     engine = MagicMock()
@@ -192,6 +205,7 @@ def test_remote_rejects_invalid_token_and_relays_errors():
             client.disconnect()
     assert not engine.bdp.called
 
+@live
 def test_remote_whitelist_allows_and_blacklist_rejects():
     """A listed address is served; a blacklisted address and one missing from the whitelist are refused."""
     engine = MagicMock()
@@ -215,6 +229,7 @@ def test_remote_whitelist_allows_and_blacklist_rejects():
             unlisted.disconnect()
     assert isinstance(df, pl.DataFrame) and len(df) == 1
 
+@live
 def test_remote_streaming_roundtrip_over_pub_sub():
     """A remote subscription delivers the engine's updates as Polars frames and stops at its limit."""
     engine = MagicMock()
@@ -233,6 +248,7 @@ def test_remote_streaming_roundtrip_over_pub_sub():
     assert len(received) == 2
     assert all(isinstance(update, pl.DataFrame) for update in received)
 
+@live
 def test_remote_endless_streaming_stops_on_unsubscribe():
     """A subscriber that reaches its limit receives nothing more from a much longer stream."""
     engine = MagicMock()
@@ -247,6 +263,7 @@ def test_remote_endless_streaming_stops_on_unsubscribe():
             client.disconnect()
     assert len(received) == 3
 
+@live
 def test_remote_connect_raises_when_server_is_down():
     """A call to a server that is not there raises `ConnectionError` instead of waiting forever."""
     # A one-second handshake instead of five, since nothing listens on this port
@@ -258,20 +275,41 @@ def test_remote_connect_raises_when_server_is_down():
         finally:
             client.disconnect()
 
+def test_engine_logs_the_count_through_the_calling_sub_api():
+    """The row count is logged through the calling sub-API's own logger, with its label and noun."""
+    engine = MagicMock()
+    engine.bdp.return_value = pl.DataFrame({"ticker": ["A", "B"], "field": ["PX_LAST", "PX_LAST"], "value": [1.0, 2.0]})
+    bbg = BloombergAPI()
+    with patch.object(xbbg, "blp", engine, create=True), patch.object(bbg.reference._log_, "info") as info:
+        bbg.reference.fetch(["A", "B"], "PX_LAST")
+    assert info.call_args.args[0]().startswith("Fetch Operation: Fetched 2 Data Points (")
+
+def test_streaming_failure_is_logged_once_and_raised():
+    """A failing stream is logged once as a failure and the error still reaches the caller."""
+    engine = MagicMock()
+    engine.stream.side_effect = RuntimeError("Session Lost")
+    bbg = BloombergAPI()
+    with patch.object(xbbg, "blp", engine, create=True), patch.object(bbg.streaming._log_, "failure") as failure:
+        with pytest.raises(RuntimeError, match="Session Lost"):
+            bbg.streaming.subscribe("AAPL US Equity", "LAST_PRICE", callback=print)
+    assert failure.call_count == 1
+    assert failure.call_args.args[0]() == "Streaming Operation: Failed · Session Lost"
+
 def test_engine_call_lists_the_sub_api_functions():
     """The allow-list holds exactly the six functions the sub-APIs call."""
     assert Call.names() == ["bdp", "bds", "bdh", "bdib", "bdtick", "bql"]
 
 @pytest.mark.parametrize("name", Call.names())
 def test_dispatch_serves_every_engine_call(name):
-    """The server runs every allowed call on the Polars backend and encodes its frame."""
+    """The server runs every allowed call on the Polars backend and encodes its frame, even when the interface defaults to Pandas."""
     engine = MagicMock()
     getattr(engine, name).return_value = pl.DataFrame({"value": [1.0]})
+    bbg = BloombergAPI(legacy=True)
     with patch.object(xbbg, "blp", engine, create=True):
-        payload = BloombergAPI()._dispatch_(name, ["A"], {})
+        payload = bbg._dispatch_(name, ["A"], {})
     args, kwargs = getattr(engine, name).call_args
     assert args == ("A",) and kwargs["backend"] == "polars"
-    assert BloombergAPI().deserialize(payload)["value"][0] == 1.0
+    assert bbg.deserialize(payload, legacy=False)["value"][0] == 1.0
 
 @pytest.mark.parametrize("name", ["connect", "stream", "ping", "__class__", "BDP", "bdp ", "bd", ["bdp"]])
 def test_dispatch_refuses_names_outside_the_allow_list(name):
@@ -280,7 +318,7 @@ def test_dispatch_refuses_names_outside_the_allow_list(name):
     with patch.object(xbbg, "blp", engine, create=True):
         with pytest.raises(PermissionError, match="Call Not Allowed"):
             BloombergAPI()._dispatch_(name, [], {})
-    assert not engine.method_calls
+    assert not engine.method_calls and not engine.called
 
 def test_local_calls_stay_unrestricted():
     """A local call may name any engine function; the allow-list only binds remote clients."""
@@ -289,6 +327,7 @@ def test_local_calls_stay_unrestricted():
         BloombergAPI()._call_("connect")
     assert engine.connect.called
 
+@live
 def test_remote_refuses_calls_outside_the_allow_list():
     """A refused remote call raises at the client, and the server goes on serving allowed ones."""
     engine = MagicMock()
@@ -362,11 +401,12 @@ def test_launcher_runs_as_a_module():
     assert result.returncode == 1
     assert "Rejected · Unprotected Server · Pass --token" in result.stdout
 
+@live
 def test_launcher_serves_engine_calls_and_refuses_others_over_loopback():
     """A server started by the launcher answers allowed calls and refuses the others."""
     engine = MagicMock()
     engine.bdp.return_value = pl.DataFrame({"ticker": ["AAPL US Equity"], "field": ["PX_LAST"], "value": [100.0]})
-    with patch.object(xbbg, "blp", engine, create=True):
+    with patch.object(xbbg, "blp", engine, create=True), patch.object(Main, "LoggingAPI"):
         threading.Thread(target=lambda: Main.BloombergCommandAPI().main(["--port", "55574", "--token", "secret"]), daemon=True).start()
         client = BloombergAPI(host="127.0.0.1", port=55574, token="secret", timeout=10)
         try:
