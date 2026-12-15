@@ -1,5 +1,4 @@
 """Form pages of the V1 app: `FormAPI`, a page with a step header, a scrollable body and back, action and next buttons."""
-from typing import Union
 from Library.App.V1 import AppType
 from Library.App.V1.Page import PageAPI
 from Library.App.V1.Callback import ComponentID
@@ -15,13 +14,13 @@ class FormAPI(PageAPI[AppType]):
     """
 
     # Placeholders for callbacks to name at class-body time; each instance shadows them with real ids in __init_ids__
-    FORM_BACK_PAGINATOR_ID: Union[ComponentID, dict] = ComponentID()
-    FORM_BACK_INTERNAL_ID: Union[ComponentID, dict] = ComponentID()
-    FORM_BACK_EXTERNAL_ID: Union[ComponentID, dict] = ComponentID()
-    FORM_ACTION_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    FORM_NEXT_PAGINATOR_ID: Union[ComponentID, dict] = ComponentID()
-    FORM_NEXT_INTERNAL_ID: Union[ComponentID, dict] = ComponentID()
-    FORM_NEXT_EXTERNAL_ID: Union[ComponentID, dict] = ComponentID()
+    FORM_BACK_PAGINATOR_ID: dict | ComponentID = ComponentID()
+    FORM_BACK_INTERNAL_ID: dict | ComponentID = ComponentID()
+    FORM_BACK_EXTERNAL_ID: dict | ComponentID = ComponentID()
+    FORM_ACTION_BUTTON_ID: dict | ComponentID = ComponentID()
+    FORM_NEXT_PAGINATOR_ID: dict | ComponentID = ComponentID()
+    FORM_NEXT_INTERNAL_ID: dict | ComponentID = ComponentID()
+    FORM_NEXT_EXTERNAL_ID: dict | ComponentID = ComponentID()
 
     def __init__(self, *,
                  app: AppType,
@@ -31,9 +30,9 @@ class FormAPI(PageAPI[AppType]):
                  redirect: str = None,
                  button: str = None,
                  description: str = None,
-                 content: Union[Component, list[Component]] = None,
-                 sidebar: Union[Component, list[Component]] = None,
-                 navigation: Union[Component, list[Component]] = None,
+                 content: list[Component] | Component = None,
+                 sidebar: list[Component] | Component = None,
+                 navigation: list[Component] | Component = None,
                  add_backward_parent: bool = True,
                  add_backward_children: bool = False,
                  add_current_parent: bool = False,
@@ -42,9 +41,9 @@ class FormAPI(PageAPI[AppType]):
                  add_forward_children: bool = True,
                  add_step_label: str = None,
                  add_step_description: str = None,
-                 add_back_button: Union[bool, str] = False,
+                 add_back_button: bool | str = False,
                  add_action_button: str = None,
-                 add_next_button: Union[bool, str] = False,
+                 add_next_button: bool | str = False,
                  back_button_label: str = "Back",
                  next_button_label: str = "Next") -> None:
         """
@@ -81,9 +80,9 @@ class FormAPI(PageAPI[AppType]):
 
         self._add_step_label_: str = add_step_label
         self._add_step_description_: str = add_step_description
-        self._add_back_button_: Union[str, bool] = add_back_button
+        self._add_back_button_: bool | str = add_back_button
         self._add_action_button_: str = add_action_button
-        self._add_next_button_: Union[str, bool] = add_next_button
+        self._add_next_button_: bool | str = add_next_button
         self._back_button_label_: str = back_button_label
         self._next_button_label_: str = next_button_label
 

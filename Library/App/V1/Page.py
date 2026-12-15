@@ -1,5 +1,5 @@
 """Pages of the V1 app: `PageAPI`, one route with its content, sidebar, navigation, stores and place in the page tree."""
-from typing import Union, Generic
+from typing import Generic
 from typing_extensions import Self
 
 from Library.App.V1 import AppType
@@ -17,14 +17,14 @@ class PageAPI(Generic[AppType]):
     """
 
     # Placeholders the decorators below name at class-body time; each instance shadows them with real ids in __init_ids__
-    PAGE_ENTER_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    PAGE_REENTER_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    PAGE_ROUTE_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    PAGE_LEAVE_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
+    PAGE_ENTER_ASYNC_ID: dict | ComponentID = ComponentID()
+    PAGE_REENTER_ASYNC_ID: dict | ComponentID = ComponentID()
+    PAGE_ROUTE_ASYNC_ID: dict | ComponentID = ComponentID()
+    PAGE_LEAVE_ASYNC_ID: dict | ComponentID = ComponentID()
 
-    PAGE_MEMORY_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
-    PAGE_SESSION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
-    PAGE_LOCAL_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
+    PAGE_MEMORY_STORAGE_ID: dict | ComponentID = ComponentID()
+    PAGE_SESSION_STORAGE_ID: dict | ComponentID = ComponentID()
+    PAGE_LOCAL_STORAGE_ID: dict | ComponentID = ComponentID()
 
     def __init__(self, *,
                  app: AppType,
@@ -34,9 +34,9 @@ class PageAPI(Generic[AppType]):
                  redirect: str = None,
                  button: str = None,
                  description: str = None,
-                 content: Union[Component, list[Component]] = None,
-                 sidebar: Union[Component, list[Component]] = None,
-                 navigation: Union[Component, list[Component]] = None,
+                 content: list[Component] | Component = None,
+                 sidebar: list[Component] | Component = None,
+                 navigation: list[Component] | Component = None,
                  add_backward_parent: bool = True,
                  add_backward_children: bool = False,
                  add_current_parent: bool = False,
@@ -85,13 +85,13 @@ class PageAPI(Generic[AppType]):
         self._content_: list[Component] = self.normalize(content)
         self._navigation_: list[Component] = self.normalize(navigation)
 
-        self._parent_: Union[PageAPI, None] = None
+        self._parent_: PageAPI | None = None
         self._children_: list[PageAPI] = []
 
         self._initialized_: bool = False
 
     @staticmethod
-    def normalize(element: Union[Component, list[Component]]) -> list[Component]:
+    def normalize(element: list[Component] | Component) -> list[Component]:
         """Returns the element as a list: empty for None, wrapped for one component, copied for any other iterable."""
         if element is None: return []
         return [element] if isinstance(element, Component) else list(element)
@@ -110,18 +110,22 @@ class PageAPI(Generic[AppType]):
     def anchor(self) -> str:
         """Returns the address shown in the browser, without a trailing slash."""
         return self._anchor_
+
     @anchor.setter
     def anchor(self, anchor: str) -> None:
         """Sets the anchor unless the page already has one: the one given to the constructor wins over the derived one."""
         self._anchor_ = self._anchor_ or anchor
+
     @property
     def endpoint(self) -> str:
         """Returns the key the page is indexed under, with a trailing slash."""
         return self._endpoint_
+
     @endpoint.setter
     def endpoint(self, endpoint: str) -> None:
         """Sets the endpoint unless the page already has one: the one given to the constructor wins over the derived one."""
         self._endpoint_ = self._endpoint_ or endpoint
+
     @property
     def redirect(self) -> str:
         """Returns the endpoint the page forwards to, its own when it does not redirect."""
@@ -131,10 +135,12 @@ class PageAPI(Generic[AppType]):
     def parent(self) -> Self:
         """Returns the parent page, or None at the top of the tree."""
         return self._parent_
+
     @property
     def children(self) -> list[Self]:
         """Returns the pages directly below this one."""
         return self._children_
+
     @property
     def family(self) -> list[Self]:
         """Returns this page followed by its children."""
@@ -145,10 +151,12 @@ class PageAPI(Generic[AppType]):
         if not self.parent: return []
         if self._add_backward_parent_: return self.parent.family if self._add_backward_children_ else [self.parent]
         else: return self.parent.children if self._add_backward_children_ else []
+
     def currents(self) -> list[Self]:
         """Returns the pages of the navigation's main buttons: this page, its children, both or none, by the flags."""
         if self._add_current_parent_: return self.family if self._add_current_children_ else [self]
         else: return self.children if self._add_current_children_ else []
+
     def forwards(self, current: Self) -> list[Self]:
         """
         Returns the pages of one main button's dropdown: the button's page, its children, both or none, by the flags.
@@ -315,19 +323,19 @@ class PageAPI(Generic[AppType]):
         """
         pass
 
-    def content(self) -> Union[Component, list[Component]]:
+    def content(self) -> list[Component] | Component:
         """
         Override this method to provide the page content.
         """
         return self.normalize(self.app.GLOBAL_NOT_INDEXED_LAYOUT)
 
-    def sidebar(self) -> Union[Component, list[Component]]:
+    def sidebar(self) -> list[Component] | Component:
         """
         Override this method to provide the page sidebar.
         """
         return self.normalize(self.app.GLOBAL_NOT_INDEXED_LAYOUT)
 
-    def navigation(self) -> Union[Component, list[Component]]:
+    def navigation(self) -> list[Component] | Component:
         """
         Override this method to provide the page navigation.
         """

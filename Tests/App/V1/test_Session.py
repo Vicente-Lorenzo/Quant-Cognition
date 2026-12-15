@@ -11,7 +11,7 @@ class DraftAPI(StorageAPI):
     note: str = field(default=MISSING)
 
 class TestStorage:
-    """A partial store update never writes the `MISSING` sentinel."""
+    """Store payloads: a partial update never writes the `MISSING` sentinel, and a request survives a round trip."""
 
     def test_missing_fields_are_left_out(self):
         """An unset field is absent from the dict and appears once it is set."""
@@ -23,3 +23,8 @@ class TestStorage:
     def test_values_are_never_the_sentinel(self):
         """A default payload's dict holds no `MISSING` value."""
         assert all(value is not MISSING for value in RoutingAPI().dict().values())
+
+    def test_routing_redirect_round_trips(self):
+        """A redirect read back from a stored dict keeps its address and steps the index."""
+        routing = RoutingAPI(**RoutingAPI().dict()).redirect(href="/next/", external=False)
+        assert routing.dict()["href"] == "/next/" and routing.index == 1

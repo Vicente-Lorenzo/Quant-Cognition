@@ -7,7 +7,7 @@ module of the figure's type, so callers hand it any figure and never import the 
 import io
 import base64
 from dash import dcc
-from typing import Union, Any
+from typing import Any
 from dataclasses import dataclass, field
 
 from Library.App.V1.Component import ComponentAPI, Component, ImageAPI, IframeAPI
@@ -16,12 +16,12 @@ from Library.App.V1.Component import ComponentAPI, Component, ImageAPI, IframeAP
 class PlotlyAPI(ComponentAPI):
     """A Plotly figure (or figure dict) rendered as a `dcc.Graph`, responsive by default."""
 
-    classname: Union[str, None] = field(default="plotly")
+    classname: str | None = field(default="plotly")
     builder: type[Component] = field(default=dcc.Graph)
 
     figure: Any = field(default=None)
     config: dict = field(default=None)
-    responsive: Union[bool, str] = field(default=True)
+    responsive: bool | str = field(default=True)
 
     def arguments(self) -> dict:
         """Returns the base arguments plus the figure, config and responsive flag, each only when set."""
@@ -35,7 +35,7 @@ class PlotlyAPI(ComponentAPI):
 class MatplotlibAPI(ImageAPI):
     """A Matplotlib or Seaborn figure rendered once to a transparent PNG and embedded as a data URI."""
 
-    classname: Union[str, None] = field(default="matplotlib")
+    classname: str | None = field(default="matplotlib")
 
     figure: Any = field(default=None)
 
@@ -69,7 +69,7 @@ class MatplotlibAPI(ImageAPI):
 class BokehAPI(IframeAPI):
     """A Bokeh figure rendered as a standalone HTML page in an iframe, with Bokeh's scripts loaded from its CDN."""
 
-    classname: Union[str, None] = field(default="bokeh")
+    classname: str | None = field(default="bokeh")
 
     figure: Any = field(default=None)
 
@@ -91,7 +91,7 @@ class BokehAPI(IframeAPI):
 class AltairAPI(IframeAPI):
     """An Altair chart rendered as standalone HTML in an iframe, stretched to fill it."""
 
-    classname: Union[str, None] = field(default="altair")
+    classname: str | None = field(default="altair")
 
     figure: Any = field(default=None)
 
@@ -113,7 +113,7 @@ class AltairAPI(IframeAPI):
 class PanelAPI(IframeAPI):
     """A Panel object saved as standalone HTML and shown in an iframe."""
 
-    classname: Union[str, None] = field(default="panel")
+    classname: str | None = field(default="panel")
 
     figure: Any = field(default=None)
 
@@ -134,7 +134,7 @@ class PanelAPI(IframeAPI):
 class HoloviewsAPI(ComponentAPI):
     """A HoloViews object rendered to its backend figure and built through `ChartAPI`, keeping the Plotly config."""
 
-    classname: Union[str, None] = field(default="holoviews")
+    classname: str | None = field(default="holoviews")
 
     figure: Any = field(default=None)
     config: dict = field(default=None)
@@ -157,7 +157,7 @@ class HoloviewsAPI(ComponentAPI):
 class ChartAPI(ComponentAPI):
     """Any supported figure, built through the component of the library that produced it."""
 
-    classname: Union[str, None] = field(default="chart")
+    classname: str | None = field(default="chart")
 
     figure: Any = field(default=None)
     config: dict = field(default=None)

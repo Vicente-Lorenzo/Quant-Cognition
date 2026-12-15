@@ -17,7 +17,7 @@ ASSETS = inspect_module(V1.__file__) / "Assets"
 class RegistryAPI:
     """Fakes a directory: `jdoe` signs in with `pw`, `nobody` finds it unreachable, `locked` is locked; tokens are `signed:<user>`."""
 
-    PROFILES = {"jdoe": {"Name": "Doe, Jane Mary", "Email": "jdoe@example.test", "Team": "Quant", "Title": "Analyst", "Extra": "x"}, "nobody": {}, "locked": {"Name": "Locked User", "Locked": True}}
+    PROFILES = {"jdoe": {"Name": "Doe, Jane Mary", "Email": "jdoe@example.test", "Team": "Desk", "Title": "Analyst", "Extra": "x"}, "nobody": {}, "locked": {"Name": "Locked User", "Locked": True}}
 
     @staticmethod
     def authenticate(user: str, password: str) -> dict | None:
@@ -84,9 +84,10 @@ class TestLogin:
     def test_success_keeps_only_the_user_and_a_signed_token(self):
         """A sign-in stores the trimmed user and a token, never the password, and goes to the welcome page."""
         app, page = build()
-        local, session, user_invalid, password_invalid, target = page._login_callback_(1, 0, 0, " jdoe ", "pw", {}, {})
+        local, session, user_invalid, password_invalid, target, user_valid, password_valid = page._login_callback_(1, 0, 0, " jdoe ", "pw", {}, {})
         assert local == {"User": "jdoe"} and session["Auth Verified"] == "jdoe" and session["Auth Token"] == "signed:jdoe"
         assert "pw" not in json.dumps([local, session]) and target == "/welcome" and (user_invalid, password_invalid) == (False, False)
+        assert (user_valid, password_valid) == (True, True)
         assert toasts(app) == ["Signed in"] and app.synced == [RegistryAPI.PROFILES["jdoe"]]
 
     def test_password_left_by_an_older_version_is_dropped(self):
@@ -95,9 +96,9 @@ class TestLogin:
         assert "Password" not in page._login_callback_(1, 0, 0, "jdoe", "pw", {"User": "old", "Password": "pw"}, {})[0]
 
     def test_rejected_credentials_mark_the_fields(self):
-        """A wrong password marks both fields invalid, raises a toast and changes no store."""
+        """A wrong password marks both fields invalid and not valid, raises a toast and changes no store."""
         app, page = build()
-        assert page._login_callback_(1, 0, 0, "jdoe", "bad", {}, {}) == (dash.no_update, dash.no_update, True, True, dash.no_update)
+        assert page._login_callback_(1, 0, 0, "jdoe", "bad", {}, {}) == (dash.no_update, dash.no_update, True, True, dash.no_update, False, False)
         assert toasts(app) == ["Login Failed: Rejected user or password"]
 
     def test_missing_password_and_missing_trigger_prevent(self):
@@ -142,8 +143,13 @@ class TestLogin:
         assert page._login_callback_(1, 0, 0, "jdoe", "pw", {}, {})[1]["Auth Verified"] == "jdoe"
         assert page._log_.at("Warning") == ["Login Hook: Failed · RuntimeError: Down"]
 
+    def test_login_page_has_no_navigation(self):
+        """The login page renders no back button and no page buttons, since every link leads back to it before sign-in."""
+        _, page = build()
+        assert page.backwards() == [] and page.currents() == []
+
 class TestFields:
-    """Autoload, the password toggle and the labels."""
+    """Autoload, the loading overlay, the password toggle and the labels."""
 
     def test_autoload_fills_the_user_and_purges_a_password(self):
         """On the login page only, the stored user fills its field and a stored password is removed, its value unlogged."""
@@ -153,10 +159,20 @@ class TestFields:
         assert page._log_.at("Info") == ["Login Autoload: Purged · Stored password"] and "pw" not in page._log_.text()
         with pytest.raises(PreventUpdate): page._autoload_callback_("/welcome", {"User": "jdoe"})
 
+    def test_sign_in_and_autoload_show_the_overlay(self):
+        """The sign-in and the user autoload both cover the card with the loading overlay while they run."""
+        for func in (LoginAPI._login_callback_, LoginAPI._autoload_callback_): assert InjectionType.coerce(getattr(func, "loading", False)) is not InjectionType.Disabled
+
     def test_password_toggle(self):
-        """The toggle switches the password field between text and password."""
+        """Each click of the eye flips the password field between hidden and shown, and its icon with it; no click changes nothing."""
         _, page = build()
-        assert page._reveal_callback_(True) == "text" and page._reveal_callback_(False) == "password"
+        with pytest.raises(PreventUpdate): page._reveal_callback_(0, "password")
+        shown = page._reveal_callback_(1, "password")
+        assert shown[0] == "text" and shown[1].className == "bi bi-eye" and page._reveal_callback_(2, "text")[0] == "password"
+
+    def test_labels_are_uppercase(self):
+        """The field labels are styled uppercase."""
+        assert "text-transform: uppercase" in (ASSETS / "Styles" / "login.css").read_text(encoding="utf-8")
 
     def test_labels_come_from_the_arguments(self):
         """The field labels, the title and the subtitle given to the page appear on the card."""
@@ -213,7 +229,7 @@ class TestIdentity:
         _, page = build()
         session = page._login_callback_(1, 0, 0, "jdoe", "pw", {}, {})[1]
         rendered = json.dumps(page.identity(session)[0].to_plotly_json(), default=str)
-        for text in ("DM", "Signed in as", "Doe, Jane Mary", "Analyst", "Quant", "mailto:jdoe@example.test"): assert text in rendered
+        for text in ("DM", "Signed in as", "Doe, Jane Mary", "Analyst", "Desk", "mailto:jdoe@example.test"): assert text in rendered
         assert "Profile unavailable" not in rendered
 
     def test_restored_identity_shows_the_user(self):
@@ -222,14 +238,27 @@ class TestIdentity:
         rendered = json.dumps(page.identity({"Auth Verified": "jdoe"})[0].to_plotly_json(), default=str)
         assert "jdoe" in rendered and "Profile unavailable" in rendered and "Login Name" in rendered
 
+    def test_identity_rows_carry_icons(self):
+        """Each identity row is led by its icon, and a missing profile by a warning icon."""
+        _, page = build()
+        session = page._login_callback_(1, 0, 0, "jdoe", "pw", {}, {})[1]
+        rendered = json.dumps(page.identity(session)[0].to_plotly_json(), default=str)
+        for icon in ("bi-person-badge", "bi-people", "bi-envelope"): assert icon in rendered
+        assert "bi-exclamation-triangle" in json.dumps(page.identity({"Auth Verified": "jdoe"})[0].to_plotly_json(), default=str)
+
     def test_remember_keeps_only_the_generic_fields_present(self):
-        """The session keeps the known profile fields that have a value, plus the sign-in time, and nothing else."""
+        """The session keeps the known profile fields present, plus the sign-in time, and nothing else."""
         session = LoginAPI.remember({}, RegistryAPI.PROFILES["jdoe"])
         assert set(session) == {"Name", "Email", "Team", "Title", "Signed In"} and len(session["Signed In"]) == 16
 
+    def test_remember_overwrites_a_field_the_profile_clears(self):
+        """A field the profile returns as `None` replaces the value an earlier sign-in left in the session."""
+        assert LoginAPI.remember({"Team": "Old"}, {"Team": None})["Team"] is None
+
     def test_initials(self):
-        """The initials come from the first and last words, one letter for a single name and `?` for none."""
+        """The initials come from the first and last words that start with a letter, one letter for a single name and `?` for none."""
         assert LoginAPI.initials("Doe, Jane Mary") == "DM" and LoginAPI.initials("Jane") == "J" and LoginAPI.initials("") == "?"
+        assert LoginAPI.initials("Doe, Jane (Ext)") == "DJ" and LoginAPI.initials("(Ext) 42") == "?"
 
     def test_session_keys_match_the_gate(self):
         """`Gate.js` spells the session keys exactly as the Python side does."""

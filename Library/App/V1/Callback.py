@@ -13,7 +13,7 @@ from enum import Enum
 from functools import wraps
 from typing_extensions import Self
 from abc import ABC, abstractmethod
-from typing import Union, TYPE_CHECKING, Callable, Any
+from typing import TYPE_CHECKING, Callable, Any
 
 if TYPE_CHECKING: from Library.App.V1 import AppAPI, PageAPI
 from Library.App.V1.Component import Component
@@ -21,6 +21,7 @@ from Library.Utility.Typing import MISSING, hasattribute, getattribute
 
 class ComponentID:
     """A class-body placeholder for a component id, named after the attribute it is assigned to and resolved at registration."""
+
     def __set_name__(self, owner, name):
         """Records the attribute name, which is the key the trigger later resolves on the page or app.
 
@@ -29,23 +30,25 @@ class ComponentID:
             name: The attribute name it is bound to.
         """
         self.name = name
+
     def __repr__(self) -> str:
         """Returns the placeholder with its attribute name, or `Unbound` before it is assigned to a class."""
         return f"<{self.__class__.__name__}: {getattr(self, 'name', 'Unbound')}>"
 
 class Trigger(ABC):
     """A Dash dependency whose component is given as an id, a dict id or a `ComponentID`, resolved per page or app."""
-    def __init__(self, component: Union[str, dict, ComponentID], property: str):
+
+    def __init__(self, component: str | dict | ComponentID, property: str):
         """
         Args:
             component: A literal id, a dict of id fields for the context to identify, or a `ComponentID` placeholder.
             property: The component property the dependency reads or writes.
         """
-        self.component: Union[str, dict, ComponentID] = component
+        self.component: str | dict | ComponentID = component
         self.property: str = property
 
     @abstractmethod
-    def build(self, context: Union[AppAPI, PageAPI]) -> tuple[dict, str]:
+    def build(self, context: AppAPI | PageAPI) -> tuple[dict, str]:
         """
         Resolves the trigger's component to a Dash id within a page or app context.
 
@@ -76,7 +79,7 @@ class Trigger(ABC):
         elif isinstance(self.component, ComponentID):
             # A placeholder that resolves nowhere is a missing registration; with suppress_callback_exceptions Dash would
             # otherwise bind the callback to the attribute name and it would silently never fire
-            raise KeyError(f"Trigger Resolution: Failed · {component} is not registered on {type(context).__name__}")
+            raise KeyError(f"Trigger Resolution: Failed · {trigger} {component} is not registered on {type(context).__name__}")
         else:
             cid = component
             load: str = "Hardcode String"
@@ -85,7 +88,8 @@ class Trigger(ABC):
 
 class Output(Trigger):
     """A callback output; duplicates are allowed by default because injections and pages write the same stores."""
-    def __init__(self, component: Union[str, dict], property: str, allow_duplicate: bool = True):
+
+    def __init__(self, component: str | dict, property: str, allow_duplicate: bool = True):
         """
         Args:
             component: The component to write, as accepted by `Trigger`.
@@ -94,14 +98,16 @@ class Output(Trigger):
         """
         super().__init__(component=component, property=property)
         self.allow_duplicate: bool = allow_duplicate
-    def build(self, context: Union[AppAPI, PageAPI]) -> dash.Output:
+
+    def build(self, context: AppAPI | PageAPI) -> dash.Output:
         """Returns the resolved `dash.Output` for the page or app context."""
         component, property = super().build(context=context)
         return dash.Output(component_id=component, component_property=property, allow_duplicate=self.allow_duplicate)
 
 class Input(Trigger):
     """A callback input; optional by default so a component absent from the current layout does not break the callback."""
-    def __init__(self, component: Union[str, dict], property: str, allow_optional: bool = True):
+
+    def __init__(self, component: str | dict, property: str, allow_optional: bool = True):
         """
         Args:
             component: The component to read, as accepted by `Trigger`.
@@ -110,14 +116,16 @@ class Input(Trigger):
         """
         super().__init__(component=component, property=property)
         self.allow_optional: bool = allow_optional
-    def build(self, context: Union[AppAPI, PageAPI]) -> dash.Input:
+
+    def build(self, context: AppAPI | PageAPI) -> dash.Input:
         """Returns the resolved `dash.Input` for the page or app context."""
         component, property = super().build(context=context)
         return dash.Input(component_id=component, component_property=property, allow_optional=self.allow_optional)
 
 class State(Trigger):
     """A callback state: read when the callback fires, never a trigger; optional by default like `Input`."""
-    def __init__(self, component: Union[str, dict], property: str, allow_optional: bool = True):
+
+    def __init__(self, component: str | dict, property: str, allow_optional: bool = True):
         """
         Args:
             component: The component to read, as accepted by `Trigger`.
@@ -126,7 +134,8 @@ class State(Trigger):
         """
         super().__init__(component=component, property=property)
         self.allow_optional: bool = allow_optional
-    def build(self, context: Union[AppAPI, PageAPI]) -> dash.State:
+
+    def build(self, context: AppAPI | PageAPI) -> dash.State:
         """Returns the resolved `dash.State` for the page or app context."""
         component, property = super().build(context=context)
         return dash.State(component_id=component, component_property=property, allow_optional=self.allow_optional)
@@ -174,6 +183,7 @@ class InjectionType(Enum):
     Hidden = 1
     Prepend = 2
     Append = 3
+
     @classmethod
     def coerce(cls, value, default: InjectionType = MISSING) -> Self:
         """
@@ -191,7 +201,7 @@ class InjectionType(Enum):
         if value is True: return cls.Hidden if default is MISSING else default
         return cls.Disabled
 
-def inject_callback_args(mode: InjectionType, injected_args: Union[list, tuple], original_args: Union[list, tuple]):
+def inject_callback_args(mode: InjectionType, injected_args: tuple | list, original_args: tuple | list):
     """
     Merges injected and original callback arguments in Dash order and records where each half lands.
 
@@ -241,10 +251,10 @@ def inject_callback_args(mode: InjectionType, injected_args: Union[list, tuple],
 
 def inject_serverside_callback(
         mode: InjectionType,
-        injected_func: Union[Callable, None],
-        injected_args: Union[tuple, list],
+        injected_func: Callable | None,
+        injected_args: tuple | list,
         original_func: Callable,
-        original_args: Union[tuple, list]):
+        original_args: tuple | list):
     """
     Wraps a Python callback so an injection runs first and both halves of the outputs return as one Dash result.
 
@@ -288,7 +298,7 @@ def inject_serverside_callback(
         # Dash accepts one no_update for a multi-output callback; it is spread here so the injected outputs still merge in
         if n_o_out > 1 and isinstance(original_outputs, type(dash.no_update)): original_outputs = [dash.no_update] * n_o_out
         if n_o_out > 1 and not isinstance(original_outputs, (list, tuple)):
-            raise ValueError(f"Expected {n_o_out} outputs from original function.")
+            raise ValueError(f"Callback Outputs: Failed · Expected {n_o_out} outputs from the original function")
         o_res_list = [original_outputs] if n_o_out == 1 else list(original_outputs) if n_o_out > 1 else []
         i_res_list = []
         n_i_out = schema["n_i_out"]
@@ -296,7 +306,7 @@ def inject_serverside_callback(
             if injected_outputs is None: i_res_list = [dash.no_update] * n_i_out
             elif n_i_out == 1: i_res_list = [injected_outputs]
             else:
-                if not isinstance(injected_outputs, (list, tuple)): raise ValueError(f"Expected {n_i_out} outputs from injected function.")
+                if not isinstance(injected_outputs, (list, tuple)): raise ValueError(f"Callback Outputs: Failed · Expected {n_i_out} outputs from the injected function")
                 i_res_list = list(injected_outputs)
         final_list = i_res_list + o_res_list if mode == InjectionType.Prepend else o_res_list + i_res_list
         n_all_out = schema["n_all_out"]
@@ -307,10 +317,10 @@ def inject_serverside_callback(
 
 def inject_clientside_callback(
         mode: InjectionType,
-        injected_func: Union[str, None],
-        injected_args: Union[tuple, list],
+        injected_func: str | None,
+        injected_args: tuple | list,
         original_js: str,
-        original_args: Union[tuple, list]):
+        original_args: tuple | list):
     """
     Wraps a JavaScript callback source so an injection runs first and both halves of the outputs return as one result.
 
@@ -365,22 +375,22 @@ def inject_clientside_callback(
 def callback(
         *args,
         js: bool,
-        on_init: Union[bool, InjectionType],
-        on_click: Union[bool, InjectionType],
-        on_enter: Union[bool, InjectionType],
-        on_reenter: Union[bool, InjectionType],
-        on_route: Union[bool, InjectionType],
-        on_leave: Union[bool, InjectionType],
-        on_clean_memory: Union[bool, InjectionType],
-        on_clean_session: Union[bool, InjectionType],
-        on_clean_local: Union[bool, InjectionType],
-        on_clean_reset: Union[bool, InjectionType],
-        loading: Union[bool, InjectionType],
-        loading_content: Union[bool, InjectionType],
-        loading_sidebar: Union[bool, InjectionType],
-        email: Union[bool, InjectionType],
+        on_init: bool | InjectionType,
+        on_click: bool | InjectionType,
+        on_enter: bool | InjectionType,
+        on_reenter: bool | InjectionType,
+        on_route: bool | InjectionType,
+        on_leave: bool | InjectionType,
+        on_clean_memory: bool | InjectionType,
+        on_clean_session: bool | InjectionType,
+        on_clean_local: bool | InjectionType,
+        on_clean_reset: bool | InjectionType,
+        loading: bool | InjectionType,
+        loading_content: bool | InjectionType,
+        loading_sidebar: bool | InjectionType,
+        email: bool | InjectionType,
         running: list[tuple],
-        progress: Union[Component, list[Component]],
+        progress: list[Component] | Component,
         cancel: list[Component],
         interval: int,
         progress_default: Any,
@@ -392,17 +402,19 @@ def callback(
         The decorator.
 
     Raises:
-        TypeError: The caller passes `prevent_initial_call`, which is always derived from the lifecycle flags.
+        TypeError: The caller passes a `prevent_initial_call` that conflicts with the lifecycle flags.
     """
-    # An explicit value would be overwritten silently; initial calls are expressed through on_init/on_enter/on_route
-    if "prevent_initial_call" in kwargs: raise TypeError("Callback Declaration: Failed · prevent_initial_call is derived from on_init · on_enter · on_reenter · on_route · on_leave")
-    kwargs["prevent_initial_call"] = (
+    prevent = (
         InjectionType.coerce(on_init) is InjectionType.Disabled and
         InjectionType.coerce(on_enter) is InjectionType.Disabled and
         InjectionType.coerce(on_reenter) is InjectionType.Disabled and
         InjectionType.coerce(on_route) is InjectionType.Disabled and
         InjectionType.coerce(on_leave) is InjectionType.Disabled
     )
+    # An explicit value may only repeat what the lifecycle flags derive; initial calls are expressed through on_init/on_enter/on_route
+    if kwargs.get("prevent_initial_call", prevent) != prevent:
+        raise TypeError(f"Callback Declaration: Failed · Prevent initial call {kwargs['prevent_initial_call']} conflicts with the lifecycle flags ({prevent})")
+    kwargs["prevent_initial_call"] = prevent
     def decorator(func):
         """Stores the callback's declaration as attributes on the function, which the app reads at registration, and returns it unchanged."""
         func.callback = True
@@ -433,22 +445,22 @@ def callback(
 
 def clientside_callback(
         *args,
-        on_init: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_click: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_enter: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_reenter: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_route: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_leave: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_memory: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_session: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_local: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_reset: Union[bool, InjectionType] = InjectionType.Disabled,
-        loading: Union[bool, InjectionType] = InjectionType.Disabled,
-        loading_content: Union[bool, InjectionType] = InjectionType.Disabled,
-        loading_sidebar: Union[bool, InjectionType] = InjectionType.Disabled,
-        email: Union[bool, InjectionType] = InjectionType.Disabled,
+        on_init: bool | InjectionType = InjectionType.Disabled,
+        on_click: bool | InjectionType = InjectionType.Disabled,
+        on_enter: bool | InjectionType = InjectionType.Disabled,
+        on_reenter: bool | InjectionType = InjectionType.Disabled,
+        on_route: bool | InjectionType = InjectionType.Disabled,
+        on_leave: bool | InjectionType = InjectionType.Disabled,
+        on_clean_memory: bool | InjectionType = InjectionType.Disabled,
+        on_clean_session: bool | InjectionType = InjectionType.Disabled,
+        on_clean_local: bool | InjectionType = InjectionType.Disabled,
+        on_clean_reset: bool | InjectionType = InjectionType.Disabled,
+        loading: bool | InjectionType = InjectionType.Disabled,
+        loading_content: bool | InjectionType = InjectionType.Disabled,
+        loading_sidebar: bool | InjectionType = InjectionType.Disabled,
+        email: bool | InjectionType = InjectionType.Disabled,
         running: list[tuple] = None,
-        progress: Union[list[Component], Component] = None,
+        progress: list[Component] | Component = None,
         cancel: list[Component] = None,
         interval: int = None,
         progress_default: Any = None,
@@ -489,25 +501,25 @@ def clientside_callback(
 
 def serverside_callback(
         *args,
-        on_init: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_click: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_enter: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_reenter: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_route: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_leave: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_memory: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_session: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_local: Union[bool, InjectionType] = InjectionType.Disabled,
-        on_clean_reset: Union[bool, InjectionType] = InjectionType.Disabled,
-        loading: Union[bool, InjectionType] = InjectionType.Disabled,
-        loading_content: Union[bool, InjectionType] = InjectionType.Disabled,
-        loading_sidebar: Union[bool, InjectionType] = InjectionType.Disabled,
-        email: Union[bool, InjectionType] = InjectionType.Disabled,
+        on_init: bool | InjectionType = InjectionType.Disabled,
+        on_click: bool | InjectionType = InjectionType.Disabled,
+        on_enter: bool | InjectionType = InjectionType.Disabled,
+        on_reenter: bool | InjectionType = InjectionType.Disabled,
+        on_route: bool | InjectionType = InjectionType.Disabled,
+        on_leave: bool | InjectionType = InjectionType.Disabled,
+        on_clean_memory: bool | InjectionType = InjectionType.Disabled,
+        on_clean_session: bool | InjectionType = InjectionType.Disabled,
+        on_clean_local: bool | InjectionType = InjectionType.Disabled,
+        on_clean_reset: bool | InjectionType = InjectionType.Disabled,
+        loading: bool | InjectionType = InjectionType.Disabled,
+        loading_content: bool | InjectionType = InjectionType.Disabled,
+        loading_sidebar: bool | InjectionType = InjectionType.Disabled,
+        email: bool | InjectionType = InjectionType.Disabled,
         background: bool = False,
         memoize: bool = False,
         manager: str = None,
         running: list[tuple] = None,
-        progress: Union[list[Component], Component] = None,
+        progress: list[Component] | Component = None,
         cancel: list[Component] = None,
         interval: int = None,
         progress_default: Any = None,

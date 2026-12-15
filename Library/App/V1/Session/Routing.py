@@ -1,5 +1,4 @@
 """A navigation request kept in the routing store: `RoutingAPI`, which `Routing.js` carries out in the browser."""
-from typing import Union
 from typing_extensions import Self
 from dataclasses import dataclass, field
 
@@ -9,7 +8,7 @@ from Library.App.V1.Session.Storage import StorageAPI
 class RoutingAPI(StorageAPI):
     """Where to send the browser: `external` opens a new tab, `refresh` loads the address anew, neither stays in the app."""
 
-    href: Union[str, None] = field(default=None, init=True, repr=True)
+    href: str | None = field(default=None, init=True, repr=True)
     refresh: bool = field(default=False, init=True, repr=True)
     external: bool = field(default=False, init=True, repr=True)
     replace: bool = field(default=False, init=True, repr=True)

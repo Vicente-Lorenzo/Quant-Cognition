@@ -9,13 +9,14 @@ to a callback by its flags.
 import threading
 from abc import ABC, abstractmethod
 from dash.exceptions import PreventUpdate
-from typing import Union, Callable, Any
+from typing import Callable, Any
 
 from Library.App.V1.Session import TriggerAPI
 from Library.App.V1.Callback import Input, Output, State, InjectionType
 
 class InjectionAPI(ABC):
     """One lifecycle flag: what it adds to a callback, and a thread-safe count of its uses and of its completed runs."""
+
     def __init__(self, flag: str, default: InjectionType):
         """
         Args:
@@ -29,6 +30,7 @@ class InjectionAPI(ABC):
         self.index: int = 0
         # A condition, so that `wait` sleeps until a run completes
         self.lock: threading.Condition = threading.Condition()
+
     @abstractmethod
     def args(self, is_page: bool) -> list:
         """
@@ -38,6 +40,7 @@ class InjectionAPI(ABC):
             is_page: Whether the callback belongs to a page rather than to the app.
         """
         pass
+
     @staticmethod
     def py(payload: dict) -> Any:
         """
@@ -53,19 +56,23 @@ class InjectionAPI(ABC):
             PreventUpdate: In a subclass, to stop the callback from running.
         """
         return None
+
     @staticmethod
-    def js(app) -> Union[str, None]:
+    def js(app) -> str | None:
         """Returns the JavaScript guard run before a client-side callback, where `no_update` stops it; the base has none."""
         return None
+
     @staticmethod
     def running() -> list[tuple]:
         """Returns the Dash `running` entries: an output with its value during and after the callback; the base has none."""
         return []
+
     @staticmethod
     def cancel() -> list[Any]:
         """Returns the Dash `cancel` inputs; the base has none."""
         return []
-    def __call__(self, app, is_page: bool) -> tuple[Union[Callable, None], str | None]:
+
+    def __call__(self, app, is_page: bool) -> tuple[Callable | None, str | None]:
         """
         Returns the guards for a callback.
 
@@ -77,21 +84,25 @@ class InjectionAPI(ABC):
             The Python guard and the JavaScript guard.
         """
         return self.py, self.js(app)
+
     def register(self, page: str = None) -> None:
         """Counts one callback using this injection, under its page's endpoint or under the app when none is given."""
         with self.lock:
             self.counter += 1
             key = page or "global"
             self.mapping[key] = self.mapping.get(key, 0) + 1
+
     def increment(self) -> None:
         """Counts one completed run."""
         with self.lock:
             self.index += 1
             self.lock.notify_all()
+
     def reset(self) -> None:
         """Clears the count of completed runs."""
         with self.lock:
             self.index = 0
+
     def wait(self, target: int, timeout: float) -> bool:
         """
         Waits until a number of runs have completed since the last reset.
@@ -104,7 +115,8 @@ class InjectionAPI(ABC):
             Whether they completed in time.
         """
         with self.lock: return self.lock.wait_for(lambda: self.index >= target, max(timeout, 0))
-    def count(self, app: bool = True, page: Union[bool, str] = False) -> int:
+
+    def count(self, app: bool = True, page: bool | str = False) -> int:
         """
         Counts the callbacks registered with this injection.
 
@@ -127,39 +139,47 @@ class InjectionAPI(ABC):
 
 class OnClickInjectionAPI(InjectionAPI):
     """Runs the callback only on a real click: its first input must be a non-zero `n_clicks`."""
+
     def __init__(self):
         """Binds the injection to the `on_click` flag."""
         super().__init__(flag="on_click", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns no dependencies: the guard reads the callback's own first input."""
         return []
+
     def py(self, payload: dict) -> Any:
         """Raises `PreventUpdate` unless the callback's first input holds a click."""
         original_inputs = payload.get("original_inputs", [])
         clicks = original_inputs[0] if original_inputs else None
         # Mounting a button fires its callback with no clicks, which is not a user action
         if not clicks: raise PreventUpdate
+
     def js(self, app) -> str:
         """Returns the client-side click guard."""
         return app.asset(path="Callbacks/Click.js", url=False)
 
 class OnCleanInjectionAPI(InjectionAPI, ABC):
     """Runs the callback when a store is cleaned: by its footer button, or by the trigger store a clean and reset writes."""
+
     def py(self, payload: dict) -> Any:
         """Raises `PreventUpdate` unless the button was clicked or the trigger store holds data."""
         injected_inputs = payload.get("injected_inputs", [])
         clicks = injected_inputs[0] if len(injected_inputs) > 0 else None
         trigger = injected_inputs[1] if len(injected_inputs) > 1 else None
         if not clicks and not trigger: raise PreventUpdate
+
     def js(self, app) -> str:
         """Returns the client-side clean guard."""
         return app.asset(path="Callbacks/Clean.js", url=False)
 
 class OnCleanMemoryInjectionAPI(OnCleanInjectionAPI):
     """Runs the callback when the memory stores are cleaned."""
+
     def __init__(self):
         """Binds the injection to the `on_clean_memory` flag."""
         super().__init__(flag="on_clean_memory", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the clean-memory button and its trigger store as inputs."""
         # AppAPI is imported here and below because its module imports this one
@@ -169,9 +189,11 @@ class OnCleanMemoryInjectionAPI(OnCleanInjectionAPI):
 
 class OnCleanSessionInjectionAPI(OnCleanInjectionAPI):
     """Runs the callback when the session stores are cleaned."""
+
     def __init__(self):
         """Binds the injection to the `on_clean_session` flag."""
         super().__init__(flag="on_clean_session", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the clean-session button and its trigger store as inputs."""
         from Library.App.V1 import AppAPI
@@ -180,9 +202,11 @@ class OnCleanSessionInjectionAPI(OnCleanInjectionAPI):
 
 class OnCleanLocalInjectionAPI(OnCleanInjectionAPI):
     """Runs the callback when the local stores are cleaned."""
+
     def __init__(self):
         """Binds the injection to the `on_clean_local` flag."""
         super().__init__(flag="on_clean_local", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the clean-local button and its trigger store as inputs."""
         from Library.App.V1 import AppAPI
@@ -191,9 +215,11 @@ class OnCleanLocalInjectionAPI(OnCleanInjectionAPI):
 
 class OnCleanResetInjectionAPI(OnCleanInjectionAPI):
     """Runs the callback on a clean and reset, which empties every store and reloads the page."""
+
     def __init__(self):
         """Binds the injection to the `on_clean_reset` flag."""
         super().__init__(flag="on_clean_reset", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the clean-and-reset button and its trigger store as inputs."""
         from Library.App.V1 import AppAPI
@@ -206,6 +232,7 @@ class OnSyncInjectionAPI(InjectionAPI, ABC):
 
     A page callback also copies the trigger into the page's own store; an app callback only listens, with no guard.
     """
+
     def py(self, payload: dict) -> Any:
         """
         Steps the global trigger into the page's own trigger store.
@@ -220,18 +247,22 @@ class OnSyncInjectionAPI(InjectionAPI, ABC):
         trigger = injected_inputs[0] if injected_inputs else None
         if not trigger: raise PreventUpdate
         return TriggerAPI(**trigger).trigger().dict()
+
     def js(self, app) -> str:
         """Returns the client-side equivalent of `py`."""
         return app.asset(path="Callbacks/Trigger.js", url=False)
-    def __call__(self, app, is_page: bool) -> tuple[Union[Callable, None], str | None]:
+
+    def __call__(self, app, is_page: bool) -> tuple[Callable | None, str | None]:
         """Returns the guards for a page callback, and none for an app callback, which has no page store to write."""
         return (self.py, self.js(app)) if is_page else (None, None)
 
 class OnEnterInjectionAPI(OnSyncInjectionAPI):
     """Runs the callback when the browser arrives at a page from another one."""
+
     def __init__(self):
         """Binds the injection to the `on_enter` flag."""
         super().__init__(flag="on_enter", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the global enter store as input, plus the page's own enter store for a page callback."""
         from Library.App.V1 import AppAPI, PageAPI
@@ -243,9 +274,11 @@ class OnEnterInjectionAPI(OnSyncInjectionAPI):
 
 class OnReenterInjectionAPI(OnSyncInjectionAPI):
     """Runs the callback when the location resolves to the page already current, as on a reload."""
+
     def __init__(self):
         """Binds the injection to the `on_reenter` flag."""
         super().__init__(flag="on_reenter", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the global reenter store as input, plus the page's own reenter store for a page callback."""
         from Library.App.V1 import AppAPI, PageAPI
@@ -257,9 +290,11 @@ class OnReenterInjectionAPI(OnSyncInjectionAPI):
 
 class OnRouteInjectionAPI(OnSyncInjectionAPI):
     """Runs the callback on every location update, whether the page changed or not."""
+
     def __init__(self):
         """Binds the injection to the `on_route` flag."""
         super().__init__(flag="on_route", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the global route store as input, plus the page's own route store for a page callback."""
         from Library.App.V1 import AppAPI, PageAPI
@@ -271,9 +306,11 @@ class OnRouteInjectionAPI(OnSyncInjectionAPI):
 
 class OnLeaveInjectionAPI(OnSyncInjectionAPI):
     """Runs the callback when the browser leaves a page for another one."""
+
     def __init__(self):
         """Binds the injection to the `on_leave` flag."""
         super().__init__(flag="on_leave", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns the global leave store as input, plus the page's own leave store for a page callback."""
         from Library.App.V1 import AppAPI, PageAPI
@@ -285,12 +322,15 @@ class OnLeaveInjectionAPI(OnSyncInjectionAPI):
 
 class LoadingInjectionAPI(InjectionAPI):
     """Shows the content and the sidebar loading overlays while the callback runs."""
+
     def __init__(self):
         """Binds the injection to the `loading` flag."""
         super().__init__(flag="loading", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns no dependencies: the overlays are driven by Dash's `running` entries."""
         return []
+
     def running(self) -> list[tuple]:
         """Returns both overlays, displayed during the callback and hidden after it."""
         from Library.App.V1 import AppAPI
@@ -299,12 +339,15 @@ class LoadingInjectionAPI(InjectionAPI):
 
 class LoadingContentInjectionAPI(InjectionAPI):
     """Shows only the content loading overlay while the callback runs."""
+
     def __init__(self):
         """Binds the injection to the `loading_content` flag."""
         super().__init__(flag="loading_content", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns no dependencies: the overlay is driven by Dash's `running` entries."""
         return []
+
     def running(self) -> list[tuple]:
         """Returns the content overlay, displayed during the callback and hidden after it."""
         from Library.App.V1 import AppAPI
@@ -312,12 +355,15 @@ class LoadingContentInjectionAPI(InjectionAPI):
 
 class LoadingSidebarInjectionAPI(InjectionAPI):
     """Shows only the sidebar loading overlay while the callback runs."""
+
     def __init__(self):
         """Binds the injection to the `loading_sidebar` flag."""
         super().__init__(flag="loading_sidebar", default=InjectionType.Hidden)
+
     def args(self, is_page: bool) -> list:
         """Returns no dependencies: the overlay is driven by Dash's `running` entries."""
         return []
+
     def running(self) -> list[tuple]:
         """Returns the sidebar overlay, displayed during the callback and hidden after it."""
         from Library.App.V1 import AppAPI
@@ -325,9 +371,11 @@ class LoadingSidebarInjectionAPI(InjectionAPI):
 
 class EmailInjectionAPI(InjectionAPI):
     """Adds the global email store to the callback's outputs; with no guard of its own, the store is left unchanged."""
+
     def __init__(self):
         """Binds the injection to the `email` flag, appended after the callback's own outputs."""
         super().__init__(flag="email", default=InjectionType.Append)
+
     def args(self, is_page: bool) -> list:
         """Returns the global email store as output."""
         from Library.App.V1 import AppAPI
@@ -335,6 +383,7 @@ class EmailInjectionAPI(InjectionAPI):
 
 class InjectorAPI:
     """One app's set of injections, in the order they wrap a callback."""
+
     def __init__(self, app):
         """
         Args:
@@ -369,6 +418,7 @@ class InjectorAPI:
             self.loading_sidebar,
             self.email
         ]
+
     def match(self, func) -> list[InjectionAPI]:
         """
         Selects the injections a decorated callback asks for.

@@ -4,6 +4,7 @@ import time
 import base64
 import warnings
 
+import dash
 import pytest
 from dash.exceptions import PreventUpdate
 from starlette.routing import Match
@@ -18,12 +19,13 @@ from Tests.App.V1.Harness import RecorderAPI, EchoAppAPI, EchoPageAPI, output_ke
 LIBRARY_ASSETS = inspect_module(V1.__file__) / "Assets"
 
 def dispatch(app: AppAPI, key: str, value, *, headers: dict = None):
-    """Posts one callback update for a single-output, single-input callback through the Flask server."""
+    """Posts one callback update for a single-input callback with one output or none through the Flask server."""
     spec = app.app.callback_map[key]
-    output, prop = key.rsplit(".", 1)
+    # A callback without outputs is keyed by a bare hash, with no `<id>.<property>` to split
+    outputs = [] if spec.get("no_output") else {"id": json.loads(key.rsplit(".", 1)[0]), "property": key.rsplit(".", 1)[1]}
     payload = {
         "output": key,
-        "outputs": {"id": json.loads(output), "property": prop},
+        "outputs": outputs,
         "inputs": [{"id": json.loads(spec["inputs"][0]["id"]), "property": spec["inputs"][0]["property"], "value": value}],
         "changedPropIds": [f"{spec['inputs'][0]['id']}.{spec['inputs'][0]['property']}"],
         "state": []
@@ -174,6 +176,38 @@ class TestStorageLogging:
     def test_non_dict_data_is_described_by_type(self):
         """A list is described by its type and length, and no data as `Empty`."""
         assert StorageAPI.describe(["a", "b"]) == "Updated (list · 2)" and StorageAPI.describe({}) == "Empty"
+
+    def test_empty_store_counts_a_clean(self):
+        """An emptied global store steps its clean counter and logs `Empty` at Debug."""
+        app = EchoAppAPI()
+        app._log_ = RecorderAPI()
+        before = app._injector_.on_clean_memory.index
+        app._global_async_update_memory_callback_({})
+        assert app._injector_.on_clean_memory.index == before + 1 and app._log_.records == [("Debug", "Global Memory Storage: Empty")]
+
+    def test_dispatched_store_update_stays_out_of_info(self):
+        """A store update sent through a real Dash request is logged by key only, at Debug."""
+        app = EchoAppAPI()
+        app._log_ = RecorderAPI()
+        key = next(key for key, spec in app.app.callback_map.items() if spec.get("no_output") and '"name":"local"' in spec["inputs"][0]["id"])
+        assert dispatch(app, key, {"Password": "s3cret"}).status_code == 204
+        assert "Global Local Storage: Updated (Password)" in app._log_.at("Debug") and app._log_.at("Info") == [] and "s3cret" not in app._log_.text()
+
+class TestStream:
+    """The shared stream callback and the app's panels."""
+
+    def test_stream_prevents_when_idle(self):
+        """No new element stops the update."""
+        with pytest.raises(PreventUpdate): AppAPI._global_async_stream_callback_(logs=[], elements=[], limit=10)
+
+    def test_stream_returns_the_tail_or_a_patch(self):
+        """With nothing on screen the last `limit` elements are returned, otherwise a patch."""
+        assert AppAPI._global_async_stream_callback_(logs=["a", "b", "c"], elements=[], limit=2) == ["b", "c"]
+        assert isinstance(AppAPI._global_async_stream_callback_(logs=["c"], elements=["a", "b"], limit=2), dash.Patch)
+
+    def test_no_terminal_panel(self):
+        """The app declares no terminal panel."""
+        assert not any("TERMINAL" in name for name in vars(AppAPI))
 
 class TestIds:
     """Extra id fields are part of the identity and sorted."""

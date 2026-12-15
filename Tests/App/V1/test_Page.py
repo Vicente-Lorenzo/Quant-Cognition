@@ -21,7 +21,7 @@ def stub() -> SimpleNamespace:
     return SimpleNamespace(_log_=RecorderAPI(), app=SimpleNamespace(_injector_=injector))
 
 class TestStorageLogging:
-    """AC2: page stores log keys only, at Debug."""
+    """Page stores log keys only, at Debug."""
 
     def test_values_never_reach_the_log(self):
         """Each of the three stores logs its keys at Debug, never a value and nothing at Info."""

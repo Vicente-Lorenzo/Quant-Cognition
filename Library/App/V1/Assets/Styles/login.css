@@ -44,13 +44,37 @@
     margin: 0 0 14px 0;
 }
 
+/* Small uppercase field labels */
 .login .field .form-label {
+    font-size: 0.8rem;
     font-weight: 600;
-    margin: 0 0 4px 0;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #475569;
+    margin: 0 0 6px 0;
 }
 
-.login .reveal {
-    margin: 0 0 18px 0;
+/* The password field with its eye toggle inside the right end; the padding keeps the text clear of the toggle */
+.login .secret {
+    position: relative;
+}
+
+.login .secret .form-control {
+    padding-right: 2.4rem;
+}
+
+.login .secret .reveal {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 0 4px;
+    color: #94a3b8;
+}
+
+.login .secret .reveal:hover {
+    color: var(--bs-primary);
+    text-decoration: none;
 }
 
 .login .submit {
@@ -95,13 +119,34 @@
     color: #64748b;
 }
 
-/* The zero margin undoes the negative side margins Bootstrap gives its own .row */
+.identity .caption {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+
+/* The zero margin undoes the negative side margins Bootstrap gives its own .row; the zero min-width lets a long value ellipsize */
 .identity .row {
     display: flex;
+    align-items: center;
     gap: 8px;
     margin: 0;
+    font-size: 12px;
+    min-width: 0;
+}
+
+.identity .row .icon {
+    flex: 0 0 auto;
+    width: 14px;
+    color: var(--bs-primary);
 }
 
 .identity .row .label {
     font-weight: 600;
+}
+
+.identity .row .value {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

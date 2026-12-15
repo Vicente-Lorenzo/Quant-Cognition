@@ -6,6 +6,7 @@ hub's own standard variables. A deployment's own URL rules and end-user lookup s
 import os
 from typing import Callable
 
+from Library.Logging import LoggingAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class HostingAPI:
@@ -30,7 +31,7 @@ class HostingAPI:
         """Names the end user behind the current request; the local hosting knows none and gives `""`."""
         return ""
 
-    def resolve(self, *, log, port: int, protocol: str | None, domain: str | None, anchor: str | None) -> tuple:
+    def resolve(self, *, log: LoggingAPI, port: int, protocol: str | None, domain: str | None, anchor: str | None) -> tuple[str | None, str | None, str | None]:
         """
         Decides the protocol, domain and anchor the app is served at.
 
@@ -82,7 +83,7 @@ class HubAPI(HostingAPI):
         try: return self._requester_() or ""
         except Exception: return ""
 
-    def resolve(self, *, log, port: int, protocol: str | None, domain: str | None, anchor: str | None) -> tuple:
+    def resolve(self, *, log: LoggingAPI, port: int, protocol: str | None, domain: str | None, anchor: str | None) -> tuple[str | None, str | None, str | None]:
         """
         Detects the hub mode and decides the protocol, domain and anchor the app is served at.
 

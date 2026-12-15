@@ -43,10 +43,11 @@ class TestQueues:
         assert len(notifier._buffers_) == 1000 and "0" not in notifier._buffers_ and "1004" in notifier._buffers_
 
     def test_cookie_is_set_once(self):
-        """The first response sets the HttpOnly client cookie and later ones leave it alone."""
+        """The first response sets the HttpOnly, same-site client cookie for the whole site, and later ones leave it alone."""
         client = EchoAppAPI().app.server.test_client()
         first = client.get("/_version_")
         assert f"{NotifierAPI.cookie()}=" in first.headers.get("Set-Cookie", "") and "HttpOnly" in first.headers["Set-Cookie"]
+        assert "SameSite=Lax" in first.headers["Set-Cookie"] and "Path=/" in first.headers["Set-Cookie"]
         assert "Set-Cookie" not in client.get("/_version_").headers
 
 class TestDurations:
@@ -66,3 +67,15 @@ class TestDurations:
         notifier.debug("Debug")
         notifier.exception("Exception")
         assert [toast_duration(toast) for toast in notifier.stream()] == [4000, 4000]
+
+    def test_unlisted_level_has_no_duration(self):
+        """A level missing from a duration dict keeps its toast until dismissed."""
+        notifier = NotifierAPI(duration={VerboseLevel.Info: 1000}, dismissable=True, persistence=None)
+        notifier.warning("Warning")
+        assert [toast_duration(toast) for toast in notifier.stream()] == [None]
+
+    def test_explicit_duration_wins(self):
+        """A duration given to the call overrides the notifier's."""
+        notifier = NotifierAPI(duration=3000, dismissable=True, persistence=None)
+        notifier.info("Info", duration=10)
+        assert [toast_duration(toast) for toast in notifier.stream()] == [10]

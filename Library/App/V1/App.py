@@ -9,7 +9,7 @@ import time
 import uuid
 import base64
 import hashlib
-from typing import Union, Callable
+from typing import Callable
 from functools import wraps
 from pathlib import Path, PurePath, PurePosixPath
 
@@ -97,67 +97,67 @@ class AppAPI:
     """
 
     # Placeholders the decorators below name at class-body time; each instance shadows them with real ids in __init_ids__
-    GLOBAL_LOCATION_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_LOCATION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_DESCRIPTION_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_NAVIGATION_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CONTENT_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CONTENT_LOADING_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_SIDEBAR_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_SIDEBAR_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_SIDEBAR_LOADING_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_SIDEBAR_COLLAPSE_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_LOCATION_ID: dict | ComponentID = ComponentID()
+    GLOBAL_LOCATION_STORAGE_ID: dict | ComponentID = ComponentID()
+    GLOBAL_DESCRIPTION_ID: dict | ComponentID = ComponentID()
+    GLOBAL_NAVIGATION_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CONTENT_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CONTENT_LOADING_ID: dict | ComponentID = ComponentID()
+    GLOBAL_SIDEBAR_ID: dict | ComponentID = ComponentID()
+    GLOBAL_SIDEBAR_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_SIDEBAR_LOADING_ID: dict | ComponentID = ComponentID()
+    GLOBAL_SIDEBAR_COLLAPSE_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_BACKWARD_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_BACKWARD_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_REFRESH_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_REFRESH_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_FORWARD_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_FORWARD_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_BACKWARD_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_BACKWARD_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_REFRESH_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_REFRESH_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_FORWARD_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_FORWARD_ASYNC_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_CONTACTS_ARROW_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CONTACTS_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CONTACTS_COLLAPSE_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CONTACTS_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_CONTACTS_ARROW_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CONTACTS_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CONTACTS_COLLAPSE_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CONTACTS_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_IMPORT_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_IMPORT_UPLOAD_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_EXPORT_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_EXPORT_DOWNLOAD_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_IMPORT_ID: dict | ComponentID = ComponentID()
+    GLOBAL_IMPORT_UPLOAD_ID: dict | ComponentID = ComponentID()
+    GLOBAL_EXPORT_ID: dict | ComponentID = ComponentID()
+    GLOBAL_EXPORT_DOWNLOAD_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_NOTIFICATION_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_NOTIFICATION_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_ENTER_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_REENTER_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_ROUTE_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_LEAVE_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_ROUTING_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_ENTER_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_REENTER_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_ROUTE_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_LEAVE_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_ROUTING_STORAGE_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_MEMORY_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_SESSION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_LOCAL_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_MEMORY_STORAGE_ID: dict | ComponentID = ComponentID()
+    GLOBAL_SESSION_STORAGE_ID: dict | ComponentID = ComponentID()
+    GLOBAL_LOCAL_STORAGE_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_CLEAN_MEMORY_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_MEMORY_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_SESSION_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_SESSION_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_LOCAL_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_LOCAL_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_RESET_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_CLEAN_RESET_ASYNC_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_CLEAN_MEMORY_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_MEMORY_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_SESSION_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_SESSION_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_LOCAL_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_LOCAL_ASYNC_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_RESET_BUTTON_ID: dict | ComponentID = ComponentID()
+    GLOBAL_CLEAN_RESET_ASYNC_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_MODAL_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_MODAL_HEADER_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_MODAL_BODY_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_MODAL_FOOTER_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_MODAL_BUTTON_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_MODAL_ID: dict | ComponentID = ComponentID()
+    GLOBAL_MODAL_HEADER_ID: dict | ComponentID = ComponentID()
+    GLOBAL_MODAL_BODY_ID: dict | ComponentID = ComponentID()
+    GLOBAL_MODAL_FOOTER_ID: dict | ComponentID = ComponentID()
+    GLOBAL_MODAL_BUTTON_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_EMAIL_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_VERSION_STORAGE_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_EMAIL_STORAGE_ID: dict | ComponentID = ComponentID()
+    GLOBAL_VERSION_STORAGE_ID: dict | ComponentID = ComponentID()
 
-    GLOBAL_HIGH_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
-    GLOBAL_LOW_FREQUENCY_INTERVAL_ID: Union[ComponentID, dict] = ComponentID()
+    GLOBAL_HIGH_FREQUENCY_INTERVAL_ID: dict | ComponentID = ComponentID()
+    GLOBAL_MEDIUM_FREQUENCY_INTERVAL_ID: dict | ComponentID = ComponentID()
+    GLOBAL_LOW_FREQUENCY_INTERVAL_ID: dict | ComponentID = ComponentID()
 
     # Full-page placeholder layouts, built once the asset URLs are known
     GLOBAL_NOT_FOUND_LAYOUT: Component
@@ -185,7 +185,7 @@ class AppAPI:
                  notification_limit: int = 10,
                  notification_duration: int | dict[VerboseLevel, int | None] | None = 5000,
                  notification_dismissable: bool = True,
-                 notification_persistence: Union[bool, str] = None,
+                 notification_persistence: bool | str = None,
                  high_frequency_interval: int = 2000,
                  medium_frequency_interval: int = 60 * 1000,
                  low_frequency_interval: int = 60 * 60 * 1000,
@@ -270,7 +270,7 @@ class AppAPI:
         self._log_.debug(lambda: f"Defined Notification Duration = {self._notification_duration_}")
         self._notification_dismissable_: bool = notification_dismissable
         self._log_.debug(lambda: f"Defined Notification Dismissable = {self._notification_dismissable_}")
-        self._notification_persistence_: Union[bool, str] = notification_persistence
+        self._notification_persistence_: bool | str = notification_persistence
         self._log_.debug(lambda: f"Defined Notification Persistence = {self._notification_persistence_}")
 
         self._high_frequency_interval_: int = high_frequency_interval
@@ -994,7 +994,7 @@ class AppAPI:
             return cid
         raise RuntimeError(f"Duplicate Dash ID detected: {cid}")
 
-    def resolve(self, *, path: Union[PurePath, str], relative: bool, footer: bool = None) -> str:
+    def resolve(self, *, path: str | PurePath, relative: bool, footer: bool = None) -> str:
         """
         Normalizes a path into an absolute URL path.
 
@@ -1013,13 +1013,13 @@ class AppAPI:
         self._log_.debug(lambda: f"Resolve Path: Resolved = {resolve}")
         return resolve
 
-    def anchorize(self, *, path: Union[PurePath, str], relative: bool = True) -> str:
+    def anchorize(self, *, path: str | PurePath, relative: bool = True) -> str:
         """Resolves a path to its anchor form, without a trailing slash: the address shown in the browser."""
         anchor = self.resolve(path=path, relative=relative, footer=False)
         self._log_.debug(lambda: f"Anchorize Path: Resolved = {anchor}")
         return anchor
 
-    def endpointize(self, *, path: Union[PurePath, str], relative: bool = True) -> str:
+    def endpointize(self, *, path: str | PurePath, relative: bool = True) -> str:
         """Resolves a path to its endpoint form, with a trailing slash: the key pages are indexed under."""
         endpoint = self.resolve(path=path, relative=relative, footer=True)
         self._log_.debug(lambda: f"Endpointize Path: Resolved = {endpoint}")

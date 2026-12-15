@@ -1,5 +1,4 @@
 """Toast notifications for V1 apps, queued per browser and drained by the app's notification stream."""
-from typing import Union
 from threading import RLock
 from collections import deque
 
@@ -50,7 +49,7 @@ class NotifierAPI:
         self._lock_: RLock = RLock()
         self._durations_: dict[VerboseLevel, int | None] = duration if isinstance(duration, dict) else dict.fromkeys(VerboseLevel, duration)
         self._dismissable_: bool = dismissable
-        self._persistence_: Union[bool, str] = persistence
+        self._persistence_: bool | str = persistence
 
     @staticmethod
     def cookie() -> str:
@@ -67,7 +66,7 @@ class NotifierAPI:
         """
         return flask.request.cookies.get(NotifierAPI.cookie()) if flask.has_request_context() else None
 
-    def _push_(self, verbose: VerboseLevel, message: str, duration: int, dismissable: bool, persistence: Union[bool, str]) -> None:
+    def _push_(self, verbose: VerboseLevel, message: str, duration: int, dismissable: bool, persistence: bool | str) -> None:
         """Builds a toast and queues it for the requesting browser; arguments left at `MISSING` take the notifier's defaults (the duration per level)."""
         toast = NotificationAPI(
             element=message,
@@ -98,26 +97,26 @@ class NotifierAPI:
                 items.extend(self._buffers_.pop(None, ()))
             return items
 
-    def debug(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+    def debug(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: bool | str = MISSING) -> None:
         """Raises a Debug toast; `MISSING` settings take the notifier's defaults, here and in every method below."""
         self._push_(verbose=VerboseLevel.Debug, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
-    def info(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+    def info(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: bool | str = MISSING) -> None:
         """Raises an Info toast."""
         self._push_(verbose=VerboseLevel.Info, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
-    def alert(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+    def alert(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: bool | str = MISSING) -> None:
         """Raises an Alert toast."""
         self._push_(verbose=VerboseLevel.Alert, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
-    def warning(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+    def warning(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: bool | str = MISSING) -> None:
         """Raises a Warning toast."""
         self._push_(verbose=VerboseLevel.Warning, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
-    def error(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+    def error(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: bool | str = MISSING) -> None:
         """Raises an Error toast."""
         self._push_(verbose=VerboseLevel.Error, message=message, duration=duration, dismissable=dismissable, persistence=persistence)
 
-    def exception(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: Union[bool, str] = MISSING) -> None:
+    def exception(self, message: str, duration: int = MISSING, dismissable: bool = MISSING, persistence: bool | str = MISSING) -> None:
         """Raises an Exception toast."""
         self._push_(verbose=VerboseLevel.Exception, message=message, duration=duration, dismissable=dismissable, persistence=persistence)

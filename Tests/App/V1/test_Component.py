@@ -1,11 +1,11 @@
-"""Tests for V1 components: tooltips, the flex default of rows and columns, and button tones."""
+"""Tests for V1 components: tooltips, the flex default of rows and columns, button tones and store descriptions."""
 from dash import dcc, html
 
 import Library.App.V1 as V1
-from Library.App.V1 import TooltipAPI, RowContainerAPI, ColContainerAPI, ButtonAPI, Tone
+from Library.App.V1 import TooltipAPI, RowContainerAPI, ColContainerAPI, ButtonAPI, StorageAPI, Tone
 
 class TestTooltip:
-    """AC5: a CSS-only help icon with a markdown card."""
+    """A CSS-only help icon with a markdown card."""
 
     def test_builds_icon_and_card_with_heading(self):
         """The tooltip is a "?" icon followed by a card with the heading and the markdown content."""
@@ -24,7 +24,7 @@ class TestTooltip:
         assert isinstance(markdown, dcc.Markdown)
 
 class TestFlexDefault:
-    """AC8: rows and columns are flex boxes unless the caller's style says otherwise."""
+    """Rows and columns are flex boxes unless the caller's style says otherwise."""
 
     def test_bare_column_is_a_flex_column(self):
         """A column with no argument lays out as a flex column."""
@@ -49,7 +49,7 @@ class TestFlexDefault:
         assert row.children[0].style["flexDirection"] == "column"
 
 class TestTone:
-    """AC9: add and remove presets."""
+    """Add and remove presets."""
 
     def test_tone_is_exported_under_its_short_name(self):
         """The package exports `Tone`, whose two presets are the Bootstrap success and danger colors."""
@@ -72,3 +72,21 @@ class TestTone:
     def test_no_tone_leaves_the_button_plain(self):
         """A button with no tone gets no inline style."""
         assert not hasattr(ButtonAPI().build()[0], "style") or not ButtonAPI().build()[0].style
+
+class TestDescribe:
+    """Store data is described for the log without revealing any value."""
+
+    def test_dict_lists_sorted_keys_only(self):
+        """A dict is described by its sorted keys; no value appears."""
+        assert StorageAPI.describe({"b": "secret", "a": 1}) == "Updated (a · b)"
+
+    def test_other_values_list_type_and_size(self):
+        """A sized value gives its type and length, any other value its type alone."""
+        assert StorageAPI.describe(["secret", "value"]) == "Updated (list · 2)"
+        assert StorageAPI.describe("secret") == "Updated (str · 6)"
+        assert StorageAPI.describe(("a", "b")) == "Updated (tuple · 2)"
+        assert StorageAPI.describe(5) == "Updated (int)"
+
+    def test_empty_values(self):
+        """No data and an empty dict are both `Empty`."""
+        assert StorageAPI.describe(None) == "Empty" and StorageAPI.describe({}) == "Empty"

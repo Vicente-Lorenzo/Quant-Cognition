@@ -82,7 +82,19 @@ class LoginAPI(PageAPI[AppType]):
                  cookie: str = "auth",
                  logo: bool = True) -> None:
         """Keeps the sign-in callables and the card's texts; the class docstring lists the arguments."""
-        super().__init__(app=app, path=path, button=title, description=title)
+        # Before sign-in every link leads back here through the gate, and the buttons would show a signed-out visitor the page tree
+        super().__init__(
+            app=app,
+            path=path,
+            button=title,
+            description=title,
+            add_backward_parent=False,
+            add_backward_children=False,
+            add_current_parent=False,
+            add_current_children=False,
+            add_forward_parent=False,
+            add_forward_children=False
+        )
         self._authenticate_: Callable[[str, str], dict | None] = authenticate
         self._sign_: Callable[[str], str] = sign
         self._verify_: Callable[[str], str | None] | Missing = verify
@@ -97,9 +109,19 @@ class LoginAPI(PageAPI[AppType]):
         self._logo_: bool = logo
 
     @staticmethod
-    def _row_(label: str, value) -> Component:
-        """Builds one labeled identity row."""
-        return html.Div([html.Span(label, className="label"), html.Span(value, className="value")], className="row")
+    def _row_(icon: str, label: str, value) -> Component:
+        """
+        Builds one labeled identity row, led by a Bootstrap icon.
+
+        Args:
+            icon: The Bootstrap icon class, such as `bi-people`.
+            label: The row label.
+            value: The row value, text or a component.
+
+        Returns:
+            The row.
+        """
+        return html.Div([html.I(className=f"bi {icon} icon"), html.Span(label, className="label"), html.Span(value, className="value")], className="row")
 
     def _script_(self, *, path: str) -> str:
         """
@@ -136,10 +158,12 @@ class LoginAPI(PageAPI[AppType]):
         Args:
             name: A display name, in either `First Last` or `Last, First Middle` form.
 
+        Words that do not start with a letter, such as a parenthesized tag, are skipped.
+
         Returns:
-            One or two uppercase letters, or `?` for an empty name.
+            One or two uppercase letters, or `?` for a name with no word that starts with a letter.
         """
-        words = str(name or "").replace(",", " ").split()
+        words = [word for word in str(name or "").replace(",", " ").split() if word[:1].isalpha()]
         if not words: return "?"
         return (words[0][0] + (words[-1][0] if len(words) > 1 else "")).upper()
 
@@ -150,13 +174,18 @@ class LoginAPI(PageAPI[AppType]):
 
         Args:
             session: The session store data, updated in place.
-            profile: The profile `authenticate` returned; only `Name`, `Email`, `Team`, `Office` and `Title` are kept.
+            profile: The profile `authenticate` returned; only `Name`, `Email`, `Team`, `Office` and `Title` are kept,
+                whatever their value, so a field the profile clears overwrites one left by an earlier sign-in.
 
         Returns:
             The session.
         """
-        for entry in (Entry.Name, Entry.Email, Entry.Team, Entry.Office, Entry.Title):
-            if (profile or {}).get(entry.value) is not None: session[entry.value] = profile[entry.value]
+        profile = profile or {}
+        if Entry.Name.value in profile: session[Entry.Name.value] = profile[Entry.Name.value]
+        if Entry.Email.value in profile: session[Entry.Email.value] = profile[Entry.Email.value]
+        if Entry.Team.value in profile: session[Entry.Team.value] = profile[Entry.Team.value]
+        if Entry.Office.value in profile: session[Entry.Office.value] = profile[Entry.Office.value]
+        if Entry.Title.value in profile: session[Entry.Title.value] = profile[Entry.Title.value]
         session[Entry.Signed.value] = datetime.now().strftime("%Y-%m-%d %H:%M")
         return session
 
@@ -178,13 +207,13 @@ class LoginAPI(PageAPI[AppType]):
         who = [html.Small("Signed in as", className="caption"), html.B(name, className="name")]
         if session.get(Entry.Title.value): who.append(html.Small(session[Entry.Title.value], className="title"))
         head = html.Div([html.Div(self.initials(name), className="avatar"), html.Div(who, className="who")], className="head")
-        rows = [self._row_(self._user_label_, user)]
+        rows = [self._row_("bi-person-badge", self._user_label_, user)]
         if not any(session.get(entry.value) for entry in (Entry.Name, Entry.Email, Entry.Team, Entry.Office, Entry.Title)):
-            rows.append(html.Div("Profile unavailable", className="row muted"))
-        if session.get(Entry.Team.value): rows.append(self._row_("Team", session[Entry.Team.value]))
-        if session.get(Entry.Office.value): rows.append(self._row_("Office", session[Entry.Office.value]))
-        if session.get(Entry.Email.value): rows.append(self._row_("Email", html.A(session[Entry.Email.value], href=f"mailto:{session[Entry.Email.value]}")))
-        if session.get(Entry.Signed.value): rows.append(self._row_("Signed In", session[Entry.Signed.value]))
+            rows.append(html.Div([html.I(className="bi bi-exclamation-triangle icon"), html.Span("Profile unavailable")], className="row muted"))
+        if session.get(Entry.Team.value): rows.append(self._row_("bi-people", "Team", session[Entry.Team.value]))
+        if session.get(Entry.Office.value): rows.append(self._row_("bi-geo-alt", "Office", session[Entry.Office.value]))
+        if session.get(Entry.Email.value): rows.append(self._row_("bi-envelope", "Email", html.A(session[Entry.Email.value], href=f"mailto:{session[Entry.Email.value]}")))
+        if session.get(Entry.Signed.value): rows.append(self._row_("bi-clock-history", "Signed In", session[Entry.Signed.value]))
         return [html.Div([head, *rows], className="identity")]
 
     def ids(self) -> None:
@@ -192,10 +221,10 @@ class LoginAPI(PageAPI[AppType]):
         self.USER_INPUT_ID: dict = self.register(type="input", name="user")
         self.PASSWORD_INPUT_ID: dict = self.register(type="input", name="password")
         self.LOGIN_BUTTON_ID: dict = self.register(type="button", name="login")
-        self.SHOW_PASSWORD_ID: dict = self.register(type="switch", name="password")
+        self.SHOW_PASSWORD_ID: dict = self.register(type="button", name="password")
 
     def content(self) -> list[Component]:
-        """Builds the sign-in card: the logo when set and resolvable, the title, the subtitle, both fields, the toggle and the button."""
+        """Builds the sign-in card: the logo when set and resolvable, the title, the subtitle, both fields (the password with its eye toggle) and the button."""
         card = []
         if self._logo_:
             # A deployment without a logo asset still gets a working page
@@ -204,8 +233,10 @@ class LoginAPI(PageAPI[AppType]):
         card.append(html.H2(self._title_, className="title"))
         if self._subtitle_: card.append(html.P(self._subtitle_, className="subtitle"))
         card.append(html.Div([dbc.Label(self._user_label_), dbc.Input(id=self.USER_INPUT_ID, type="text", placeholder=self._user_placeholder_, autoComplete="username", n_submit=0)], className="field"))
-        card.append(html.Div([dbc.Label(self._password_label_), dbc.Input(id=self.PASSWORD_INPUT_ID, type="password", placeholder=self._password_placeholder_, autoComplete="current-password", n_submit=0)], className="field"))
-        card.append(dbc.Switch(id=self.SHOW_PASSWORD_ID, label="Show password", value=False, className="reveal"))
+        # The eye toggle sits inside the right end of the password field, where it is expected
+        field = dbc.Input(id=self.PASSWORD_INPUT_ID, type="password", placeholder=self._password_placeholder_, autoComplete="current-password", n_submit=0)
+        reveal = dbc.Button(html.I(className="bi bi-eye-slash"), id=self.SHOW_PASSWORD_ID, color="link", size="sm", n_clicks=0, className="reveal")
+        card.append(html.Div([dbc.Label(self._password_label_), html.Div([field, reveal], className="secret")], className="field"))
         card.extend(ButtonAPI(id=self.LOGIN_BUTTON_ID, label=[TextAPI(text="Login")], background="primary", stylename="submit").build())
         return [html.Div(html.Div(card, className="card"), className="login")]
 
@@ -220,13 +251,16 @@ class LoginAPI(PageAPI[AppType]):
         Output(USER_INPUT_ID, "invalid"),
         Output(PASSWORD_INPUT_ID, "invalid"),
         Output("GLOBAL_LOCATION_ID", "pathname"),
+        Output(USER_INPUT_ID, "valid"),
+        Output(PASSWORD_INPUT_ID, "valid"),
         Input(LOGIN_BUTTON_ID, "n_clicks"),
         Input(USER_INPUT_ID, "n_submit"),
         Input(PASSWORD_INPUT_ID, "n_submit"),
         State(USER_INPUT_ID, "value"),
         State(PASSWORD_INPUT_ID, "value"),
         State("GLOBAL_LOCAL_STORAGE_ID", "data"),
-        State("GLOBAL_SESSION_STORAGE_ID", "data")
+        State("GLOBAL_SESSION_STORAGE_ID", "data"),
+        loading=True
     )
     def _login_callback_(self, clicks, user_submits, password_submits, user, password, local, session):
         """
@@ -234,6 +268,8 @@ class LoginAPI(PageAPI[AppType]):
 
         The local store keeps only the user (a password left by an older version is dropped); the session gets the
         verified user, the signed token and the generic profile; the browser goes to the parked intent or `next_path`.
+        Both fields turn valid on success and invalid on rejection; the loading overlay covers the card meanwhile, so a
+        slow directory call cannot be sent twice.
         """
         if not (clicks or user_submits or password_submits): raise PreventUpdate
         user, password = (user or "").strip(), (password or "").strip()
@@ -244,7 +280,7 @@ class LoginAPI(PageAPI[AppType]):
         if profile is None:
             self.app.notify.error("Login Failed: Rejected user or password")
             self._log_.info(lambda: "Login: Rejected · Invalid credentials")
-            return dash.no_update, dash.no_update, True, True, dash.no_update
+            return dash.no_update, dash.no_update, True, True, dash.no_update, False, False
         if not profile: self.app.notify.warning("Login: Directory unreachable · limited identity")
         elif profile.get("Locked"): self.app.notify.warning("Login: Account marked as locked")
         if profile:
@@ -261,22 +297,26 @@ class LoginAPI(PageAPI[AppType]):
         self.remember(session, profile)
         self.app.notify.info("Signed in")
         self._log_.info(lambda: f"Login: Completed ({user})")
-        return local, session, False, False, self._target_(intent)
+        return local, session, False, False, self._target_(intent), True, True
 
     @serverside_callback(
         Output(PASSWORD_INPUT_ID, "type"),
-        Input(SHOW_PASSWORD_ID, "value")
+        Output(SHOW_PASSWORD_ID, "children"),
+        Input(SHOW_PASSWORD_ID, "n_clicks"),
+        State(PASSWORD_INPUT_ID, "type")
     )
-    def _reveal_callback_(self, shown):
-        """Shows the password as text while the toggle is on."""
-        return "text" if shown else "password"
+    def _reveal_callback_(self, clicks, kind):
+        """Flips the password field between hidden and shown on each click of the eye, and the eye icon with it."""
+        if not clicks: raise PreventUpdate
+        return ("text", html.I(className="bi bi-eye")) if kind == "password" else ("password", html.I(className="bi bi-eye-slash"))
 
     @serverside_callback(
         Output(USER_INPUT_ID, "value"),
         Output("GLOBAL_LOCAL_STORAGE_ID", "data"),
         State("GLOBAL_LOCATION_ID", "pathname"),
         State("GLOBAL_LOCAL_STORAGE_ID", "data"),
-        on_route=InjectionType.Hidden
+        on_route=InjectionType.Hidden,
+        loading=True
     )
     def _autoload_callback_(self, pathname, local):
         """Fills the user field from the local store on the login page, purging a password stored by an older version."""

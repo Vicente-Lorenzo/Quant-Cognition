@@ -6,7 +6,7 @@ a list, because one wrapper may yield several Dash components: the visible one, 
 place inside it.
 """
 from abc import ABC
-from typing import Union, Any
+from typing import Any
 from dataclasses import dataclass, field
 
 from dash import html, dcc
@@ -53,38 +53,38 @@ class ComponentAPI(Component, ABC):
     each subclass passes them to its Dash class where they mean something.
     """
 
-    id: Union[dict, None] = field(default_factory=dict)
-    basename: Union[str, None] = field(default="component")
-    classname: Union[str, None] = field(default_factory=str)
-    typename: Union[str, None] = field(default_factory=str)
-    stylename: Union[str, None] = field(default_factory=str)
-    style: Union[dict, None] = field(default_factory=dict)
-    hidden: Union[bool, None] = field(default=None)
+    id: dict | None = field(default_factory=dict)
+    basename: str | None = field(default="component")
+    classname: str | None = field(default_factory=str)
+    typename: str | None = field(default_factory=str)
+    stylename: str | None = field(default_factory=str)
+    style: dict | None = field(default_factory=dict)
+    hidden: bool | None = field(default=None)
 
-    border_color: Union[str, None] = field(default=None)
-    border_style: Union[str, None] = field(default=None)
-    border_width: Union[str, None] = field(default=None)
-    border_radius: Union[str, None] = field(default=None)
+    border_color: str | None = field(default=None)
+    border_style: str | None = field(default=None)
+    border_width: str | None = field(default=None)
+    border_radius: str | None = field(default=None)
 
-    outline_color: Union[str, None] = field(default=None)
-    outline_style: Union[str, None] = field(default=None)
-    outline_width: Union[str, None] = field(default=None)
-    outline_offset: Union[str, None] = field(default=None)
+    outline_color: str | None = field(default=None)
+    outline_style: str | None = field(default=None)
+    outline_width: str | None = field(default=None)
+    outline_offset: str | None = field(default=None)
 
-    background: Union[str, None] = field(default=None)
-    size: Union[str, None] = field(default=None)
+    background: str | None = field(default=None)
+    size: str | None = field(default=None)
 
-    padding_top: Union[str, None] = field(default=None)
-    padding_right: Union[str, None] = field(default=None)
-    padding_bottom: Union[str, None] = field(default=None)
-    padding_left: Union[str, None] = field(default=None)
+    padding_top: str | None = field(default=None)
+    padding_right: str | None = field(default=None)
+    padding_bottom: str | None = field(default=None)
+    padding_left: str | None = field(default=None)
 
-    margin_top: Union[str, None] = field(default=None)
-    margin_right: Union[str, None] = field(default=None)
-    margin_bottom: Union[str, None] = field(default=None)
-    margin_left: Union[str, None] = field(default=None)
+    margin_top: str | None = field(default=None)
+    margin_right: str | None = field(default=None)
+    margin_bottom: str | None = field(default=None)
+    margin_left: str | None = field(default=None)
 
-    element: Union[Component, Any] = field(default=None)
+    element: Component | Any = field(default=None)
     builder: type[Component] = field(default=html.Div)
 
     def __post_init__(self):
@@ -148,7 +148,7 @@ class ComponentAPI(Component, ABC):
         return style
 
     @staticmethod
-    def flatten(element: Union[Component, list]) -> list[Component]:
+    def flatten(element: list | Component) -> list[Component]:
         """
         Builds every wrapper in an element or a list of elements, keeping plain Dash components and text as they are.
 
@@ -208,7 +208,7 @@ class ComponentAPI(Component, ABC):
 class IconAPI(ComponentAPI):
     """A Bootstrap icon, named by its CSS classes (`bi bi-upload`)."""
 
-    classname: Union[str, None] = field(default="icon")
+    classname: str | None = field(default="icon")
     builder: type[Component] = field(default=html.I)
 
     icon: str = field(default=None)
@@ -222,12 +222,12 @@ class IconAPI(ComponentAPI):
 class TextAPI(ComponentAPI):
     """A span of text with optional font weight, color, size and family."""
 
-    classname: Union[str, None] = field(default="text")
+    classname: str | None = field(default="text")
     builder: type[Component] = field(default=html.Span)
 
     text: str = field(default=None)
 
-    font_weight: Union[str, int] = field(default=None)
+    font_weight: int | str = field(default=None)
     font_color: str = field(default=None)
     font_size: str = field(default=None)
     font_family: str = field(default=None)
@@ -253,14 +253,14 @@ class TextAPI(ComponentAPI):
 class LabelAPI(TextAPI):
     """A small form label."""
 
-    classname: Union[str, None] = field(default="label")
+    classname: str | None = field(default="label")
     builder: type[Component] = field(default=dbc.FormText)
 
 @dataclass(kw_only=True)
 class MarkdownAPI(TextAPI):
     """A markdown text; `allow_html` renders raw HTML in it, so it must never be set on text a user typed."""
 
-    classname: Union[str, None] = field(default="markdown")
+    classname: str | None = field(default="markdown")
     builder: type[Component] = field(default=dcc.Markdown)
 
     allow_html: bool = field(default=None)
@@ -277,7 +277,7 @@ class MarkdownAPI(TextAPI):
 class IntervalAPI(ComponentAPI):
     """A timer whose tick count fires callbacks every `interval` milliseconds."""
 
-    classname: Union[str, None] = field(default="interval")
+    classname: str | None = field(default="interval")
     builder: type[Component] = field(default=dcc.Interval)
 
     interval: int = field(default=None)
@@ -301,7 +301,7 @@ class IntervalAPI(ComponentAPI):
 class StorageAPI(ComponentAPI):
     """A browser-side store; `persistence` picks its lifetime: `memory` (the page load), `session` (the tab) or `local`."""
 
-    classname: Union[str, None] = field(default="store")
+    classname: str | None = field(default="store")
     builder: type[Component] = field(default=dcc.Store)
 
     data: dict = field(default_factory=dict)
@@ -327,23 +327,24 @@ class StorageAPI(ComponentAPI):
         Describes a store's data for a log line without revealing any value.
 
         Stores hold arbitrary state, a password included, so a dict is described by its sorted keys and anything else by
-        its type and length.
+        its type, plus its length when it has one.
 
         Args:
             data: The store's data.
 
         Returns:
-            `Empty`, `Updated (<key> · <key>)` for a dict, or `Updated (<type> · <length>)` otherwise.
+            `Empty`, `Updated (<key> · <key>)` for a dict, `Updated (<type> · <length>)` for a sized value, or
+            `Updated (<type>)` otherwise.
         """
         if not data: return "Empty"
         if isinstance(data, dict): return f"Updated ({' · '.join(sorted(map(str, data)))})"
-        return f"Updated ({type(data).__name__} · {len(data) if hasattr(data, '__len__') else 1})"
+        return f"Updated ({type(data).__name__} · {len(data)})" if hasattr(data, "__len__") else f"Updated ({type(data).__name__})"
 
 @dataclass(kw_only=True)
 class DownloadAPI(ComponentAPI):
     """An invisible component that downloads a file when a callback writes its `data`."""
 
-    classname: Union[str, None] = field(default="download")
+    classname: str | None = field(default="download")
     builder: type[Component] = field(default=dcc.Download)
 
     def __post_init__(self):
@@ -355,7 +356,7 @@ class DownloadAPI(ComponentAPI):
 class UploadAPI(ComponentAPI):
     """A file upload area around its child element, with optional type, count and size limits."""
 
-    classname: Union[str, None] = field(default="upload")
+    classname: str | None = field(default="upload")
     builder: type[Component] = field(default=dcc.Upload)
 
     accept: str = field(default=None)
@@ -390,7 +391,7 @@ class ButtonAPI(ComponentAPI):
     component of its own.
     """
 
-    classname: Union[str, None] = field(default="button")
+    classname: str | None = field(default="button")
 
     label: list[Component] = field(default_factory=list)
     title: str = field(default=None)
@@ -400,10 +401,10 @@ class ButtonAPI(ComponentAPI):
     disabled: bool = field(default=None)
     href: str = field(default=None)
     external: bool = field(default=None)
-    download: Union[DownloadAPI, dict] = field(default=None)
-    upload: Union[UploadAPI, dict] = field(default=None)
-    asyncer: Union[StorageAPI, dict] = field(default=None)
-    syncer: Union[StorageAPI, dict] = field(default=None)
+    download: dict | DownloadAPI = field(default=None)
+    upload: dict | UploadAPI = field(default=None)
+    asyncer: dict | StorageAPI = field(default=None)
+    syncer: dict | StorageAPI = field(default=None)
     tone: Tone | Missing = field(default=MISSING)
 
     def __post_init__(self):
@@ -471,7 +472,7 @@ class ButtonAPI(ComponentAPI):
 class ImageAPI(ComponentAPI):
     """An image with its source, a URL or a data URI, and its alt text."""
 
-    classname: Union[str, None] = field(default="image")
+    classname: str | None = field(default="image")
     builder: type[Component] = field(default=html.Img)
 
     src: str = field(default=None)
@@ -488,7 +489,7 @@ class ImageAPI(ComponentAPI):
 class IframeAPI(ComponentAPI):
     """An embedded page, from a URL (`src`) or from inline HTML (`srcdoc`)."""
 
-    classname: Union[str, None] = field(default="iframe")
+    classname: str | None = field(default="iframe")
     builder: type[Component] = field(default=html.Iframe)
 
     src: str = field(default=None)
@@ -510,7 +511,7 @@ class ContainerAPI(ComponentAPI):
     elements: list[Component] = field(default_factory=list)
     builder: type[Component] = field(default=dbc.Container)
 
-    fluid: Union[str, bool] = field(default=None)
+    fluid: bool | str = field(default=None)
     invert: bool = field(default=None)
 
     def __post_init__(self):
@@ -550,7 +551,7 @@ class ContainerAPI(ComponentAPI):
 class RowContainerAPI(ContainerAPI):
     """A Bootstrap row laying its elements out as a flex row, with optional alignment and justification."""
 
-    classname: Union[str, None] = field(default="row")
+    classname: str | None = field(default="row")
 
     builder: type[Component] = field(default=dbc.Row)
 
@@ -575,12 +576,12 @@ class RowContainerAPI(ContainerAPI):
 class ColContainerAPI(ContainerAPI):
     """A Bootstrap column laying its elements out as a flex column, with an optional grid width."""
 
-    classname: Union[str, None] = field(default="col")
+    classname: str | None = field(default="col")
 
     builder: type[Component] = field(default=dbc.Col)
 
     align: str = field(default=None)
-    width: Union[int, dict] = field(default=None)
+    width: int | dict = field(default=None)
 
     def arguments(self) -> dict:
         """
@@ -600,7 +601,7 @@ class ColContainerAPI(ContainerAPI):
 class ButtonContainerAPI(ContainerAPI):
     """A Bootstrap button group, horizontal unless `vertical`."""
 
-    classname: Union[str, None] = field(default="buttons")
+    classname: str | None = field(default="buttons")
 
     builder: type[Component] = field(default=dbc.ButtonGroup)
 
@@ -617,7 +618,7 @@ class ButtonContainerAPI(ContainerAPI):
 class DropdownAPI(ComponentAPI):
     """One entry of a dropdown menu: an item, a header or a divider."""
 
-    classname: Union[str, None] = field(default="dropdown")
+    classname: str | None = field(default="dropdown")
     builder: type[Component] = field(default=dbc.DropdownMenuItem)
 
     header: bool = field(default=None)
@@ -638,7 +639,7 @@ class DropdownAPI(ComponentAPI):
 class DropdownContainerAPI(ContainerAPI):
     """A dropdown menu over its `DropdownAPI` entries; the `in_*` switches fit it inside a navbar, a nav or a button group."""
 
-    classname: Union[str, None] = field(default="dropdowns")
+    classname: str | None = field(default="dropdowns")
 
     direction: str = field(default="down")
     disabled: bool = field(default=None)
@@ -672,7 +673,7 @@ class PaginatorAPI(ButtonContainerAPI):
     replaced by these.
     """
 
-    classname: Union[str, None] = field(default="paginator")
+    classname: str | None = field(default="paginator")
 
     vertical: bool = field(default=None)
 
@@ -710,19 +711,19 @@ class PaginatorAPI(ButtonContainerAPI):
 class NavigatorAPI(ComponentAPI):
     """One item of a navigation bar, around its child element."""
 
-    classname: Union[str, None] = field(default="navigator")
+    classname: str | None = field(default="navigator")
     builder: type[Component] = field(default=dbc.NavItem)
 
 @dataclass(kw_only=True)
 class NavigatorContainerAPI(ContainerAPI):
     """A navigation bar over its `NavigatorAPI` items; the `in_*` switches fit it inside a card or a navbar."""
 
-    classname: Union[str, None] = field(default="navigator")
+    classname: str | None = field(default="navigator")
 
     elements: list[NavigatorAPI] = field(default_factory=list)
     builder: type[Component] = field(default=dbc.Nav)
 
-    vertical: Union[str, bool] = field(default=None)
+    vertical: bool | str = field(default=None)
     horizontal: str = field(default=None)
     justified: bool = field(default=None)
     fill: bool = field(default=None)
@@ -771,7 +772,7 @@ class TooltipAPI(ComponentAPI):
 class LoadingAPI(ComponentAPI):
     """A loading overlay: a Bootstrap spinner in a container that callbacks show and hide through its style."""
 
-    classname: Union[str, None] = field(default="loading")
+    classname: str | None = field(default="loading")
     builder: type[Component] = field(default=html.Div)
 
     color: str = field(default="primary")
@@ -792,14 +793,14 @@ class LoadingAPI(ComponentAPI):
 class NotificationAPI(ComponentAPI):
     """A toast with an icon and a title in its header; it closes after `duration` milliseconds, or never when None."""
 
-    classname: Union[str, None] = field(default="notification")
+    classname: str | None = field(default="notification")
     builder: type[Component] = field(default=dbc.Toast)
 
     icon: str = field(default=None)
     header: str = field(default=None)
-    duration: Union[int, None] = field(default=None)
+    duration: int | None = field(default=None)
     dismissable: bool = field(default=True)
-    persistence: Union[bool, str] = field(default=None)
+    persistence: bool | str = field(default=None)
 
     def __post_init__(self):
         """Adds the background as a CSS class, which the notification stylesheet colors."""
@@ -826,10 +827,10 @@ class NotificationAPI(ComponentAPI):
 class ModalAPI(ComponentAPI):
     """A dialog over the page with a header, a body and a footer; a part set to None is left out."""
 
-    classname: Union[str, None] = field(default="modal")
+    classname: str | None = field(default="modal")
     builder: type[Component] = field(default=dbc.Modal)
 
-    header: Union[list[Component], str] = field(default=None)
+    header: str | list[Component] = field(default=None)
     body: list[Component] = field(default_factory=list)
     footer: list[Component] = field(default_factory=list)
 
@@ -838,9 +839,9 @@ class ModalAPI(ComponentAPI):
     open: bool = field(default=False)
     centered: bool = field(default=None)
     keyboard: bool = field(default=None)
-    backdrop: Union[bool, str] = field(default=None)
+    backdrop: bool | str = field(default=None)
     scrollable: bool = field(default=None)
-    fullscreen: Union[bool, str] = field(default=None)
+    fullscreen: bool | str = field(default=None)
 
     def arguments(self) -> dict:
         """Returns the base arguments plus the dialog settings, each only when set."""

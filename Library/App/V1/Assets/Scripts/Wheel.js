@@ -7,7 +7,12 @@
 (function() {
     window.addEventListener("wheel", function(event) {
         const overlay = document.querySelector(".content .component.loading");
-        if (!overlay || window.getComputedStyle(overlay).display === "none") return;
+        if (!overlay) return;
+        // An overlay can be in the page yet hidden in three ways; a hidden one leaves the browser's own scrolling alone
+        const style = window.getComputedStyle(overlay);
+        if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return;
+        // A zero delta (a pinch, a touchpad settling) has nothing to scroll and must not be cancelled
+        if (!event.deltaX && !event.deltaY) return;
         const wrappers = document.querySelectorAll(".content .form .wrapper");
         for (const wrapper of wrappers) {
             const box = wrapper.getBoundingClientRect();
