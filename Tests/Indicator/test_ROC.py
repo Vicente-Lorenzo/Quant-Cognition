@@ -1,3 +1,4 @@
+"""Tests for `RateOfChangeAPI`: the batch, the warm-up, the streaming step and the parsing."""
 import math
 from datetime import datetime, timezone
 
@@ -7,6 +8,7 @@ from Library.Indicator.Technical.Momentum.ROC import RateOfChangeAPI
 from Library.Market.Market import MarketAPI
 
 def _market_(closes):
+    """Builds a market from closing prices."""
     market = MarketAPI(db=None, migrate=False, autoload=False, autooverload=False)
     n = len(closes)
     df = pl.DataFrame({
@@ -21,6 +23,7 @@ def _market_(closes):
     return market, df
 
 def _append_(market, df, close, uid, day):
+    """Appends one closing price to a market."""
     bar = {"UID": uid, "Timestamp": datetime(2020, 1, day, tzinfo=timezone.utc), "Security": 1, "Timeframe": "M1", "ClosePoint.BidTick.Bid": float(close), "Volume": 100.0}
     for col in df.columns:
         if col not in bar: bar[col] = None
@@ -28,6 +31,7 @@ def _append_(market, df, close, uid, day):
     market.ClosePoints.init_data(market._data_)
 
 def test_batch_is_log_return_over_window():
+    """The batch is the log-return over the window."""
     closes = [1.10, 1.11, 1.09, 1.12, 1.15, 1.13]
     market, _ = _market_(closes)
     roc = RateOfChangeAPI(name="MOM3", window=3, mode=IndicatorMode.Off)
@@ -36,6 +40,7 @@ def test_batch_is_log_return_over_window():
     assert abs(roc.Result.last(shift=1) - math.log(1.15 / 1.11)) < 1e-12
 
 def test_batch_warmup_is_null():
+    """The first window of values is null."""
     closes = [1.10, 1.11, 1.09]
     market, _ = _market_(closes)
     roc = RateOfChangeAPI(name="MOM3", window=3, mode=IndicatorMode.Off)
@@ -43,6 +48,7 @@ def test_batch_warmup_is_null():
     assert roc.Result.last() is None
 
 def test_stream_matches_batch():
+    """The streaming step gives the batch value."""
     closes = [1.10, 1.11, 1.09, 1.12, 1.15]
     market, df = _market_(closes)
     roc = RateOfChangeAPI(name="MOM3", window=3, mode=IndicatorMode.Off)
@@ -52,6 +58,7 @@ def test_stream_matches_batch():
     assert abs(roc.Result.last() - math.log(1.13 / 1.09)) < 1e-12
 
 def test_parse_technical_builds_roc():
+    """The parser builds the indicator with the configured window."""
     technical = IndicatorAPI.parse_technical({"MOM24": ["ROC", 24]})
     indicator = getattr(technical, "MOM24", None)
     assert isinstance(indicator, RateOfChangeAPI) and indicator.Window == 24

@@ -1,3 +1,4 @@
+"""Tests for `IndicatorAPI` and the technical container: parsing, the SMA and the MACD."""
 from Library.Database.Dataframe import pl
 from Library.Indicator.Indicator import IndicatorAPI, IndicatorMode
 from Library.Indicator.Technical.Technical import TechnicalAPI
@@ -8,12 +9,14 @@ from Library.Market.Market import MarketAPI
 from datetime import datetime, timezone
 
 def test_technical_container_assignment():
+    """A member passed to the container is reachable as an attribute."""
     sma = SimpleMovingAverageAPI(name="SMA", window=2, mode=IndicatorMode.Off)
     tech = TechnicalAPI(name="Technical", window=None, mode=IndicatorMode.Off, SMA=sma)
     assert hasattr(tech, "SMA")
     assert tech.SMA is sma
 
 def test_parse_technical():
+    """Parsing builds the configured indicators with their windows and average types."""
     config = {
         "ShortDMA": ["DMA", 5, "Exponential", 1],
         "LongTMA": ["TMA", 20, "Simple", 0]
@@ -27,6 +30,7 @@ def test_parse_technical():
     assert tech.LongTMA.TypeMA == MovingAverageType.Simple
 
 def test_sma_calculation():
+    """The SMA initializes from the history and extends by one bar on update."""
     market = MarketAPI(db=None, migrate=False, autoload=False, autooverload=False)
 
     df = pl.DataFrame({
@@ -60,6 +64,7 @@ def test_sma_calculation():
     assert tech.ShortSMA.Result.last() == 4.5
 
 def test_macd_calculation_and_padding():
+    """The MACD pads its warm-up with nulls and produces the signal and histogram once it fills and on update."""
     market = MarketAPI(db=None, migrate=False, autoload=False, autooverload=False)
 
     macd = MovingAverageConvergenceDivergenceAPI(name="MACD", fast_period=3, slow_period=5, signal_period=2, mode=IndicatorMode.Off)

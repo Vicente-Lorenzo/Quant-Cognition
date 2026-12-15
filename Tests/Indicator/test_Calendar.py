@@ -1,9 +1,11 @@
+"""Tests for `CalendarAPI`: page parsing, value decoding, storage with revision history, week boundaries and daylight-saving timestamps."""
 import pytest
 from datetime import datetime, timedelta, timezone
 from Library.Database.Dataframe import pl
 from Library.Indicator.Fundamental.Calendar import CalendarAPI
 
 def test_url():
+    """The page address is built from the month, day and year of the week's day."""
     assert CalendarAPI._url_(datetime(2026, 7, 6)) == "https://www.forexfactory.com/calendar?week=jul6.2026"
 
 @pytest.mark.parametrize("text, expected", [
@@ -25,15 +27,18 @@ def test_url():
     ("3.09|1.0", 3.09)
 ])
 def test_value(text, expected):
+    """Calendar values decode to numbers, with K, M, B and T suffixes scaled and non-numbers left empty."""
     assert CalendarAPI._value_(text) == expected
 
 def test_extract():
+    """The embedded days are extracted from the page, even with quotes and brackets inside strings; a page without them gives an empty list."""
     html = 'calendarComponentStates[1] = { days: [{"events":[{"id":1,"name":"CPI \\"core\\" [y/y]"}]}], other: [] };'
     days = CalendarAPI._extract_(html)
     assert days == [{"events": [{"id": 1, "name": 'CPI "core" [y/y]'}]}]
     assert CalendarAPI._extract_("<html></html>") == []
 
 def test_rows():
+    """Event rows carry the decoded fields, the impact level and the better-or-worse flags, and empty fields become None."""
     days = [{"events": [{
         "id": 148100, "ebaseId": 293, "dateline": 1735689600, "currency": "AUD", "country": "AU",
         "name": "MI Inflation Expectations", "impactClass": "icon--ff-impact-red",
@@ -71,6 +76,7 @@ def test_rows():
     assert rows[1]["RevisionBetter"] is None
 
 def test_frame():
+    """The rows build a typed frame whose columns have the table's types."""
     frame = CalendarAPI._frame_(CalendarAPI._rows_([{"events": [{
         "id": 1, "ebaseId": 2, "dateline": 1784163600, "currency": "USD", "country": "US",
         "name": "CPI y/y", "impactClass": "icon--ff-impact-red",
@@ -84,6 +90,7 @@ def test_frame():
     assert frame["RevisionBetter"][0] is None
 
 def test_push_idempotent():
+    """Pushing the same event twice stores one row."""
     from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
     frame = CalendarAPI._frame_(CalendarAPI._rows_([{"events": [{
         "id": -1, "ebaseId": -1, "dateline": 1735689600, "currency": "USD", "country": "US",
@@ -103,11 +110,13 @@ def test_push_idempotent():
         finally:
             db.remove(schema=CalendarAPI.Schema, table=CalendarAPI.Table, condition='"UID" < 0')
 def probe(actual: str, dateline: int = 1925472600) -> list:
+    """Builds the rows of one test event with the given actual and release time."""
     return CalendarAPI._rows_([{"events": [{"id": -11, "ebaseId": -11, "dateline": dateline, "currency": "USD", "country": "US", "name": "History Probe", "impactClass": "icon--ff-impact-red",
                                             "actual": actual, "forecast": "1.0%", "previous": "0.9%", "revision": "", "actualBetterWorse": 0, "revisionBetterWorse": 0}]}])
 
 @pytest.fixture
 def calendar():
+    """Provides a test database with the calendar tables, cleared of the negative test UIDs before and after the test."""
     from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
     from Library.Indicator.Fundamental.Calendar import CalendarHistoryAPI
     with PostgresDatabaseAPI(database="Tests") as db:
@@ -118,6 +127,7 @@ def calendar():
         finally: db.remove(schema=CalendarAPI.Schema, table=CalendarAPI.Table, condition='"UID" < 0')
 
 def test_a_release_is_stored_once_and_each_change_of_its_values_is_dated(calendar):
+    """A release is stored once and each change of its values is dated in the history."""
     from Library.Indicator.Fundamental.Calendar import CalendarHistoryAPI
     assert CalendarAPI.store(calendar, probe(""), "Tester") == (1, 1)
     assert CalendarAPI.store(calendar, probe(""), "Tester") == (1, 0)
@@ -127,6 +137,7 @@ def test_a_release_is_stored_once_and_each_change_of_its_values_is_dated(calenda
     assert CalendarAPI.pull(calendar).filter(pl.col("UID") == -11)["Actual"][0] == "1.2%"
 
 def test_a_week_awaiting_its_actuals_is_incomplete_until_they_arrive(calendar):
+    """A week whose events have a forecast but no actual is incomplete until the actuals arrive."""
     week, since, until = datetime(2031, 1, 6), datetime(2031, 1, 1), datetime(2031, 1, 31)
     CalendarAPI.store(calendar, probe(""), "Tester")
     assert week in CalendarAPI.weeks(calendar) and CalendarAPI.incomplete(calendar, since, until) == {week}
@@ -134,6 +145,7 @@ def test_a_week_awaiting_its_actuals_is_incomplete_until_they_arrive(calendar):
     assert CalendarAPI.incomplete(calendar, since, until) == set()
 
 def test_the_service_asks_for_missing_and_incomplete_weeks_but_never_the_current_one(calendar):
+    """The service asks for missing and incomplete weeks but never the current one."""
     from Script.Data.Calendar import CalendarServiceAPI
     service = CalendarServiceAPI(horizon=datetime(2031, 1, 6), database="Tests", vault="Tests")
     CalendarAPI.store(calendar, probe(""), "Tester")
@@ -143,9 +155,11 @@ def test_the_service_asks_for_missing_and_incomplete_weeks_but_never_the_current
     assert service._missing_(calendar, now) == [datetime(2031, 1, 13)]
 
 def test_a_week_runs_monday_to_sunday_across_the_two_pages_it_spans(monkeypatch):
+    """A week runs Monday to Sunday across the two Sunday-to-Saturday pages it spans."""
     requested = []
     stamps = [datetime(2031, 1, 5, 21), datetime(2031, 1, 6, 1), datetime(2031, 1, 12, 23, 50), datetime(2031, 1, 13, 1)]
     def page(cls, day):
+        """Stands in for a page fetch, returning the events of the page that starts on the Sunday before the day and recording the request."""
         requested.append(day)
         return [{"UID": index, "Timestamp": stamp} for index, stamp in enumerate(stamps) if day - timedelta(days=(day.weekday() + 1) % 7) <= stamp < day - timedelta(days=(day.weekday() + 1) % 7) + timedelta(days=7)]
     monkeypatch.setattr(CalendarAPI, "_page_", classmethod(page))
@@ -153,6 +167,7 @@ def test_a_week_runs_monday_to_sunday_across_the_two_pages_it_spans(monkeypatch)
     assert requested == [datetime(2031, 1, 6), datetime(2031, 1, 12)]
 
 def test_a_sunday_evening_release_is_awaited_in_its_monday_week(calendar):
+    """A Sunday-evening release is awaited in its Monday week."""
     from Script.Data.Calendar import CalendarServiceAPI
     service = CalendarServiceAPI(horizon=datetime(2031, 1, 6), database="Tests", vault="Tests")
     release = datetime(2031, 1, 12, 23, 50)
@@ -160,6 +175,7 @@ def test_a_sunday_evening_release_is_awaited_in_its_monday_week(calendar):
     assert service._pending_(calendar, datetime(2031, 1, 12, 23, 55)) == {datetime(2031, 1, 6)}
 
 def test_a_page_without_calendar_data_fails_loudly(monkeypatch):
+    """A page without calendar data raises instead of returning no events."""
     monkeypatch.setattr(CalendarAPI, "_request_", classmethod(lambda cls, url, retries=3, backoff=3.0: "<html>Just a moment</html>"))
     with pytest.raises(ValueError, match="carries no calendar data"): CalendarAPI.week(datetime(2031, 1, 6))
 
@@ -171,6 +187,7 @@ def test_a_page_without_calendar_data_fails_loudly(monkeypatch):
     (datetime(2026, 11, 5, 12, 0), "Europe/London", datetime(2026, 11, 5, 12, 0)),
 ])
 def test_a_release_is_stored_at_its_utc_instant_in_either_daylight_saving_regime(local, zone, utc):
+    """A release is stored at its UTC instant in either daylight-saving regime."""
     from zoneinfo import ZoneInfo
     dateline = int(local.replace(tzinfo=ZoneInfo(zone)).timestamp())
     row = CalendarAPI._rows_([{"events": [{"id": 1, "dateline": dateline, "name": "Release"}]}])[0]
