@@ -87,6 +87,10 @@ def summary(output: str) -> str:
     found = re.findall(r"^(\d+ (?:passed|failed|errors?)\b.*)$", output, re.MULTILINE)
     return found[-1].strip() if found else "No Summary"
 
+def failures(output: str, limit: int = 5) -> list:
+    """Returns the ids of the first failed or erroring tests in a `-rfE` pytest report, so a refused upgrade names them."""
+    return re.findall(r"^(?:FAILED|ERROR) (\S+)", output, re.MULTILINE)[:limit]
+
 def discard(prefix: Path) -> None:
     if not prefix.exists(): return
     run_manager(["env", "remove", "--prefix", str(prefix), "--yes"], capture_output=True)
@@ -96,8 +100,8 @@ def build(successor: Path, manifest: Path) -> None:
     manage(["env", "create", "--prefix", str(successor), "--file", str(manifest), "--yes"])
 
 def verify(successor: Path) -> str:
-    result = run_manager(["run", "--prefix", str(successor), "python", "-m", "pytest", "Tests/", "-q", "-p", "no:cacheprovider"], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if result.returncode: raise RuntimeError(f"Tests failed on {successor.name} · {summary(result.stdout)}")
+    result = run_manager(["run", "--prefix", str(successor), "python", "-m", "pytest", "Tests/", "-q", "-rfE", "-p", "no:cacheprovider"], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode: raise RuntimeError(" · ".join([f"Tests failed on {successor.name}", summary(result.stdout), *failures(result.stdout)]))
     return summary(result.stdout)
 
 def marker(environment: Path) -> Path:

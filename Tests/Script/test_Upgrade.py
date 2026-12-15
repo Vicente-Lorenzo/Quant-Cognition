@@ -117,6 +117,13 @@ def test_the_summary_is_the_pytest_line_not_the_last_log_line():
     assert Update.summary(output) == "3 failed, 1813 passed, 2 warnings in 130.65s (0:02:10)"
     assert Update.summary("") == "No Summary"
 
+def test_a_refused_upgrade_names_the_failing_tests():
+    """The short report's FAILED and ERROR lines give the test ids, the first five only."""
+    output = "F.E\n=== short test summary info ===\nFAILED Tests/A/test_a.py::test_one - AssertionError: x\nERROR Tests/B/test_b.py::test_two - RuntimeError\n1 failed, 1 passed, 1 error in 2.00s\n"
+    assert Update.failures(output) == ["Tests/A/test_a.py::test_one", "Tests/B/test_b.py::test_two"]
+    assert Update.failures("\n".join(f"FAILED Tests/test_{index}.py::test" for index in range(8))) == [f"Tests/test_{index}.py::test" for index in range(5)]
+    assert Update.failures("") == []
+
 def test_a_failure_is_named_by_its_error_lines_not_the_managers_boilerplate():
     result = SimpleNamespace(returncode=1, stdout="Linking x\n", stderr="critical libmamba Package nothing-0.0.0 not found\nIf you continue to meet this problem\nplease report it\n")
     assert Update.tail(result) == "critical libmamba Package nothing-0.0.0 not found"
