@@ -13,7 +13,7 @@ from Library.Utility.Remote import RemoteAPI
 from Library.Utility.Runtime import find_host_port
 from Library.Utility.Typing import MISSING
 
-def _zmq_() -> bool:
+def _zeromq_() -> bool:
     """Tells whether ZeroMQ is installed and can open a context on this machine."""
     try:
         import zmq
@@ -22,7 +22,7 @@ def _zmq_() -> bool:
     except Exception:
         return False
 
-live = pytest.mark.skipif(not _zmq_(), reason="ZeroMQ cannot open a context")
+live = pytest.mark.skipif(not _zeromq_(), reason="ZeroMQ cannot open a context here")
 
 class _EchoAPI_(RemoteAPI):
     """A remote service that answers every call with the call itself, so a test sees exactly what reached the server."""

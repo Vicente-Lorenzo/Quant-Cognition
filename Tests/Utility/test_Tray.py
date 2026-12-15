@@ -6,6 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
+# Pillow and pystray are optional extras: without either the module skips instead of failing
+pytest.importorskip("PIL")
+pytest.importorskip("pystray")
+
 from Library.Utility.Tray import TrayAPI
 
 class _SinkAPI:

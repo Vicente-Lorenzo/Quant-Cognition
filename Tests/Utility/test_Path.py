@@ -12,7 +12,7 @@ from pathlib import Path, PurePath
 import pytest
 
 import Library.Utility.Path as paths
-from Library.Utility.Path import PathAPI, inspect_application, inspect_cached, inspect_destination, inspect_local, inspect_module, inspect_persistent, inspect_root, inspect_temporary, traceback_depth, traceback_root
+from Library.Utility.Path import PathAPI, inspect_application, inspect_cached, inspect_destination, inspect_file, inspect_local, inspect_module, inspect_path, inspect_persistent, inspect_root, inspect_temporary, traceback_depth, traceback_root
 
 def test_application_is_the_project_root_name():
     """In a checkout the application is named after the project folder."""
@@ -25,15 +25,16 @@ def test_every_tier_is_namespaced_by_the_application():
     assert application in inspect_persistent().parts
     assert application in inspect_cached().parts
 
-def test_no_tier_hardcodes_a_product_name():
-    """No tier path contains the literal name `Quant`: the name is derived, never written in the code."""
+def test_no_tier_hardcodes_a_product_name(monkeypatch, tmp_path):
+    """Every tier follows the derived application name: a root package folder named `Acme` names every tier `Acme`."""
+    monkeypatch.setattr(paths, "traceback_root", lambda: tmp_path / "Acme")
     for tier in (inspect_temporary(), inspect_persistent(), inspect_cached()):
-        assert "Quant" not in str(tier)
+        assert "Acme" in tier.parts
 
 def test_the_application_root_sits_in_the_user_local_folder_beside_other_vendors():
     """The root is the application's folder in the per-user data folder, next to the folders of other programs."""
     assert inspect_root() == inspect_local(inspect_application())
-    assert inspect_local("Spotware", "cTrader").parent.parent == inspect_root().parent
+    assert inspect_local("Vendor", "Product").parent.parent == inspect_root().parent
 
 def test_every_tier_shares_one_application_root():
     """The temporary, persistent and cached tiers are the `Temp`, `Data` and `Cache` folders of the same root."""
@@ -174,3 +175,14 @@ def test_a_renamed_package_derives_its_own_root(monkeypatch, tmp_path):
     finally:
         # The copy lives in a temporary folder, so no later test may find it still imported
         for name in [name for name in sys.modules if name == "Acme" or name.startswith("Acme.")]: sys.modules.pop(name)
+
+def test_inspect_file_strips_or_adds_the_leading_separator():
+    """`header=False` strips leading separators and `header=True` leads with one."""
+    assert inspect_file("a/b", header=False) == Path("a/b")
+    assert str(inspect_file("a", header=True)).startswith(("\\", "/"))
+
+def test_inspect_path_strips_or_adds_the_trailing_separator():
+    """`footer=True` ends the text with a separator and `footer=False` leaves none."""
+    folder = Path("a") / "b"
+    assert inspect_path(folder, footer=True).endswith(("\\", "/"))
+    assert inspect_path(folder, footer=False) == str(folder)

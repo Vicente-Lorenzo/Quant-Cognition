@@ -74,7 +74,7 @@ def profiler(func: Callable, destination=True):
 
     Args:
         func: The function to profile.
-        destination: Where the snapshot goes, read by `inspect_destination`: True for the temporary tier's `Profiles`, a path for that folder.
+        destination: Where the snapshot goes, read by `inspect_destination`: True for the temporary tier's `Profiles`, a path for that folder, False or None for no snapshot.
 
     Returns:
         The wrapper.
@@ -94,6 +94,8 @@ def profiler(func: Callable, destination=True):
         # A private stream keeps pstats from printing to stdout; only the dump is wanted
         stats = pstats.Stats(pr, stream=io.StringIO())
         folder = inspect_destination(destination, PROFILES)
+        # Off (False or None): the call is profiled, but no snapshot is written and nothing is logged
+        if folder is None: return result
         snapshot = folder / f"Profile-{timestamp}{PROFILE}"
         try:
             mkdir(folder, safe=False)

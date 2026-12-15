@@ -5,6 +5,7 @@ The `notebook` and `server` fixtures (see `conftest.py`) simulate a notebook ker
 import sys
 import time
 import shlex
+import shutil
 import types
 import random
 import socket
@@ -12,8 +13,10 @@ import subprocess
 from urllib.error import URLError
 from urllib.request import ProxyHandler
 
-import psutil
 import pytest
+
+# psutil is an optional extra: without it the module skips instead of failing collection
+psutil = pytest.importorskip("psutil")
 
 from Library.Utility.Path import traceback_root
 import Library.Utility.Runtime as runtime
@@ -124,7 +127,7 @@ def test_release_accepts_no_job():
 
 def test_a_revision_names_the_commit_and_whether_tracked_files_changed(tmp_path):
     """A repository reports its full commit hash and its list of modified files; a folder outside one reports nothing."""
-    if not (traceback_root() / ".git").exists(): pytest.skip("Not a git repository")
+    if shutil.which("git") is None or not (traceback_root() / ".git").exists(): pytest.skip("Needs git and a git repository")
     revision = find_revision(traceback_root())
     assert len(revision["Commit"]) == 40 and isinstance(revision["Modified"], list)
     assert find_revision(tmp_path) == {}
@@ -278,8 +281,8 @@ def test_the_root_package_is_derived_from_the_module():
     (f"{find_root_package()}.Database.Microsoft.Microsoft", runtime.MISSING, "Database"),
     ("Analytics.Report.Daily", runtime.MISSING, "Analytics"),
     ("Acme.Toolkit.App.V1.Page", "Acme.Toolkit", "App"),
-    ("Script.Setup.Market", ("Acme", "Script"), "Setup"),
-    ("Acme.System.Realtime", ("Acme", "Script"), "System")])
+    ("Jobs.Setup.Market", ("Acme", "Jobs"), "Setup"),
+    ("Acme.System.Realtime", ("Acme", "Jobs"), "System")])
 def test_an_explicit_root_may_be_dotted_or_several(module, package, expected):
     """A module's subsystem is the package right under its root, for a default, dotted or listed root; outside every root it is the top package."""
     # A frame is simulated by the only thing the lookup reads here: its module name

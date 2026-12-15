@@ -1,9 +1,9 @@
-"""Tests for `Library.Utility.IO`: removing, copying and linking files and folders, and reading the tail of a text file."""
+"""Tests for `Library.Utility.IO`: removing, copying and linking files and folders, reading the tail of a text file, text and JSON round trips, safe reads and the permission probes."""
 import shutil
 
 import pytest
 
-from Library.Utility.IO import copy, copy_tree, hardlink, remove, smartlink, symlink, tail_text
+from Library.Utility.IO import copy, copy_tree, hardlink, is_readable, is_writable, mkdir, read_json, read_text, remove, smartlink, symlink, tail_text, write_json, write_text
 
 def test_remove_deletes_files_and_folders(tmp_path):
     """`remove` deletes a single file and a nested folder tree, returning True for each."""
@@ -78,3 +78,44 @@ def test_copies_replace_an_existing_destination(tmp_path):
     assert copy(linked, source) is True
     source.write_text("z", encoding="utf-8")
     assert linked.read_text(encoding="utf-8") == "x"
+
+def test_text_round_trips_through_new_folders(tmp_path):
+    """Writing text creates the missing parent folders, and reading returns the same text."""
+    target = tmp_path / "Deep" / "File.txt"
+    assert write_text(target, "Content")
+    assert read_text(target) == "Content"
+
+def test_json_round_trips_its_keys(tmp_path):
+    """A written object reads back equal."""
+    target = tmp_path / "Data.json"
+    assert write_json(target, {"B": 2, "A": 1})
+    assert read_json(target) == {"A": 1, "B": 2}
+
+def test_a_safe_read_of_a_missing_file_is_empty(tmp_path):
+    """A safe read of a missing file gives empty text or an empty object; an unsafe one raises."""
+    missing = tmp_path / "Missing.txt"
+    assert read_text(missing) == ""
+    assert read_json(missing) == {}
+    with pytest.raises(FileNotFoundError):
+        read_text(missing, safe=False)
+
+def test_json_that_is_not_an_object_reads_as_empty(tmp_path):
+    """A JSON list is not an object, so it reads as an empty one."""
+    target = tmp_path / "List.json"
+    target.write_text("[1, 2]", encoding="utf-8")
+    assert read_json(target) == {}
+
+def test_mkdir_then_remove_a_folder_tree(tmp_path):
+    """`mkdir` creates nested folders, and `remove` deletes the tree with its files."""
+    folder = tmp_path / "A" / "B"
+    assert mkdir(folder) and folder.is_dir()
+    (folder / "File.txt").write_text("x", encoding="utf-8")
+    assert remove(tmp_path / "A") and not (tmp_path / "A").exists()
+
+def test_readability_and_writability_are_probed(tmp_path):
+    """An existing file is readable, a temporary folder writable, and a missing file not readable."""
+    target = tmp_path / "File.txt"
+    target.write_text("x", encoding="utf-8")
+    assert is_readable(target)
+    assert is_writable(tmp_path)
+    assert not is_readable(tmp_path / "Missing.txt")

@@ -1,6 +1,10 @@
 """Tests for `Library.Utility.HTML`: rendering Dash components to HTML text, escaping, style attributes and line diffs."""
-import dash.html as html
+import pytest
+
 from Library.Utility.HTML import diffize, formatize, htmlize, stylize
+
+# Dash is an optional extra: without it the module skips instead of failing collection
+html = pytest.importorskip("dash.html")
 
 def test_text():
     """Plain text renders as itself."""

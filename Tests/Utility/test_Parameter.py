@@ -1,9 +1,10 @@
 """Tests for `Parameter`: attribute and item access to nested settings, and persistence of every change to the YAML document."""
-import yaml
-
 import pytest
 
 from Library.Utility.Parameter import Parameter
+
+# YAML is an optional extra: without it the module skips instead of failing collection
+yaml = pytest.importorskip("yaml")
 
 @pytest.fixture
 def document(tmp_path):

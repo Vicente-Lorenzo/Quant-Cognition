@@ -7,7 +7,6 @@ the kernel calls go through `ctypes`, so nothing beyond the standard library is 
 import uuid
 import ctypes
 import threading
-from ctypes import wintypes
 from typing import Union
 from typing_extensions import Self
 
@@ -64,6 +63,8 @@ class PipeAPI:
 
         Declared types keep 64-bit handles from being truncated to a C int.
         """
+        # Imported here, never at module level: older interpreters raise on importing ctypes.wintypes off Windows
+        from ctypes import wintypes
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateNamedPipeW.restype = wintypes.HANDLE
         kernel.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
@@ -92,6 +93,8 @@ class PipeAPI:
         Raises:
             OSError: The instance could not be created.
         """
+        # Imported here, never at module level: older interpreters raise on importing ctypes.wintypes off Windows
+        from ctypes import wintypes
         handle = self._kernel_.CreateNamedPipeW(self._path_, 0x2 | (0x80000 if first else 0), 0x8, 255, 4096, 4096, 0, None)
         if handle in (None, wintypes.HANDLE(-1).value): raise OSError(f"Pipe Operation: Failed · Error {ctypes.get_last_error()} ({self._path_})")
         return handle
@@ -103,6 +106,8 @@ class PipeAPI:
             handle: The pipe instance a client connected to.
             connected: Whether the connection succeeded.
         """
+        # Imported here, never at module level: older interpreters raise on importing ctypes.wintypes off Windows
+        from ctypes import wintypes
         client = wintypes.ULONG()
         # Short-circuits: the client is identified only once connected and once `admit` named a process (or stop woke the wait)
         known = connected and self._known_.wait(self._timeout_) and self._kernel_.GetNamedPipeClientProcessId(handle, ctypes.byref(client))
@@ -138,11 +143,21 @@ class PipeAPI:
 
     def _wake_(self) -> None:
         """Connects and disconnects a throwaway client (`GENERIC_READ`, `OPEN_EXISTING`) to release one thread blocked in `ConnectNamedPipe`."""
+        # Imported here, never at module level: older interpreters raise on importing ctypes.wintypes off Windows
+        from ctypes import wintypes
         handle = self._kernel_.CreateFileW(self._path_, 0x80000000, 0, None, 3, 0, None)
         if handle not in (None, wintypes.HANDLE(-1).value): self._kernel_.CloseHandle(handle)
 
     def admit(self, pid: int) -> None:
-        """Names the one process id allowed to receive the payload and releases the connections waiting for it."""
+        """Names the one process id allowed to receive the payload and releases the connections waiting for it.
+
+        Admit the process that opens the pipe, which is not always the one launched: a virtual environment's
+        `python.exe` on Windows is a launcher that runs the base interpreter as its child, so the id `Popen` returns for
+        it never reads; launch `sys._base_executable` instead, or admit the child.
+
+        Args:
+            pid: The process id of the client that opens the pipe.
+        """
         self._admitted_ = pid
         self._known_.set()
 

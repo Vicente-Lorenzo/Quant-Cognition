@@ -31,7 +31,10 @@ def _read_(pipe: PipeAPI, times: int = 1, admit: bool = True) -> bytes:
     Returns:
         What the child printed: the payloads it read, joined by `|`.
     """
-    process = subprocess.Popen([sys.executable, "-c", READER, pipe.Path, str(times)], stdout=subprocess.PIPE)
+    # The base interpreter, never a virtual environment's launcher: on Windows that launcher runs the interpreter as its own
+    # child, so its id would be admitted while the child opens the pipe; READER needs only the standard library
+    executable = getattr(sys, "_base_executable", sys.executable)
+    process = subprocess.Popen([executable, "-c", READER, pipe.Path, str(times)], stdout=subprocess.PIPE)
     pipe.admit(process.pid if admit else os.getpid())
     output, _ = process.communicate(timeout=30)
     return output
