@@ -1,8 +1,10 @@
+"""The Notification CLI: `python -m Library.Notification.Main --database <name> <list|add|remove|enable|disable|test>` manages recipients."""
 import sys
 import uuid
 from pathlib import Path
 from argparse import ArgumentParser, Namespace
 
+# Run as a file, the project root must be importable before the package imports below
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from Library.Database import PostgresDatabaseAPI
@@ -12,11 +14,14 @@ from Library.Notification.Notification import NotificationAPI
 from Library.Utility.Command import CommandAPI
 
 class NotificationCommandAPI(CommandAPI):
+    """The Notification module CLI: lists, adds, removes, enables and disables recipients, and queues a test message."""
 
     def __init__(self) -> None:
+        """Names the CLI."""
         super().__init__(name="Notification")
 
     def arguments(self, parser: ArgumentParser) -> None:
+        """Declares the database and one subcommand per action."""
         parser.add_argument("--database", required=True)
         action = parser.add_subparsers(dest="action", required=True)
         action.add_parser("list")
@@ -37,10 +42,17 @@ class NotificationCommandAPI(CommandAPI):
 
     @staticmethod
     def _condition_(args: Namespace) -> tuple:
+        """Returns the condition and parameters selecting recipients by name, and by audience when one is given."""
         if args.audience: return '"Name" = :name: AND "Audience" = :audience:', {"name": args.name, "audience": args.audience}
         return '"Name" = :name:', {"name": args.name}
 
     def run(self, args: Namespace) -> int:
+        """
+        Migrates the schema, then runs the action.
+
+        Raises:
+            ValueError: A recipient was added with neither an e-mail address nor a chat.
+        """
         with PostgresDatabaseAPI(database=args.database) as db:
             NotificationAPI.migrate(db)
             match args.action:
@@ -65,6 +77,7 @@ class NotificationCommandAPI(CommandAPI):
         return 0
 
 if __name__ == "__main__":
+    # Only warnings reach the sinks, so the printed table or confirmation stays readable
     log = LoggingAPI()
     log.console.set_level(VerboseLevel.Warning)
     log.file.set_level(VerboseLevel.Warning)

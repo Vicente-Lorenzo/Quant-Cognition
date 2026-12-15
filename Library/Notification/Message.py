@@ -1,3 +1,9 @@
+"""The stored side of notifications, in the `Notification` schema: `RecipientAPI`, `MessageAPI` and `DeliveryAPI`, with `Severity` and `Delivery`.
+
+A message is written once for an audience; a recipient belongs to an audience by name; a delivery records each attempt
+to reach one recipient through one channel, so a message is sent once per recipient and channel, however often the
+sender retries.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -12,12 +18,14 @@ from Library.Utility.Datetime import utc_now
 from Library.Utility.Enumeration import EnumerationAPI
 
 class Severity(EnumerationAPI):
+    """How urgent a message is, in increasing order; a recipient takes e-mail from a chosen severity up."""
 
     Info = 0
     Warning = 1
     Critical = 2
 
 class Delivery(EnumerationAPI):
+    """The state of a message, or of one delivery of it."""
 
     Pending = 0
     Sent = 1
@@ -27,11 +35,24 @@ class Delivery(EnumerationAPI):
 
 @dataclass
 class RecipientAPI(DatapointAPI):
+    """
+    Someone messages reach: by Telegram when a chat is set, by e-mail when an address and a lowest severity are set.
+
+    Args:
+        UID: The identifier.
+        Name: The recipient's name.
+        Audience: The audience the recipient belongs to; any name the senders share.
+        Email: The e-mail address.
+        Chat: The Telegram chat id.
+        EmailFrom: The lowest severity sent by e-mail; none sends no e-mail.
+        Enabled: Whether the recipient takes messages.
+    """
 
     Schema: ClassVar[str] = "Notification"
     Table: ClassVar[str] = "Recipient"
     Enums: ClassVar[dict] = {"EmailFrom": Severity}
 
+    # The columns that may stay empty; declarative only, no code reads it for this record
     Nullable: ClassVar[tuple] = ("Email", "Chat", "EmailFrom")
 
     UID: Union[str, None] = None
@@ -44,6 +65,7 @@ class RecipientAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Name: pl.String(),
@@ -57,11 +79,25 @@ class RecipientAPI(DatapointAPI):
 
 @dataclass
 class MessageAPI(DatapointAPI):
+    """
+    One message for an audience, pending until every channel that takes it has sent it.
+
+    Args:
+        UID: The identifier.
+        Audience: The audience it is for.
+        Severity: How urgent it is.
+        Text: The message; its first line is the e-mail subject.
+        Source: What wrote it, such as a run's identifier.
+        CreatedAt: When it was written, in UTC.
+        Status: `Pending`, then `Sent`, `Failed` (expired unsent) or `Unaddressed` (no enabled recipient takes it).
+        SentAt: When its last delivery succeeded, in UTC.
+    """
 
     Schema: ClassVar[str] = "Notification"
     Table: ClassVar[str] = "Message"
     Enums: ClassVar[dict] = {"Severity": Severity, "Status": Delivery}
 
+    # The columns that may stay empty; declarative only, no code reads it for this record
     Nullable: ClassVar[tuple] = ("Source", "SentAt")
 
     UID: Union[str, None] = None
@@ -75,6 +111,7 @@ class MessageAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Audience: pl.String(),
@@ -110,11 +147,24 @@ class MessageAPI(DatapointAPI):
 
 @dataclass
 class DeliveryAPI(DatapointAPI):
+    """
+    The attempts to bring one message to one recipient through one channel; the three together are its key.
+
+    Args:
+        Message: The message's identifier.
+        Recipient: The recipient's identifier.
+        Channel: The channel.
+        Status: `Sent` or `Failed`, after the latest attempt.
+        Attempts: How many attempts were made.
+        SentAt: When it was sent, in UTC.
+        Error: The latest failure, without credentials.
+    """
 
     Schema: ClassVar[str] = "Notification"
     Table: ClassVar[str] = "Delivery"
     Enums: ClassVar[dict] = {"Channel": ChannelType, "Status": Delivery}
 
+    # The columns that may stay empty; declarative only, no code reads it for this record
     Nullable: ClassVar[tuple] = ("SentAt", "Error")
 
     Message: Union[str, None] = None
@@ -127,6 +177,7 @@ class DeliveryAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.Message: ForeignKey(pl.String, reference=MessageAPI.reference("ON DELETE CASCADE"), primary=True),
             self.ID.Recipient: ForeignKey(pl.String, reference=RecipientAPI.reference("ON DELETE CASCADE"), primary=True),
