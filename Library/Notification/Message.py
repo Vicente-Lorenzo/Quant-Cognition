@@ -22,6 +22,8 @@ class Delivery(EnumerationAPI):
     Pending = 0
     Sent = 1
     Failed = 2
+    # No enabled recipient takes the message's audience: nothing was sent, and the status says so instead of Sent
+    Unaddressed = 3
 
 @dataclass
 class RecipientAPI(DatapointAPI):
@@ -88,7 +90,7 @@ class MessageAPI(DatapointAPI):
     @classmethod
     def prune(cls, db: DatabaseAPI, days: int) -> int:
         """
-        Deletes the sent messages created before the horizon, their deliveries with them (`ON DELETE CASCADE`).
+        Deletes the sent and unaddressed messages created before the horizon, their deliveries with them (`ON DELETE CASCADE`).
 
         A pending or failed message stays, so nothing unsent disappears unseen.
 
@@ -102,7 +104,7 @@ class MessageAPI(DatapointAPI):
         if days <= 0: return 0
         target = db.clone(schema=cls.Schema, table=cls.Table)
         # Stamps are naive UTC, so the horizon is too
-        target.remove(condition='"CreatedAt" < :horizon: AND "Status" = :sent:', parameters={"horizon": utc_now() - timedelta(days=days), "sent": Delivery.Sent.name})
+        target.remove(condition='"CreatedAt" < :horizon: AND "Status" IN (:sent:, :unaddressed:)', parameters={"horizon": utc_now() - timedelta(days=days), "sent": Delivery.Sent.name, "unaddressed": Delivery.Unaddressed.name})
         target.commit()
         return target.rowcount
 

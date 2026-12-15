@@ -70,6 +70,15 @@ def test_a_burst_to_one_chat_goes_as_one_message(notification):
     assert notification.deliver(email=None, telegram=telegram) == (3, 0)
     assert telegram.Sent == [("-222", "Opened EURUSD\n\nOpened GBPUSD\n\nClosed USDJPY")]
 
+def test_a_message_nobody_takes_is_unaddressed_not_sent(notification):
+    """An audience with no enabled recipient leaves the message Unaddressed, so a missing setup shows instead of hiding."""
+    telegram = FakeTelegramAPI()
+    notification.notify("Research", Severity.Warning, "Nobody Listens")
+    notification.notify("Operations", Severity.Info, "Someone Listens")
+    assert notification.deliver(email=None, telegram=telegram) == (1, 0)
+    assert _statuses_() == {"Nobody Listens": Delivery.Unaddressed.name, "Someone Listens": Delivery.Sent.name}
+    assert telegram.Sent == [("111", "Someone Listens")]
+
 def test_a_failed_send_is_retried_and_counted(notification):
     notification.notify("Operations", Severity.Info, "Recovered")
     assert notification.deliver(email=None, telegram=FakeTelegramAPI(RuntimeError("Telegram unreachable · ConnectionError"))) == (0, 0)

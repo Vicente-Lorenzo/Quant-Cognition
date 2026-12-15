@@ -74,7 +74,7 @@ What remains, in order; 1.7 runs alongside.
 
 ### 1.1 Notifications, live
 
-The module and service run in the `Notification` workflow; the Scheduler's alerts write to it, for `Operations`. Nothing is sent until credentials and recipients exist, and a message nobody is to receive is marked `Sent`, which hides it: give it a status of its own. Store `Google · Notification` (a Gmail address and app password, kind `Password`), `Telegram · Notification` (a bot token from @BotFather, kind `Token`) and `Healthchecks · Notification` (the check's ping URL, kind `Token`) with `python -m Library.Credential.Main store … --secret`; add recipients with `python -m Library.Notification.Main add`; restart the service.
+The module and service run in the `Notification` workflow; the Scheduler's alerts write to it, for `Operations`. Nothing is sent until credentials and recipients exist (a message no recipient takes is `Unaddressed`; every alert so far, 2026-12-15). Store `Google · Notification` (a Gmail address and app password, kind `Password`), `Telegram · Notification` (a bot token from @BotFather, kind `Token`) and `Healthchecks · Notification` (the check's ping URL, kind `Token`) with `python -m Library.Credential.Main store … --secret`; add recipients with `python -m Library.Notification.Main add`; restart the service.
 
 - **Done when:** a test message reaches every channel and audience; one written with the internet off arrives once it is back; stopping the Scheduler raises the outside alert within five minutes.
 

@@ -108,13 +108,15 @@ class NotificationAPI:
                     else: letters.append((message, recipient))
             self._telegram_(db, telegram, batches, attempts, sent)
             self._email_(db, email, letters, attempts, sent)
-            delivered, expired, now = 0, 0, utc_now()
+            delivered, expired, unaddressed, now = 0, 0, 0, utc_now()
             for message in messages:
-                if all((message["UID"], recipient["UID"], channel.name) in sent for recipient, channel in targets[message["UID"]]):
+                if not targets[message["UID"]]: status, unaddressed = Delivery.Unaddressed, unaddressed + 1
+                elif all((message["UID"], recipient["UID"], channel.name) in sent for recipient, channel in targets[message["UID"]]):
                     status, delivered = Delivery.Sent, delivered + 1
                 elif now - message["CreatedAt"] > self._expiry_: status, expired = Delivery.Failed, expired + 1
                 else: continue
                 condition, parameters = db.where(UID=message["UID"])
                 db.update(schema=MessageAPI.Schema, table=MessageAPI.Table, data={"Status": status.name, "SentAt": now if status is Delivery.Sent else None}, condition=condition, parameters=parameters)
             if expired: self._log_.warning(lambda: f"Notification Delivery: Expired · {expired} Messages")
+            if unaddressed: self._log_.warning(lambda: f"Notification Delivery: Unaddressed · {unaddressed} Messages · No Enabled Recipient For Their Audience")
             return delivered, expired
