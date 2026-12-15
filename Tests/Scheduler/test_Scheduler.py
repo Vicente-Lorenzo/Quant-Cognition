@@ -1226,3 +1226,22 @@ def test_a_scheduled_run_yields_the_processor_and_a_manual_one_does_not(schedule
 def test_a_service_ended_by_a_closing_session_did_not_fail():
     assert ExecutorAPI._swept_(Kind.Service.name, 1073807364)
     assert not ExecutorAPI._swept_(Kind.Scheduled.name, 1073807364) and not ExecutorAPI._swept_(Kind.Service.name, 1)
+
+def test_pruning_keeps_open_recent_and_kept_runs_and_every_cycle_still_holding_one(scheduler):
+    """Only a temporary run finished before the horizon goes, then a cycle left empty; kept, open and recent runs stay."""
+    old, recent = utc_now() - timedelta(days=100), utc_now() - timedelta(days=10)
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        WorkflowAPI(UID="wf-prune", Name="wf-prune", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
+        TaskAPI(UID="wf-prune-task", Name="Task", Owner="owner", WID="wf-prune", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
+    persist(CycleAPI(UID="prune-empty", WID="wf-prune", Kind="Scheduled", Status="Success", StartedAt=old, StoppedAt=old))
+    persist(CycleAPI(UID="prune-held", WID="wf-prune", Kind="Scheduled", Status="Success", StartedAt=old, StoppedAt=old))
+    persist(RunAPI(UID="prune-old", TID="wf-prune-task", CID="prune-empty", Status="Success", StartedAt=old, StoppedAt=old))
+    persist(RunAPI(UID="prune-kept", TID="wf-prune-task", CID="prune-held", Status="Success", Retention="Favorite", StartedAt=old, StoppedAt=old))
+    persist(RunAPI(UID="prune-open", TID="wf-prune-task", CID="prune-held", Status="Running", StartedAt=old))
+    persist(RunAPI(UID="prune-recent", TID="wf-prune-task", CID="prune-held", Status="Failure", StartedAt=recent, StoppedAt=recent))
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        assert RunAPI.prune(conn, 0) == (0, 0)
+        assert RunAPI.prune(conn, 90) == (1, 1)
+        runs = {row["UID"] for row in conn.records(schema="Scheduler", table="Run", condition='"TID" = :tid:', parameters={"tid": "wf-prune-task"})}
+        cycles = {row["UID"] for row in conn.records(schema="Scheduler", table="Cycle", condition='"WID" = :wid:', parameters={"wid": "wf-prune"})}
+    assert runs == {"prune-kept", "prune-open", "prune-recent"} and cycles == {"prune-held"}

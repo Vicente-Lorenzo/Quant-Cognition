@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing_extensions import Self
 from typing import Union, ClassVar
@@ -12,7 +12,7 @@ from Library.Scheduler.Cycle import CycleAPI
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Database.Dataframe import pl
 from Library.Database.Datapoint import DatapointAPI
-from Library.Database.Database import PrimaryKey, ForeignKey
+from Library.Database.Database import DatabaseAPI, PrimaryKey, ForeignKey
 
 class RunStatus(EnumerationAPI):
 
@@ -174,3 +174,30 @@ class RunAPI(DatapointAPI):
             "Heartbeat": row["Heartbeat"]
         }
         return cls(**{**fields, **overrides})
+
+    @classmethod
+    def prune(cls, db: DatabaseAPI, days: int) -> tuple[int, int]:
+        """
+        Deletes the finished runs older than the horizon, never a kept one, then the cycles left without runs.
+
+        A run whose retention is `Persistent` or `Favorite` is kept for good, and an open run (no `StoppedAt`) is never
+        touched, so only the history of temporary runs goes.
+
+        Args:
+            db: An open database handle.
+            days: The horizon in days; zero or less deletes nothing.
+
+        Returns:
+            The number of runs and of cycles deleted.
+        """
+        if days <= 0: return 0, 0
+        # Stamps are naive UTC, so the horizon is too
+        horizon = utc_now() - timedelta(days=days)
+        runs = db.clone(schema=cls.Schema, table=cls.Table)
+        runs.remove(condition='"StoppedAt" < :horizon: AND ("Retention" IS NULL OR "Retention" = :temporary:)', parameters={"horizon": horizon, "temporary": RetentionLevel.Temporary.name})
+        runs.commit()
+        removed = runs.rowcount
+        cycles = db.clone(schema=CycleAPI.Schema, table=CycleAPI.Table)
+        cycles.remove(condition=f'"StoppedAt" < :horizon: AND NOT EXISTS (SELECT 1 FROM "{cls.Schema}"."{cls.Table}" AS run WHERE run."CID" = "{CycleAPI.Table}"."UID")', parameters={"horizon": horizon})
+        cycles.commit()
+        return removed, cycles.rowcount

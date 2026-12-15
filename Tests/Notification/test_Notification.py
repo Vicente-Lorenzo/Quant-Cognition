@@ -6,7 +6,7 @@ import requests
 
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
-from Library.Notification import ChannelType, Delivery, EmailAPI, MessageAPI, NotificationAPI, PingAPI, RecipientAPI, Severity, TelegramAPI, ThrottledError
+from Library.Notification import ChannelType, Delivery, DeliveryAPI, EmailAPI, MessageAPI, NotificationAPI, PingAPI, RecipientAPI, Severity, TelegramAPI, ThrottledError
 from Library.Utility.Datetime import utc_now
 
 DATABASE = "Tests"
@@ -138,3 +138,16 @@ def test_a_ping_answers_whether_the_watchdog_was_reached(monkeypatch):
     def unreachable(*args, **kwargs): raise requests.ConnectionError("down")
     monkeypatch.setattr(requests, "get", unreachable)
     assert not PingAPI(url="https://hc-ping.com/x").ping()
+
+def test_pruning_deletes_only_old_sent_messages_and_their_deliveries(notification):
+    """A sent message older than the horizon goes with its deliveries; a pending, a failed or a recent one stays."""
+    old, recent = utc_now() - timedelta(days=100), utc_now() - timedelta(days=10)
+    with PostgresDatabaseAPI(database=DATABASE) as db:
+        for uid, created, status in (("old-sent", old, Delivery.Sent), ("old-pending", old, Delivery.Pending), ("old-failed", old, Delivery.Failed), ("recent-sent", recent, Delivery.Sent)):
+            MessageAPI(UID=uid, Audience="Operations", Severity=Severity.Info, Text=uid, CreatedAt=created, Status=status, db=db).save(by="Test")
+        DeliveryAPI(Message="old-sent", Recipient="owner", Channel=ChannelType.Telegram, Status=Delivery.Sent, Attempts=1, SentAt=old, db=db).save(by="Test")
+        assert MessageAPI.prune(db, 0) == 0
+        assert MessageAPI.prune(db, 90) == 1
+        left = {row["UID"] for row in db.records(schema=MessageAPI.Schema, table=MessageAPI.Table)}
+        deliveries = db.records(schema=DeliveryAPI.Schema, table=DeliveryAPI.Table)
+    assert left == {"old-pending", "old-failed", "recent-sent"} and deliveries == []

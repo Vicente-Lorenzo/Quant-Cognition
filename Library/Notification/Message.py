@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing import ClassVar, Union
 
 from Library.Database.Dataframe import pl
-from Library.Database.Database import PrimaryKey, ForeignKey
+from Library.Database.Database import DatabaseAPI, PrimaryKey, ForeignKey
 from Library.Database.Datapoint import DatapointAPI
 from Library.Notification.Channel import ChannelType
+from Library.Utility.Datetime import utc_now
 from Library.Utility.Enumeration import EnumerationAPI
 
 class Severity(EnumerationAPI):
@@ -83,6 +84,27 @@ class MessageAPI(DatapointAPI):
             self.ID.SentAt: pl.Datetime(),
             **super().Structure
         }
+
+    @classmethod
+    def prune(cls, db: DatabaseAPI, days: int) -> int:
+        """
+        Deletes the sent messages created before the horizon, their deliveries with them (`ON DELETE CASCADE`).
+
+        A pending or failed message stays, so nothing unsent disappears unseen.
+
+        Args:
+            db: An open database handle.
+            days: The horizon in days; zero or less deletes nothing.
+
+        Returns:
+            The number of messages deleted.
+        """
+        if days <= 0: return 0
+        target = db.clone(schema=cls.Schema, table=cls.Table)
+        # Stamps are naive UTC, so the horizon is too
+        target.remove(condition='"CreatedAt" < :horizon: AND "Status" = :sent:', parameters={"horizon": utc_now() - timedelta(days=days), "sent": Delivery.Sent.name})
+        target.commit()
+        return target.rowcount
 
 @dataclass
 class DeliveryAPI(DatapointAPI):
