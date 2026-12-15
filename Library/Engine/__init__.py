@@ -1,3 +1,4 @@
+"""A generic multi-state-machine engine with no domain knowledge: `TransitionAPI`, `StateAPI`, `MachineAPI` and `EngineAPI`."""
 from Library.Engine import Transition
 from Library.Engine.Transition import *
 
