@@ -1,3 +1,4 @@
+"""The settings page of the V2 app: `SettingsPageAPI`, with tabs for appearance, security and the raw JSON of the browser stores."""
 from dash import dcc, html
 import dash_bootstrap_components as dbc
 
@@ -8,6 +9,7 @@ from Library.App.V2.Page.Page import PageAPI
 from Library.Utility.Datetime import zones
 
 class SettingsPageAPI(PageAPI):
+    """The per-device settings: theme, time zone, sign-in state and an editor for each browser store."""
 
     _BROWSER_ = "Browser"
 
@@ -20,9 +22,14 @@ class SettingsPageAPI(PageAPI):
     SETTINGS_LOCAL_SAVE_ID: ComponentID | dict = ComponentID()
 
     def __init__(self, *, app) -> None:
+        """
+        Args:
+            app: The app.
+        """
         super().__init__(app=app, path="/settings", button="Settings", icon="bi bi-gear", description="Manage appearance and session preferences")
 
     def ids(self) -> None:
+        """Registers the tabs, the store editors and their save buttons."""
         self.SETTINGS_TABS_ID = self.register(type="tabs", name="settings")
         self.SETTINGS_MEMORY_EDITOR_ID = self.register(type="textarea", name="memory_editor", portable="value")
         self.SETTINGS_SESSION_EDITOR_ID = self.register(type="textarea", name="session_editor", portable="value")
@@ -32,6 +39,7 @@ class SettingsPageAPI(PageAPI):
         self.SETTINGS_LOCAL_SAVE_ID = self.register(type="button", name="local_save")
 
     def content(self) -> list:
+        """Builds the three tabs."""
         return [
             html.Div(dbc.Tabs([
                 dbc.Tab(self._appearance_().build(), label="Appearance", tab_id="appearance"),
@@ -41,6 +49,7 @@ class SettingsPageAPI(PageAPI):
         ]
 
     def _appearance_(self) -> ContainerAPI:
+        """Builds the appearance tab: theme and time zone."""
         theme = ButtonAPI(id=self.app.GLOBAL_SETTINGS_THEME_ID, background="secondary", classname="settings-control", label=[IconAPI(id=self.app.GLOBAL_SETTINGS_THEME_ICON_ID, icon="bi bi-circle-half"), TextAPI(id=self.app.GLOBAL_SETTINGS_THEME_LABEL_ID, text="System")])
         return ContainerAPI(fluid=True, id="appearance", classname="panel settings-panel", elements=[
             TextAPI(text="Appearance", classname="panel-title", builder=html.H5),
@@ -51,10 +60,12 @@ class SettingsPageAPI(PageAPI):
         ])
 
     def _zone_(self) -> dcc.Dropdown:
+        """Builds the time zone dropdown: the browser's, UTC, then every other zone."""
         options = [{"label": "Browser (this device)", "value": self._BROWSER_}, {"label": "UTC", "value": "UTC"}, *({"label": zone, "value": zone} for zone in zones() if zone != "UTC")]
         return dcc.Dropdown(id=self.app.GLOBAL_SETTINGS_ZONE_ID, options=options, value=self._BROWSER_, clearable=False, searchable=True, persistence=True, persistence_type="local", className="settings-control settings-zone")
 
     def _security_(self) -> ContainerAPI:
+        """Builds the security tab: the sign-in or sign-out button."""
         auth = ButtonAPI(id=self.app.GLOBAL_SETTINGS_AUTH_ID, background="primary", classname="settings-control", label=[IconAPI(id=self.app.GLOBAL_SETTINGS_AUTH_ICON_ID, icon="bi bi-box-arrow-in-right"), TextAPI(id=self.app.GLOBAL_SETTINGS_AUTH_LABEL_ID, text="Sign In")])
         return ContainerAPI(fluid=True, id="security", classname="panel settings-panel", elements=[
             TextAPI(text="Security", classname="panel-title", builder=html.H5),
@@ -63,6 +74,7 @@ class SettingsPageAPI(PageAPI):
         ])
 
     def _session_(self) -> ContainerAPI:
+        """Builds the session tab: one editor per browser store."""
         return ContainerAPI(fluid=True, id="session", classname="panel settings-panel", elements=[
             TextAPI(text="Session", classname="panel-title", builder=html.H5),
             TextAPI(text="Inspect · edit · save · or clean the raw JSON held in each browser store", classname="settings-note", builder=html.P),
@@ -72,6 +84,16 @@ class SettingsPageAPI(PageAPI):
         ])
 
     def _editor_(self, name: str, hint: str, editor: dict, save: dict, clean: dict) -> ContainerAPI:
+        """
+        Builds the editor of one browser store.
+
+        Args:
+            name: The store name.
+            hint: A line on how long the store lives.
+            editor: The id of the text area.
+            save: The id of the save button.
+            clean: The id of the clean button.
+        """
         save_button = ButtonAPI(id=save, background="primary", classname="settings-control", label=self._icon_("bi bi-save", "Save"))
         clean_button = ButtonAPI(id=clean, background="danger", classname="settings-control", label=self._icon_("bi bi-eraser-fill", "Clean"))
         return ContainerAPI(fluid=True, classname="settings-editor", elements=[
@@ -85,6 +107,7 @@ class SettingsPageAPI(PageAPI):
         on_enter=InjectionType.Hidden
     )
     def _settings_async_tab_callback_(self):
+        """Returns the script that opens the tab named by the address hash."""
         return self.app.asset("Callbacks/Tab.js", url=False)
 
     @clientside_callback(
@@ -92,6 +115,7 @@ class SettingsPageAPI(PageAPI):
         Input(SETTINGS_TABS_ID, "active_tab"),
     )
     def _settings_async_hash_callback_(self):
+        """Returns the script that writes the active tab into the address hash."""
         return self.app.asset("Callbacks/Hash.js", url=False)
 
     @clientside_callback(
@@ -104,6 +128,7 @@ class SettingsPageAPI(PageAPI):
         on_init=InjectionType.Hidden
     )
     def _settings_async_load_callback_(self):
+        """Returns the script that shows each store as formatted JSON."""
         return self.app.asset("Callbacks/Stringify.js", url=False)
 
     @clientside_callback(
@@ -113,6 +138,7 @@ class SettingsPageAPI(PageAPI):
         on_click=InjectionType.Hidden
     )
     def _settings_async_save_memory_callback_(self):
+        """Returns the script that saves the memory editor's JSON into the memory store."""
         return self.app.asset("Callbacks/Parse.js", url=False)
 
     @clientside_callback(
@@ -122,6 +148,7 @@ class SettingsPageAPI(PageAPI):
         on_click=InjectionType.Hidden
     )
     def _settings_async_save_session_callback_(self):
+        """Returns the script that saves the session editor's JSON into the session store."""
         return self.app.asset("Callbacks/Parse.js", url=False)
 
     @clientside_callback(
@@ -131,4 +158,5 @@ class SettingsPageAPI(PageAPI):
         on_click=InjectionType.Hidden
     )
     def _settings_async_save_local_callback_(self):
+        """Returns the script that saves the local editor's JSON into the local store."""
         return self.app.asset("Callbacks/Parse.js", url=False)

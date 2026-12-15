@@ -1,14 +1,21 @@
+"""The login page of the V2 app: `LoginPageAPI`, the credentials form, a guest link for public apps and the access request button."""
 from dash import dcc, html
 
 from Library.App.V2.Component.Component import Component, InputAPI, ButtonAPI
 from Library.App.V2.Page.Page import PageAPI
 
 class LoginPageAPI(PageAPI):
+    """The sign-in form; the app's callbacks authenticate the credentials and send the access request."""
 
     def __init__(self, *, app) -> None:
+        """
+        Args:
+            app: The app.
+        """
         super().__init__(app=app, path="/login", description="Sign in to continue", add_backward_parent=False, add_backward_children=False, add_current_parent=False, add_current_children=False, add_forward_parent=False, add_forward_children=False)
 
     def content(self) -> Component:
+        """Builds the card with the form, the guest link of a public app and the request button of an app with a contact."""
         app = self.app
         children = [
             html.Img(src=app.asset("Images/logo.png"), className="app-login-logo"),

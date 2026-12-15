@@ -1,3 +1,8 @@
+"""
+Dash component wrappers for the V2 app: `ComponentAPI`, a dataclass that builds a Dash component and its companions, and its icon, text, input, button, container, dropdown, navigator, loading, notification and modal variants.
+
+A wrapper's `build()` returns a list: the component, the hidden stores and downloads it needs, and its tooltip.
+"""
 import functools
 from abc import ABC
 from typing import Any
@@ -12,6 +17,24 @@ from Library.Utility.Typing import MISSING
 
 @dataclass(kw_only=True)
 class ComponentAPI(ABC):
+    """
+    A Dash component described as a dataclass.
+
+    Attributes:
+        id: The dict id; the component has none when empty.
+        basename: The first CSS class.
+        classname: The class that names the component type, after the base.
+        typename: A variant class, after the type.
+        stylename: A style class, last.
+        style: Inline CSS.
+        hidden: True hides the component, False shows it as a flex box; unset leaves the display alone.
+        tooltip: The tooltip text; none when unset or without an id.
+        placement: The side the tooltip opens on.
+        element: The children, Dash components or wrappers.
+        builder: The Dash component class to build.
+
+    Fields declared with `prop` are forwarded to the Dash component when they are set.
+    """
 
     id: dict = MISSING
     basename: str = "component"
@@ -26,20 +49,36 @@ class ComponentAPI(ABC):
     builder: type[Component] = html.Div
 
     def __post_init__(self):
+        """Joins the CSS classes in order and defaults the id and the style to empty."""
         self.id = self.id or {}
+        # The classes keep a fixed order, so the base, the type and the style always read the same in the markup
         self.classname = " ".join(p for p in (self.basename, self.classname, self.typename, self.stylename) if p) or None
         self.style = self.style or {}
 
     @staticmethod
     @functools.cache
     def _props_(cls) -> tuple:
+        """
+        Lists the fields declared with `prop` and the Dash property each one feeds.
+
+        Args:
+            cls: The wrapper class.
+        """
         return tuple((f.name, f.metadata["prop"] or f.name) for f in fields(cls) if "prop" in f.metadata)
 
     @staticmethod
     def prop(name: str | None = None, default: Any = MISSING):
+        """
+        Declares a field that is forwarded to the Dash component.
+
+        Args:
+            name: The Dash property name; the field name when not given.
+            default: The value; MISSING leaves the property out.
+        """
         return field(default=default, metadata={"prop": name})
 
     def arguments(self) -> dict:
+        """Collects the keyword arguments of the Dash component: id, classes, style and every `prop` field that is set."""
         kwargs = {}
         if self.id: kwargs["id"] = self.id
         if self.classname: kwargs["className"] = self.classname
@@ -54,6 +93,12 @@ class ComponentAPI(ABC):
 
     @staticmethod
     def flatten(element: Any) -> list[Component]:
+        """
+        Builds the wrappers inside an element and keeps everything else as it is.
+
+        Args:
+            element: One element or a list of them; MISSING and None give an empty list.
+        """
         if element is MISSING or element is None: return []
         element = [element] if not isinstance(element, (tuple, list)) else element
         elements = []
@@ -64,6 +109,15 @@ class ComponentAPI(ABC):
 
     @staticmethod
     def organize(elements: list[Component]) -> tuple[list[Component], list[Component]]:
+        """
+        Separates the components that render nothing from the others.
+
+        Args:
+            elements: The built components.
+
+        Returns:
+            The visible components and the stores and downloads.
+        """
         other, hidden = [], []
         for c in elements:
             (hidden if isinstance(c, (dcc.Store, dcc.Download)) else other).append(c)
@@ -71,28 +125,50 @@ class ComponentAPI(ABC):
 
     @staticmethod
     def tip(target: dict, text: str, placement: str = MISSING) -> Component:
+        """
+        Builds a tooltip for a component.
+
+        Args:
+            target: The id of the component.
+            text: The tooltip text.
+            placement: The side the tooltip opens on; Dash's default when unset.
+        """
         kwargs = {"target": target, "delay": {"show": 500, "hide": 100}}
         if placement is not MISSING: kwargs["placement"] = placement
         return dbc.Tooltip(text, **kwargs)
 
     def _tooltip_(self) -> list[Component]:
+        """Builds the tooltip, none without a text or an id."""
         if self.tooltip is MISSING or not self.id: return []
         return [self.tip(self.id, self.tooltip, self.placement)]
 
     def serialize(self, elements: list[Component] = None, hidden: list[Component] = None) -> list[Component]:
+        """
+        Lays the built parts out in their return order.
+
+        Args:
+            elements: The visible components.
+            hidden: The stores and downloads.
+
+        Returns:
+            The components, the hidden ones, then the tooltip.
+        """
         return [*(elements or []), *(hidden or []), *self._tooltip_()]
 
     def build(self) -> list[Component]:
+        """Builds the Dash component with its hidden companions and tooltip."""
         elements = self.flatten(self.element)
         elements, hidden = self.organize(elements)
         component = self.builder(elements, **self.arguments()) if elements else self.builder(**self.arguments())
         return self.serialize([component], hidden)
 
     def __repr__(self) -> str:
+        """Returns the representation of the built components."""
         return repr(self.build())
 
 @dataclass(kw_only=True)
 class IconAPI(ComponentAPI):
+    """An icon: the icon class goes on as a style class."""
 
     classname: str = "icon"
     builder: type[Component] = html.I
@@ -100,11 +176,13 @@ class IconAPI(ComponentAPI):
     icon: str = MISSING
 
     def __post_init__(self):
+        """Uses the icon class as the style class."""
         if self.icon is not MISSING: self.stylename = self.icon
         super().__post_init__()
 
 @dataclass(kw_only=True)
 class TextAPI(ComponentAPI):
+    """A span of text."""
 
     classname: str = "text"
     builder: type[Component] = html.Span
@@ -112,17 +190,20 @@ class TextAPI(ComponentAPI):
     text: str = MISSING
 
     def __post_init__(self):
+        """Uses the text as the element."""
         if self.text is not MISSING: self.element = self.text
         super().__post_init__()
 
 @dataclass(kw_only=True)
 class LabelAPI(TextAPI):
+    """A muted form caption."""
 
     classname: str = "label"
     builder: type[Component] = dbc.FormText
 
 @dataclass(kw_only=True)
 class MarkdownAPI(TextAPI):
+    """Markdown text."""
 
     classname: str = "markdown"
     builder: type[Component] = dcc.Markdown
@@ -132,6 +213,7 @@ class MarkdownAPI(TextAPI):
 
 @dataclass(kw_only=True)
 class IntervalAPI(ComponentAPI):
+    """A timer that fires its callbacks every `interval` milliseconds."""
 
     classname: str = "interval"
     builder: type[Component] = dcc.Interval
@@ -141,11 +223,14 @@ class IntervalAPI(ComponentAPI):
     disabled: bool = ComponentAPI.prop()
 
     def __post_init__(self):
+        """Builds without a CSS class, as it renders nothing."""
         super().__post_init__()
+        # A non-visual component carries no CSS class
         self.classname = None
 
 @dataclass(kw_only=True)
 class StorageAPI(ComponentAPI):
+    """A browser store: `persistence` is the Dash `storage_type`: memory, session or local."""
 
     classname: str = "store"
     builder: type[Component] = dcc.Store
@@ -155,21 +240,25 @@ class StorageAPI(ComponentAPI):
     persistence: str = ComponentAPI.prop("storage_type")
 
     def __post_init__(self):
+        """Builds without a CSS class, as it renders nothing."""
         super().__post_init__()
         self.classname = None
 
 @dataclass(kw_only=True)
 class DownloadAPI(ComponentAPI):
+    """A file download target; a callback writes the file to its `data`."""
 
     classname: str = "download"
     builder: type[Component] = dcc.Download
 
     def __post_init__(self):
+        """Builds without a CSS class, as it renders nothing."""
         super().__post_init__()
         self.classname = None
 
 @dataclass(kw_only=True)
 class UploadAPI(ComponentAPI):
+    """A file upload area that wraps its element."""
 
     classname: str = "upload"
     builder: type[Component] = dcc.Upload
@@ -182,6 +271,7 @@ class UploadAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class InputAPI(ComponentAPI):
+    """A text, number or password input."""
 
     classname: str = "input"
     builder: type[Component] = dbc.Input
@@ -200,6 +290,7 @@ class InputAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class SelectAPI(ComponentAPI):
+    """A dropdown select."""
 
     classname: str = "select"
     builder: type[Component] = dbc.Select
@@ -210,11 +301,14 @@ class SelectAPI(ComponentAPI):
     disabled: bool = ComponentAPI.prop()
 
     def __post_init__(self):
+        """Defaults the placeholder to the label of the option with an empty value."""
         super().__post_init__()
+        # The empty-valued option is the prompt: its label shows while nothing is selected
         if self.placeholder is MISSING or self.placeholder is None: self.placeholder = next((option["label"] for option in self.options or [] if isinstance(option, dict) and option.get("value") in ("", None)), MISSING)
 
 @dataclass(kw_only=True)
 class SwitchAPI(ComponentAPI):
+    """A toggle switch."""
 
     classname: str = "switch"
     builder: type[Component] = dbc.Switch
@@ -225,6 +319,7 @@ class SwitchAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class TextareaAPI(ComponentAPI):
+    """A multi-line text input."""
 
     classname: str = "textarea"
     builder: type[Component] = dbc.Textarea
@@ -236,6 +331,17 @@ class TextareaAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ButtonAPI(ComponentAPI):
+    """
+    A button: `label` is its content, `href` makes it a link, and its add-ons are built beside it.
+
+    Attributes:
+        label: The content.
+        external: Whether a link opens in a new tab.
+        download: A download target for the button to drive, as an id or a wrapper.
+        upload: An upload area the button is the trigger of, as an id or a wrapper.
+        asyncer: A trigger store for callbacks to listen to, as an id or a wrapper.
+        syncer: A second trigger store, as an id or a wrapper.
+    """
 
     classname: str = "button"
     builder: type[Component] = dbc.Button
@@ -257,11 +363,13 @@ class ButtonAPI(ComponentAPI):
     syncer: StorageAPI | dict = MISSING
 
     def arguments(self) -> dict:
+        """Collects the keyword arguments, adding the new-tab target of an external link."""
         kwargs = super().arguments()
         if self.external is not MISSING: kwargs.update(external_link=self.external, target="_blank")
         return kwargs
 
     def build(self) -> list[Component]:
+        """Builds the button with its stores and download, wrapped in its upload area when it has one."""
         button = self.builder(self.flatten(self.label), **self.arguments())
         addons = []
         if self.asyncer is not MISSING:
@@ -271,6 +379,7 @@ class ButtonAPI(ComponentAPI):
         if self.download is not MISSING:
             addons.append(DownloadAPI(id=self.download) if isinstance(self.download, dict) else self.download)
         if self.upload is not MISSING:
+            # The upload wraps the button so that a click opens the file picker
             if isinstance(self.upload, dict): button = UploadAPI(id=self.upload, element=button)
             else:
                 self.upload.element = button
@@ -280,6 +389,7 @@ class ButtonAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ImageAPI(ComponentAPI):
+    """An image."""
 
     classname: str = "image"
     builder: type[Component] = html.Img
@@ -289,6 +399,7 @@ class ImageAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class IframeAPI(ComponentAPI):
+    """An inline frame."""
 
     classname: str = "iframe"
     builder: type[Component] = html.Iframe
@@ -298,6 +409,7 @@ class IframeAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ContainerAPI(ComponentAPI):
+    """A layout box around `elements`; `invert` reverses their order."""
 
     basename: str = "container"
 
@@ -308,18 +420,21 @@ class ContainerAPI(ComponentAPI):
     invert: bool = MISSING
 
     def __post_init__(self):
+        """Normalizes the elements into a list, reversed when `invert` is set."""
         if isinstance(self.elements, ComponentAPI): self.elements = [self.elements]
         elif not isinstance(self.elements, list): self.elements = []
         if self.invert is not MISSING and self.invert: self.elements = list(reversed(self.elements))
         super().__post_init__()
 
     def build(self) -> list[Component]:
+        """Builds the box with its elements."""
         elements, hidden = self.organize(self.flatten(self.elements))
         group = self.builder(elements, **self.arguments())
         return self.serialize([group], hidden)
 
 @dataclass(kw_only=True)
 class RowContainerAPI(ContainerAPI):
+    """A row of columns."""
 
     classname: str = "row"
     builder: type[Component] = dbc.Row
@@ -329,6 +444,7 @@ class RowContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class ColContainerAPI(ContainerAPI):
+    """A column."""
 
     classname: str = "col"
     builder: type[Component] = dbc.Col
@@ -338,6 +454,7 @@ class ColContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class ButtonContainerAPI(ContainerAPI):
+    """A group of buttons."""
 
     classname: str = "buttons"
     builder: type[Component] = dbc.ButtonGroup
@@ -347,6 +464,7 @@ class ButtonContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class DropdownAPI(ComponentAPI):
+    """An entry of a dropdown menu: an item, a header or a divider."""
 
     classname: str = "dropdown"
     builder: type[Component] = dbc.DropdownMenuItem
@@ -358,6 +476,7 @@ class DropdownAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class DropdownContainerAPI(ContainerAPI):
+    """A dropdown menu of `DropdownAPI` entries."""
 
     classname: str = "dropdowns"
 
@@ -375,6 +494,7 @@ class DropdownContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class PaginatorAPI(ButtonContainerAPI):
+    """A button group that opens a page in place, in a new tab, or by a menu of other pages."""
 
     classname: str = "paginator"
 
@@ -386,6 +506,7 @@ class PaginatorAPI(ButtonContainerAPI):
     disabled: bool = MISSING
 
     def __post_init__(self):
+        """Builds the internal and external buttons and the optional dropdown into the elements."""
         internal = ButtonAPI(id=self.iid, href=self.href, title="Open Page", external=False, label=self.label, typename="internal", disabled=self.disabled)
         external = ButtonAPI(id=self.eid, href=self.href, title="Open Page (New Tab)", external=True, typename="external", stylename="bi bi-box-arrow-up-right", disabled=self.disabled)
         self.elements = [internal, external, self.dropdown] if self.dropdown is not MISSING else [internal, external]
@@ -393,12 +514,14 @@ class PaginatorAPI(ButtonContainerAPI):
 
 @dataclass(kw_only=True)
 class NavigatorAPI(ComponentAPI):
+    """An item of a navigation bar."""
 
     classname: str = "navigator"
     builder: type[Component] = dbc.NavItem
 
 @dataclass(kw_only=True)
 class NavigatorContainerAPI(ContainerAPI):
+    """A navigation bar of `NavigatorAPI` items."""
 
     classname: str = "navigator"
 
@@ -414,6 +537,7 @@ class NavigatorContainerAPI(ContainerAPI):
 
 @dataclass(kw_only=True)
 class LoadingAPI(ComponentAPI):
+    """A spinner that covers its element; `hidden` shows or hides it."""
 
     classname: str = "loading"
     builder: type[Component] = html.Div
@@ -423,6 +547,7 @@ class LoadingAPI(ComponentAPI):
     size: str = MISSING
 
     def build(self) -> list[Component]:
+        """Builds the spinner around the element."""
         elements, hidden = self.organize(self.flatten(self.element))
         spinner_kwargs: dict[str, Any] = {"spinner_class_name": "spinner"}
         if self.color is not MISSING: spinner_kwargs["color"] = self.color
@@ -433,6 +558,7 @@ class LoadingAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class NotificationAPI(ComponentAPI):
+    """A toast: `icon`, `header` and `background` shape its title and color."""
 
     classname: str = "notification"
     builder: type[Component] = dbc.Toast
@@ -445,10 +571,12 @@ class NotificationAPI(ComponentAPI):
     persistence: bool | str = ComponentAPI.prop()
 
     def __post_init__(self):
+        """Adds the background color to the style classes."""
         if self.background is not MISSING: self.stylename = " ".join(p for p in (self.background, self.stylename) if p)
         super().__post_init__()
 
     def arguments(self) -> dict:
+        """Collects the keyword arguments, adding the title with its icon and header text."""
         kwargs = super().arguments()
         header_elements = []
         if self.icon is not MISSING: header_elements.extend(IconAPI(icon=self.icon).build())
@@ -458,6 +586,7 @@ class NotificationAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class ModalAPI(ComponentAPI):
+    """A modal built from a header, a body and a footer."""
 
     classname: str = "modal"
     builder: type[Component] = dbc.Modal
@@ -476,6 +605,7 @@ class ModalAPI(ComponentAPI):
     fullscreen: bool | str = ComponentAPI.prop()
 
     def build(self) -> list[Component]:
+        """Builds the modal with the parts that were given."""
         elements = []
         if self.header is not MISSING:
             header_elem = [dbc.ModalTitle(self.header)] if isinstance(self.header, str) else self.flatten(self.header)

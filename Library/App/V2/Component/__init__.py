@@ -1,3 +1,4 @@
+"""Components of the V2 app: the Dash component wrappers, plots, form fields, notifications, breadcrumbs and segmented choices."""
 from Library.App.V2.Component.Component import (
     Component,
     ComponentAPI,

@@ -1,6 +1,13 @@
+"""The component ids every app shell owns: `GlobalAPI`, whose placeholders `AppAPI` replaces with registered ids."""
 from Library.App.V2.Core.Callback import ComponentID
 
 class GlobalAPI:
+    """
+    The ids of the shell's components, storages and modals, shared by the app and by the callbacks that name them.
+
+    Each attribute is a `ComponentID` placeholder, so decorators can name it at class-body time; `AppAPI.__init_ids__`
+    shadows it on the instance with the registered id.
+    """
 
     GLOBAL_LOCATION_ID: ComponentID | dict = ComponentID()
     GLOBAL_ROUTING_STORAGE_ID: ComponentID | dict = ComponentID()

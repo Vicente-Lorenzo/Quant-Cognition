@@ -1,3 +1,4 @@
+"""Callbacks, injections, ids, layouts, routing and the shell of the V2 app: the pieces every app and page is built on."""
 from Library.App.V2.Core.Callback import (
     ComponentID,
     Output,

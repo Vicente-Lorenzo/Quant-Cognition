@@ -1,3 +1,4 @@
+"""A step of a multi-page form in the V2 app: `FormAPI`, a page with a step caption and back, action and next controls."""
 from typing import Generic
 
 from Library.App.V2 import AppType
@@ -6,6 +7,11 @@ from Library.App.V2.Component.Component import Component, ButtonAPI, ContainerAP
 from Library.App.V2.Page.Page import PageAPI
 
 class FormAPI(PageAPI, Generic[AppType]):
+    """
+    A page framed as a form step: an optional caption, the page content as the body, and a row of controls below it.
+
+    Subclasses add callbacks on the action button and the paginators.
+    """
 
     FORM_BACK_PAGINATOR_ID: ComponentID | dict = ComponentID()
     FORM_BACK_INTERNAL_ID: ComponentID | dict = ComponentID()
@@ -33,6 +39,26 @@ class FormAPI(PageAPI, Generic[AppType]):
                  add_current_children: bool = True,
                  add_forward_parent: bool = False,
                  add_forward_children: bool = True) -> None:
+        """
+        Args:
+            app: The app.
+            path: The page path, relative to the app anchor.
+            button: The label of the page's navigation buttons.
+            icon: The icon class of the page.
+            description: The header description while the page is shown.
+            step: The Markdown caption above the body.
+            action: The label of the action button; no button when not given.
+            back: A path to go back to, or True for a back button that callbacks drive; no button when False.
+            forward: A path to go forward to, or True for a next button that callbacks drive; no button when False.
+            back_label: The label of the back button.
+            forward_label: The label of the next button.
+            add_backward_parent: Whether the navigation has a back button to the parent.
+            add_backward_children: Whether the navigation has back buttons to the parent's children.
+            add_current_parent: Whether the navigation has a button for this page.
+            add_current_children: Whether the navigation has buttons for this page's children.
+            add_forward_parent: Whether each button's dropdown lists the button's own page.
+            add_forward_children: Whether each button's dropdown lists the children of the button's page.
+        """
         super().__init__(app=app, path=path, button=button, icon=icon, description=description, add_backward_parent=add_backward_parent, add_backward_children=add_backward_children, add_current_parent=add_current_parent, add_current_children=add_current_children, add_forward_parent=add_forward_parent, add_forward_children=add_forward_children)
         self._step_ = step
         self._action_ = action
@@ -42,6 +68,7 @@ class FormAPI(PageAPI, Generic[AppType]):
         self._forward_label_ = forward_label
 
     def __init_ids__(self) -> None:
+        """Registers the form's own ids, then the page's."""
         self.FORM_ACTION_BUTTON_ID = self.register(type="button", name="action")
         self.FORM_BACK_PAGINATOR_ID = self.register(type="paginator", name="back")
         self.FORM_BACK_INTERNAL_ID = self.register(type="button", name="internal-back")
@@ -52,10 +79,12 @@ class FormAPI(PageAPI, Generic[AppType]):
         super().__init_ids__()
 
     def __init_step_layout__(self) -> list[Component]:
+        """Builds the step caption, or nothing without one."""
         if not self._step_: return []
         return [MarkdownAPI(text=self._step_, classname="form-step")]
 
     def __init_controls_layout__(self) -> list[Component]:
+        """Builds the back, action and next controls that are enabled."""
         buttons = []
         if self._back_:
             href = self.app.endpointize(path=self._back_, relative=True) if isinstance(self._back_, str) else None
@@ -68,6 +97,7 @@ class FormAPI(PageAPI, Generic[AppType]):
         return buttons
 
     def __init_content_layout__(self) -> list[Component]:
+        """Builds the form: caption, body, controls and the hidden page stores."""
         hidden = self.__init_hidden_layout__()
         steps = self.__init_step_layout__()
         step = ContainerAPI(elements=steps, classname="form-header").build() if steps else []

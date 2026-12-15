@@ -1,3 +1,9 @@
+"""
+The V2 web app framework on Dash: `AppAPI`, the app shell, its pages, components, callbacks and sessions.
+
+An app subclasses `AppAPI` and links `PageAPI` pages in `pages()`. The package re-exports the public names of its
+subpackages, `Core`, `Component`, `Lightweight`, `Page` and `Session`, with `AppAPI` last.
+"""
 from typing import TypeVar
 
 AppType = TypeVar("AppType", bound="AppAPI")

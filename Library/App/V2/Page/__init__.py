@@ -1,3 +1,4 @@
+"""Pages of the V2 app: `PageAPI` and its refreshing, launchpad, login, settings and form variants."""
 from Library.App.V2.Page.Page import (
     PageAPI,
     RefreshAPI

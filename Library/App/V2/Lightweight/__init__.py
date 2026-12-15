@@ -1,3 +1,4 @@
+"""Lightweight Charts plots and tables of the V2 app: the series and chart specs shared with `Library.Statistic.Workspace`, and `TableAPI`."""
 from Library.Statistic.Workspace import (
     SeriesType,
     AxisType,

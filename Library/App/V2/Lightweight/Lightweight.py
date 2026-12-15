@@ -1,3 +1,4 @@
+"""Lightweight Charts hosts for the V2 app: `LightweightAPI`, a div that carries a JSON workspace payload for `Lightweight.js` to draw, with its chart and table variants."""
 import json
 from dash import html
 from typing import Any
@@ -9,6 +10,18 @@ from Library.Utility.Typing import MISSING
 
 @dataclass(kw_only=True)
 class LightweightAPI(ComponentAPI):
+    """
+    A host the browser script fills: it holds the payload as JSON and the stores the script writes its selection and edits to.
+
+    Attributes:
+        role: What the script draws: `chart` or `table`.
+        workspace: The name the script keys the state of the host by.
+        payload: The workspace to draw: a `WorkspaceAPI`, a dict or JSON text.
+        carrier: The id of the payload element, for a callback to replace its content.
+        selection: The id of the store the script writes the selection to.
+        edition: The id of the store the script writes cell edits to.
+        height: A CSS maximum height, or `fill` to take the room of the parent.
+    """
 
     classname: str = "lightweight"
     builder: type[Component] = html.Div
@@ -26,15 +39,23 @@ class LightweightAPI(ComponentAPI):
     _FILL_ = "fill"
 
     def __post_init__(self):
+        """Turns a given height into a maximum-height style."""
         super().__post_init__()
         if self.height is not MISSING and self.height != self._FILL_: self.style = {**self.style, "maxHeight": self.height}
 
     def arguments(self) -> dict:
+        """Collects the keyword arguments, adding the workspace, the role and the fill flag as data attributes."""
         arguments = {**super().arguments(), "data-workspace": self.workspace, "data-role": self.role}
         if self.height == self._FILL_: arguments["data-fill"] = "1"
         return arguments
 
     def encode(self) -> str:
+        """
+        Serializes the payload.
+
+        Returns:
+            The JSON text; `{}` without a payload. The selection and edition ids are filled in unless the payload names its own.
+        """
         payload = self.payload
         if payload is MISSING or payload is None: return "{}"
         if isinstance(payload, WorkspaceAPI):
@@ -48,6 +69,7 @@ class LightweightAPI(ComponentAPI):
         return json.dumps(PointAPI.compact(data), default=str, separators=(",", ":"))
 
     def build(self) -> list[Component]:
+        """Builds the host with its payload element, the body the script draws into, and the selection and edition stores."""
         carrier = {"id": self.carrier} if self.carrier is not MISSING else {}
         elements = [html.Script(self.encode(), type="application/json", className=self.PAYLOAD, **carrier),
                     html.Div(className="lightweight-body")]
@@ -58,12 +80,14 @@ class LightweightAPI(ComponentAPI):
 
 @dataclass(kw_only=True)
 class LightweightChartAPI(LightweightAPI):
+    """A host that draws charts."""
 
     typename: str = "lightweight-chart"
     role: str = "chart"
 
 @dataclass(kw_only=True)
 class LightweightTableAPI(LightweightAPI):
+    """A host that draws a table."""
 
     typename: str = "lightweight-table"
     role: str = "table"

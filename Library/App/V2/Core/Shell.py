@@ -1,3 +1,4 @@
+"""The app shell of V2: `ShellAPI` builds the header, body, footer, notifications, hidden stores and modal, and the navigation of every page."""
 from __future__ import annotations
 
 import random
@@ -15,8 +16,10 @@ if TYPE_CHECKING:
     from Library.App.V2.Page.Page import PageAPI
 
 class ShellAPI(GlobalAPI):
+    """Builds the static frame around the pages and the navigation bar of each page, from the page tree."""
 
     def __init_default_layout__(self) -> None:
+        """Builds the default full-page layouts: not found, loading, maintenance, development and forbidden."""
         self.GLOBAL_NOT_FOUND_LAYOUT = DefaultLayoutAPI(icon="bi bi-compass", title="Resource Not Found", description="Unable to find the resource you are looking for", details="Please check the URL path", classname="empty").build()
         self.GLOBAL_LOADING_LAYOUT = DefaultLayoutAPI(icon="bi bi-hourglass-split", title="Loading", description="This resource is loading its content", details="Please wait a moment", classname="loading").build()
         self.GLOBAL_MAINTENANCE_LAYOUT = DefaultLayoutAPI(icon="bi bi-tools", title="Under Maintenance", description="This resource is temporarily down for maintenance", details="Please try again later", classname="maintenance").build()
@@ -24,6 +27,7 @@ class ShellAPI(GlobalAPI):
         self.GLOBAL_FORBIDDEN_LAYOUT = DefaultLayoutAPI(icon="bi bi-shield-lock", title="Access Denied", description="You do not have permission to view this resource", details="Please sign in with an authorized account", classname="forbidden").build()
 
     def __init_header_layout__(self) -> Component:
+        """Builds the header: brand, page navigation, its toggle and the account menu."""
         titles = [html.Span(self._name_, className="app-brand-name")]
         if self._team_: titles.append(html.Span(self._team_, className="app-brand-team"))
         brand = dcc.Link([html.Img(src=self.asset("Images/logo.png"), className="app-logo"), html.Div(titles, className="app-brand-titles")], href=self._endpoint_, id=self.GLOBAL_BRAND_ID, className="app-brand")
@@ -32,6 +36,7 @@ class ShellAPI(GlobalAPI):
         return html.Header([brand, self._tip_(self.GLOBAL_BRAND_ID, "Go to Launchpad page"), nav, toggle, *self.__init_menu_layout__()], className="app-header")
 
     def __init_menu_layout__(self) -> list[Component]:
+        """Builds the account menu: sign in or out, theme, session and settings."""
         settings = self.anchorize(path="/settings", relative=True)
         label = html.Span([html.I(className="bi bi-person app-account-icon app-account-public", id=self.GLOBAL_ACCOUNT_ICON_ID), html.Span("Guest", id=self.GLOBAL_MENU_USER_ID)], className="app-menu-label")
         items = [
@@ -50,6 +55,7 @@ class ShellAPI(GlobalAPI):
                 self._tip_(self.GLOBAL_MENU_SETTINGS_ID, "Open the settings page", placement="left")]
 
     def __init_body_layout__(self) -> Component:
+        """Builds the body: the collapsible sidebar and the content, each with its loading overlay."""
         sidebar = html.Div([
             dbc.Collapse(html.Div([
                 html.Div(self.GLOBAL_LOADING_LAYOUT, id=self.GLOBAL_SIDEBAR_ID, className="page"),
@@ -63,6 +69,7 @@ class ShellAPI(GlobalAPI):
         return html.Main([sidebar, content], className="app-body")
 
     def __init_footer_layout__(self) -> Component:
+        """Builds the footer: the sidebar, contacts, import and export buttons, the motto and the reset button."""
         left = html.Div([
             *ButtonAPI(id=self.GLOBAL_SIDEBAR_BUTTON_ID, background="primary", classname="sidebar-toggle", tooltip="Toggle the sidebar", placement="top", label=[IconAPI(icon="bi bi-layout-sidebar-inset")]).build(),
             *ButtonAPI(id=self.GLOBAL_CONTACTS_BUTTON_ID, background="primary", tooltip="Show contact details", placement="top", label=[IconAPI(icon="bi bi-caret-down-fill", id=self.GLOBAL_CONTACTS_ARROW_ID), TextAPI(text=" Contacts "), IconAPI(icon="bi bi-question-circle")]).build(),
@@ -81,9 +88,11 @@ class ShellAPI(GlobalAPI):
         return html.Footer([left, center, right], className="app-footer")
 
     def __init_notification_layout__(self) -> Component:
+        """Builds the container the notifications are rendered into."""
         return html.Div(id=self.GLOBAL_NOTIFICATION_ID, className="app-notifications")
 
     def __init_hidden_layout__(self) -> Component:
+        """Builds the location and the stores that carry the page events, the cleaning triggers and the user state."""
         hidden = [dcc.Location(id=self.GLOBAL_LOCATION_ID, refresh=False)]
         hidden.extend(StorageAPI(id=self.GLOBAL_ROUTING_STORAGE_ID, persistence="memory").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_ENTER_ASYNC_ID, persistence="memory").build())
@@ -106,10 +115,12 @@ class ShellAPI(GlobalAPI):
         return html.Div(hidden, className="app-hidden")
 
     def __init_modal_layout__(self) -> Component:
+        """Builds the global modal, with its header, body, footer and close button."""
         modal = ModalAPI(id=self.GLOBAL_MODAL_ID, size="lg", open=False, fade=False, centered=True, keyboard=True, backdrop=True, header=[html.Div(id=self.GLOBAL_MODAL_HEADER_ID)], body=[html.Div(id=self.GLOBAL_MODAL_BODY_ID)], footer=[html.Div(id=self.GLOBAL_MODAL_FOOTER_ID, style={"flex": "1"}), *ButtonAPI(id=self.GLOBAL_MODAL_BUTTON_ID, background="primary", label=[TextAPI(text="Close")]).build()]).build()
         return html.Div([*modal], className="app-modal")
 
     def _init_layout_(self) -> None:
+        """Composes the whole layout of the app from its parts."""
         self.components()
         self.__init_default_layout__()
         header = self.__init_header_layout__()
@@ -123,14 +134,37 @@ class ShellAPI(GlobalAPI):
 
     @staticmethod
     def _label_(page) -> list | str:
+        """
+        Builds the label of a page's navigation link.
+
+        Args:
+            page: The page.
+
+        Returns:
+            The button text, preceded by the page's icon when it has one.
+        """
         if not page.icon: return page.button
         return [html.I(className=page.icon), html.Span(page.button)]
 
     @staticmethod
     def _tip_(target: dict, text: str, placement: str = "bottom") -> Component:
+        """
+        Builds a tooltip for a component.
+
+        Args:
+            target: The id of the component.
+            text: The tooltip text.
+            placement: The side the tooltip opens on.
+        """
         return ComponentAPI.tip(target, text, placement)
 
     def _init_navigation_(self) -> None:
+        """
+        Gives every page its navigation bar, unless it declares one.
+
+        A launchpad page shares its parent's navigation, a leaf shares its parent's too, except under a nested section,
+        where it gets its own bar showing the parent's children; the other pages get a bar from their family.
+        """
         for endpoint, page in self._pages_.items():
             if page._navigation_: continue
             children = [child for child in page.children if not child._parametric_]
@@ -149,10 +183,27 @@ class ShellAPI(GlobalAPI):
 
     @staticmethod
     def _sectioned_(page: PageAPI) -> bool:
+        """
+        Tells whether the page is a launchpad, the page type that groups sections.
+
+        Args:
+            page: The page.
+        """
         from Library.App.V2.Page.Launchpad import LaunchpadAPI
         return isinstance(page, LaunchpadAPI)
 
     def _navbar_(self, page: PageAPI, backwards: list, currents: list) -> Component:
+        """
+        Builds a page's navigation bar.
+
+        Args:
+            page: The page the bar belongs to.
+            backwards: The pages linked with a back arrow.
+            currents: The pages linked as entries; one with forward pages opens a dropdown of them.
+
+        Returns:
+            The bar.
+        """
         links = []
         for backward in backwards:
             links.append(dbc.NavLink([html.I(className="bi bi-chevron-left"), html.Span(backward.button)], href=self.destination(backward), className="app-navlink app-navlink-back"))
@@ -175,4 +226,5 @@ class ShellAPI(GlobalAPI):
         on_click=InjectionType.Hidden,
     )
     def _navigation_toggle_callback_(self):
+        """Toggles the navigation open or closed on small screens."""
         return self.asset("Callbacks/Menu.js", url=False)
