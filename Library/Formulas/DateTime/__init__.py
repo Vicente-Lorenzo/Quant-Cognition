@@ -1,3 +1,4 @@
+"""The current date and time formulas: re-exports the `*_now` functions."""
 from Library.Formulas.DateTime.Now import (
     datetime_now,
     datetime_ms_now,
