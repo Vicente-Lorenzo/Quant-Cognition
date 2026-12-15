@@ -171,6 +171,32 @@ class ExecutorAPI:
         except psutil.Error:
             return peak
 
+    def _admit_(self, run: RunAPI) -> bool:
+        """
+        Writes a cycle run's first row unless a live run of the same task, cycle and attempt already holds it.
+
+        A manual workflow run and the daemon can both start a ready task in the gap before either runner has written its
+        row; an advisory lock on the key makes the check and the insert one step, so the second runner sees the first.
+        Services are left out: their supervision already keeps one live run each.
+
+        Returns:
+            Whether this runner holds the run; when not, it must exit without starting anything.
+        """
+        if run.CID is None or run.Kind == Kind.Service.name:
+            self._persist_(run)
+            return True
+        key = f"Run Admit {run.CID} {run.TID} {run.Retry}"
+        with PostgresDatabaseAPI(database=self._database_) as db:
+            db.executeone(QueryAPI("SELECT pg_advisory_lock(hashtext(:key:))"), key=key)
+            try:
+                condition = '"CID" = :cid: AND "TID" = :tid: AND "Retry" = :retry: AND "Status" NOT IN (:success:, :failure:, :halted:)'
+                if db.first(schema=RunAPI.Schema, table=RunAPI.Table, condition=condition, parameters={"cid": run.CID, "tid": run.TID, "retry": run.Retry, "success": RunStatus.Success.name, "failure": RunStatus.Failure.name, "halted": RunStatus.Halted.name}) is not None: return False
+                run._db_ = db
+                run.save(by="Scheduler")
+                run._db_ = None
+                return True
+            finally: db.executeone(QueryAPI("SELECT pg_advisory_unlock(hashtext(:key:))"), key=key)
+
     def _persist_(self, run: RunAPI) -> None:
         with PostgresDatabaseAPI(database=self._database_) as db:
             run._db_ = db
@@ -233,13 +259,15 @@ class ExecutorAPI:
         except Exception:
             return offset
 
-    def run(self, task: TaskAPI, *, cycle: Union[str, None] = None, retry: int = 0, manual: bool = False, arguments: Union[str, None] = None, auditor: Union[str, None] = None) -> RunAPI:
+    def run(self, task: TaskAPI, *, cycle: Union[str, None] = None, retry: int = 0, manual: bool = False, arguments: Union[str, None] = None, auditor: Union[str, None] = None) -> Union[RunAPI, None]:
         artifact = TaskType.parse(task.Type)
         label = artifact.name if isinstance(artifact, TaskType) else str(task.Type)
         kind = Kind.Service.name if Kind.parse(task.Kind) is Kind.Service else Kind.Manual.name if manual else Kind.Scheduled.name
         arguments = arguments if arguments is not None else task.Arguments
         run = RunAPI(UID=uuid.uuid4().hex, CID=cycle, TID=task.UID, Kind=kind, Status=RunStatus.Waiting.name, Retry=retry, Arguments=arguments, Auditor=auditor, Heartbeat=utc_now())
-        self._persist_(run)
+        if not self._admit_(run):
+            self._log_.info(lambda: f"Run Launch: Skipped ({task.Name}) · Already Running In Its Cycle")
+            return None
         started, clock = utc_now(), time.monotonic()
         run.Status, run.StartedAt, run.Heartbeat = RunStatus.Initializing.name, started, started
         self._persist_(run)

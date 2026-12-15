@@ -449,6 +449,47 @@ def test_manual_cycle_advances(scheduler, tmp_path):
     cycles = ManagerAPI(database=DATABASE).cycles(workflow="wf-manual")
     assert cycles[0]["Status"] == RunStatus.Success.name
 
+def _cycle_task_(tmp_path, wid: str, tid: str, body: str):
+    """Saves a workflow with one scheduled task running the given script, opens a manual cycle and returns the task."""
+    script = tmp_path / f"{tid}.py"
+    script.write_text(body, encoding="utf-8")
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        WorkflowAPI(UID=wid, Name=wid, Owner="owner", Enabled=True, db=conn).save(by="Test")
+        TaskAPI(UID=tid, Name=tid, Owner="owner", WID=wid, Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, db=conn).save(by="Test")
+        task = TaskAPI(UID=tid, db=conn, autoload=True)
+    task._db_ = None
+    opened(f"{wid}-cycle", wid, kind="Manual")
+    return task
+
+def _cycle_runs_(cid: str, tid: str) -> list:
+    """Returns every run of a task in a cycle."""
+    with PostgresDatabaseAPI(database=DATABASE) as conn: return conn.records(schema=RunAPI.Schema, table=RunAPI.Table, condition='"CID" = :cid: AND "TID" = :tid:', parameters={"cid": cid, "tid": tid})
+
+def test_a_task_live_in_its_cycle_is_not_started_again_and_an_ended_one_is(scheduler, tmp_path):
+    """A second start of the same task, cycle and attempt is refused while the first is live, and allowed once it ended."""
+    task = _cycle_task_(tmp_path, "wf-admit", "admit-a", "import sys\nsys.exit(0)\n")
+    with PostgresDatabaseAPI(database=DATABASE) as conn:
+        RunAPI(UID="live-run", CID="wf-admit-cycle", TID="admit-a", Kind=Kind.Manual.name, Status=RunStatus.Running.name, Retry=0, Heartbeat=utc_now(), db=conn).save(by="Test")
+    assert ExecutorAPI(database=DATABASE).run(task, cycle="wf-admit-cycle") is None
+    assert [row["UID"] for row in _cycle_runs_("wf-admit-cycle", "admit-a")] == ["live-run"]
+    assert ExecutorAPI(database=DATABASE).run(task, cycle="wf-admit-cycle", retry=1).Status == RunStatus.Success.name
+    with PostgresDatabaseAPI(database=DATABASE) as conn: conn.executeone(QueryAPI('UPDATE "Scheduler"."Run" SET "Status" = :status: WHERE "UID" = :uid:'), status=RunStatus.Failure.name, uid="live-run")
+    assert ExecutorAPI(database=DATABASE).run(task, cycle="wf-admit-cycle").Status == RunStatus.Success.name
+
+def test_two_runners_racing_for_one_task_start_it_once(scheduler, tmp_path):
+    """The manual dispatch and the daemon starting the same ready task together give one run, the other runner stands down."""
+    task = _cycle_task_(tmp_path, "wf-race", "race-a", "import time\ntime.sleep(1)\n")
+    results, barrier = [], threading.Barrier(2)
+    def start():
+        """Starts the task once both threads are ready."""
+        barrier.wait(timeout=10)
+        results.append(ExecutorAPI(database=DATABASE).run(task, cycle="wf-race-cycle"))
+    threads = [threading.Thread(target=start) for _ in range(2)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=60)
+    assert sorted(result is None for result in results) == [False, True]
+    assert len(_cycle_runs_("wf-race-cycle", "race-a")) == 1
+
 def test_scheduleless_workflow_is_manual_only(scheduler):
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-idle", Name="Idle", Owner="owner", Enabled=True, db=conn).save(by="Test")
