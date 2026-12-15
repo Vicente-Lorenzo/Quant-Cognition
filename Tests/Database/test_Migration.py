@@ -1,9 +1,11 @@
 """Tests of the table rebuild behind `migrate`: the copy statement, column order, foreign keys and recovery from a failure.
 
-The tests that take `probe` need a live Postgres; the others only build statements.
+The tests that take `probe` or `scratch` need a live Postgres; the others only build statements.
 """
 import pytest
+from Library.Database.Dataframe import pl
 from Library.Database.Query import QueryAPI
+from Library.Database import Text, PrimaryKey
 from Library.Database.Database import DatabaseAPI
 from Library.Database.Oracle import OracleDatabaseAPI
 from Library.Database.Postgres import PostgresDatabaseAPI
@@ -15,8 +17,8 @@ def build(driver):
     return driver.__new__(driver)
 
 def carry(driver, columns='"UID", "Ask"'):
-    """Returns the copy statement a dialect builds for a rebuild of Market.Tick."""
-    return build(driver)._carry_(schema="Market", table="Tick", columns=columns, source="source")
+    """Returns the copy statement a dialect builds for a rebuild of Store.Item."""
+    return build(driver)._carry_(schema="Store", table="Item", columns=columns, source="source")
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_carry_copies_every_column(driver):
@@ -28,7 +30,7 @@ def test_carry_copies_every_column(driver):
 
 def test_carry_base_is_a_plain_insert():
     """The base copy is a plain insert that knows nothing of identities."""
-    statement = DatabaseAPI._carry_(build(PostgresDatabaseAPI), schema="Market", table="Tick", columns='"UID"', source="source")
+    statement = DatabaseAPI._carry_(build(PostgresDatabaseAPI), schema="Store", table="Item", columns='"UID"', source="source")
     assert statement.startswith("INSERT INTO")
     assert "IDENTITY" not in statement.upper()
 
@@ -39,8 +41,8 @@ def test_carry_postgres_overrides_the_identity():
 def test_carry_microsoft_brackets_the_insert():
     """The SQL Server copy turns IDENTITY_INSERT on before the insert and off after it, only for a table with an identity."""
     statement = carry(MicrosoftDatabaseAPI)
-    assert statement.index("SET IDENTITY_INSERT [Market].[Tick] ON") < statement.index("INSERT INTO")
-    assert statement.index("INSERT INTO") < statement.index("SET IDENTITY_INSERT [Market].[Tick] OFF")
+    assert statement.index("SET IDENTITY_INSERT [Store].[Item] ON") < statement.index("INSERT INTO")
+    assert statement.index("INSERT INTO") < statement.index("SET IDENTITY_INSERT [Store].[Item] OFF")
     assert statement.count("TableHasIdentity") == 2
 
 def test_carry_oracle_restores_the_identity():
@@ -66,27 +68,27 @@ def ordered(driver, columns):
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_disordered_accepts_the_declared_order(driver):
     """A table in its declared column order is not disordered."""
-    assert ordered(driver, ["UID", "Ask", "Bid"]).disordered(schema="Market", table="Tick") is False
+    assert ordered(driver, ["UID", "Ask", "Bid"]).disordered(schema="Store", table="Item") is False
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_disordered_rejects_a_drifted_order(driver):
     """A table with the same columns in another order is disordered."""
-    assert ordered(driver, ["UID", "Bid", "Ask"]).disordered(schema="Market", table="Tick") is True
+    assert ordered(driver, ["UID", "Bid", "Ask"]).disordered(schema="Store", table="Item") is True
 
 def test_disordered_ignores_an_unknown_table():
     """A table that does not exist is not disordered."""
-    assert ordered(PostgresDatabaseAPI, []).disordered(schema="Market", table="Tick") is False
+    assert ordered(PostgresDatabaseAPI, []).disordered(schema="Store", table="Item") is False
 
 def test_disordered_needs_a_table():
     """Without a table there is nothing to be disordered."""
-    assert ordered(PostgresDatabaseAPI, ["UID"]).disordered(schema="Market", table=None) is False
+    assert ordered(PostgresDatabaseAPI, ["UID"]).disordered(schema="Store", table=None) is False
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_realign_declines_without_a_source(driver):
     """`realign` does nothing, and never connects, without both the temporary copy and the table."""
     instance = build(driver)
-    assert instance.realign(schema="Market", table="Tick", source=None) is instance
-    assert instance.realign(schema="Market", table=None, source="Tick_a1b2c3d4") is instance
+    assert instance.realign(schema="Store", table="Item", source=None) is instance
+    assert instance.realign(schema="Store", table=None, source="Item_a1b2c3d4") is instance
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_realign_reads_a_catalog(driver):
@@ -181,3 +183,13 @@ def test_a_rebuild_resumes_the_identity_after_the_copied_rows(probe):
     probe.executeone(Q(f"""INSERT INTO "{_SCHEMA_}"."Counter" ("Name", "Value") VALUES ('d', 1.0)"""), admin=False)
     rows = probe.executeone(Q(f'SELECT "Name", "UID" FROM "{_SCHEMA_}"."Counter" ORDER BY "UID"'), admin=False).fetchall(legacy=False)
     assert probe._records_(rows) == [{"Name": "a", "UID": 1}, {"Name": "b", "UID": 2}, {"Name": "c", "UID": 3}, {"Name": "d", "UID": 4}]
+
+def test_text_round_trips_a_large_value_without_drift(scratch):
+    """A fresh `Text` table matches its own structure, and a 100,000-character value reads back whole."""
+    structure = {"UID": PrimaryKey(pl.Int64), "Content": Text}
+    scratch.create(schema="Scratch", table="Large", structure=structure)
+    assert not scratch.diff(schema="Scratch", table="Large", structure=structure)
+    content = "x" * 100_000
+    scratch.insert(schema="Scratch", table="Large", data={"UID": 1, "Content": content})
+    condition, parameters = scratch.compare("UID", "=", 1)
+    assert scratch.first(schema="Scratch", table="Large", condition=condition, parameters=parameters)["Content"] == content

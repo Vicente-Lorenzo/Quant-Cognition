@@ -68,7 +68,7 @@ class ForeignKey:
 
 class Text:
     """
-    Marks a structure column as unbounded text: declare the column as the class itself (`"Content": Text`).
+    Marks a structure column as unbounded text: declare the column as the class itself or an instance (`"Content": Text`).
 
     A plain string column becomes a bounded type on some dialects (`VARCHAR2(4000)` on Oracle), too short for
     free text such as a log record. `Text` maps to each dialect's unbounded type (`TEXT` on Postgres,
@@ -108,8 +108,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         float: pl.Float64,
         str: pl.String,
         datetime.date: pl.Date,
-        datetime.datetime: pl.Datetime,
-        Text: pl.String
+        datetime.datetime: pl.Datetime
     }
 
     # Polars type to SQL type, set by each dialect: the name the catalog reports, then the name CREATE TABLE declares
@@ -354,6 +353,11 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         if not frames: return pl.DataFrame()
         return pl.concat(frames, how="vertical_relaxed") if isinstance(frames[0], pl.DataFrame) else pd.concat(frames)
 
+    @staticmethod
+    def _unbounded_(dtype) -> bool:
+        """Returns whether a structure dtype is `Text`, the class or an instance."""
+        return dtype is Text or isinstance(dtype, Text)
+
     @classmethod
     def _normalize_(cls, dtype) -> type:
         """
@@ -369,6 +373,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             TypeError: If the dtype is none of those.
         """
         if isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)): dtype = dtype.dtype
+        if cls._unbounded_(dtype): return pl.String
         dtype = cls._PYTHON_DATATYPE_MAPPING_.get(dtype, dtype)
         if isinstance(dtype, type) and issubclass(dtype, pl.DataType): return dtype
         if isinstance(dtype, pl.DataType): return dtype.__class__
@@ -393,7 +398,8 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         """
         inner = dtype.dtype if isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)) else dtype
         # Text and an aware Datetime have their own entries; normalizing first would fold them into String and naive Datetime.
-        return mapping[inner] if inner is Text or isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
+        if cls._unbounded_(inner): return mapping[Text]
+        return mapping[inner] if isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
 
     def _target_(self, schema: str, table: str) -> str:
         """Returns the quoted `schema.table` name every statement is written against."""
@@ -1597,28 +1603,30 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         return self
 
     def ddl(self, *,
-            database: Union[str, None, Missing] = MISSING,
-            schema: Union[str, None, Missing] = MISSING,
-            table: Union[str, None, Missing] = MISSING,
+            database: Union[str, Sequence, None, Missing] = MISSING,
+            schema: Union[str, Sequence, None, Missing] = MISSING,
+            table: Union[str, Sequence, None, Missing] = MISSING,
             structure: Union[dict, None, Missing] = MISSING) -> str:
         """
         Builds the statement `create()` runs for a table, without a connection.
 
         Args:
-            database: Target database; the statement does not name it (the connection does), so it is accepted
-                only to mirror `create()`.
-            schema: Target schema, defaulting to the handle's.
-            table: Target table, defaulting to the handle's.
+            database: Target database(s); the statement does not name it (the connection does), so a list only
+                repeats it.
+            schema: Target schema(s), defaulting to the handle's; a list gives one statement each.
+            table: Target table(s), defaulting to the handle's; a list gives one statement each.
             structure: The table structure definition, defaulting to the handle's.
 
         Returns:
-            The dialect's `CREATE TABLE` statement.
+            The dialect's `CREATE TABLE` statement, one per line-separated table when a level is a list.
 
         Raises:
             ValueError: If the schema, the table or the structure is missing.
         """
-        schema = schema if schema is not MISSING else self._schema_
-        table = table if table is not MISSING else self._table_
+        # Routed like create(): an omitted level takes the handle's, and a list at any level repeats the call per item
+        routed = self._route_("ddl", database, schema, table, structure=structure)
+        if isinstance(routed, list): return "\n".join(routed)
+        _, schema, table = routed
         structure = structure if structure is not MISSING else self._STRUCTURE_
         if not schema or not table: raise ValueError("Schema and Table must be provided to build a Table definition")
         if not structure: raise ValueError("Structure must be provided to build a Table definition")

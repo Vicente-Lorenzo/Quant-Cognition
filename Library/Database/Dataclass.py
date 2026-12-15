@@ -6,6 +6,7 @@ related record becomes its UID, an enum member its name, and a MISSING value is 
 property that exports as a field would, and `coerce` clears the default such a property leaves on its InitVar.
 """
 import re
+import sys
 import json
 import typing
 import functools
@@ -81,16 +82,18 @@ class DatametaAPI:
         if not (is_prop or is_field or is_private_field):
             raise AttributeError(f"'{cls.__name__}' object has no attribute '{item}'")
         attr_val = f"{name}.{item}" if name and full else name if name else item
-        annotation = ""
+        # A string annotation is read in the module it was written in: the declaring class's, or the getter's
+        annotation, namespace = None, DatametaAPI._namespace_(cls, item)
         if is_prop:
-            annotation = attrs[item].fget.__annotations__.get("return", "")
+            annotation = attrs[item].fget.__annotations__.get("return")
+            namespace = attrs[item].fget.__globals__
         elif is_field:
             annotation = fs[item].type
             if "InitVar" in str(annotation) and is_private_field:
-                annotation = attrs.get("__annotations__", {}).get(item, "")
+                annotation = attrs.get("__annotations__", {}).get(item)
         elif is_private_field:
-            annotation = attrs.get("__annotations__", {}).get(item, "")
-        nested = DatametaAPI._nested_(annotation)
+            annotation = attrs.get("__annotations__", {}).get(item)
+        nested = DatametaAPI._nested_(annotation, namespace)
         return DatametaAPI(cls=nested, name=attr_val, full=full) if nested is not None else attr_val
 
     @staticmethod
@@ -108,25 +111,62 @@ class DatametaAPI:
         return children + [grandchild for child in children for grandchild in DatametaAPI._descendants_(child)]
 
     @staticmethod
-    def _nested_(annotation: Any) -> Union[type, None]:
+    def _namespace_(cls: type, item: str) -> dict:
+        """
+        Returns the globals of the module whose class declares a field, where its string annotation was written.
+
+        Args:
+            cls: The dataclass.
+            item: The field name.
+
+        Returns:
+            The declaring module's globals; the dataclass's own module when no class in its MRO annotates the field.
+        """
+        owner = next((base for base in cls.mro() if item in base.__dict__.get("__annotations__", {})), cls)
+        return getattr(sys.modules.get(owner.__module__), "__dict__", {})
+
+    @staticmethod
+    def _named_(annotation: str, namespace: dict) -> Union[type, None]:
+        """
+        Finds the record a string annotation names: the class the module binds to one of its names, else the first whole-name match.
+
+        Args:
+            annotation: The annotation as written, such as `"CodeAPI"` or `"Union[CodeAPI, None]"`.
+            namespace: The globals of the module the annotation was written in.
+
+        Returns:
+            The `DataclassAPI` subclass named, or None.
+        """
+        names, known = re.findall(r"[A-Za-z_]\w*", annotation), DatametaAPI._descendants_(DataclassAPI)
+        # The module's own binding wins, so a same-named record elsewhere never answers whatever its registration order
+        for name in names:
+            candidate = namespace.get(name)
+            if any(candidate is child for child in known): return candidate
+        # A class defined inside a function is bound in no module, so only its exact name can find it
+        return next((child for child in known if child.__name__ in names), None)
+
+    @staticmethod
+    def _nested_(annotation: Any, namespace: dict) -> Union[type, None]:
         """
         Finds the dataclass an annotation names, so a field holding one resolves to its metadata.
 
         Args:
-            annotation: A class, a typing construct such as a Union, or a string under postponed annotations.
+            annotation: A class, a typing construct such as a Union, an InitVar, a ForwardRef or a string.
+            namespace: The globals of the module the annotation was written in.
 
         Returns:
             The `DataclassAPI` subclass named, or None.
 
-        A class object is matched by identity, a string by whole identifiers: one class name can sit inside
-        another (`TypeAPI` in `SecurityTypeAPI`), so a substring match picks whichever registered first.
+        A class object is matched by identity, a string by the class its module binds to the name, then by whole
+        identifiers: one class name can sit inside another (`TypeAPI` in `SecurityTypeAPI`), and two modules can
+        each define a class of the same name.
         """
-        if isinstance(annotation, type) and not typing.get_args(annotation): return annotation if issubclass(annotation, DataclassAPI) else None
-        if not isinstance(annotation, str):
-            for argument in typing.get_args(annotation):
-                if (found := DatametaAPI._nested_(argument)) is not None: return found
-        names = set(re.findall(r"[A-Za-z_]\w*", str(annotation)))
-        return next((child for child in DatametaAPI._descendants_(DataclassAPI) if child.__name__ in names), None)
+        if isinstance(annotation, dataclasses.InitVar): annotation = annotation.type
+        if isinstance(annotation, typing.ForwardRef): annotation = annotation.__forward_arg__
+        if isinstance(annotation, str): return DatametaAPI._named_(annotation, namespace)
+        # A generic alias passes for a type, so its arguments are searched before the class check
+        if arguments := typing.get_args(annotation): return next((nested for argument in arguments if (nested := DatametaAPI._nested_(argument, namespace)) is not None), None)
+        return annotation if isinstance(annotation, type) and issubclass(annotation, DataclassAPI) else None
 
     def __getattr__(self, item: str) -> Any:
         """Resolves an attribute of the dataclass; see `_resolve_`."""

@@ -196,10 +196,12 @@ class DatapointAPI(DataclassAPI):
             result: The frame the insert or upsert returned, or the database handle when it returned nothing.
             columns: The returned columns to assign.
         """
-        if not columns or not hasattr(result, "is_empty") or result.is_empty(): return
-        row = result.row(0, named=True)
+        if isinstance(result, DatabaseAPI) or not columns: return
+        # Read through the handle's own reader, which takes a Polars or a Pandas (legacy) frame alike
+        rows = DatabaseAPI._records_(result)
+        if not rows: return
         for column in columns:
-            if row.get(column) is not None: setattr(self, column, row[column])
+            if rows[0].get(column) is not None: setattr(self, column, rows[0][column])
 
     def _execute_(self, by: str) -> None:
         """

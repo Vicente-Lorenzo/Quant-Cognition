@@ -1,10 +1,11 @@
-"""Tests of `DatapointAPI` on a live Postgres: migration, saving, loading and autosave."""
+"""Tests of `DatapointAPI`: on a live Postgres, and on a stub handle for the statement each save chooses."""
 from typing import Union
 import pytest
 from dataclasses import dataclass
 from Library.Database.Dataframe import pl
 from Library.Database.Database import IdentityKey, PrimaryKey
 from Library.Database.Datapoint import DatapointAPI
+from Library.Database.Postgres import PostgresDatabaseAPI
 
 @dataclass
 class MockDatapoint(DatapointAPI):
@@ -145,3 +146,57 @@ def test_a_primary_identity_is_read_back_and_saved_once(test_db):
     other = IdentityDatapoint(Value="Other", db=test_db)
     other.save(by="Tester")
     assert other.UID != obj.UID and IdentityDatapoint(UID=obj.UID, db=test_db, autoload=True).Value == "Second"
+
+class LedgerAPI(PostgresDatabaseAPI):
+    """Stands in for a database: keeps rows in memory, records each write and returns frames like the real handle."""
+
+    def __init__(self, legacy: bool = False) -> None:
+        """Starts with no rows; `legacy` makes it return Pandas frames, as a legacy handle does."""
+        super().__init__(database="Tests", legacy=legacy)
+        self.rows, self.calls = {}, []
+
+    def insert(self, *, data, returning=None, **target):
+        """Stores the row under the next UID and returns the requested columns of it."""
+        self.calls.append(("insert", sorted(data), returning))
+        uid = len(self.rows) + 1
+        self.rows[uid] = {**data, "UID": uid}
+        return self.frame([{column: self.rows[uid][column] for column in returning}])
+
+    def update(self, *, data, condition, parameters, **target):
+        """Updates the row the parameters key."""
+        self.calls.append(("update", sorted(data), parameters))
+        self.rows[parameters["UID"]].update(data)
+        return self
+
+    def upsert(self, **arguments):
+        """Records the call; a primary identity must never reach it."""
+        self.calls.append(("upsert", arguments))
+        return self
+
+def test_a_fresh_primary_identity_is_inserted_and_read_back():
+    """The first save inserts without the UID and takes the generated one."""
+    ledger = LedgerAPI()
+    entry = IdentityDatapoint(Value="First", db=ledger)
+    entry.save(by="Tester")
+    assert entry.UID == 1
+    assert ledger.calls == [("insert", ["UpdatedAt", "UpdatedBy", "Value"], ["UID"])]
+
+def test_a_saved_primary_identity_updates_its_own_row():
+    """Once the UID is set, a save updates that row instead of adding one."""
+    ledger = LedgerAPI()
+    entry = IdentityDatapoint(Value="First", db=ledger)
+    entry.save(by="Tester")
+    entry.Value = "Second"
+    entry.save(by="Tester")
+    assert len(ledger.rows) == 1 and ledger.rows[1]["Value"] == "Second"
+    assert [call[0] for call in ledger.calls] == ["insert", "update"] and ledger.calls[1][2] == {"UID": 1}
+
+def test_a_legacy_handle_reads_the_primary_identity_back():
+    """A handle returning Pandas frames hands the generated UID back too, so the second save updates."""
+    ledger = LedgerAPI(legacy=True)
+    entry = IdentityDatapoint(Value="First", db=ledger)
+    entry.save(by="Tester")
+    entry.Value = "Second"
+    entry.save(by="Tester")
+    assert entry.UID == 1 and len(ledger.rows) == 1
+    assert [call[0] for call in ledger.calls] == ["insert", "update"]

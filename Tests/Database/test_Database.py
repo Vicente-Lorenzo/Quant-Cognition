@@ -3,7 +3,6 @@
 Each test creates its own database through the `db` fixture. The last one needs no server.
 """
 import pytest
-import oracledb
 from datetime import datetime
 from Library.Database.Dataframe import pl
 from Library.Database.Database import DatabaseAPI
@@ -863,7 +862,8 @@ class _Metadata_:
 
 def test_binary_asks_each_driver_for_its_own_raw_cursor():
     """The raw cursor is binary on Postgres, reads a BLOB as raw bytes on Oracle and is a plain one on SQL Server."""
-    postgres, oracle, microsoft = PostgresDatabaseAPI(database="Quant"), OracleDatabaseAPI(database="Quant"), MicrosoftDatabaseAPI(database="Quant")
+    oracledb = pytest.importorskip("oracledb")
+    postgres, oracle, microsoft = PostgresDatabaseAPI(database="Main"), OracleDatabaseAPI(database="Main"), MicrosoftDatabaseAPI(database="Main")
     postgres._connection_ = oracle._connection_ = microsoft._connection_ = _Connection_()
     assert postgres._raw_().binary is True
     cursor = oracle._raw_()

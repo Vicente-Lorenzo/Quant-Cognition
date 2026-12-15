@@ -97,9 +97,74 @@ class HolderClass(DataclassAPI):
     plain: Union[TypeAPI, None] = None
     postponed: "Union[SecurityTypeAPI, None]" = None
 
+    @property
+    def derived(self) -> SecurityTypeAPI:
+        """Returns the held security, so its metadata comes from the return annotation."""
+        return self.security
+
 def test_nested_metadata_matches_whole_class_names():
     """A nested record's class is found by its whole name, so `TypeAPI` never answers for `SecurityTypeAPI`."""
     assert HolderClass.ID.security.asset == "security"
     assert HolderClass.ID.plain.kind == "plain"
     assert HolderClass.ID.postponed.asset == "postponed"
     with pytest.raises(AttributeError): _ = HolderClass.ID.security.kind
+
+def test_nested_metadata_reads_a_property_return_annotation():
+    """A property returning a record resolves to that record's metadata through its return annotation."""
+    assert HolderClass.ID.derived._cls_ is SecurityTypeAPI and HolderClass.ID.derived.asset == "derived"
+
+def test_plain_fields_stay_plain_names():
+    """A field holding a record resolves to metadata, while a plain field stays its column name."""
+    assert HolderClass.ID.plain._cls_ is TypeAPI
+    assert TypeAPI.ID.kind == "kind" and isinstance(TypeAPI.ID.kind, str)
+
+def _shadow_() -> type:
+    """Builds a record named `CodeAPI` before the module's own, so a lookup by name alone finds it first."""
+    @dataclass(kw_only=True)
+    class CodeAPI(DataclassAPI):
+        """The shadow: the same name, another field."""
+
+        shadow: str = ""
+    return CodeAPI
+
+# Kept alive so the shadow stays registered as a subclass for the whole session
+_SHADOW_ = _shadow_()
+
+@dataclass(kw_only=True)
+class CodeAPI(DataclassAPI):
+    """The record this module binds to the name."""
+
+    code: str = ""
+
+@dataclass(kw_only=True)
+class OwnerClass(DataclassAPI):
+    """A record naming `CodeAPI` through a string annotation."""
+
+    kind: "CodeAPI" = None
+
+def test_nested_metadata_resolves_a_string_through_the_owner_module():
+    """Of two records named alike, a string annotation finds the one its module binds, whichever registered first."""
+    assert OwnerClass.ID.kind._cls_ is CodeAPI and OwnerClass.ID.kind.code == "kind"
+    with pytest.raises(AttributeError): _ = OwnerClass.ID.kind.shadow
+
+def test_nested_metadata_falls_back_to_the_exact_name_of_a_local_class():
+    """A record defined inside a function is in no module's globals, so its string annotation resolves by exact name."""
+    @dataclass(kw_only=True)
+    class NoteAPI(DataclassAPI):
+        """A record whose name is contained in the next one's."""
+
+        text: str = ""
+
+    @dataclass(kw_only=True)
+    class FootNoteAPI(DataclassAPI):
+        """The record the annotation names."""
+
+        page: int = 0
+
+    @dataclass(kw_only=True)
+    class PageAPI(DataclassAPI):
+        """A record naming the local class through a string."""
+
+        foot: "FootNoteAPI" = None
+
+    assert PageAPI.ID.foot._cls_ is FootNoteAPI and PageAPI.OID.foot.page == "foot.page"

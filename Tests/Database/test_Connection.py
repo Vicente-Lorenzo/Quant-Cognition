@@ -53,15 +53,15 @@ def dialed(monkeypatch):
     return opened
 
 def origin(**kwargs):
-    """Returns a connected handle on the Quant database, to clone from."""
-    db = PostgresDatabaseAPI(database="Quant", **kwargs)
+    """Returns a connected handle on the Main database, to clone from."""
+    db = PostgresDatabaseAPI(database="Main", **kwargs)
     db.connect()
     return db
 
 def descend(db, **kwargs):
     """Returns a connected clone that differs from its origin only in schema and table."""
     # The arguments a forwarded call passes, so the clone is the one the library itself would use
-    clone = db.clone(database=db._database_, schema="Market", table="Tick", admin=db._admin_, **kwargs)
+    clone = db.clone(database=db._database_, schema="Store", table="Item", admin=db._admin_, **kwargs)
     clone.connect()
     return clone
 
@@ -82,7 +82,7 @@ def test_scope_clone_keeps_its_own_cursor(dialed):
 def test_another_database_dials_out(dialed):
     """A clone on another database opens a connection of its own."""
     db = origin()
-    clone = db.clone(database="Other", schema="Market", table="Tick", admin=False)
+    clone = db.clone(database="Other", schema="Store", table="Item", admin=False)
     clone.connect()
     assert len(dialed) == 2
     assert clone._borrowed_ is False
@@ -90,7 +90,7 @@ def test_another_database_dials_out(dialed):
 def test_admin_never_borrows(dialed):
     """An administrative clone opens a connection of its own."""
     db = origin()
-    clone = db.clone(database="Quant", schema="Market", table="Tick", admin=True)
+    clone = db.clone(database="Main", schema="Store", table="Item", admin=True)
     clone.connect()
     assert len(dialed) == 2
     assert clone._borrowed_ is False
@@ -98,7 +98,7 @@ def test_admin_never_borrows(dialed):
 def test_explicit_admin_connect_never_borrows(dialed):
     """Asking for the administrative connection at connect time also opens a new one."""
     db = origin()
-    clone = db.clone(database="Quant", schema="Market", table="Tick", admin=False)
+    clone = db.clone(database="Main", schema="Store", table="Item", admin=False)
     clone.connect(admin=True)
     assert len(dialed) == 2
     assert clone._borrowed_ is False
@@ -113,7 +113,7 @@ def test_transactional_connection_never_borrows(dialed):
 def test_disconnected_origin_is_not_borrowed_from(dialed):
     """A clone of a disconnected origin opens its own connection."""
     db = origin()
-    clone = db.clone(database="Quant", schema="Market", table="Tick", admin=False)
+    clone = db.clone(database="Main", schema="Store", table="Item", admin=False)
     db.disconnect()
     clone.connect()
     assert clone._borrowed_ is False
@@ -146,7 +146,7 @@ def test_origin_closes_the_connection_once(dialed):
 def test_owned_connection_still_closes(dialed):
     """A clone with its own connection closes it, and leaves its origin's open."""
     db = origin()
-    clone = db.clone(database="Other", schema="Market", table="Tick", admin=False)
+    clone = db.clone(database="Other", schema="Store", table="Item", admin=False)
     clone.connect()
     clone.disconnect()
     assert dialed[1].closed is True
@@ -154,51 +154,51 @@ def test_owned_connection_still_closes(dialed):
 
 def test_scope_binds_one_connection(dialed):
     """Every attach inside a scope reuses one connection."""
-    with PostgresDatabaseAPI.scope(database="Quant"):
+    with PostgresDatabaseAPI.scope(database="Main"):
         for _ in range(5):
-            with PostgresDatabaseAPI.attach(database="Quant") as db: db.executeone
+            with PostgresDatabaseAPI.attach(database="Main") as db: db.executeone
     assert len(dialed) == 1
 
 def test_scope_is_lazy(dialed):
     """A scope that attaches nothing opens no connection."""
-    with PostgresDatabaseAPI.scope(database="Quant"): pass
+    with PostgresDatabaseAPI.scope(database="Main"): pass
     assert len(dialed) == 0
 
 def test_scope_releases_on_exit(dialed):
     """A scope closes its connection when the block ends."""
-    with PostgresDatabaseAPI.scope(database="Quant"):
-        with PostgresDatabaseAPI.attach(database="Quant"): pass
+    with PostgresDatabaseAPI.scope(database="Main"):
+        with PostgresDatabaseAPI.attach(database="Main"): pass
     assert dialed[0].closed is True
 
 def test_scope_releases_when_the_block_raises(dialed):
     """A scope closes its connection when the block raises."""
     with pytest.raises(RuntimeError):
-        with PostgresDatabaseAPI.scope(database="Quant"):
-            with PostgresDatabaseAPI.attach(database="Quant"): pass
+        with PostgresDatabaseAPI.scope(database="Main"):
+            with PostgresDatabaseAPI.attach(database="Main"): pass
             raise RuntimeError("boom")
     assert dialed[0].closed is True
 
 def test_attach_without_a_scope_opens_its_own(dialed):
     """Outside a scope each attach opens a connection and closes it."""
     for _ in range(3):
-        with PostgresDatabaseAPI.attach(database="Quant"): pass
+        with PostgresDatabaseAPI.attach(database="Main"): pass
     assert len(dialed) == 3
     assert all(connection.closed for connection in dialed)
 
 def test_scope_does_not_serve_another_database(dialed):
     """An attach on another database does not get the scope's connection."""
-    with PostgresDatabaseAPI.scope(database="Quant"):
-        with PostgresDatabaseAPI.attach(database="Quant"): pass
+    with PostgresDatabaseAPI.scope(database="Main"):
+        with PostgresDatabaseAPI.attach(database="Main"): pass
         with PostgresDatabaseAPI.attach(database="Other"): pass
     assert len(dialed) == 2
 
 def test_nested_scopes_restore_the_outer_binding(dialed):
     """An inner scope has its own connection, and the outer one is bound again after it."""
-    with PostgresDatabaseAPI.scope(database="Quant"):
-        with PostgresDatabaseAPI.attach(database="Quant") as outer: first = outer
-        with PostgresDatabaseAPI.scope(database="Quant"):
-            with PostgresDatabaseAPI.attach(database="Quant") as inner: assert inner is not first
-        with PostgresDatabaseAPI.attach(database="Quant") as again: assert again is first
+    with PostgresDatabaseAPI.scope(database="Main"):
+        with PostgresDatabaseAPI.attach(database="Main") as outer: first = outer
+        with PostgresDatabaseAPI.scope(database="Main"):
+            with PostgresDatabaseAPI.attach(database="Main") as inner: assert inner is not first
+        with PostgresDatabaseAPI.attach(database="Main") as again: assert again is first
     assert len(dialed) == 2
 
 def test_scope_does_not_leak_across_threads(dialed):
@@ -206,9 +206,9 @@ def test_scope_does_not_leak_across_threads(dialed):
     seen = []
     def worker():
         """Attaches from the other thread and records the handle it got."""
-        with PostgresDatabaseAPI.attach(database="Quant") as db: seen.append(db)
-    with PostgresDatabaseAPI.scope(database="Quant"):
-        with PostgresDatabaseAPI.attach(database="Quant") as mine:
+        with PostgresDatabaseAPI.attach(database="Main") as db: seen.append(db)
+    with PostgresDatabaseAPI.scope(database="Main"):
+        with PostgresDatabaseAPI.attach(database="Main") as mine:
             thread = threading.Thread(target=worker)
             thread.start()
             thread.join()

@@ -6,8 +6,6 @@ import subprocess
 import sys
 
 import pytest
-import oracledb
-import pymssql
 from datetime import date
 from types import SimpleNamespace
 
@@ -19,6 +17,7 @@ from Library.Database.Postgres import PostgresDatabaseAPI
 from Library.Database.Microsoft import MicrosoftDatabaseAPI
 _DRIVERS_ = (PostgresDatabaseAPI, MicrosoftDatabaseAPI, OracleDatabaseAPI)
 _STRUCTURE_ = {"UID": IdentityKey(pl.Int64), "Name": PrimaryKey(pl.String), "Content": Text, "Value": pl.Float64}
+_TEXTS_ = {"UID": PrimaryKey(pl.String), "Content": Text, "Note": Text(), "Count": pl.Int64}
 
 class _Recorder_:
     """Stands in for `executeone`: records each statement and its values, and answers a fetch with one row."""
@@ -51,6 +50,7 @@ def recorded(driver, **kwargs):
 
 def test_microsoft_reads_every_binary_described_type_as_its_value():
     """A date that pymssql describes as BINARY reads as a date, and a real binary still reads as bytes."""
+    pymssql = pytest.importorskip("pymssql")
     db = MicrosoftDatabaseAPI()
     db._cursor_ = SimpleNamespace(description=[("Day", pymssql.BINARY, None, None, None, None, None), ("Blob", pymssql.BINARY, None, None, None, None, None)])
     frame = db._frame_([(date(2026, 1, 2), b"x")], legacy=False)
@@ -58,14 +58,17 @@ def test_microsoft_reads_every_binary_described_type_as_its_value():
 
 @pytest.mark.parametrize("driver, declared, checked", ((PostgresDatabaseAPI, "TEXT", "text"), (MicrosoftDatabaseAPI, "NVARCHAR(MAX)", "nvarchar"), (OracleDatabaseAPI, "CLOB", "CLOB")))
 def test_text_declares_each_dialects_unbounded_type(driver, declared, checked):
-    """`Text` creates and checks each dialect's unbounded type, and reads as a string."""
-    assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, Text) == declared
-    assert driver._mapped_(driver._CHECK_DATATYPE_MAPPING_, Text) == checked
-    assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, pl.String) != "CLOB"
-    assert driver._normalize_(Text) is pl.String
+    """`Text`, the class or an instance, creates and checks each dialect's unbounded type, and reads as a string."""
+    for dtype in (Text, Text()):
+        assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, dtype) == declared
+        assert driver._mapped_(driver._CHECK_DATATYPE_MAPPING_, dtype) == checked
+        assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, pl.String) != "CLOB"
+    assert driver._normalize_(Text) is pl.String and driver._normalize_(Text()) is pl.String
+    assert driver._mapped_(driver._CREATE_DATATYPE_MAPPING_, PrimaryKey(Text())) == declared
 
 def test_oracle_fetches_a_character_lob_as_a_string():
     """Both Oracle fetch handlers read a character LOB as text and leave any other column to the driver."""
+    oracledb = pytest.importorskip("oracledb")
     cursor = SimpleNamespace(arraysize=100, var=lambda kind, arraysize: (kind, arraysize))
     for kind in (oracledb.DB_TYPE_CLOB, oracledb.DB_TYPE_NCLOB):
         assert OracleDatabaseAPI._text_(cursor, SimpleNamespace(type_code=kind)) == (oracledb.DB_TYPE_LONG, 100)
@@ -82,6 +85,32 @@ def test_ddl_builds_a_table_without_a_connection(driver):
     assert f"PRIMARY KEY ({instance._quoted_('Name')})" in statement
     assert instance.ddl(schema="Other", table="Other", structure=_STRUCTURE_) == instance.ddl(structure=_STRUCTURE_).replace(instance._target_("Probe", "Probe"), instance._target_("Other", "Other"))
     assert not instance.connected()
+
+@pytest.mark.parametrize("driver, expected", (
+    (PostgresDatabaseAPI, 'CREATE TABLE "Probe"."Probe" (\n    "UID" VARCHAR,\n    "Content" TEXT,\n    "Note" TEXT,\n    "Count" BIGINT,\n    PRIMARY KEY ("UID")\n);'),
+    (MicrosoftDatabaseAPI, 'CREATE TABLE [Probe].[Probe] (\n    [UID] NVARCHAR(450),\n    [Content] NVARCHAR(MAX),\n    [Note] NVARCHAR(MAX),\n    [Count] BIGINT,\n    PRIMARY KEY ([UID])\n);'),
+    (OracleDatabaseAPI, 'CREATE TABLE "Probe"."Probe" (\n    "UID" VARCHAR2(4000),\n    "Content" CLOB,\n    "Note" CLOB,\n    "Count" NUMBER(19),\n    PRIMARY KEY ("UID")\n);')
+))
+def test_ddl_renders_each_dialect_exactly(driver, expected):
+    """Each dialect's statement in full: its quoting, its type names, `Text` as its unbounded type and the key clause."""
+    instance = driver(database="Tests")
+    assert instance.ddl(schema="Probe", table="Probe", structure=_TEXTS_).strip() == expected
+    assert not instance.connected()
+
+def test_ddl_reads_the_handle_structure_and_location():
+    """With no arguments `ddl` takes the handle's schema, table and declared structure."""
+    instance = PostgresDatabaseAPI(database="Tests", schema="Probe", table="Probe")
+    instance._STRUCTURE_ = {"UID": PrimaryKey(pl.Int64)}
+    assert instance.ddl().strip() == 'CREATE TABLE "Probe"."Probe" (\n    "UID" BIGINT,\n    PRIMARY KEY ("UID")\n);'
+
+def test_ddl_builds_one_statement_per_table():
+    """A list of tables gives one statement each, joined by a line break."""
+    statement = PostgresDatabaseAPI(database="Tests").ddl(schema="Probe", table=("First", "Second"), structure={"UID": pl.Int64})
+    assert statement.count("CREATE TABLE") == 2 and '"Probe"."First"' in statement and '"Probe"."Second"' in statement
+
+def test_ddl_needs_no_database():
+    """The statement never names the database, so a handle without one still builds it."""
+    assert PostgresDatabaseAPI().ddl(schema="Probe", table="Probe", structure={"UID": pl.Int64}).startswith("CREATE TABLE")
 
 @pytest.mark.parametrize("driver", _DRIVERS_)
 def test_ddl_needs_a_table_and_a_structure(driver):
@@ -190,6 +219,26 @@ def test_oracle_upsert_selects_the_returning_columns_by_the_natural_key():
     assert recorder.statements[0].startswith("MERGE INTO") and "RETURNING" not in recorder.statements[0]
     assert recorder.statements[1] == 'SELECT "UID" FROM "Probe"."Probe" WHERE ("Name" = :Name_0: AND "Region" = :Region_0:) OR ("Name" = :Name_1: AND "Region" = :Region_1:)'
     assert recorder.bindings[0] == recorder.bindings[1] and len(frame) == 1
+
+def test_oracle_upsert_reads_back_once_per_chunk():
+    """Rows split over several statements are merged and read back chunk by chunk, and every row is returned."""
+    instance, recorder = recorded(OracleDatabaseAPI)
+    instance._PARAMETER_LIMIT_ = 2
+    frame = instance.upsert(data=[{"Name": name, "Value": 1.0} for name in "ABC"], key="Name", returning="UID")
+    assert [statement.split()[0] for statement in recorder.statements] == ["MERGE", "SELECT"] * 3
+    assert frame.height == 3
+
+def test_oracle_upsert_reads_a_single_row_back_by_every_key_column():
+    """A single row is read back on every column of a composite key, bound by plain name like the merge."""
+    instance, recorder = recorded(OracleDatabaseAPI)
+    instance.upsert(data={"Name": "A", "Day": 1, "Value": 1.0}, key=["Name", "Day"], returning="UID")
+    assert recorder.statements[1] == 'SELECT "UID" FROM "Probe"."Probe" WHERE ("Name" = :Name: AND "Day" = :Day:)'
+    assert recorder.bindings[1] == {"Name": "A", "Day": 1, "Value": 1.0}
+
+def test_oracle_keyed_select_compiles_to_numbered_placeholders():
+    """The read-back of several rows compiles to Oracle's numbered placeholders, one per key and row in order."""
+    sql, configuration = QueryAPI(OracleDatabaseAPI(database="Tests")._keyed_('"Probe"."Probe"', ["Name"], ["UID"], rows=2)).compile(OracleDatabaseAPI._PARAMETER_TOKEN_)
+    assert sql == 'SELECT "UID" FROM "Probe"."Probe" WHERE ("Name" = :1) OR ("Name" = :2)' and configuration == ["Name_0", "Name_1"]
 
 def test_oracle_keyed_select_binds_a_single_row_by_name():
     """The Oracle read-back of a single row binds its key under the plain column name."""
