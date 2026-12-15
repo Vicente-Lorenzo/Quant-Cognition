@@ -18,8 +18,15 @@ from Library.Utility.Datetime import datetime_to_epoch, utc_now
 from Library.Utility.Progress import Phase, ProgressAPI
 
 class BudgetAPI:
+    """Samples the Market processes and the newest tick rows to measure CPU, memory, connections and tick delay."""
 
     def __init__(self, *, database: str = "Quant", seconds: float = 300.0, every: float = 1.0) -> None:
+        """
+        Args:
+            database: The database to read ticks from.
+            seconds: How long to measure.
+            every: Seconds between two samples.
+        """
         self._database_ = database
         self._seconds_ = seconds
         self._every_ = every
@@ -36,16 +43,46 @@ class BudgetAPI:
 
     @staticmethod
     def _connections_(process: psutil.Process) -> int:
+        """Counts a process's TCP connections to the database port.
+
+        Args:
+            process: The process to inspect.
+
+        Returns:
+            The number of connections to port 5432; 0 when the process is gone or inaccessible.
+        """
         try: return sum(1 for connection in process.net_connections(kind="tcp") if connection.raddr and connection.raddr.port == 5432)
         except psutil.Error: return 0
 
     @staticmethod
     def _percentile_(values: list, share: float) -> float:
+        """Returns a percentile of the values.
+
+        Args:
+            values: The samples.
+            share: The percentile as a fraction, for example 0.90.
+
+        Returns:
+            The inclusive percentile; the only value for a single sample and 0.0 for none.
+        """
         if len(values) < 2: return values[0] if values else 0.0
         return quantiles(values, n=100, method="inclusive")[int(share * 100) - 1]
 
     @staticmethod
     def _visible_(db: PostgresDatabaseAPI, security: int, now: int, seen: set) -> list[float]:
+        """Reads the tick rows of one security that were not seen before.
+
+        Ticks are keyed by a UID whose low bits are the broker's millisecond stamp, so a key range selects the last two minutes.
+
+        Args:
+            db: The open database.
+            security: The security's UID.
+            now: The current epoch in milliseconds.
+            seen: The tick UIDs already counted; extended with the new ones.
+
+        Returns:
+            The delay in seconds between each new tick's stamp and now.
+        """
         shift = TickAPI.bits()
         low, high, mask = (security << shift) | (now - 120_000), (security << shift) | (now + 5_000), (1 << shift) - 1
         frame = db.executeone(QueryAPI('SELECT "UID" FROM "Market"."Tick" WHERE "UID" >= :low: AND "UID" <= :high:'), low=low, high=high).fetchall(legacy=False)
@@ -76,6 +113,7 @@ class BudgetAPI:
     def measure(self, log: LoggingAPI) -> list[dict]:
         """Watches the rows and the processes for the configured time; returns a row per security, one for all and one per process."""
         workers, samples = self._workers_(), {}
+        # The first cpu_percent call only primes the counter; later calls return the share since the previous one
         for process in workers.values():
             try: process.cpu_percent(None)
             except psutil.Error: pass
@@ -97,6 +135,11 @@ class BudgetAPI:
         return rows + [self._cost_(side, measured) for side, measured in sorted(samples.items())]
 
 def main() -> int:
+    """Measures the Market service for `--seconds` and prints one line per row.
+
+    Returns:
+        The exit code, 0 on success.
+    """
     parser = argparse.ArgumentParser(prog="Budget", description="Measures each Market process's CPU, memory, database connections and the delay from a tick to its row, by when each tick is first visible")
     parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
     parser.add_argument("--seconds", type=float, default=300.0)

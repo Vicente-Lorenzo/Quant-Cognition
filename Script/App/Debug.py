@@ -1,3 +1,4 @@
+"""Entry point: runs the web app in Dash debug mode (hot reload and the debugger) for local development."""
 import sys
 from pathlib import Path
 

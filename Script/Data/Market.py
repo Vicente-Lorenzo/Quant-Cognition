@@ -18,6 +18,10 @@ from Script.Data.Live import LiveServiceAPI
 from Script.Data.Service import SupervisorAPI
 
 class MarketServiceAPI(SupervisorAPI):
+    """The supervisor of the two Market processes, `Live` and `History`.
+
+    Respawns a crashed process with a growing backoff, so one never delays the other.
+    """
 
     def __init__(self, *, interval: float = 5.0, backoff: float = 5.0, **kwargs) -> None:
         """
@@ -33,6 +37,11 @@ class MarketServiceAPI(SupervisorAPI):
         return {"Live": "Live", "History": "History"}
 
 def main() -> int:
+    """Runs the Market supervisor, or one of its two feeds when `--feed` names it.
+
+    Returns:
+        The exit code of the service.
+    """
     parser = ArgumentParser(prog="Market")
     parser.add_argument("--feed", default=None, choices=["Live", "History"])
     parser.add_argument("--database", default="Quant")
