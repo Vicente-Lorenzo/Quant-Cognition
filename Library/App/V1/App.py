@@ -1396,18 +1396,11 @@ class AppAPI:
         self._injector_.on_clean_local.reset()
         self._log_.debug(lambda: "Clean Reset Sync: Waiting")
         endpoint = self.endpointize(path=pathname, relative=False)
-        target_memory = self._injector_.on_clean_memory.count(page=endpoint)
-        target_session = self._injector_.on_clean_session.count(page=endpoint)
-        target_local = self._injector_.on_clean_local.count(page=endpoint)
-        # A reload before the stores are empty would bring their old values back; the wait is bounded to about ten seconds
-        attempts = 0
-        while attempts < 1000:
-            if (self._injector_.on_clean_memory.index >= target_memory and
-                self._injector_.on_clean_session.index >= target_session and
-                self._injector_.on_clean_local.index >= target_local):
-                break
-            time.sleep(0.01)
-            attempts += 1
+        # A reload before the stores are empty would bring their old values back; the three waits share ten seconds
+        deadline = time.monotonic() + 10
+        self._injector_.on_clean_memory.wait(self._injector_.on_clean_memory.count(page=endpoint), deadline - time.monotonic())
+        self._injector_.on_clean_session.wait(self._injector_.on_clean_session.count(page=endpoint), deadline - time.monotonic())
+        self._injector_.on_clean_local.wait(self._injector_.on_clean_local.count(page=endpoint), deadline - time.monotonic())
         self._log_.debug(lambda: "Clean Reset Sync: Refreshing")
         refresh = TriggerAPI(**refresh)
         return refresh.trigger().dict()

@@ -27,7 +27,8 @@ class InjectionAPI(ABC):
         self.mapping: dict[str, int] = {}
         self.counter: int = 0
         self.index: int = 0
-        self.lock: threading.RLock = threading.RLock()
+        # A condition, so that `wait` sleeps until a run completes
+        self.lock: threading.Condition = threading.Condition()
     @abstractmethod
     def args(self, is_page: bool) -> list:
         """
@@ -86,10 +87,23 @@ class InjectionAPI(ABC):
         """Counts one completed run."""
         with self.lock:
             self.index += 1
+            self.lock.notify_all()
     def reset(self) -> None:
         """Clears the count of completed runs."""
         with self.lock:
             self.index = 0
+    def wait(self, target: int, timeout: float) -> bool:
+        """
+        Waits until a number of runs have completed since the last reset.
+
+        Args:
+            target: The number of runs to wait for.
+            timeout: The longest wait in seconds.
+
+        Returns:
+            Whether they completed in time.
+        """
+        with self.lock: return self.lock.wait_for(lambda: self.index >= target, max(timeout, 0))
     def count(self, app: bool = True, page: Union[bool, str] = False) -> int:
         """
         Counts the callbacks registered with this injection.
