@@ -14,7 +14,7 @@ Phases run in number order; "Can start" says only what their gates allow.
 
 | Phase | Scope | Gate | Can start |
 |---|---|---|---|
-| **0** | One codebase, two environments — what the first changelist left, the rest of the documentation pass, the Linux run, the defects found while documenting | none | **now, first** |
+| **0** | One codebase, two environments — what the first changelist left, the rest of the documentation pass, the defects found while documenting | none | **now, first** |
 | **1** | Live trading — built 2026-10-21; what remains: notifications live, a pinned deployment, the internet drop, the downtime laboratory, demo before live, the Open API transport; other brokers alongside (1.7) | none | **now** |
 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | 2.3: the fills of Phase 1 | 2.1 and 2.2 now, 2.3 after 1 |
 | **3** | The framework hard pass — speed and simplicity in every module, Logging first | none | now |
@@ -48,9 +48,6 @@ Master (`cAlgo`, `Library`) and Office (`Workarea/tooling`, `Tooling`) share `Ut
 
 ### 0.4 The documentation pass
 `CLAUDE.md` rule 2, module by module. **Done 2026-12-13:** the shared modules and their tests. **Left:** the rest of `Library` (`App/V2`, `System`, `Web`, `Book`, `Strategy`, `Protocol`, `Indicator`, `Scheduler`, `Market`, `Statistic`, `Spotware`, `Model`, `Universe`, then the small ones), `Script`, `Tests` and the C# `Sources` (XML doc comments), about 6,800 docstrings. Documentation only: compare each file's syntax tree without docstrings against its committed version, and run the suite after each module. **Closes when** every file complies.
-
-### 0.5 Portability
-**Done 2026-12-13 on Windows:** the shared modules import under another root name with no database driver, their tests pass in a renamed copy holding nothing else, asset names match case for case, and every text read or write names its encoding. **Done 2026-12-15 on Linux** (this PC's WSL 2, Ubuntu 26.04, login in the vault; own environment, clone and Postgres 18 with TimescaleDB, its `Quant` holding the Universe, the accounts and four tick windows): full suite 2833 passed, 25 skipped, 0 failed. **Left:** the goldens there. **Closes when** they pass.
 
 ### 0.6 Defects found while documenting the shared modules
 Found 2026-12-13 by reading, confirmed by running where marked ✓; none fixed. Each fix goes in with its own test.
