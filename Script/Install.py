@@ -95,7 +95,7 @@ WORKFLOWS = [
         "tasks": [
             {"uid": "Data.Credential", "name": "Credential Refresh", "path": "Script/Data/Credential.py", "kind": Kind.Scheduled, "description": "Refreshes every stored credential whose expiry falls inside the margin so no service meets an expired token"},
             {"uid": "Data.Universe", "name": "Universe Service", "path": "Script/Data/Universe.py", "kind": Kind.Service, "description": "Mirrors every current symbol of the broker with its dated term sheet into the Universe schema, daily and on every symbol change"},
-            {"uid": "Data.Market", "name": "Market Service", "path": "Script/Data/Market.py", "kind": Kind.Service, "description": "Backfills and follows the tick tape of every tracked security, one worker process per security, about a second behind the market"},
+            {"uid": "Data.Market", "name": "Market Service", "path": "Script/Data/Market.py", "kind": Kind.Service, "description": "Saves every tick of the tracked securities as it streams, and downloads the past and whatever the stream missed in a second process that never delays the first"},
             {"uid": "Data.Book", "name": "Book Service", "path": "Script/Data/Book.py", "kind": Kind.Service, "description": "Mirrors every tracked broker account (orders · positions · trades · cash flows) and derives each position's balances and excursions from the tick tape"},
             {"uid": "Data.Calendar", "name": "Economic Calendar", "path": "Script/Data/Calendar.py", "kind": Kind.Service, "description": "Backfills the missing weeks of the Forex Factory economic calendar, then keeps the current and next week fresh and follows each release until its actual lands, keeping every revision"}
         ],

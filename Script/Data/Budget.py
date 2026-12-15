@@ -1,3 +1,4 @@
+"""Measures what the Market service costs and how long a tick takes to reach the database."""
 import sys
 import time
 import argparse
@@ -25,11 +26,12 @@ class BudgetAPI:
 
     @staticmethod
     def _workers_() -> dict:
+        """Returns the two processes of the Market service by the side they run."""
         found = {}
         for process in psutil.process_iter(["pid", "cmdline"]):
             arguments = process.info["cmdline"] or []
-            if any(argument.replace("\\", "/").endswith("Script/Data/Market.py") for argument in arguments) and "--security" in arguments:
-                found[int(arguments[arguments.index("--security") + 1])] = process
+            if any(argument.replace("\\", "/").endswith("Script/Data/Market.py") for argument in arguments) and "--feed" in arguments:
+                found[arguments[arguments.index("--feed") + 1]] = process
         return found
 
     @staticmethod
@@ -51,19 +53,28 @@ class BudgetAPI:
         seen.update(fresh)
         return [(now - (uid & mask)) / 1000.0 for uid in fresh]
 
-    def _row_(self, name: str, delays: list, measured: list) -> dict:
+    def _delay_(self, name: str, delays: list) -> dict:
+        """Returns the delays of one security's ticks, from the broker's stamp to the first moment the row was seen."""
         return {
             "Security": name,
             "Ticks": len(delays),
             "Median (s)": round(median(delays), 2) if delays else None,
             "P90 (s)": round(self._percentile_(delays, 0.90), 2) if delays else None,
-            "Max (s)": round(max(delays), 2) if delays else None,
+            "Max (s)": round(max(delays), 2) if delays else None
+        }
+
+    @staticmethod
+    def _cost_(name: str, measured: list) -> dict:
+        """Returns what one process took while it was measured; the CPU is a share of one core."""
+        return {
+            "Process": name,
             "CPU (%)": round(sum(cpu for cpu, _, _ in measured) / len(measured), 2) if measured else None,
             "Memory (MiB)": round(max(memory for _, memory, _ in measured), 1) if measured else None,
             "Connections": max(connections for _, _, connections in measured) if measured else None
         }
 
     def measure(self, log: LoggingAPI) -> list[dict]:
+        """Watches the rows and the processes for the configured time; returns a row per security, one for all and one per process."""
         workers, samples = self._workers_(), {}
         for process in workers.values():
             try: process.cpu_percent(None)
@@ -73,21 +84,20 @@ class BudgetAPI:
             seen, delays = {security: set() for security in tracked}, {security: [] for security in tracked}
             now, clock = datetime_to_epoch(utc_now()), time.monotonic()
             for security in tracked: self._visible_(db, security, now, seen[security])
-            log.info(lambda: f"Budget Measurement: Started · {len(workers)} Workers · {len(tracked)} Tracked · {self._seconds_:.0f}s")
+            log.info(lambda: f"Budget Measurement: Started · {len(workers)} Processes · {len(tracked)} Tracked · {self._seconds_:.0f}s")
             while time.monotonic() - clock < self._seconds_:
                 time.sleep(self._every_)
                 now = datetime_to_epoch(utc_now())
                 for security in tracked: delays[security] += self._visible_(db, security, now, seen[security])
-                for security, process in workers.items():
-                    try: samples.setdefault(security, []).append((process.cpu_percent(None), process.memory_info().rss / 2 ** 20, self._connections_(process)))
+                for side, process in workers.items():
+                    try: samples.setdefault(side, []).append((process.cpu_percent(None), process.memory_info().rss / 2 ** 20, self._connections_(process)))
                     except psutil.Error: pass
-        rows = [self._row_(name, delays[security], samples.get(security, [])) for security, name in sorted(tracked.items(), key=lambda item: item[1])]
-        every = [delay for security in tracked for delay in delays[security]]
-        rows.append(self._row_("All", every, [sample for each in samples.values() for sample in each]))
-        return rows
+        rows = [self._delay_(name, delays[security]) for security, name in sorted(tracked.items(), key=lambda item: item[1])]
+        rows.append(self._delay_("All", [delay for security in tracked for delay in delays[security]]))
+        return rows + [self._cost_(side, measured) for side, measured in sorted(samples.items())]
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="Budget", description="Measures each Market worker's CPU, memory, database connections and the delay from a tick to its row, by when each tick is first visible")
+    parser = argparse.ArgumentParser(prog="Budget", description="Measures each Market process's CPU, memory, database connections and the delay from a tick to its row, by when each tick is first visible")
     parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
     parser.add_argument("--seconds", type=float, default=300.0)
     args = parser.parse_args()

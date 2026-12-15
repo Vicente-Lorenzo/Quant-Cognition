@@ -1,10 +1,14 @@
+import time
 import pytest
+import threading
 from types import SimpleNamespace
 from datetime import datetime, timedelta
 
 from Library.Database.Dataframe import pl
-from Script.Data.Market import MarketWorkerAPI
+from Script.Data.Live import LiveFeedAPI
+from Script.Data.History import HistoryFeedAPI, HistoryServiceAPI
 from Library.Market.Download import DownloadAPI, DownloadStatus
+from Library.Market.Gap import GapAPI
 from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Universe.Provider import ProviderAPI, Platform
@@ -14,7 +18,7 @@ from Library.Utility.Datetime import epoch_to_datetime, utc_now
 
 DAY = datetime(2026, 3, 10)
 
-class FeedAPI:
+class SourceAPI:
 
     def __init__(self, asks: list, bids: list, failing: bool = False) -> None:
         self._sides_ = {"Ask": asks, "Bid": bids}
@@ -43,21 +47,28 @@ def chain(db, universe):
 
 class ClientAPI:
 
-    def __init__(self, feed: FeedAPI) -> None:
+    def __init__(self, feed: SourceAPI) -> None:
         self.market = feed
 
-def worker(security: int, horizon: datetime = DAY) -> MarketWorkerAPI:
-    service = MarketWorkerAPI(security=security, horizon=horizon, database="Tests", vault="Tests")
-    service._symbol_, service._label_ = 1, "EURUSD"
-    return service
+def history(security: int, horizon: datetime = DAY, today: datetime = DAY + timedelta(days=3), **kwargs) -> HistoryFeedAPI:
+    """Returns the history side of one security, on a given day and without its threads."""
+    feed = HistoryFeedAPI(None, "Pepperstone(cTrader)", {security: (1, "EURUSD")}, horizon=horizon, database="Tests", **kwargs)
+    feed._day_ = today
+    return feed
+
+def streaming(security: int, today: datetime = DAY, **kwargs) -> LiveFeedAPI:
+    """Returns the live side of one security, on a given day and without its threads."""
+    feed = LiveFeedAPI(None, "Pepperstone(cTrader)", {security: (1, "EURUSD")}, database="Tests", **kwargs)
+    feed._day_ = today
+    return feed
 
 def at(seconds: float, day: datetime = DAY) -> datetime:
     return day + timedelta(hours=9, seconds=seconds)
 
-def feed(day: datetime = DAY) -> FeedAPI:
+def feed(day: datetime = DAY) -> SourceAPI:
     asks = [(at(0, day), 1.10002), (at(1, day), 1.10004), (at(1, day), 1.10006), (at(3, day), 1.10010)]
     bids = [(at(0, day), 1.10000), (at(2, day), 1.10001), (at(3, day), 1.10005)]
-    return FeedAPI(asks, bids)
+    return SourceAPI(asks, bids)
 
 def test_the_last_state_of_a_millisecond_wins_and_a_missing_side_carries_forward():
     asks = pl.DataFrame({"Timestamp": [at(0), at(1), at(1)], "Ask": [1.1, 1.2, 1.3]}, schema={"Timestamp": pl.Datetime("ms"), "Ask": pl.Float64})
@@ -69,13 +80,13 @@ def test_the_last_state_of_a_millisecond_wins_and_a_missing_side_carries_forward
 
 def test_a_day_is_written_once_recorded_complete_and_rewritten_in_place(tape):
     db, security = tape
-    service = worker(security)
-    assert service._day_(ClientAPI(feed()), db, DAY) is DownloadStatus.Complete
+    service = history(security)
+    assert service._rewrite_(ClientAPI(feed()), db, security, DAY) is DownloadStatus.Complete
     read = TapeAPI.read(db, security, DAY, DAY + timedelta(days=1))
     assert [round(value * 100_000) for value in read.Asks] == [110002, 110006, 110006, 110010]
     assert [round(value * 100_000) for value in read.Bids] == [110000, 110000, 110001, 110005]
     assert DownloadAPI.settled(db, security) == {DAY: DownloadStatus.Complete.name}
-    assert service._day_(ClientAPI(feed()), db, DAY) is DownloadStatus.Complete
+    assert service._rewrite_(ClientAPI(feed()), db, security, DAY) is DownloadStatus.Complete
     assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).Stamps.size == 4
     assert DownloadAPI.through(db, security) == DAY + timedelta(days=1)
 
@@ -83,57 +94,45 @@ def test_a_day_is_asked_up_to_the_next_midnight_since_the_server_excludes_its_en
     db, security = tape
     asks, bids = [(DAY + timedelta(days=1) - timedelta(milliseconds=1), 1.1)], [(DAY + timedelta(days=1) - timedelta(milliseconds=1), 1.0)]
     windows = []
-    class LastAPI(FeedAPI):
+    class LastAPI(SourceAPI):
         def ticks(self, symbol, start, stop, quote, legacy=False):
             windows.append((start, stop))
             return super().ticks(symbol, start, stop - timedelta(milliseconds=1), quote, legacy)
-    assert worker(security)._day_(ClientAPI(LastAPI(asks, bids)), db, DAY) is DownloadStatus.Complete
+    assert history(security)._rewrite_(ClientAPI(LastAPI(asks, bids)), db, security, DAY) is DownloadStatus.Complete
     assert windows == [(DAY, DAY + timedelta(days=1))] * 2
     assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).Stamps.size == 1
 
 def test_a_day_without_ticks_is_empty_and_a_failed_fetch_is_recorded_as_failed(tape):
     db, security = tape
-    service = worker(security)
-    assert service._day_(ClientAPI(FeedAPI([], [])), db, DAY) is DownloadStatus.Empty
+    service = history(security)
+    assert service._rewrite_(ClientAPI(SourceAPI([], [])), db, security, DAY) is DownloadStatus.Empty
     following = DAY + timedelta(days=1)
-    assert service._day_(ClientAPI(FeedAPI([], [], failing=True)), db, following) is DownloadStatus.Failed
+    assert service._rewrite_(ClientAPI(SourceAPI([], [], failing=True)), db, security, following) is DownloadStatus.Failed
     assert DownloadAPI.settled(db, security) == {DAY: DownloadStatus.Empty.name, following: DownloadStatus.Failed.name}
     assert DownloadAPI.through(db, security) == following
 
 def test_only_unsettled_days_are_missing_and_a_failed_day_is_retried(tape):
     db, security = tape
-    service = worker(security, horizon=DAY)
-    service._day_(ClientAPI(feed()), db, DAY)
-    service._day_(ClientAPI(FeedAPI([], [], failing=True)), db, DAY + timedelta(days=1))
-    assert service._missing_(db, DAY + timedelta(days=3)) == [DAY + timedelta(days=1), DAY + timedelta(days=2)]
+    service = history(security)
+    service._rewrite_(ClientAPI(feed()), db, security, DAY)
+    service._rewrite_(ClientAPI(SourceAPI([], [], failing=True)), db, security, DAY + timedelta(days=1))
+    assert service._missing_(db, security) == [DAY + timedelta(days=1), DAY + timedelta(days=2)]
 
 def test_coverage_needs_every_day_of_the_window_settled_through_its_end(tape):
     db, security = tape
-    service = worker(security)
-    service._day_(ClientAPI(feed()), db, DAY)
+    service = history(security)
+    service._rewrite_(ClientAPI(feed()), db, security, DAY)
     assert DownloadAPI.covers(db, security, at(0), at(3))
     assert not DownloadAPI.covers(db, security, at(0), at(3, DAY + timedelta(days=1)))
-    service._day_(ClientAPI(FeedAPI([], [], failing=True)), db, DAY + timedelta(days=1))
+    service._rewrite_(ClientAPI(SourceAPI([], [], failing=True)), db, security, DAY + timedelta(days=1))
     assert not DownloadAPI.covers(db, security, at(0), at(3, DAY + timedelta(days=1)))
-
-def test_a_live_poll_extends_the_tape_and_records_what_it_covers(tape):
-    db, security = tape
-    service = worker(security)
-    today = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
-    recent = utc_now() - timedelta(seconds=5)
-    live = FeedAPI([(recent, 1.2), (recent + timedelta(milliseconds=1), 1.3)], [(recent, 1.1)])
-    frontier = service._poll_window_(ClientAPI(live), db, today, today)
-    assert frontier == recent.replace(microsecond=(recent.microsecond // 1000) * 1000) + timedelta(milliseconds=1)
-    assert TapeAPI.read(db, security, today, utc_now()).Stamps.size == 2
-    record = db.first(schema=DownloadAPI.Schema, table=DownloadAPI.Table, condition='"Security" = :security: AND "Timestamp" = :day:', parameters={"security": security, "day": today})
-    assert record["Status"] == DownloadStatus.Live.name and record["Through"] <= utc_now() - timedelta(seconds=service._overlap_.total_seconds() - 1)
 
 def test_the_summary_and_the_month_strip_count_each_status(tape):
     db, security = tape
-    service = worker(security)
-    service._day_(ClientAPI(feed()), db, DAY)
-    service._day_(ClientAPI(FeedAPI([], [])), db, DAY + timedelta(days=1))
-    service._day_(ClientAPI(FeedAPI([], [], failing=True)), db, DAY + timedelta(days=2))
+    service = history(security)
+    service._rewrite_(ClientAPI(feed()), db, security, DAY)
+    service._rewrite_(ClientAPI(SourceAPI([], [])), db, security, DAY + timedelta(days=1))
+    service._rewrite_(ClientAPI(SourceAPI([], [], failing=True)), db, security, DAY + timedelta(days=2))
     summary = {row["Security"]: row for row in DownloadAPI.summary(db).to_dicts()}[security]
     assert (summary["Complete"], summary["Empty"], summary["Failed"], summary["Ticks"]) == (1, 1, 1, 4)
     assert summary["First"] == DAY and summary["Last"] == DAY + timedelta(days=2) and summary["Through"] == DAY + timedelta(days=2)
@@ -142,7 +141,7 @@ def test_the_summary_and_the_month_strip_count_each_status(tape):
 
 def test_the_previous_state_is_found_near_first_and_across_a_weekend_after(tape):
     db, security = tape
-    worker(security)._day_(ClientAPI(feed()), db, DAY)
+    history(security)._rewrite_(ClientAPI(feed()), db, security, DAY)
     assert TapeAPI.previous(db, security, at(0)) is None
     assert TapeAPI.previous(db, security, at(1800)) == (110010, 110005)
     assert TapeAPI.previous(db, security, DAY + timedelta(days=3)) == (110010, 110005)
@@ -153,24 +152,23 @@ def test_a_day_across_a_chunk_boundary_is_replaced_on_both_sides(tape):
     moment = epoch_to_datetime(boundary - (security << TickAPI.bits()))
     day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
     around = [moment - timedelta(seconds=1), moment + timedelta(seconds=1)] if moment - timedelta(seconds=1) >= day and moment + timedelta(seconds=1) < day + timedelta(days=1) else pytest.skip("The chunk boundary falls on midnight")
-    worker(security)._day_(ClientAPI(FeedAPI([(stamp, 1.2) for stamp in around], [(stamp, 1.1) for stamp in around])), db, day)
+    history(security)._rewrite_(ClientAPI(SourceAPI([(stamp, 1.2) for stamp in around], [(stamp, 1.1) for stamp in around])), db, security, day)
     assert len(TapeAPI._covering_(db, TickAPI.encode(security, day), TickAPI.encode(security, day + timedelta(days=1)) - 1)) == 2
-    worker(security)._day_(ClientAPI(FeedAPI([(around[1], 1.3)], [(around[1], 1.0)])), db, day)
+    history(security)._rewrite_(ClientAPI(SourceAPI([(around[1], 1.3)], [(around[1], 1.0)])), db, security, day)
     read = TapeAPI.read(db, security, day, day + timedelta(days=1))
     assert read.Stamps.size == 1 and round(float(read.Asks[0]) * 100_000) == 130_000
 
-def test_a_rollover_rewrites_the_finished_day_and_compresses_what_came_before(tape, monkeypatch):
+def test_a_finished_backfill_compresses_what_came_before_today(tape, monkeypatch):
     db, security = tape
-    service, compressed = worker(security), []
+    service, compressed = history(security, today=DAY + timedelta(days=1)), []
     monkeypatch.setattr(TapeAPI, "compress", classmethod(lambda cls, db, security, before: compressed.append((security, before)) or 0))
-    service._roll_(ClientAPI(feed()), db, DAY, DAY + timedelta(days=1))
+    service._backfill_(ClientAPI(feed()), db, security)
     assert DownloadAPI.settled(db, security) == {DAY: DownloadStatus.Complete.name} and compressed == [(security, DAY + timedelta(days=1))]
-    monkeypatch.setattr(TapeAPI, "compress", classmethod(lambda cls, db, security, before: 1 / 0))
-    service._roll_(ClientAPI(feed()), db, DAY, DAY + timedelta(days=1))
+    assert service.backlog() == 0
 
 def test_a_day_is_replaced_whole_or_not_at_all(tape, monkeypatch):
     db, security = tape
-    worker(security)._day_(ClientAPI(feed()), db, DAY)
+    history(security)._rewrite_(ClientAPI(feed()), db, security, DAY)
     frame = TapeAPI.merge(*[pl.DataFrame({"Timestamp": [at(5)], side: [1.2]}, schema={"Timestamp": pl.Datetime("ms"), side: pl.Float64}) for side in ("Ask", "Bid")])
     def interrupted(self, **kwargs): raise ConnectionError("Copy interrupted")
     monkeypatch.setattr(type(db), "copy", interrupted)
@@ -179,13 +177,13 @@ def test_a_day_is_replaced_whole_or_not_at_all(tape, monkeypatch):
 
 def test_a_compressed_month_reads_the_same_and_still_takes_a_rewrite(tape):
     db, security = tape
-    worker(security)._day_(ClientAPI(feed()), db, DAY)
+    history(security)._rewrite_(ClientAPI(feed()), db, security, DAY)
     before = TapeAPI.read(db, security, DAY, DAY + timedelta(days=1))
     assert TapeAPI.compress(db, security, datetime(2026, 6, 1)) >= 1
     after = TapeAPI.read(db, security, DAY, DAY + timedelta(days=1))
     assert (after.Stamps == before.Stamps).all() and (after.Asks == before.Asks).all() and (after.Bids == before.Bids).all()
     assert TapeAPI.compress(db, security, datetime(2026, 6, 1)) == 0
-    assert worker(security)._day_(ClientAPI(feed()), db, DAY) is DownloadStatus.Complete
+    assert history(security)._rewrite_(ClientAPI(feed()), db, security, DAY) is DownloadStatus.Complete
     assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).Stamps.size == 4
 
 def test_a_conversion_takes_the_direct_pair_either_way_round(tape, universe):
@@ -205,75 +203,226 @@ def test_a_conversion_without_a_pair_chains_through_the_first_bridge_in_alphabet
     with pytest.raises(ValueError, match="no chain through JPY"): TapeAPI.route(db, security, "BTC", "GBP", bridge="JPY")
     with pytest.raises(ValueError, match="no pair and no bridge"): TapeAPI.route(db, security, "BTC", "CHF")
 
-def test_a_day_written_after_its_successor_rewrites_the_successor_with_the_true_carry(tape, monkeypatch):
+def test_a_day_written_after_its_successor_rewrites_the_successor_with_the_true_carry(tape):
     db, security = tape
     following = DAY + timedelta(days=1)
     asks = [(at(0), 1.10002), (following + timedelta(hours=8), 1.10020), (following + timedelta(hours=9), 1.10030)]
     bids = [(at(0), 1.10000), (following + timedelta(hours=9), 1.10025)]
-    service = worker(security)
-    assert service._day_(ClientAPI(FeedAPI(asks, bids)), db, following) is DownloadStatus.Complete
+    service = history(security)
+    assert service._rewrite_(ClientAPI(SourceAPI(asks, bids)), db, security, following) is DownloadStatus.Complete
     assert TapeAPI.read(db, security, following, following + timedelta(days=1)).Stamps.size == 1
-    monkeypatch.setattr("Script.Data.Market.utc_now", lambda: DAY + timedelta(days=3, hours=1))
-    assert service._backfill_(ClientAPI(FeedAPI(asks, bids)), db) == 0
+    while service.backlog(): service._backfill_(ClientAPI(SourceAPI(asks, bids)), db, security)
     read = TapeAPI.read(db, security, following, following + timedelta(days=1))
     assert [(round(float(ask) * 100_000), round(float(bid) * 100_000)) for ask, bid in zip(read.Asks, read.Bids)] == [(110020, 110000), (110030, 110025)]
     assert DownloadAPI.settled(db, security) == {DAY: DownloadStatus.Complete.name, following: DownloadStatus.Complete.name, DAY + timedelta(days=2): DownloadStatus.Empty.name}
 
 def test_the_successor_skips_empty_days_and_stops_at_an_unsettled_one(tape):
     db, security = tape
-    service = worker(security)
-    service._day_(ClientAPI(feed()), db, DAY)
-    service._day_(ClientAPI(FeedAPI([], [])), db, DAY + timedelta(days=1))
-    service._day_(ClientAPI(feed(DAY + timedelta(days=2))), db, DAY + timedelta(days=2))
+    service = history(security)
+    service._rewrite_(ClientAPI(feed()), db, security, DAY)
+    service._rewrite_(ClientAPI(SourceAPI([], [])), db, security, DAY + timedelta(days=1))
+    service._rewrite_(ClientAPI(feed(DAY + timedelta(days=2))), db, security, DAY + timedelta(days=2))
     assert DownloadAPI.successor(db, security, DAY, DAY + timedelta(days=5)) == DAY + timedelta(days=2)
     assert DownloadAPI.successor(db, security, DAY, DAY + timedelta(days=2)) is None
     assert DownloadAPI.successor(db, security, DAY + timedelta(days=2), DAY + timedelta(days=5)) is None
 
-def _spot_(stamp: datetime, ask: float = None, bid: float = None) -> dict:
+def spot(stamp: datetime, ask: float = None, bid: float = None) -> dict:
     return {"Symbol": 1, "Timestamp": stamp, "Ask": ask, "Bid": bid}
+
+def midnight(moment: datetime) -> datetime:
+    return moment.replace(hour=0, minute=0, second=0, microsecond=0)
 
 def test_streamed_ticks_are_the_ones_the_history_gives(tape):
     db, security = tape
-    worker(security)._day_(ClientAPI(feed()), db, DAY)
+    history(security)._rewrite_(ClientAPI(feed()), db, security, DAY)
     expected = TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).frame().rows()
     TapeAPI.write(db, security, TapeAPI.merge(*[pl.DataFrame(schema={"Timestamp": pl.Datetime("ms"), side: pl.Float64}) for side in ("Ask", "Bid")]), DAY, DAY + timedelta(days=1), "Tester")
-    service = worker(security)
+    live = streaming(security)
     # The same day as the stream sends it: one side at a time, and one millisecond split between two writes
-    for batch in ([_spot_(at(0), 1.10002, 1.10000), _spot_(at(1), 1.10004)], [_spot_(at(1), 1.10006), _spot_(at(2), bid=1.10001), _spot_(at(3), 1.10010)], [_spot_(at(3), bid=1.10005)]):
-        service._stream_.extend(batch)
-        service._drain_(db, DAY)
-    assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).frame().rows() == expected and not service._stream_
+    for batch in ([spot(at(0), 1.10002, 1.10000), spot(at(1), 1.10004)], [spot(at(1), 1.10006), spot(at(2), bid=1.10001), spot(at(3), 1.10010)], [spot(at(3), bid=1.10005)]):
+        live._stream_.extend(batch)
+        live._drain_(db)
+    assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).frame().rows() == expected and not live._stream_
 
-def test_a_streamed_tick_takes_its_other_side_from_the_last_check(tape):
+def test_a_tick_without_both_sides_a_finished_day_or_a_known_symbol_is_not_written(tape):
     db, security = tape
-    service, today = worker(security), utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
-    recent = utc_now() - timedelta(seconds=2)
-    service._poll_window_(ClientAPI(FeedAPI([(recent, 1.2)], [(recent, 1.1)])), db, today, today)
-    service._stream_.extend([_spot_(recent + timedelta(seconds=1), bid=1.15), _spot_(today - timedelta(seconds=1), 9.0, 9.0), _spot_(None, 9.0, 9.0)])
-    assert service._drain_(db, today) == 1 and service._drain_(db, today) == 0
-    read = TapeAPI.read(db, security, today, utc_now())
-    assert [round(value * 100_000) for value in read.Asks] == [120_000, 120_000] and [round(value * 100_000) for value in read.Bids] == [110_000, 115_000]
+    live = streaming(security)
+    live._stream_.extend([spot(at(0), ask=1.2), spot(DAY - timedelta(seconds=1), 9.0, 9.0), spot(None, 9.0, 9.0), {**spot(at(1), 9.0, 9.0), "Symbol": 2}])
+    assert live._drain_(db) == 0 and live._drain_(db) == 0
 
-def test_the_live_loop_saves_the_stream_reopens_it_and_checks_the_history_only_now_and_then(tape, monkeypatch):
+def test_ticks_wait_in_order_for_a_database_that_fails(tape, monkeypatch):
     db, security = tape
-    service, opened, checks, rounds = worker(security), [], [], []
-    stamp = utc_now()
-    def ticks(symbol, callback):
-        opened.append(symbol)
-        callback(_spot_(stamp + timedelta(milliseconds=len(opened)), 1.2, 1.1))
-    def stopped(timeout=None):
-        if timeout is None: return False
-        if service._feed_ is not None: service._feed_.join(5)
-        rounds.append(timeout)
-        return len(rounds) > 4
-    monkeypatch.setattr(service, "stopped", stopped)
-    monkeypatch.setattr(service, "_poll_window_", lambda api, db, day, frontier: checks.append(frontier) or frontier)
-    service._live_(SimpleNamespace(streaming=SimpleNamespace(ticks=ticks)), db, stamp)
-    assert opened == [1] * 4 and checks == []
-    service._feed_.join(5)
-    service._drain_(db, stamp.replace(hour=0, minute=0, second=0, microsecond=0))
-    assert TapeAPI.read(db, security, stamp - timedelta(seconds=1), stamp + timedelta(seconds=5)).Stamps.size == 4
-    service._check_ = 0.0
-    rounds.clear()
-    service._live_(SimpleNamespace(streaming=SimpleNamespace(ticks=ticks)), db, stamp)
-    assert len(checks) == 4
+    live, append = streaming(security), TapeAPI.append
+    live._stream_.extend([spot(at(0), 1.2, 1.1), spot(at(1), bid=1.15)])
+    monkeypatch.setattr(TapeAPI, "append", classmethod(lambda cls, *args: 1 / 0))
+    with pytest.raises(ZeroDivisionError): live._drain_(db)
+    live._stream_.append(spot(at(2), ask=1.3))
+    monkeypatch.setattr(TapeAPI, "append", append)
+    assert live._drain_(db) == 3
+    read = TapeAPI.read(db, security, DAY, DAY + timedelta(days=1))
+    assert [(round(float(ask), 2), round(float(bid), 2)) for ask, bid in zip(read.Asks, read.Bids)] == [(1.2, 1.1), (1.2, 1.15), (1.3, 1.15)]
+
+def test_the_coverage_never_passes_a_gap_and_moves_on_once_it_is_filled(tape):
+    db, security = tape
+    through = lambda: {row["Security"]: row["Through"] for row in DownloadAPI.reached(db, DAY)}[security]
+    DownloadAPI.cover(db, [security], DAY, at(0), "Tester")
+    assert through() == at(0)
+    GapAPI.open(db, {security: at(10)}, at(20), "Tester")
+    DownloadAPI.cover(db, [security], DAY, at(60), "Tester")
+    assert through() == at(10)
+    # Made longer while it was being read: what was read does not close it
+    GapAPI.open(db, {security: at(10)}, at(30), "Tester")
+    GapAPI.close(db, security, at(10), at(20))
+    assert GapAPI.pending(db) == [(security, at(10), at(30))]
+    GapAPI.close(db, security, at(10), at(30))
+    DownloadAPI.cover(db, [security], DAY, at(60), "Tester")
+    assert through() == at(60) and GapAPI.pending(db) == []
+
+def test_a_gap_is_filled_with_the_history_and_closed(tape):
+    db, security = tape
+    GapAPI.open(db, {security: at(0)}, at(3600), "Tester")
+    GapAPI.open(db, {security: DAY - timedelta(hours=1)}, DAY, "Tester")
+    service = history(security, today=DAY)
+    for gap in GapAPI.pending(db): service._fill_(ClientAPI(feed()), db, *gap)
+    assert TapeAPI.read(db, security, DAY, DAY + timedelta(days=1)).Stamps.size == 4 and GapAPI.pending(db) == []
+
+def test_a_check_saves_only_the_ticks_that_differ_from_the_history(tape):
+    db, security = tape
+    live, service = streaming(security), history(security, today=DAY)
+    live._stream_.extend([spot(at(0), 1.10002, 1.10000), spot(at(1), 9.9), spot(at(3), 1.10010, 1.10005)])
+    live._drain_(db)
+    DownloadAPI.cover(db, [security], DAY, at(60), "Tester")
+    assert service._compare_(ClientAPI(feed()), db, security) == 2
+    service._checked_.clear()
+    assert service._compare_(ClientAPI(feed()), db, security) == 0 and service._checked_[security] == at(60)
+    assert service._compare_(ClientAPI(SourceAPI([], [], failing=True)), db, security) == 0
+
+def test_gaps_come_first_then_the_due_check_then_the_shortest_backlog(tape):
+    db, security = tape
+    service = history(security, today=midnight(utc_now()), check=0.0)
+    service._securities_ = {security: (1, "EURUSD"), -1: (2, "Old"), -2: (3, "New")}
+    service._pending_ = dict.fromkeys((-2, -1))
+    service._backfills_ = {-2: SimpleNamespace(Days=range(4000)), -1: SimpleNamespace(Days=range(1))}
+    GapAPI.open(db, {security: utc_now() - timedelta(seconds=60)}, utc_now() - timedelta(seconds=1), "Tester")
+    GapAPI.open(db, {security: utc_now()}, utc_now() + timedelta(hours=1), "Tester")
+    work, *chosen = service._next_(db)
+    assert work == service._fill_ and chosen[0] == security and not service.ready({security})
+    # The security is taken, and one with an open gap is not compared
+    assert service._next_(db) == (service._compare_, -1)
+    service._check_ = 3_600.0
+    assert service._next_(db) == (service._backfill_, -2)
+    assert service._next_(db) is None
+    service._busy_.clear()
+    db.remove(schema=GapAPI.Schema, table=GapAPI.Table, condition='"Security" = :security:', parameters={"security": security})
+    assert service._next_(db) == (service._backfill_, -1)
+
+def test_a_new_day_sends_every_security_to_be_downloaded_again(tape, monkeypatch):
+    db, security = tape
+    service = history(security, today=DAY)
+    service._pending_.clear()
+    monkeypatch.setattr("Script.Data.History.utc_now", lambda: DAY + timedelta(days=1, seconds=14))
+    assert service._next_(db) is None and service.ready({security})
+    monkeypatch.setattr("Script.Data.History.utc_now", lambda: DAY + timedelta(days=1, seconds=15))
+    assert service._next_(db) == (service._backfill_, security) and service._day_ == DAY + timedelta(days=1)
+
+class StreamAPI:
+    """A broker connection whose stream sends what the test says and ends with it."""
+
+    def __init__(self) -> None:
+        self.streaming, self.market = SimpleNamespace(ticks=self._ticks_), None
+        self.restored, self.silence, self.opened = 0, 0.0, []
+        self._callback_, self._done_ = None, threading.Event()
+
+    def _ticks_(self, symbols, callback, opened) -> None:
+        self._callback_ = callback
+        self.opened.append(symbols)
+        opened()
+        self._done_.wait(30)
+
+    def send(self, *rows) -> None:
+        for row in rows: self._callback_(row)
+
+    def session(self):
+        return self.restored
+
+    def heard(self) -> float:
+        return self.silence
+
+    def connected(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        self._done_.set()
+
+def until(condition, timeout: float = 10.0) -> None:
+    """Waits for something another thread does, failing when it never happens."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "The live side never got there"
+        time.sleep(0.01)
+
+def test_the_live_side_saves_the_stream_and_leaves_what_it_missed_to_the_history(tape):
+    db, security = tape
+    live, api, other = streaming(security, today=midnight(utc_now()), poll=0.01, record=0.01, overlap=0.0, pause=0.01), StreamAPI(), type(db)(database="Tests")
+    thread = threading.Thread(target=lambda: live._work_(api, other), daemon=True)
+    with other:
+        thread.start()
+        try:
+            # What came before the stream opened is a gap from midnight
+            until(lambda: live.ready({security}))
+            assert [(uid, start) for uid, start, _ in GapAPI.pending(db)] == [(security, midnight(utc_now()))]
+            for gap in GapAPI.pending(db): GapAPI.close(db, *gap)
+            stamp = utc_now()
+            api.send(spot(stamp, 1.2, 1.1))
+            until(lambda: TapeAPI.read(db, security, stamp - timedelta(seconds=1), stamp + timedelta(seconds=1)).Stamps.size == 1)
+            # A silent connection proves nothing: the coverage stands still
+            api.silence = 1e6
+            time.sleep(0.1)
+            before = live._covered_
+            time.sleep(0.1)
+            assert live._covered_ == before
+            # The connection came back on its own: the gap starts where the ticks were last known to be complete
+            api.silence, api.restored = 0.0, 1
+            until(lambda: GapAPI.pending(db))
+            assert GapAPI.pending(db)[0][:2] == (security, before) and api.opened == [[1]]
+        finally:
+            live.stop()
+            thread.join(10)
+            api.close()
+
+def test_an_interruption_is_recorded_even_when_the_first_write_fails(tape, monkeypatch):
+    db, security = tape
+    live, api, other, opening, failed = streaming(security, today=midnight(utc_now()), poll=0.01, pause=0.01), StreamAPI(), type(db)(database="Tests"), GapAPI.open, []
+    def refuse(cls, *args):
+        if failed: return opening(*args)
+        failed.append(True)
+        raise ConnectionError("Database unreachable")
+    monkeypatch.setattr(GapAPI, "open", classmethod(refuse))
+    thread = threading.Thread(target=lambda: live._work_(api, other), daemon=True)
+    with other:
+        thread.start()
+        try: until(lambda: GapAPI.pending(db))
+        finally:
+            live.stop()
+            thread.join(10)
+            api.close()
+    assert failed and GapAPI.pending(db)[0][0] == security
+
+def test_a_new_security_is_streamed_without_touching_the_others(tape):
+    db, security = tape
+    live, api = streaming(security), StreamAPI()
+    live._subscribe_(api)
+    live.update({security: (1, "EURUSD"), -1: (7, "New")})
+    live._subscribe_(api)
+    live._subscribe_(api)
+    until(lambda: len(api.opened) == 2)
+    assert sorted(api.opened) == [[1], [7]]
+    api.close()
+
+def test_the_history_service_waits_only_for_securities_it_held_before(tape):
+    db, security = tape
+    service = HistoryServiceAPI(horizon=DAY, database="Tests", vault="Tests")
+    assert security not in service._required_(db)
+    history(security)._rewrite_(ClientAPI(feed()), db, security, DAY)
+    assert security in service._required_(db)
+    service._report_(db)

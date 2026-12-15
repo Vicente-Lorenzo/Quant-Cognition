@@ -271,6 +271,26 @@ class TapeAPI:
         return frame.height
 
     @classmethod
+    def append(cls, db: PostgresDatabaseAPI, states: dict, by: str) -> int:
+        """
+        Saves live states of any number of securities in one transaction.
+
+        Args:
+            db: The open connection.
+            states: The (ask, bid) pair of each (security, epoch milliseconds), prices in 1/100 000.
+            by: The writer's name.
+
+        Returns:
+            The number of rows written.
+        """
+        if not states: return 0
+        # Every writer goes through the rows in the same order, so two that overlap wait for each other instead of deadlocking
+        rows = [((security << TickAPI.bits()) + stamp, security, ask, bid) for (security, stamp), (ask, bid) in sorted(states.items())]
+        frame = pl.DataFrame(rows, schema={"UID": pl.Int64, "Security": pl.Int32, "Ask": pl.Int64, "Bid": pl.Int64}, orient="row")
+        db.upsert(schema="Market", table="Tick", data=frame.with_columns(pl.lit(f"{utc_now():%Y-%m-%d %H:%M:%S.%f}+00:00").alias("UpdatedAt"), pl.lit(by).alias("UpdatedBy")), key=["UID"])
+        return len(rows)
+
+    @classmethod
     def compress(cls, db: PostgresDatabaseAPI, security: int, before: datetime) -> int:
         low, high = TickAPI.encode(security, datetime(1970, 1, 1)), TickAPI.encode(security, before)
         chunks = db.executeone(QueryAPI("""SELECT QUOTE_IDENT(chunk_schema) || '.' || QUOTE_IDENT(chunk_name) AS "Chunk" FROM timescaledb_information.chunks WHERE hypertable_schema = 'Market' AND hypertable_name = 'Tick'

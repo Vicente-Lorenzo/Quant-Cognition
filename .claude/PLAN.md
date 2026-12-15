@@ -122,7 +122,7 @@ Decided 2026-10-21 (Appendix B, "Each broker traded has its own tape"). **Built 
 - **Tapes:** a tape per broker for the securities traded there. **Measured 2026-10-21 on EURUSD** (ten-minute read-only probes): Spotware's ticks reach 2014, IC Markets EU's (352 symbols) start between 2014 and 2016, Pepperstone UK's (6462 symbols) between 2016 and 2018. Find each broker's first day before tracking one, so the backfill does not ask for empty years.
 - **Rules:** each broker's stop-out rule, recorded beside the account, becomes the default of `--account-stop-out-mode`. FTMO's daily and total loss (to confirm with FTMO: 5 % and 10 %, the day ending at midnight in Prague) are enforced live by a deployment's limits (`--daily-loss 5 --total-loss 10 --zone Europe/Prague`), still to be modelled offline.
 - **Broker rules Spotware never uses (2026-10-20):** commission per lot (734 Spotware symbols, all at 0) and per lot in the quote currency, swap in points or as a percentage (year of 365 days), swap on weekends and skipped nights are modelled but never compared with cTrader. Record a golden at a broker that uses each.
-- **The Market service's budget — measured 2026-10-21** (`Script/Data/Budget.py`, 36 workers, three minutes): a tick first visible in its row 1.5 s after its stamp at the median, 2.2 s at p90, 2.7 s at worst; each worker about 1 % of a core, 34 MiB and one database connection. The 10-20 s tail of 2026-09-28 did not appear. Each live tick is rewritten about ten times by the poll's overlap (3.3). Keep this budget as brokers are added.
+- **The Market service's budget — measure again on the two processes** (`Script/Data/Budget.py`); on 2026-10-21 the 36 workers gave a tick visible in its row 1.5 s after its stamp at the median, 2.7 s at worst, each about 1 % of a core and 34 MiB. Keep it as brokers are added; each broker gets its own two history connections.
 - **Done when:** a backtest at each broker uses its own tape and terms, a demo run there agrees with its offline twin, and the Market service keeps its budget with every broker's securities tracked.
 
 **Done when (the phase):** a pinned deployment on demo survives the internet drop as it survived the other failures; notifications reach their recipients; the downtime laboratory passes; the Open API transport agrees with the cBot.
@@ -398,7 +398,7 @@ Every page and component of `App/V2` and `Library/Web`: speed, payloads, code an
 
 ## Phase 6 — Live trading panel at `/trading`
 
-`Library/Web/Trading/Trading.py` is a 910-byte placeholder; this phase makes it the console the framework is for. It consumes almost everything: broker sessions and tokens from the credential store; per-tick updates from the Spotware session and the Market service; deployments, transports and recovery from Phase 1; run and result surfaces from 5.0.
+`Library/Web/Trading/Trading.py` is a 910-byte placeholder; this phase makes it the console the framework is for. It consumes almost everything: broker sessions and tokens from the credential store; per-tick updates from the Spotware session and the Market service — **the panel reacts to the rows the Market service writes** (the user's preference, 2026-12-14); a direct feed only if that proves too slow; deployments, transports and recovery from Phase 1; run and result surfaces from 5.0.
 
 ### 6.1 The transport seam
 

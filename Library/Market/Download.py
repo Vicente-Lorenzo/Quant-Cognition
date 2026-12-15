@@ -8,8 +8,10 @@ from Library.Database.Dataframe import pl
 from Library.Database.Database import PrimaryKey, ForeignKey
 from Library.Database.Query import QueryAPI
 from Library.Database.Datapoint import DatapointAPI
+from Library.Utility.Datetime import utc_now
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Universe.Security import SecurityAPI
+from Library.Market.Gap import GapAPI
 
 if TYPE_CHECKING: from Library.Database.Database import DatabaseAPI
 
@@ -67,6 +69,30 @@ class DownloadAPI(DatapointAPI):
     def through(cls, db: DatabaseAPI, security: int) -> Union[datetime, None]:
         row = db.first(schema=cls.Schema, table=cls.Table, columns=["Through"], condition='"Security" = :security: AND "Status" <> :failed: AND "Through" IS NOT NULL', order='"Timestamp" DESC', parameters={"security": security, "failed": DownloadStatus.Failed.name})
         return row["Through"] if row else None
+
+    @classmethod
+    def reached(cls, db: DatabaseAPI, day: datetime) -> list[dict]:
+        """Returns how far the live ticks of each security reach on a day, as `Security` and `Through`."""
+        return db.records(schema=cls.Schema, table=cls.Table, columns=["Security", "Through"], condition='"Timestamp" = :day: AND "Status" = :live: AND "Through" IS NOT NULL', parameters={"day": day, "live": DownloadStatus.Live.name})
+
+    @classmethod
+    def cover(cls, db: DatabaseAPI, securities: list, day: datetime, through: datetime, by: str) -> None:
+        """
+        Records how far the live ticks of a day reach: never past the start of a gap still to be filled.
+
+        Args:
+            db: The open connection.
+            securities: The securities streamed.
+            day: The current day.
+            through: The moment the stream is complete up to.
+            by: The writer's name.
+        """
+        db.executeone(QueryAPI(f'''INSERT INTO "{cls.Schema}"."{cls.Table}" ("Security", "Timestamp", "Status", "Through", "UpdatedAt", "UpdatedBy")
+            SELECT "Live"."Security", :day:, :status:, GREATEST(CAST(:day: AS TIMESTAMP), LEAST(CAST(:through: AS TIMESTAMP), MIN("Gap"."Start"))), :now:, :by:
+            FROM UNNEST(CAST(:securities: AS BIGINT[])) AS "Live"("Security") LEFT JOIN "{GapAPI.Schema}"."{GapAPI.Table}" AS "Gap" ON "Gap"."Security" = "Live"."Security"
+            GROUP BY "Live"."Security" ORDER BY "Live"."Security"
+            ON CONFLICT ("Security", "Timestamp") DO UPDATE SET "Ticks" = NULL, "Status" = EXCLUDED."Status", "Through" = EXCLUDED."Through", "UpdatedAt" = EXCLUDED."UpdatedAt", "UpdatedBy" = EXCLUDED."UpdatedBy"'''),
+            securities=list(securities), day=day, through=through, status=DownloadStatus.Live.name, now=utc_now(), by=by)
 
     @classmethod
     def summary(cls, db: DatabaseAPI) -> pl.DataFrame:
