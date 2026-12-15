@@ -1,8 +1,8 @@
 """
-Guards the shared modules: they import nothing of this environment and run under another root package name.
+Guards the shared modules: they import nothing of this environment, name none of it and run under another root package name.
 
 The Office mirror holds only these modules, under its own root package, so an import of anything else,
-a literal root name or a driver needed at import time works here and breaks there.
+a literal root name, an environment word or a driver needed at import time works here and breaks there.
 """
 import ast
 import re
@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from Library.Platform.Words import WORDS
 from Library.Utility.Path import traceback_root
 
 _SHARED_ = ("Utility", "Database", "Logging", "Bloomberg", "App/V1")
@@ -39,6 +40,13 @@ def test_shared_files_import_only_shared_modules(top):
     """Neither the shared modules nor their tests reach into a package the mirror does not have."""
     offenders = [f"{path.relative_to(traceback_root()).as_posix()} · {name}" for path in _files_(top) for name in _imported_(path) if not _allowed_(name)]
     assert _files_(top) and not offenders, offenders
+
+def test_shared_files_name_no_environment():
+    """No shared module or test, in code, docstring, script, style, query or notebook, contains a word of this environment's list."""
+    pattern = re.compile(rf"\b(?:{'|'.join(map(re.escape, WORDS))})\b", re.IGNORECASE)
+    paths = [path for top in ("Library", "Tests") for module in _SHARED_ for path in sorted((traceback_root() / top / module).rglob("*")) if path.suffix in (".py", ".js", ".css", ".sql", ".ipynb") and "__pycache__" not in path.parts]
+    offenders = [f"{path.relative_to(traceback_root()).as_posix()}:{number} · {match.group()}" for path in paths for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1) for match in pattern.finditer(line)]
+    assert paths and not offenders, offenders
 
 def test_the_shared_modules_import_under_another_root_without_any_optional_driver(tmp_path):
     """Renamed and alone in a folder, every shared module imports; the database drivers and the Bloomberg API are blocked."""
