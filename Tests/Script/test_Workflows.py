@@ -58,7 +58,7 @@ def test_registration_after_the_rename_leaves_exactly_the_declared_layout(layout
     manager = ManagerAPI(database=DATABASE)
     register(manager)
     edges = {uid: sorted((row["Predecessor"], row["Successor"]) for row in manager.dependencies(uid)) for uid in ("Machine", "Database", "Python", "App")}
-    assert edges == {"Machine": [], "Database": [], "Python": [("Python.Upgrade", "Python.Cache")], "App": [("App.Server", "App.Tunnel"), ("App.Version", "App.Server")]}
+    assert edges == {"Machine": [("Machine.Disk", "Machine.Health"), ("Machine.Log", "Machine.Disk")], "Database": [("Database.Record", "Database.Backup"), ("Database.Record", "Database.Optimize")], "Python": [("Python.Upgrade", "Python.Cache")], "App": [("App.Server", "App.Tunnel"), ("App.Version", "App.Server")]}
     assert {uid: manager.workflow(uid)["After"] for uid in ("Machine", "Database", "Python", "App", "Data")} == {"Machine": None, "Database": "Machine", "Python": "Database", "App": None, "Data": None}
 
 def test_registration_keeps_off_what_was_switched_off(layout):

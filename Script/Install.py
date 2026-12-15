@@ -66,17 +66,28 @@ WORKFLOWS = [
         "uid": "Machine", "name": "Machine Maintenance", "schedule": "0 4 * * *", "kind": Kind.Scheduled, "tolerates": True,
         "description": "Daily upkeep of this machine",
         "tasks": [
-            {"uid": "Machine.Log", "name": "Log Cleanup", "path": "Script/Machine/Log.py", "kind": Kind.Scheduled, "description": "Deletes expired log, run and export files from the framework's temporary and cache folders"}
+            {"uid": "Machine.Log", "name": "Log Cleanup", "path": "Script/Machine/Log.py", "kind": Kind.Scheduled, "description": "Deletes expired log, run and export files from the framework's temporary and cache folders"},
+            {"uid": "Machine.Disk", "name": "Disk Cleanup", "path": "Script/Machine/Disk.py", "kind": Kind.Scheduled, "description": "Empties the conda, pip and npm download caches and deletes the browser profiles left in the temporary folder"},
+            {"uid": "Machine.Startup", "name": "Startup Check", "path": "Script/Machine/Startup.py", "kind": Kind.Scheduled, "description": "Reports to Operations every program added to what starts with the machine · removes nothing"},
+            {"uid": "Machine.Health", "name": "Health Check", "path": "Script/Machine/Health.py", "kind": Kind.Scheduled, "description": "Checks disk space, memory, the database, every service and the last backup, and reports any problem to Operations"}
         ],
-        "edges": []
+        "edges": [
+            ("Machine.Log", "Machine.Disk"),
+            ("Machine.Disk", "Machine.Health")
+        ]
     },
     {
         "uid": "Database", "name": "Database Maintenance", "schedule": "0 4 * * *", "after": "Machine", "kind": Kind.Scheduled, "tolerates": True,
         "description": "Daily upkeep of the Quant database, after the machine's",
         "tasks": [
-            {"uid": "Database.Record", "name": "Record Cleanup", "path": "Script/Database/Record.py", "kind": Kind.Scheduled, "description": "Deletes expired log rows from the Logging schema"}
+            {"uid": "Database.Record", "name": "Record Cleanup", "path": "Script/Database/Record.py", "kind": Kind.Scheduled, "description": "Deletes expired log rows, and finished temporary runs and sent notifications over 90 days old · never a kept run"},
+            {"uid": "Database.Backup", "name": "Database Backup", "path": "Script/Database/Backup.py", "kind": Kind.Scheduled, "description": "Dumps the database without its ticks, encrypts it with the vault's backup password into OneDrive and keeps the newest 14"},
+            {"uid": "Database.Optimize", "name": "Table Optimization", "path": "Script/Database/Optimize.py", "kind": Kind.Scheduled, "description": "Vacuums and analyzes every table but the hypertables, which TimescaleDB maintains"}
         ],
-        "edges": []
+        "edges": [
+            ("Database.Record", "Database.Backup"),
+            ("Database.Record", "Database.Optimize")
+        ]
     },
     {
         "uid": "Python", "name": "Python Maintenance", "schedule": "0 4 * * *", "after": "Database", "kind": Kind.Scheduled, "tolerates": True,
