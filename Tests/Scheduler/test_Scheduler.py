@@ -1251,6 +1251,9 @@ def test_workflows_due_at_the_same_moment_run_one_after_the_other(scheduler):
     assert [tid for tid, _ in sched.spawned] == ["seq-z-first-task"] and second["Status"] == RunStatus.Waiting.name
 
 def test_a_scheduled_run_yields_the_processor_and_a_manual_one_does_not(scheduler, tmp_path):
+    """A scheduled run drops to below-normal priority; a manual one keeps its caller's, which is itself below normal when the suite runs as a scheduled task."""
+    import psutil
+    from Library.Utility.Runtime import is_windows
     script = tmp_path / "Nice.py"
     script.write_text("import sys, psutil\nfrom pathlib import Path\nPath(sys.argv[1]).write_text(str(int(psutil.Process().nice())))\n".replace("import sys, psutil", "import sys, time, psutil\ntime.sleep(1)"), encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -1262,7 +1265,10 @@ def test_a_scheduled_run_yields_the_processor_and_a_manual_one_does_not(schedule
         target = tmp_path / f"{manual}.txt"
         assert ExecutorAPI(database=DATABASE).run(task, manual=manual, arguments=f'"{target}"').Status == RunStatus.Success.name
         seen[manual] = int(target.read_text(encoding="utf-8"))
-    assert seen[False] != seen[True]
+    own = int(psutil.Process().nice())
+    # On Linux a process cannot raise its own priority, so a caller already lower than nice 10 stays where it is
+    assert seen[False] == (int(psutil.BELOW_NORMAL_PRIORITY_CLASS) if is_windows() else max(own, 10))
+    assert seen[True] == own
 
 def test_a_service_ended_by_a_closing_session_did_not_fail():
     assert ExecutorAPI._swept_(Kind.Service.name, 1073807364)
