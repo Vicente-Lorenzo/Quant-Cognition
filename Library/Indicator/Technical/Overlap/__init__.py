@@ -1,3 +1,4 @@
+"""Overlap indicators (moving average crosses): re-exports each cross and the `MovingAverageCrossAPI` base."""
 from Library.Indicator.Technical.Overlap.MAC import MovingAverageCrossAPI
 from Library.Indicator.Technical.Overlap.SMAC import SimpleMovingAverageCrossAPI
 from Library.Indicator.Technical.Overlap.EMAC import ExponentialMovingAverageCrossAPI

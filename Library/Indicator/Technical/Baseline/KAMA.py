@@ -1,12 +1,26 @@
+"""The Kaufman adaptive moving average (KAMA).
+
+Main class: `KaufmanAdaptiveMovingAverageAPI`.
+"""
 from typing import Union
 
 from Library.Database.Dataframe import np, pl
 from Library.Indicator.Technical.Technical import BaselineAPI
 
 class KaufmanAdaptiveMovingAverageAPI(BaselineAPI):
+    """An average whose smoothing adapts to the efficiency ratio of the window, between a 2-bar and a 30-bar EMA."""
 
     @staticmethod
     def _batch_(series: pl.Series, window: int) -> pl.Series:
+        """
+        Computes the adaptive average, seeded with the close of the first full window.
+        Args:
+            series: The close prices.
+            window: The averaging window.
+
+        Returns:
+            The average of each bar, null before the window fills.
+        """
         if len(series) <= window: return KaufmanAdaptiveMovingAverageAPI._nulls_(len(series))
         fast_alpha = 2 / (2 + 1)
         slow_alpha = 2 / (30 + 1)
@@ -25,6 +39,15 @@ class KaufmanAdaptiveMovingAverageAPI(BaselineAPI):
         return pl.Series(kama)
 
     def stream(self, data: Union[pl.Series, pl.DataFrame]) -> pl.DataFrame:
+        """
+        Updates the average from the previous value, or seeds it from the history while there is none.
+
+        Args:
+            data: The close prices ending with the new value.
+
+        Returns:
+            The one-row frame, or a padding row while the history is too short.
+        """
         fast_alpha = 2 / (2 + 1)
         slow_alpha = 2 / (30 + 1)
         prev_kama = self.Result.last()

@@ -1,3 +1,4 @@
+"""Technical indicators: re-exports `TechnicalAPI` and the baseline, overlap, volatility and momentum indicators."""
 from Library.Indicator.Technical.Technical import TechnicalAPI, TechnicalType
 
 from Library.Indicator.Technical import Baseline

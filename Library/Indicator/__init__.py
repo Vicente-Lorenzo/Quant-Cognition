@@ -1,3 +1,4 @@
+"""The indicator package: technical, fundamental and sentimental indicators and the `IndicatorAPI` that parses and holds them."""
 from Library.Indicator import Technical
 from Library.Indicator.Technical import *
 

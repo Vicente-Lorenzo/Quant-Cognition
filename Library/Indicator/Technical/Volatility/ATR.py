@@ -1,3 +1,7 @@
+"""The average true range (ATR).
+
+Main class: `AverageTrueRangeAPI`.
+"""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -9,11 +13,21 @@ if TYPE_CHECKING:
     from Library.Market.Market import MarketAPI
 
 class AverageTrueRangeAPI(NeutralSignalAPI):
+    """The Wilder-smoothed average of the true range of the bars."""
 
     Type = TechnicalType.Volatility
     Parameters = (TechnicalAPI.PERIOD, TechnicalAPI.MODE)
 
     def _extract_(self, market: MarketAPI) -> dict[str, pl.Series]:
+        """
+        Reads the highs, lows and closes from a market.
+
+        Args:
+            market: The market.
+
+        Returns:
+            The three price series by name.
+        """
         return {
             "High": market.HighPoints.Price.tail(),
             "Low": market.LowPoints.Price.tail(),
@@ -21,6 +35,15 @@ class AverageTrueRangeAPI(NeutralSignalAPI):
         }
 
     def batch(self, data: dict[str, pl.Series]) -> pl.DataFrame:
+        """
+        Computes the true range and its smoothed average for every bar.
+
+        Args:
+            data: The high, low and close series.
+
+        Returns:
+            The result frame, null before the window fills.
+        """
         highs = data["High"]
         lows = data["Low"]
         closes = data["Close"]
@@ -34,6 +57,15 @@ class AverageTrueRangeAPI(NeutralSignalAPI):
         return pl.DataFrame({self.Name: atr})
 
     def stream(self, data: dict[str, pl.Series]) -> pl.DataFrame:
+        """
+        Updates the average with the newest bar's true range, or seeds it from the history while there is none.
+
+        Args:
+            data: The high, low and close series ending with the new bar.
+
+        Returns:
+            The one-row frame, or a padding row while the history is too short.
+        """
         prev_atr = self.Result.last()
         highs = data["High"]
         lows = data["Low"]

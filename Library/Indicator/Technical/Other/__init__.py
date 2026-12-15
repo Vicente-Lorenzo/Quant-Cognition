@@ -1,0 +1,1 @@
+"""Other technical indicators: the efficiency ratio and the constant filter and signal indicators, found through the catalog rather than re-exported."""

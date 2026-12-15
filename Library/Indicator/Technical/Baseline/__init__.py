@@ -1,3 +1,4 @@
+"""Baseline indicators (moving averages): re-exports each average and the `MovingAverageAPI` selector."""
 from Library.Indicator.Technical.Baseline.MA import MovingAverageAPI, MovingAverageType
 from Library.Indicator.Technical.Baseline.SMA import SimpleMovingAverageAPI
 from Library.Indicator.Technical.Baseline.EMA import ExponentialMovingAverageAPI
