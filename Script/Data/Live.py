@@ -20,6 +20,7 @@ from Library.Utility.Datetime import datetime_to_epoch, utc_now
 from Script.Data.Feed import FeedAPI, FeedServiceAPI
 
 class LiveFeedAPI(FeedAPI):
+    """Streams one broker's ticks into the database as they arrive, and records as a gap every stretch the stream may have missed."""
 
     def __init__(self, *args, poll: float = 0.25, record: float = 10.0, overlap: float = 10.0, **kwargs) -> None:
         """
@@ -53,6 +54,7 @@ class LiveFeedAPI(FeedAPI):
         fresh = {security: symbol for security, (symbol, _) in self._securities_.items() if security not in streamed}
         if not fresh: return
         def _receive_() -> None:
+            """Holds the stream open on its own thread; a failure ends it and the next pass subscribes again."""
             try: api.streaming.ticks(list(fresh.values()), self._stream_.append, opened=lambda: self._openings_.append(frozenset(fresh)))
             except Exception as error:
                 if self.ended() or not api.connected(): return
@@ -153,6 +155,7 @@ class LiveFeedAPI(FeedAPI):
         self._drain_(db)
 
 class LiveServiceAPI(FeedServiceAPI):
+    """Runs one live feed per broker over the tracked securities."""
 
     def _create_(self, provider: str, securities: dict) -> LiveFeedAPI:
         """Returns a started live feed for a broker."""

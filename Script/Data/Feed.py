@@ -52,6 +52,7 @@ class FeedAPI:
         raise NotImplementedError
 
     def _work_(self, api, db: PostgresDatabaseAPI) -> None:
+        """Does one pass of the feed's work; a subclass implements it."""
         raise NotImplementedError
 
     def start(self, threads: int = 1) -> None:

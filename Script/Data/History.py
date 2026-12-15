@@ -220,6 +220,7 @@ class HistoryFeedAPI(FeedAPI):
                 with self._lock_: self._busy_.discard(security)
 
 class HistoryServiceAPI(FeedServiceAPI):
+    """Runs one history feed per broker: downloads the past, fills the gaps the live side records and checks the live ticks against the broker."""
 
     def __init__(self, *, horizon: datetime, lanes: int = 2, report: float = 300.0, **kwargs) -> None:
         """

@@ -20,6 +20,7 @@ if TYPE_CHECKING: from Library.Database.Database import DatabaseAPI
 
 @dataclass
 class GapAPI(DatapointAPI):
+    """A stretch of a security's live ticks the stream may have missed, from `Start` to `Stop`, open until the history side downloads it."""
 
     Schema: ClassVar[str] = "Market"
     Table: ClassVar[str] = "Gap"
@@ -30,6 +31,7 @@ class GapAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """The table's columns: one row per security and start."""
         return {
             self.ID.Security: ForeignKey(pl.Int64, reference=SecurityAPI.reference("ON DELETE CASCADE"), primary=True),
             self.ID.Start: PrimaryKey(pl.Datetime),
