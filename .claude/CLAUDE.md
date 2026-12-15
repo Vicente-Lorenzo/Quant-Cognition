@@ -1,6 +1,6 @@
 # Coding Guidelines
 
-The conventions that bind every session, in every environment and repository — short, one line each where possible. This file, `settings.json` and `skills/` are byte-identical in every environment's `.claude` folder; each environment keeps its own `.claude/ARCHITECTURE.md` (architecture, invariants, tool commands, traps) and `.claude/PLAN.md` (the work still to do), which never sync — **before changing code, read the top sections of `ARCHITECTURE.md` and the section of every module you touch**; never load it whole.
+The conventions that bind every session, in every environment and repository — short, one line each where possible. `.claude` holds only the fixed files, byte-identical in every environment: this file, `settings.json` and `skills/`. What changes as work goes on lives in each environment's main repository, never synced: `Docs/ARCHITECTURE.md` (architecture, invariants, tool commands, traps) and `Docs/PLAN.md` (the work still to do) — **before changing code, read the top sections of `ARCHITECTURE.md` and the section of every module you touch**; never load it whole.
 
 ## INSTRUCTION FILES
 Long or repetitive instructions get skimmed, read in part or contradict themselves, so these files stay lean — **compressed without losing information**.
