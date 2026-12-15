@@ -59,6 +59,8 @@ class HistoryFeedAPI(FeedAPI):
         self._checked_: dict = {}
         self._compared_ = self._retried_ = time.monotonic()
         self._gaps_: Union[list, None] = None
+        self._reached_: dict = {}
+        self._started_ = utc_now()
 
     def today(self) -> datetime:
         """Returns the start of the current day, which begins only once the last one's ticks are all in the history."""
@@ -72,8 +74,16 @@ class HistoryFeedAPI(FeedAPI):
             for security in fresh: self._pending_.setdefault(security)
 
     def ready(self, required: set) -> bool:
-        """Tells whether no required security has a gap or a past day left to download."""
-        with self._lock_: return self._gaps_ is not None and not required & ({security for security, _, _ in self._gaps_} | set(self._pending_)) & set(self._securities_)
+        """
+        Tells whether every required security is caught up: no past day left to download, and live ticks complete past the
+        moment this process started — a coverage that never passes an open gap, so a gap the live side has not recorded yet
+        still counts.
+        """
+        with self._lock_:
+            if self._gaps_ is None: return False
+            required = required & set(self._securities_)
+            behind = {security for security in required if self._reached_.get(security, datetime.min) < self._started_}
+            return not required & ({security for security, _, _ in self._gaps_} | set(self._pending_) | behind)
 
     def backlog(self) -> int:
         """Returns how many securities still have past days to download."""
@@ -166,8 +176,9 @@ class HistoryFeedAPI(FeedAPI):
     def _next_(self, db: PostgresDatabaseAPI) -> Union[tuple, None]:
         """Picks and reserves the next piece of work; two connections never share a security."""
         gaps, now = GapAPI.pending(db), utc_now()
+        reached = {row["Security"]: row["Through"] for row in DownloadAPI.reached(db, self.midnight(now))}
         with self._lock_:
-            self._gaps_ = gaps
+            self._gaps_, self._reached_ = gaps, reached
             today, clock = self.today(), time.monotonic()
             if today > self._day_ or clock - self._retried_ >= self._retry_:
                 # A new day: the backfills under way count their days again, so that it is among them

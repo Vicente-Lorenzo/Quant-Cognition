@@ -321,7 +321,7 @@ def test_a_new_day_sends_every_security_to_be_downloaded_again(tape, monkeypatch
     service = history(security, today=DAY)
     service._pending_.clear()
     monkeypatch.setattr("Script.Data.History.utc_now", lambda: DAY + timedelta(days=1, seconds=14))
-    assert service._next_(db) is None and service.ready({security})
+    assert service._next_(db) is None and service.ready(set())
     monkeypatch.setattr("Script.Data.History.utc_now", lambda: DAY + timedelta(days=1, seconds=15))
     assert service._next_(db) == (service._backfill_, security) and service._day_ == DAY + timedelta(days=1)
 
@@ -418,6 +418,23 @@ def test_a_new_security_is_streamed_without_touching_the_others(tape):
     until(lambda: len(api.opened) == 2)
     assert sorted(api.opened) == [[1], [7]]
     api.close()
+
+def test_a_security_is_caught_up_only_once_its_live_ticks_pass_the_start(tape):
+    db, security = tape
+    service = history(security, today=midnight(utc_now()))
+    service._pending_.clear()
+    service._next_(db)
+    # Nothing live yet: the live side may not have recorded its gap
+    assert not service.ready({security})
+    DownloadAPI.cover(db, [security], midnight(utc_now()), utc_now() + timedelta(seconds=1), "Tester")
+    GapAPI.open(db, {security: service._started_ - timedelta(seconds=5)}, utc_now(), "Tester")
+    DownloadAPI.cover(db, [security], midnight(utc_now()), utc_now() + timedelta(seconds=1), "Tester")
+    service._next_(db)
+    assert not service.ready({security})
+    for gap in GapAPI.pending(db): GapAPI.close(db, *gap)
+    DownloadAPI.cover(db, [security], midnight(utc_now()), utc_now() + timedelta(seconds=1), "Tester")
+    service._next_(db)
+    assert service.ready({security})
 
 def test_the_history_service_waits_only_for_securities_it_held_before(tape):
     db, security = tape
