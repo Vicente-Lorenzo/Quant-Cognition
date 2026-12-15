@@ -81,7 +81,7 @@ WORKFLOWS = [
         "description": "Daily upkeep of the Quant database, after the machine's",
         "tasks": [
             {"uid": "Database.Record", "name": "Record Cleanup", "path": "Script/Database/Record.py", "kind": Kind.Scheduled, "description": "Deletes expired log rows, and finished temporary runs and sent notifications over 90 days old · never a kept run"},
-            {"uid": "Database.Backup", "name": "Database Backup", "path": "Script/Database/Backup.py", "kind": Kind.Scheduled, "description": "Dumps the database without its ticks, encrypts it with the vault's backup password into OneDrive and keeps the newest 14"},
+            {"uid": "Database.Backup", "name": "Database Backup", "path": "Script/Database/Backup.py", "kind": Kind.Scheduled, "description": "Dumps the database without its ticks, encrypts it with the database password into OneDrive and keeps the newest 14"},
             {"uid": "Database.Optimize", "name": "Table Optimization", "path": "Script/Database/Optimize.py", "kind": Kind.Scheduled, "description": "Vacuums and analyzes every table but the hypertables, which TimescaleDB maintains"}
         ],
         "edges": [

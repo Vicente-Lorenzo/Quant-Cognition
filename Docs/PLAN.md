@@ -579,7 +579,7 @@ Decided 2026-10-21 (Appendix B): this machine hosts everything for good, so its 
 - **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation.
 - **Windows Update:** restarts only in a set window outside market hours, announced to `Operations`.
 - **Internet:** the broker-side stops protect during a cut; a second line (a mobile router) shortens it.
-- **Maintenance (built and tested 2026-12-15, not yet registered):** run `Script/Install.py --register` with the Scheduler stopped, then check the first night's Backup, Disk, Startup and Health runs. Before it: the user copies the vault's `Framework · Backup` password into 1Password, as the vault is inside the backup.
+- **Maintenance (registered 2026-12-15):** check the first night's Backup, Disk, Startup and Health runs.
 - **OneDrive:** a pinned deployment runs from its own code copy (1.2), so editing or syncing the repository never touches a running strategy.
 - **Done when:** pulling the plug with a deployment running brings everything back, recovered, with no hand on the keyboard.
 

@@ -499,7 +499,7 @@ The Connector cBot (the Python bridge through shared memory), `Strategy`, the `S
 
 ### `Script/Database` — workflow `Database` "Database Maintenance" (daily `0 4 * * *`, after `Machine`)
 - `Database.Record` prunes expired `Logging.Log` rows, then finished `Temporary` runs and `Sent` notifications over 90 days (cycles only once empty).
-- `Database.Backup` (after Record): `pg_dump -Fc` without hypertable chunk rows, AES-256-GCM under a scrypt key from the vault's `Framework · Backup`, into `OneDrive/Backups/<db>`, newest 14 kept; `restore` wraps `pg_restore` in `timescaledb_pre/post_restore`.
+- `Database.Backup` (after Record): `pg_dump -Fc` without hypertable chunk rows, AES-256-GCM under a scrypt key from the database's connection password (the vault's secrets sit in the dump in clear), into `OneDrive/Backups/<db>`, newest 14 kept; `restore` wraps `pg_restore` in `timescaledb_pre/post_restore`.
 - `Database.Optimize` (after Record): `VACUUM (ANALYZE)` per user table, hypertables left to TimescaleDB (30 tables in 1.3 s, 2026-12-15).
 
 ### `Script/Python` — workflow `Python` "Python Maintenance" (daily `0 4 * * *`, after `Database`)

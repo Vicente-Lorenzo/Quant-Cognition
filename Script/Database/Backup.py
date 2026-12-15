@@ -2,8 +2,8 @@
 Database.Backup: dumps the database without its tick data, encrypts it and keeps the newest copies in a synced folder.
 
 `BackupAPI` runs `pg_dump` in its custom format with the hypertable chunks' rows left out (the ticks are re-downloaded
-from the broker, never restored), encrypts the dump with AES-256-GCM under a key derived by scrypt from the vault's
-`Framework · Backup` password, writes it to the folder and deletes the oldest copies past `keep`. `restore` reverses it
+from the broker, never restored), encrypts the dump with AES-256-GCM under a key derived by scrypt from the database's
+connection password (the dump holds the vault's secrets in clear), writes it to the folder and deletes the oldest copies past `keep`. `restore` reverses it
 into a new database, so a copy is proven by restoring it.
 """
 import os
@@ -19,9 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from Library.Credential.Credential import CredentialAPI
-from Library.Credential.Type import CredentialType
-from Library.Credential.Vault import VaultAPI
 from Library.Database import PostgresDatabaseAPI
 from Library.Database.Query import QueryAPI
 from Library.Logging import LoggingAPI
@@ -101,23 +98,12 @@ class BackupAPI:
         return AESGCM(cls._key_(password, salt)).decrypt(nonce, body, magic)
 
     @staticmethod
-    def password(database: str = "Quant") -> str:
+    def password() -> str:
         """
-        Returns the backup password from the vault, creating it the first time.
-
-        A new password is random and lives only in the vault, so it must also be copied somewhere outside this machine:
-        a lost vault would take every copy with it.
-
-        Args:
-            database: The database whose vault holds it.
-
-        Returns:
-            The password.
+        Returns the backup password: the database's own connection password, so a copy opens with what restoring it
+        already needs and nothing else has to be kept.
         """
-        vault = VaultAPI(database=database)
-        owner = vault.administrator()
-        stored = vault.ensure(service="Framework", name="Backup", secret=secrets.token_urlsafe(32), by=owner, Kind=CredentialType.Password.name, Identifier=CredentialAPI.pack("Backup"), Owner=owner)
-        return stored.secrets()["Secret"].Value
+        return PostgresDatabaseAPI()._password_
 
     @staticmethod
     def binary(db: PostgresDatabaseAPI, name: str) -> str:
@@ -219,7 +205,7 @@ class BackupAPI:
 def main(database: str = "Quant", keep: int = 14) -> int:
     """Writes tonight's copy and returns the task's exit code."""
     def work():
-        target, size, removed = BackupAPI(database=database, keep=keep).save(BackupAPI.password(database))
+        target, size, removed = BackupAPI(database=database, keep=keep).save(BackupAPI.password())
         return f"{target.name} · {memory_to_string(size)} · {removed} Removed · {keep} Kept"
     with LoggingAPI() as log: return attempt(log, "Backup", work, operation="Save")
 
