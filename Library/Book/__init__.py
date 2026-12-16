@@ -1,3 +1,4 @@
+"""The account books: the sizing functions, `PnLAPI`, `BookAPI`, the account, position, order, trade, ledger and cash flow records, and the report generators."""
 from Library.Book.Sizing import (
     calculate_conversion_rate,
     calculate_normalized_volume,

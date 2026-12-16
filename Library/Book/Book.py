@@ -1,3 +1,8 @@
+"""
+The account's book: `BookAPI` keeps the open orders, positions and closed trades of one run or one mirrored account, marks them to every tick and bar, and keeps the equity curves and margin extremes.
+
+`LedgerAPI` builds on it to join the books of several securities under one account.
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -36,6 +41,13 @@ if TYPE_CHECKING:
 
 @dataclass(kw_only=True)
 class BookAPI(DatapointAPI):
+    """
+    The orders, positions, trades, equity curves and margin statistics of one account.
+
+    The book is driven by events: `open_order`, `open_position`, `close_position` and the like change its state, and
+    `update_data` marks the open positions to a tick or a bar. Realized P&L is a running sum per side; unrealized P&L is
+    read from the positions. A book joined to a `LedgerAPI` leaves the account-wide curves and margin to it.
+    """
 
     Schema: ClassVar[str] = "Book"
     Table: ClassVar[str] = "Book"
@@ -72,10 +84,24 @@ class BookAPI(DatapointAPI):
                       autoload: bool,
                       autooverload: bool,
                       autosave: bool) -> None:
+        """
+        Args:
+            db: The database, or None to stay in memory.
+            migrate: Whether to create or alter the table.
+            autoload: Whether to load the row at construction.
+            autooverload: Whether to overwrite the fields with the loaded row.
+            autosave: Whether to save the row at construction.
+        """
         super().__post_init__(db=db, migrate=migrate, autoload=autoload, autooverload=autooverload, autosave=autosave)
 
     @staticmethod
     def pull_accounts(db: DatabaseAPI) -> pl.DataFrame:
+        """
+        Reads every account with its provider's columns, prefixed `Provider_`.
+
+        Args:
+            db: The database.
+        """
         from Library.Book.Account import AccountAPI
         sql = f'''
         SELECT a.*,
@@ -88,25 +114,65 @@ class BookAPI(DatapointAPI):
 
     @staticmethod
     def push_accounts(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
+        """
+        Upserts accounts by UID.
+
+        Args:
+            db: The database.
+            data: The rows.
+        """
         from Library.Book.Account import AccountAPI
         db.upsert(schema=AccountAPI.Schema, table=AccountAPI.Table, data=data, key=["UID"])
 
     @staticmethod
     def push_orders(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
+        """
+        Upserts orders by UID.
+
+        Args:
+            db: The database.
+            data: The rows.
+        """
         from Library.Book.Order import OrderAPI
         db.upsert(schema=OrderAPI.Schema, table=OrderAPI.Table, data=data, key=["UID"])
 
     @staticmethod
     def push_positions(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
+        """
+        Upserts positions by UID.
+
+        Args:
+            db: The database.
+            data: The rows.
+        """
         from Library.Book.Position import PositionAPI
         db.upsert(schema=PositionAPI.Schema, table=PositionAPI.Table, data=data, key=["UID"])
 
     @staticmethod
     def push_trades(db: DatabaseAPI, data: Union[pl.DataFrame, list[dict], tuple, dict]) -> None:
+        """
+        Upserts trades by UID.
+
+        Args:
+            db: The database.
+            data: The rows.
+        """
         from Library.Book.Trade import TradeAPI
         db.upsert(schema=TradeAPI.Schema, table=TradeAPI.Table, data=data, key=["UID"])
 
     def init_data(self, account: AccountAPI, orders: list[OrderAPI] = MISSING, positions: list[PositionAPI] = MISSING, trades: list[TradeAPI] = MISSING) -> None:
+        """
+        Seeds the book from an account and what it already holds.
+
+        The initial balance is the account balance less the P&L the given trades realized, so the equity curve starts from
+        the balance before them.
+
+        Args:
+            account: The account.
+            orders: The open orders.
+            positions: The open positions.
+            trades: The closed trades.
+        """
         self._account_ = account
         if orders:
             for o in orders: self._orders_[o.UID] = o
@@ -121,33 +187,65 @@ class BookAPI(DatapointAPI):
         self._equity_trough_ = self.Equity
 
     def _realize_(self, trade: TradeAPI) -> None:
+        """
+        Adds a trade's net P&L to the realized sum of its side.
+
+        Args:
+            trade: The closed trade.
+        """
         net = trade.NetPnL.PnL if trade.NetPnL and trade.NetPnL.PnL is not None else 0.0
         if trade.IsLong: self._buy_realized_ += net
         elif trade.IsShort: self._sell_realized_ += net
 
     def _track_equity_(self, equity: float) -> None:
+        """
+        Moves the equity peak and trough.
+
+        Args:
+            equity: The current equity.
+        """
         if self._equity_peak_ is None or equity > self._equity_peak_: self._equity_peak_ = equity
         if self._equity_trough_ is None or equity < self._equity_trough_: self._equity_trough_ = equity
 
     def _used_margin_(self) -> float:
+        """Returns the margin the account uses, 0 when unknown."""
         return (self._account_.MarginUsed if self._account_ else None) or 0.0
 
     def _gauge_margin_(self, low: float) -> None:
+        """
+        Updates the margin extremes: the most margin used, the least free margin and the lowest margin level.
+
+        Args:
+            low: The lowest equity reached since the last call, which is the worst case for free margin and margin level.
+        """
         used = self._used_margin_()
         if used > self._used_margin_peak_: self._used_margin_peak_ = used
         if self._free_margin_trough_ is None or low - used < self._free_margin_trough_: self._free_margin_trough_ = low - used
         if used > EPSILON and (self._margin_level_trough_ is None or low / used * 100.0 < self._margin_level_trough_): self._margin_level_trough_ = low / used * 100.0
 
     def _watch_margin_(self) -> None:
+        """Gauges the margin at the current equity, or leaves it to the ledger the book is joined to."""
         if self._ledger_ is not None: self._ledger_._watch_margin_()
         else: self._gauge_margin_(self.Equity)
 
     def _record_margin_(self, stamp: datetime) -> None:
+        """
+        Records the margin used at a time, replacing the entry of the same time.
+
+        Args:
+            stamp: The time.
+        """
         mark = (stamp, self._used_margin_())
         if self._margin_track_ and self._margin_track_[-1][0] == stamp: self._margin_track_[-1] = mark
         else: self._margin_track_.append(mark)
 
     def _record_equity_(self, equity: float) -> None:
+        """
+        Records the equity and the two sides' equity at the current time on the curves, once a bar has set the time.
+
+        Args:
+            equity: The current equity.
+        """
         if self._ledger_ is None: self._gauge_margin_(equity)
         if self._equity_stamp_ is None: return
         origin = self._initial_balance_ or 0.0
@@ -158,15 +256,43 @@ class BookAPI(DatapointAPI):
 
     @staticmethod
     def _high_first_(high: Union[TickAPI, None], low: Union[TickAPI, None]) -> bool:
+        """
+        Tells whether the high happened no later than the low, so the bar went up first.
+
+        Args:
+            high: The tick at the high.
+            low: The tick at the low.
+        """
         return high is not None and low is not None and high.Timestamp is not None and low.Timestamp is not None and high.Timestamp.DateTime <= low.Timestamp.DateTime
 
     @staticmethod
     def _observe_(curve: CurveAPI, high: float, low: float, close: float, high_first: bool) -> None:
+        """
+        Feeds a curve the extremes of a bar in the order they happened.
+
+        Args:
+            curve: The equity curve.
+            high: The highest equity of the bar.
+            low: The lowest equity of the bar.
+            close: The equity at the close.
+            high_first: Whether the high came first.
+        """
         if high_first: curve.observe(high, low, close)
         else: curve.observe(low, high, close)
 
     @staticmethod
     def _conversion_(ask: Union[PriceAPI, None], bid: Union[PriceAPI, None], fallback: float = 1.0) -> float:
+        """
+        Finds the rate that converts the quote currency into the account's.
+
+        Args:
+            ask: The ask rate.
+            bid: The bid rate.
+            fallback: The rate when neither is known.
+
+        Returns:
+            The bid, else the ask, else the fallback.
+        """
         a = ask.Price if ask else None
         b = bid.Price if bid else None
         if b is not None: return b
@@ -174,22 +300,50 @@ class BookAPI(DatapointAPI):
 
     @classmethod
     def _extreme_(cls, tick: Union[TickAPI, None], side: str, price: float, conversion: float) -> tuple[float, float]:
+        """
+        Reads the price and the conversion rate at a bar's extreme tick.
+
+        Args:
+            tick: The tick at the extreme.
+            side: `Bid` or `Ask`.
+            price: The price to use without a tick.
+            conversion: The rate to use without a tick.
+        """
         if tick is None: return price, conversion
         return getattr(tick, side).Price, cls._conversion_(tick.AskQuoteConversion, tick.BidQuoteConversion, conversion)
 
     def charge(self, position: PositionAPI, commission: float = 0.0, swap: float = 0.0) -> None:
+        """
+        Adds commission and swap to a position and recomputes its net P&L.
+
+        Args:
+            position: The position.
+            commission: The commission to add.
+            swap: The swap to add.
+        """
         if commission: position.CommissionPnL = (position.CommissionPnL.PnL if position.CommissionPnL else 0.0) + commission
         if swap: position.SwapPnL = (position.SwapPnL.PnL if position.SwapPnL else 0.0) + swap
         position.NetPnL = calculate_net_pnl(position.GrossPnL.PnL if position.GrossPnL else 0.0, position.CommissionPnL.PnL if position.CommissionPnL else 0.0, position.SwapPnL.PnL if position.SwapPnL else 0.0)
 
     def settle(self) -> None:
+        """Tracks and records the equity as it stands, for a change that is not a market update."""
         equity = self.Equity
         self._track_equity_(equity)
         self._record_equity_(equity)
 
     def update_data(self, data: Union[TickAPI, BarAPI]) -> None:
+        """
+        Marks every open position to a tick or a bar.
+
+        Gross and net P&L follow the close; each position's best and worst P&L and price while open follow the bar's
+        extremes. A bar also records one point per curve; a tick only moves the equity peak and trough.
+
+        Args:
+            data: The tick or the bar.
+        """
         if isinstance(data, TickAPI):
             close = timestamp = data.Timestamp.DateTime
+            # A tick older than the last bar's close was already marked by that bar
             if self._through_ is not None and close < self._through_: return
             bid, ask = data.Bid.Price, data.Ask.Price
             conversion = self._conversion_(data.AskQuoteConversion, data.BidQuoteConversion)
@@ -219,7 +373,9 @@ class BookAPI(DatapointAPI):
             if net is None or entry is None: continue
             is_long, is_short = pos.IsLong, pos.IsShort
             gross, commission, swapped, opened, volume = pos.GrossPnL, pos.CommissionPnL, pos.SwapPnL, pos.EntryTimestamp, pos.Volume
+            # A long is valued at the bid and a short at the ask
             current_price = bid if is_long else ask
+            # A long's best price is the bar's highest bid, a short's the lowest ask, and the other way round for the worst
             best_price, best_rate = (high_bid, high_bid_rate) if is_long else (low_ask, low_ask_rate)
             worst_price, worst_rate = (low_bid, low_bid_rate) if is_long else (high_ask, high_ask_rate)
             entry_price = pos._average_price_ or entry.Price
@@ -249,6 +405,7 @@ class BookAPI(DatapointAPI):
                     sell_pnl += net.PnL
                     sell_high_pnl += worst_pnl
                     sell_low_pnl += best_pnl
+            # The excursions keep the extreme price and P&L seen while the position was open
             drawdown_price, runup_price = pos._max_equity_drawdown_price_, pos._max_equity_runup_price_
             if drawdown_price is None:
                 pos._max_equity_drawdown_price_ = PriceAPI(Price=worst_price, Reference=entry_price, Contract=pos.Security.Contract if pos.Security else None)
@@ -273,6 +430,7 @@ class BookAPI(DatapointAPI):
                 runup_pnl.Duration = duration
         equity = self.Equity
         self._track_equity_(equity)
+        # A tick only moves the peak and the trough: the curves take one point per bar
         if isinstance(data, TickAPI):
             if self._ledger_ is not None: self._ledger_.track()
             return
@@ -294,26 +452,70 @@ class BookAPI(DatapointAPI):
         if self._ledger_ is not None: self._ledger_.mark(timestamp, (high_pnl - buy_pnl - sell_pnl, low_pnl - buy_pnl - sell_pnl), (buy_high_pnl - buy_pnl, buy_low_pnl - buy_pnl), (sell_high_pnl - sell_pnl, sell_low_pnl - sell_pnl), (bid_first if longs else ask_first, bid_first, ask_first))
 
     def restore(self, positions: list[PositionAPI], orders: list[OrderAPI]) -> None:
+        """
+        Opens the given orders and positions again, for a book rebuilt from a mirror.
+
+        Args:
+            positions: The positions.
+            orders: The orders.
+        """
         for order in orders: self.open_order(order)
         for position in positions: self.open_position(None, position)
 
     def open_order(self, order: OrderAPI) -> None:
+        """
+        Adds an open order.
+
+        Args:
+            order: The order.
+        """
         self._orders_[order.UID] = order
 
     def modify_order(self, order: OrderAPI) -> None:
+        """
+        Replaces an open order; unknown orders are ignored.
+
+        Args:
+            order: The order.
+        """
         if order.UID in self._orders_:
             self._orders_[order.UID] = order
 
     def close_order(self, order: OrderAPI) -> None:
+        """
+        Moves an order from the open ones to the history.
+
+        Args:
+            order: The order.
+        """
         self._orders_.pop(order.UID, None)
         self._history_.append(order)
 
     @staticmethod
     def _extend_price_(backing: Union[PriceAPI, None], price: float, rising: bool, falling: bool) -> None:
+        """
+        Moves a record of an extreme price outward when the price passes it.
+
+        Args:
+            backing: The record; nothing happens without one.
+            price: The price.
+            rising: Whether a higher price moves it.
+            falling: Whether a lower price moves it.
+        """
         if backing and ((falling and price < backing.Price) or (rising and price > backing.Price)): backing.Price = price
 
     @staticmethod
     def _extend_pnl_(backing: Union[PnLAPI, None], source: PnLAPI, pnl: float, rising: bool, falling: bool) -> None:
+        """
+        Moves a record of an extreme P&L outward when the P&L passes it, taking the reference and the duration of the source.
+
+        Args:
+            backing: The record; nothing happens without one.
+            source: The P&L whose reference and duration are taken.
+            pnl: The P&L.
+            rising: Whether a higher P&L moves it.
+            falling: Whether a lower P&L moves it.
+        """
         if backing and ((falling and pnl < backing.PnL) or (rising and pnl > backing.PnL)):
             backing.PnL = pnl
             backing.Reference = source.Reference
@@ -321,6 +523,13 @@ class BookAPI(DatapointAPI):
 
     @staticmethod
     def _inherit_position_state_(src: PositionAPI, dst: PositionAPI) -> None:
+        """
+        Fills what the new record leaves unset from the one it replaces, so the broker's partial updates keep the history.
+
+        Args:
+            src: The record being replaced.
+            dst: The position or trade taking its place.
+        """
         from Library.Book.Trade import TradeAPI
         if dst._type_ is None: setattr(dst, 'Type', src.Type)
         if dst._direction_ is None: setattr(dst, 'Direction', src.Direction)
@@ -347,6 +556,12 @@ class BookAPI(DatapointAPI):
 
     @staticmethod
     def _freeze_(trade: TradeAPI) -> None:
+        """
+        Gives a trade its own copies of the excursion records, so the position that goes on cannot change them.
+
+        Args:
+            trade: The trade.
+        """
         for name in ("_max_equity_drawdown_price_", "_max_equity_runup_price_"):
             price = getattr(trade, name)
             if price is not None: setattr(trade, name, PriceAPI(Price=price.Price, Reference=price.Reference, Contract=price.Contract))
@@ -355,6 +570,16 @@ class BookAPI(DatapointAPI):
             if pnl is not None: setattr(trade, name, PnLAPI(PnL=pnl.PnL, Reference=pnl.Reference, Duration=pnl.Duration))
 
     def _compute_target_pnl_(self, pos: PositionAPI, target_price: Union[float, None]) -> Union[float, None]:
+        """
+        Computes the net P&L the position would have at a price.
+
+        Args:
+            pos: The position.
+            target_price: The price; None gives None.
+
+        Returns:
+            The net P&L at the last conversion rate, or None when the price, the entry or the volume is unknown.
+        """
         entry = pos._average_price_ or (pos.EntryPrice.Price if pos.EntryPrice else None)
         if target_price is None or entry is None or pos.Volume is None: return None
         comm = pos.CommissionPnL.PnL if pos.CommissionPnL else 0.0
@@ -363,6 +588,12 @@ class BookAPI(DatapointAPI):
         return calculate_net_pnl(calculate_gross_pnl(diff, pos.Volume, self._last_conversion_), comm, swap)
 
     def _refresh_target_pnls_(self, pos: PositionAPI) -> None:
+        """
+        Recomputes the P&L at the stop loss and the take profit of a position from their prices.
+
+        Args:
+            pos: The position.
+        """
         sl_price = pos.StopLossPrice.Price if pos.StopLossPrice else None
         tp_price = pos.TakeProfitPrice.Price if pos.TakeProfitPrice else None
         sl_pnl = self._compute_target_pnl_(pos, sl_price)
@@ -377,6 +608,16 @@ class BookAPI(DatapointAPI):
             pos._take_profit_pnl_ = None
 
     def open_position(self, order_uid: Union[int, None], position: PositionAPI) -> None:
+        """
+        Opens a position, or replaces the one of the same UID.
+
+        The order that produced it leaves the open orders. A replacement keeps the history of the position it replaces; a
+        new position starts from the current balance.
+
+        Args:
+            order_uid: The UID of the order that produced it, if any.
+            position: The position.
+        """
         if order_uid is not None and order_uid in self._orders_:
             del self._orders_[order_uid]
         existing = self._positions_.get(position.UID)
@@ -392,6 +633,12 @@ class BookAPI(DatapointAPI):
         self._watch_margin_()
 
     def modify_position(self, position: PositionAPI) -> None:
+        """
+        Replaces an open position, keeping the history of the one it replaces; unknown positions are ignored.
+
+        Args:
+            position: The position.
+        """
         if position.UID in self._positions_:
             old_pos = self._positions_[position.UID]
             self._inherit_position_state_(old_pos, position)
@@ -400,12 +647,24 @@ class BookAPI(DatapointAPI):
             self._watch_margin_()
 
     def close_position(self, position_uid: int, position: Union[PositionAPI, None], trade: TradeAPI) -> None:
+        """
+        Closes a position, wholly or in part.
+
+        The trade takes what the position held, its excursions are extended to the exit and frozen, the balance moves by
+        the net P&L, and the trade is added to the book.
+
+        Args:
+            position_uid: The UID of the position.
+            position: What stays open after a partial close; None when it is closed wholly.
+            trade: The trade of the close.
+        """
         if position_uid in self._positions_:
             old_pos = self._positions_[position_uid]
             self._inherit_position_state_(old_pos, trade)
             self._freeze_(trade)
             if trade._position_ is None: trade._position_ = old_pos
             setattr(trade, 'EntryBalance', old_pos.EntryBalance)
+            # The exit price may lie beyond the extremes marked so far
             if trade.ExitPrice and trade.ExitPrice.Price is not None:
                 self._extend_price_(trade._max_equity_drawdown_price_, trade.ExitPrice.Price, trade.IsShort, trade.IsLong)
                 self._extend_price_(trade._max_equity_runup_price_, trade.ExitPrice.Price, trade.IsLong, trade.IsShort)
@@ -433,13 +692,32 @@ class BookAPI(DatapointAPI):
         if self._ledger_ is not None: self._ledger_.close(trade)
 
     def margin_call(self) -> None:
+        """Counts a margin call."""
         self._margin_calls_ += 1
 
     def stop_out(self, position_uid: int, position: Union[PositionAPI, None], trade: TradeAPI) -> None:
+        """
+        Counts a stop out and closes the position.
+
+        Args:
+            position_uid: The UID of the position.
+            position: What stays open; None when it is closed wholly.
+            trade: The trade of the close.
+        """
         self._stop_outs_ += 1
         self.close_position(position_uid, position, trade)
 
     def calculate_statistics(self, start: datetime = MISSING, stop: datetime = MISSING) -> pl.DataFrame:
+        """
+        Builds the net report of the book.
+
+        Args:
+            start: The start of the period; the start of the equity curve when not given.
+            stop: The end of the period; the end of the equity curve when not given.
+
+        Returns:
+            The report; empty without an account or a curve.
+        """
         from Library.Book.Statistic import generate_net_report
         if not self._account_: return pl.DataFrame()
         start = start or self._equity_curve_.Start
@@ -449,32 +727,65 @@ class BookAPI(DatapointAPI):
 
     @property
     def Account(self) -> Union[AccountAPI, None]:
+        """Returns the account."""
         return self._account_
 
     @Account.setter
     def Account(self, account: Union[AccountAPI, None]) -> None:
+        """Sets the account; the first one set with a balance gives the initial balance."""
         self._account_ = account
         if self._initial_balance_ is None and account is not None and account.Balance is not None:
             self._initial_balance_ = account.Balance
 
     @property
     def Security(self) -> Union[SecurityAPI, None]:
+        """Returns the security."""
         return self._security_
 
     @Security.setter
     def Security(self, security: Union[SecurityAPI, None]) -> None:
+        """Sets the security."""
         self._security_ = security
 
     def order(self, uid: int) -> Union[OrderAPI, None]:
+        """
+        Finds an open order.
+
+        Args:
+            uid: The UID.
+        """
         return self._orders_.get(uid)
 
     def position(self, uid: int) -> Union[PositionAPI, None]:
+        """
+        Finds an open position.
+
+        Args:
+            uid: The UID.
+        """
         return self._positions_.get(uid)
 
     def trade(self, uid: int) -> Union[TradeAPI, None]:
+        """
+        Finds a closed trade.
+
+        Args:
+            uid: The UID.
+        """
         return next((t for t in self._trades_ if t.UID == uid), None)
 
     def offsets(self, direction: Direction, volume: float, taken: dict) -> tuple[list[tuple[PositionAPI, float]], float]:
+        """
+        Plans which open positions an order of a direction would offset, oldest first.
+
+        Args:
+            direction: The direction of the order; it offsets the positions of the other side.
+            volume: The volume of the order.
+            taken: The volume already claimed by earlier plans, by position UID.
+
+        Returns:
+            The positions with the volume taken from each, and the volume left over.
+        """
         plan, left = [], volume
         for position in sorted(self.SellPositions if direction == Direction.Buy else self.BuyPositions, key=lambda position: (position.EntryTimestamp.DateTime, position.UID)):
             free = position.Volume - taken.get(position.UID, 0.0)
@@ -486,199 +797,257 @@ class BookAPI(DatapointAPI):
 
     @property
     def BuyOrders(self) -> list[OrderAPI]:
+        """Returns the open buy orders."""
         return [o for o in self._orders_.values() if o.IsBuy]
 
     @property
     def SellOrders(self) -> list[OrderAPI]:
+        """Returns the open sell orders."""
         return [o for o in self._orders_.values() if o.IsSell]
 
     @property
     def BuyPositions(self) -> list[PositionAPI]:
+        """Returns the open long positions."""
         return [p for p in self._positions_.values() if p.IsLong]
 
     @property
     def SellPositions(self) -> list[PositionAPI]:
+        """Returns the open short positions."""
         return [p for p in self._positions_.values() if p.IsShort]
 
     @property
     def BuyTrades(self) -> list[TradeAPI]:
+        """Returns the closed long trades."""
         return [t for t in self._trades_ if t.IsLong]
 
     @property
     def SellTrades(self) -> list[TradeAPI]:
+        """Returns the closed short trades."""
         return [t for t in self._trades_ if t.IsShort]
 
     @property
     def RiskFree(self) -> float:
+        """Returns the risk-free rate of the equity curves."""
         return self._equity_curve_.RiskFree
 
     @RiskFree.setter
     def RiskFree(self, risk_free: float) -> None:
+        """Sets the risk-free rate on the total, buy and sell equity curves."""
         self._equity_curve_.RiskFree = risk_free
         self._buy_equity_curve_.RiskFree = risk_free
         self._sell_equity_curve_.RiskFree = risk_free
 
     @property
     def BuyRealizedPnL(self) -> float:
+        """Returns the P&L realized by long trades."""
         return self._buy_realized_
 
     @property
     def SellRealizedPnL(self) -> float:
+        """Returns the P&L realized by short trades."""
         return self._sell_realized_
 
     @property
     def RealizedPnL(self) -> float:
+        """Returns the P&L realized by all trades."""
         return self._buy_realized_ + self._sell_realized_
 
     @property
     def BuyUnrealizedPnL(self) -> float:
+        """Returns the net P&L of the open long positions."""
         return sum((p.NetPnL.PnL or 0.0) for p in self._positions_.values() if p.NetPnL and p.IsLong)
 
     @property
     def SellUnrealizedPnL(self) -> float:
+        """Returns the net P&L of the open short positions."""
         return sum((p.NetPnL.PnL or 0.0) for p in self._positions_.values() if p.NetPnL and p.IsShort)
 
     @property
     def UnrealizedPnL(self) -> float:
+        """Returns the net P&L of the open positions."""
         return sum((p.NetPnL.PnL or 0.0) for p in self._positions_.values() if p.NetPnL)
 
     @property
     def BuyNetPnL(self) -> float:
+        """Returns the realized plus unrealized P&L of the long side."""
         return self._buy_realized_ + self.BuyUnrealizedPnL
 
     @property
     def SellNetPnL(self) -> float:
+        """Returns the realized plus unrealized P&L of the short side."""
         return self._sell_realized_ + self.SellUnrealizedPnL
 
     @property
     def NetPnL(self) -> float:
+        """Returns the realized plus unrealized P&L."""
         return self.RealizedPnL + self.UnrealizedPnL
 
     @property
     def Equity(self) -> float:
+        """Returns the equity: the balance plus the unrealized P&L; under a ledger, the initial balance plus the realized P&L of every book."""
         if self._ledger_ is not None: return (self._initial_balance_ or 0.0) + self._buy_realized_ + self._sell_realized_ + self.UnrealizedPnL
         balance = self._account_.Balance if self._account_ and self._account_.Balance is not None else 0.0
         return balance + self.UnrealizedPnL
 
     @property
     def InitialBalance(self) -> Union[float, None]:
+        """Returns the balance before the trades the book holds."""
         return self._initial_balance_
 
     @property
     def EquityPeak(self) -> Union[float, None]:
+        """Returns the highest equity seen."""
         return self._equity_peak_
 
     @property
     def EquityTrough(self) -> Union[float, None]:
+        """Returns the lowest equity seen."""
         return self._equity_trough_
 
     @property
     def EquityDrawdown(self) -> float:
+        """Returns the equity as a fraction below its peak, 0 at the peak."""
         return self.Equity / self._equity_peak_ - 1.0 if self._equity_peak_ else 0.0
 
     @property
     def EquityRunup(self) -> float:
+        """Returns the equity as a fraction above its trough."""
         return self.Equity / self._equity_trough_ - 1.0 if self._equity_trough_ else 0.0
 
     @property
     def BuyEquityCurve(self) -> CurveAPI:
+        """Returns the equity curve of the long side."""
         return self._buy_equity_curve_
 
     @property
     def SellEquityCurve(self) -> CurveAPI:
+        """Returns the equity curve of the short side."""
         return self._sell_equity_curve_
 
     @property
     def EquityCurve(self) -> CurveAPI:
+        """Returns the equity curve."""
         return self._equity_curve_
 
     @property
     def MarginTrack(self) -> list:
+        """Returns the margin used at each bar as (time, margin) pairs."""
         return self._margin_track_
 
     @property
     def UsedMarginPeak(self) -> float:
+        """Returns the most margin used."""
         return self._used_margin_peak_
 
     @property
     def FreeMarginTrough(self) -> Union[float, None]:
+        """Returns the least free margin, None before any is gauged."""
         return self._free_margin_trough_
 
     @property
     def MarginLevelTrough(self) -> Union[float, None]:
+        """Returns the lowest margin level in percent, None before any is gauged."""
         return self._margin_level_trough_
 
     @property
     def StopOuts(self) -> int:
+        """Returns the number of stop outs."""
         return self._stop_outs_
 
     @property
     def MarginCalls(self) -> int:
+        """Returns the number of margin calls."""
         return self._margin_calls_
 
     @property
     def Direction(self) -> Direction:
+        """Returns the direction of the net P&L."""
         return Direction.calculate(self.NetPnL)
 
     @property
     def Return(self) -> Union[float, None]:
+        """Returns the net P&L over the initial balance."""
         return calculate_pnl_return(self.NetPnL, self._initial_balance_)
 
     @property
     def LogReturn(self) -> Union[float, None]:
+        """Returns the log return."""
         return calculate_log_return(self.Return)
 
     @property
     def Percentage(self) -> Union[float, None]:
+        """Returns the return in percent."""
         return calculate_percentage(self.Return)
 
     @property
     def LogPercentage(self) -> Union[float, None]:
+        """Returns the log return in percent."""
         return calculate_log_percentage(self.LogReturn)
 
     @property
     def AnnualizedReturn(self) -> Union[float, None]:
+        """Returns the return annualized over the equity curve's duration."""
         ret = self.Return
         return calculate_annualized_return(ret, self._equity_curve_.Duration) if ret is not None else None
 
     @property
     def AnnualizedLogReturn(self) -> Union[float, None]:
+        """Returns the log return annualized over the equity curve's duration."""
         log_ret = self.LogReturn
         return calculate_annualized_log_return(log_ret, self._equity_curve_.Duration) if log_ret is not None else None
 
     @property
     def AnnualizedPercentage(self) -> Union[float, None]:
+        """Returns the annualized return in percent."""
         return calculate_percentage(self.AnnualizedReturn)
 
     @property
     def AnnualizedLogPercentage(self) -> Union[float, None]:
+        """Returns the annualized log return in percent."""
         return calculate_log_percentage(self.AnnualizedLogReturn)
 
     def position(self, uid: int) -> Union[PositionAPI, None]:
+        """
+        Finds an open position.
+
+        Args:
+            uid: The UID.
+        """
         return self._positions_.get(uid)
 
     def closed(self) -> list[TradeAPI]:
+        """Returns the closed trades."""
         return list(self._trades_)
 
     @staticmethod
     def _frame_(items) -> pl.DataFrame:
+        """
+        Builds a frame with one row per record.
+
+        Args:
+            items: The records; none gives an empty frame.
+        """
         if not items: return pl.DataFrame()
         return pl.DataFrame([item.dict() for item in items], strict=False)
 
     @property
     def Orders(self) -> pl.DataFrame:
+        """Returns the orders, closed ones first, then the open ones."""
         return self._frame_([*self._history_, *self._orders_.values()])
 
     @property
     def Positions(self) -> pl.DataFrame:
+        """Returns the open positions."""
         return self._frame_(self._positions_.values())
 
     @property
     def Trades(self) -> pl.DataFrame:
+        """Returns the closed trades."""
         return self._frame_(self._trades_)
 
     @property
     def Deals(self) -> pl.DataFrame:
+        """Returns the trades aggregated into deals."""
         from Library.Book.Statistic import aggregate_trades
         if not self._trades_: return pl.DataFrame()
         return aggregate_trades(self.Trades)

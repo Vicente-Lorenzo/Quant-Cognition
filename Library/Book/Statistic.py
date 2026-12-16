@@ -1,3 +1,9 @@
+"""
+Book-coupled statistics: the Polars views of orders, positions, trades and deals, the unit naming of exported tables, and the report generators that turn positions, trades and equity curves into the metric tables.
+
+A function module: the context-free metrics live in `Library.Statistic`. The views, the column groups and the
+`generate_*_report` functions are what the book, the system and the apps print or export.
+"""
 from __future__ import annotations
 
 import math
@@ -28,6 +34,7 @@ from Library.Statistic.Metric import (
 from Library.Utility.Datetime import parse_datetime
 from Library.Utility.Typing import MISSING
 
+# The metric labels of the report in row order: a break is drawn where the group changes
 MetricGroups = [
     [
         TOTALTRADESVALUE,
@@ -129,6 +136,7 @@ MetricGroups = [
 
 Metrics = [label for group in MetricGroups for label in group]
 
+# The reporting views: the columns and types each table is exported with
 OrderView = {
     str(OrderAPI.ID.UID): pl.Int64(),
     str(OrderAPI.ID.Position): pl.Int64(),
@@ -222,6 +230,7 @@ DealView = {
     str(TradeAPI.ID.NetPnL): pl.Float64()
 }
 
+# The columns that carry each unit: the account currency, the quote currency and the base asset
 AccountColumns = frozenset({
     str(TradeAPI.ID.EntryBalance),
     str(TradeAPI.ID.MidBalance),
@@ -262,11 +271,33 @@ if TYPE_CHECKING:
     from Library.Book.Book import BookAPI
 
 def denominate(df: pl.DataFrame, account: Union[str, None] = None, base: Union[str, None] = None, quote: Union[str, None] = None) -> pl.DataFrame:
+    """
+    Names the unit of the money, price and volume columns of a table, as `Column (Unit)`.
+
+    Args:
+        df: The table.
+        account: The account currency, for the money columns.
+        base: The base asset, for the volume columns.
+        quote: The quote currency, for the price columns.
+
+    Returns:
+        The table with the renamed columns; a column whose unit is not given keeps its name.
+    """
     units = {**dict.fromkeys(BaseColumns, base), **dict.fromkeys(QuoteColumns, quote), **dict.fromkeys(AccountColumns, account)}
     renames = {column: f"{column} ({units[column]})" for column in df.columns if units.get(column)}
     return df.rename(renames) if renames else df
 
 def metric_unit(label: str, currency: Union[str, None] = None) -> str:
+    """
+    Names the unit of a report metric.
+
+    Args:
+        label: The metric label.
+        currency: The account currency, for the money metrics.
+
+    Returns:
+        The currency, `Points`, `Count`, `%`, `Days`, or `Ratio` for any other.
+    """
     if label in MONEY_METRICS: return currency or ""
     if label in POINT_METRICS: return "Points"
     if label in COUNT_METRICS: return "Count"
@@ -275,48 +306,91 @@ def metric_unit(label: str, currency: Union[str, None] = None) -> str:
     return "Ratio"
 
 def metric_breaks(labels: list) -> list[int]:
+    """
+    Finds where the metric groups change in a report.
+
+    Args:
+        labels: The metric labels in row order.
+
+    Returns:
+        The rows after which a group ends.
+    """
     groups = {label: index for index, group in enumerate(MetricGroups) for label in group}
     return [row for row, (label, following) in enumerate(zip(labels, labels[1:])) if groups.get(label) != groups.get(following)]
 
 def unitize(report: pl.DataFrame, currency: Union[str, None] = None) -> pl.DataFrame:
+    """
+    Adds a Unit column after the metric labels of a report.
+
+    Args:
+        report: The report.
+        currency: The account currency, for the money metrics.
+    """
     if report.is_empty() or STATISTICS_METRICS_LABEL not in report.columns: return report
     units = pl.DataFrame({UNIT_LABEL: [metric_unit(label, currency) for label in report[STATISTICS_METRICS_LABEL]]})
     return pl.concat([report.select(STATISTICS_METRICS_LABEL), units, report.drop(STATISTICS_METRICS_LABEL)], how="horizontal_extend")
 
 def reporting_view(df: pl.DataFrame, schema: dict) -> pl.DataFrame:
+    """
+    Selects the columns of a view in the view's order, ignoring those the table lacks.
+
+    Args:
+        df: The table.
+        schema: The view's columns and types.
+
+    Returns:
+        The selection, or an empty table with the schema when there are no rows.
+    """
     if df.is_empty(): return pl.DataFrame(schema=schema)
     return df.select([col for col in schema if col in df.columns])
 
 def order_view(df: pl.DataFrame) -> pl.DataFrame:
+    """Returns the orders in the reporting view."""
     return reporting_view(df, OrderView)
 
 def position_view(df: pl.DataFrame) -> pl.DataFrame:
+    """Returns the positions in the reporting view."""
     return reporting_view(df, PositionView)
 
 def trade_view(df: pl.DataFrame) -> pl.DataFrame:
+    """Returns the trades in the reporting view."""
     return reporting_view(df, TradeView)
 
 def deal_view(df: pl.DataFrame) -> pl.DataFrame:
+    """Returns the deals in the reporting view."""
     return reporting_view(df, DealView)
 
 def sort_items(df: pl.DataFrame) -> pl.DataFrame:
+    """Sorts by the entry time, leaving a table without it as it is."""
     entry_ts = str(PositionAPI.ID.EntryTimestamp)
     if df.is_empty() or entry_ts not in df.columns: return df
     return df.sort(by=entry_ts, descending=False)
 
 def realize_items(df: pl.DataFrame) -> pl.DataFrame:
+    """Sorts by the exit time, then the entry time, with open items last; falls back to the entry time without exit times."""
     exit_ts = str(TradeAPI.ID.ExitTimestamp)
     entry_ts = str(PositionAPI.ID.EntryTimestamp)
     if df.is_empty() or exit_ts not in df.columns or entry_ts not in df.columns: return sort_items(df)
     return df.sort(by=[exit_ts, entry_ts], nulls_last=True, maintain_order=True)
 
 def aggregate_items(df: pl.DataFrame) -> pl.DataFrame:
+    """
+    Merges the trades of each position into one row: the volume, P&L and costs are summed, the excursions are the worst and best, the entry comes from the first trade and the exit from the last.
+
+    Args:
+        df: The trades, or positions without exits.
+
+    Returns:
+        One row per position; the table as it is when it has no position column.
+    """
     position = str(TradeAPI.ID.Position)
     if df.is_empty() or position not in df.columns: return df
     volume = str(PositionAPI.ID.Volume)
     def _take_(col: str, op):
+        """Applies an aggregation to a column, or a zero column when the table lacks it."""
         return op(pl.col(col)) if col in df.columns else pl.lit(0.0).alias(col)
     def _weighted_(col: str):
+        """Averages a column weighted by volume, or a zero column when the table lacks it."""
         return ((pl.col(col) * pl.col(volume)).sum() / pl.col(volume).sum()).alias(col) if col in df.columns else pl.lit(0.0).alias(col)
     direction = str(PositionAPI.ID.Direction)
     bought = pl.col(volume).filter(pl.col(direction) == Direction.Buy.name).sum()
@@ -356,44 +430,92 @@ def aggregate_items(df: pl.DataFrame) -> pl.DataFrame:
     return df.group_by(position, maintain_order=True).agg(agg_exprs)
 
 def aggregate_trades(df: pl.DataFrame) -> pl.DataFrame:
+    """Merges the trades of each position and sorts them by entry time."""
     return sort_items(aggregate_items(df))
 
 def split_buy_sell(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """
+    Splits a table by direction.
+
+    Returns:
+        The buys and the sells; the table twice when it has no direction.
+    """
     direction = str(PositionAPI.ID.Direction)
     if df.is_empty() or direction not in df.columns: return df, df
     return (df.filter(pl.col(direction) == Direction.Buy.name),
             df.filter(pl.col(direction) == Direction.Sell.name))
 
 def split_winning_losing(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """
+    Splits a table by the sign of the net P&L.
+
+    Returns:
+        The winners and the rest; the table twice when it has no net P&L.
+    """
     net_pnl = str(PositionAPI.ID.NetPnL)
     if df.is_empty() or net_pnl not in df.columns: return df, df
     return (df.filter(pl.col(net_pnl) > 0),
             df.filter(pl.col(net_pnl) <= 0))
 
 def calculate_total(df: pl.DataFrame) -> int:
+    """Counts the rows."""
     return df.shape[0] if not df.is_empty() else 0
 
 def calculate_min_avg_max(nr_items: int, df: pl.DataFrame, column: str) -> tuple[float, float, float]:
+    """
+    Takes the extremes and the mean of a column.
+
+    Args:
+        nr_items: The number of rows.
+        df: The table.
+        column: The column.
+
+    Returns:
+        The maximum, the mean and the minimum; zeros without rows or column.
+    """
     if nr_items > 0 and column in df.columns:
         return df[column].max(), df[column].mean(), df[column].min()
     return 0.0, 0.0, 0.0
 
 def calculate_sum(df: pl.DataFrame, column: str) -> float:
+    """Sums a column, 0 without rows or column."""
     return df[column].sum() if not df.is_empty() and column in df.columns else 0.0
 
 def calculate_return(initial_balance: float, df: pl.DataFrame) -> tuple[float, float]:
+    """
+    Measures the return of a set of trades on the initial balance.
+
+    Args:
+        initial_balance: The initial balance.
+        df: The trades.
+
+    Returns:
+        The mean return per trade and the total return, in percent.
+    """
     net_pnl = str(PositionAPI.ID.NetPnL)
     if not initial_balance or df.is_empty() or net_pnl not in df.columns: return 0.0, 0.0
     tot_ret_pct = calculate_sum(df, net_pnl) / initial_balance * 100.0
     return calculate_average(tot_ret_pct, calculate_total(df)), tot_ret_pct
 
 def calculate_volatility(df: pl.DataFrame) -> float:
+    """Computes the volatility in percent from the standard deviation of the log returns, as a log-normal."""
     log_ret = str(PositionAPI.ID.LogReturn)
     if df.is_empty() or log_ret not in df.columns: return 0.0
     dev_log = df[log_ret].cast(pl.Float64).std() or 0.0
     return math.sqrt(math.exp(dev_log ** 2) - 1.0) * 100.0 if dev_log else 0.0
 
 def calculate_excursion(initial_balance: float, df: pl.DataFrame, drawdown: bool) -> tuple[float, float, float, float]:
+    """
+    Measures the drawdown or the run-up of the balance after each trade.
+
+    Args:
+        initial_balance: The initial balance.
+        df: The trades in order.
+        drawdown: True for the fall from the running peak, False for the rise from the running trough.
+
+    Returns:
+        The largest excursion and its percentage, the mean excursion and its percentage.
+    """
     net_pnl = str(PositionAPI.ID.NetPnL)
     if df.is_empty() or net_pnl not in df.columns: return 0.0, 0.0, 0.0, 0.0
     cum_bal = df[net_pnl].cum_sum() + initial_balance
@@ -407,22 +529,48 @@ def calculate_excursion(initial_balance: float, df: pl.DataFrame, drawdown: bool
     return excursion.max(), (excursion_pct.max() or 0.0) * 100.0, excursion.mean(), (excursion_pct.mean() or 0.0) * 100.0
 
 def calculate_drawdown(initial_balance: float, df: pl.DataFrame) -> tuple[float, float, float, float]:
+    """Measures the balance drawdown after each trade."""
     return calculate_excursion(initial_balance, df, drawdown=True)
 
 def calculate_runup(initial_balance: float, df: pl.DataFrame) -> tuple[float, float, float, float]:
+    """Measures the balance run-up after each trade."""
     return calculate_excursion(initial_balance, df, drawdown=False)
 
 def calculate_holding_times(df: pl.DataFrame, stop: date) -> tuple[float, float, float]:
+    """
+    Measures how long the trades were held.
+
+    Args:
+        df: The trades; one without an exit is held until `stop`.
+        stop: The end of the period.
+
+    Returns:
+        The longest, the mean and the shortest holding time, in days.
+    """
     entry_ts = str(PositionAPI.ID.EntryTimestamp)
     exit_ts = str(TradeAPI.ID.ExitTimestamp)
     if df.is_empty() or entry_ts not in df.columns: return 0.0, 0.0, 0.0
     stop_dt = parse_datetime(stop)
     exits = df[exit_ts].fill_null(stop_dt) if exit_ts in df.columns else pl.Series([stop_dt] * len(df))
     seconds = (exits - df[entry_ts]).dt.total_seconds().clip(lower_bound=0)
-    def _days_(value) -> float: return float(value) / 86400.0 if value is not None else 0.0
+    def _days_(value) -> float:
+        """Converts seconds to days, 0 for None."""
+        return float(value) / 86400.0 if value is not None else 0.0
     return _days_(seconds.max()), _days_(seconds.mean()), _days_(seconds.min())
 
 def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.DataFrame) -> dict:
+    """
+    Computes every metric of one set of trades or positions.
+
+    Args:
+        initial_balance: The initial balance.
+        start: The start of the period.
+        stop: The end of the period.
+        df: The trades in order.
+
+    Returns:
+        The value of each metric by label.
+    """
     points = str(PositionAPI.ID.Points)
     net_pnl = str(PositionAPI.ID.NetPnL)
     gross_pnl_col = str(PositionAPI.ID.GrossPnL)
@@ -545,6 +693,22 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
     }
 
 def dependent_metrics(initial_balance: float, start: date, stop: date, df: pl.DataFrame, buy_col: str, sell_col: str, total_col: str, curves: tuple = MISSING) -> pl.DataFrame:
+    """
+    Computes the metrics of the buys, the sells and all of them, with the streaks and the equity curve metrics.
+
+    Args:
+        initial_balance: The initial balance.
+        start: The start of the period.
+        stop: The end of the period.
+        df: The trades in order.
+        buy_col: The label of the buy column.
+        sell_col: The label of the sell column.
+        total_col: The label of the total column.
+        curves: The buy, sell and total equity curves; empty curves when not given.
+
+    Returns:
+        One row per metric and the three columns.
+    """
     net_pnl = str(PositionAPI.ID.NetPnL)
     buy_df, sell_df = split_buy_sell(df)
     buy_metrics = independent_metrics(initial_balance, start, stop, buy_df)
@@ -602,6 +766,7 @@ def dependent_metrics(initial_balance: float, start: date, stop: date, df: pl.Da
     }, strict=False)
 
 def _safe_df_(df: pl.DataFrame) -> pl.DataFrame:
+    """Returns the table, or an empty one with the columns the metrics read when it has no rows."""
     if not df.is_empty(): return df
     float_cols = [
         str(PositionAPI.ID.UID), str(TradeAPI.ID.Position), str(PositionAPI.ID.EntryPrice), str(TradeAPI.ID.ExitPrice),
@@ -620,25 +785,72 @@ def _safe_df_(df: pl.DataFrame) -> pl.DataFrame:
     return pl.DataFrame(schema=schema)
 
 def _balance_(account: Union[AccountAPI, None], curves: tuple = MISSING) -> float:
+    """
+    Finds the balance the metrics start from.
+
+    Args:
+        account: The account.
+        curves: The equity curves, whose origin wins.
+
+    Returns:
+        The origin of the total curve, else the account balance, else 0.
+    """
     return (curves[2].Origin if curves else None) or (account.Balance if account is not None else 0.0) or 0.0
 
 def _report_(initial_balance: float, start: date, stop: date, individual: pl.DataFrame, aggregated: pl.DataFrame, columns: tuple, curves: tuple = MISSING) -> pl.DataFrame:
+    """
+    Builds the report with the metrics of the individual and the aggregated trades.
+
+    Args:
+        initial_balance: The initial balance.
+        start: The start of the period.
+        stop: The end of the period.
+        individual: The trades one by one.
+        aggregated: The trades merged by position.
+        columns: The six column labels: three for the individual metrics, three for the aggregated.
+        curves: The equity curves.
+    """
     ind_df = dependent_metrics(initial_balance, start, stop, individual, *columns[:3], curves)
     agg_df = dependent_metrics(initial_balance, start, stop, aggregated, *columns[3:], curves)
     labels_df = pl.DataFrame({STATISTICS_METRICS_LABEL: Metrics})
     return pl.concat([labels_df, ind_df, agg_df], how="horizontal_extend")
 
 def generate_realized_report(trades_df: pl.DataFrame, account: AccountAPI, start: date, stop: date) -> pl.DataFrame:
+    """
+    Builds the report of the closed trades.
+
+    Args:
+        trades_df: The trades.
+        account: The account.
+        start: The start of the period.
+        stop: The end of the period.
+    """
     safe_trades = _safe_df_(trades_df)
     columns = (REALIZED_BUY_INDIVIDUAL, REALIZED_SELL_INDIVIDUAL, REALIZED_TOTAL_INDIVIDUAL, REALIZED_BUY_AGGREGATED, REALIZED_SELL_AGGREGATED, REALIZED_TOTAL_AGGREGATED)
     return _report_(_balance_(account), start, stop, realize_items(safe_trades), realize_items(aggregate_items(safe_trades)), columns)
 
 def generate_unrealized_report(positions_df: pl.DataFrame, account: AccountAPI, start: date, stop: date) -> pl.DataFrame:
+    """
+    Builds the report of the open positions.
+
+    Args:
+        positions_df: The positions.
+        account: The account.
+        start: The start of the period.
+        stop: The end of the period.
+    """
     safe_positions = _safe_df_(positions_df)
     columns = (UNREALIZED_BUY_INDIVIDUAL, UNREALIZED_SELL_INDIVIDUAL, UNREALIZED_TOTAL_INDIVIDUAL, UNREALIZED_BUY_AGGREGATED, UNREALIZED_SELL_AGGREGATED, UNREALIZED_TOTAL_AGGREGATED)
     return _report_(_balance_(account), start, stop, realize_items(safe_positions), realize_items(aggregate_items(safe_positions)), columns)
 
 def _aligned_positions_(positions: pl.DataFrame, trades: pl.DataFrame) -> pl.DataFrame:
+    """
+    Gives the positions the position and exit columns of the trades, so the two tables stack.
+
+    Args:
+        positions: The open positions.
+        trades: The closed trades.
+    """
     uid = str(PositionAPI.ID.UID)
     position = str(TradeAPI.ID.Position)
     exit_timestamp = str(TradeAPI.ID.ExitTimestamp)
@@ -649,9 +861,26 @@ def _aligned_positions_(positions: pl.DataFrame, trades: pl.DataFrame) -> pl.Dat
     return positions
 
 def generate_margin_report(book: BookAPI) -> pl.DataFrame:
+    """
+    Builds the margin report: the most margin used, the least free margin, the lowest margin level, the margin calls and the stop outs.
+
+    Args:
+        book: The book.
+    """
     return pl.DataFrame({STATISTICS_METRICS_LABEL: [MAXUSEDMARGIN, MINFREEMARGIN, MINMARGINLEVEL, MARGINCALLS, STOPOUTCLOSES], MARGIN_LABEL: [book.UsedMarginPeak, book.FreeMarginTrough, book.MarginLevelTrough, float(book.MarginCalls), float(book.StopOuts)]}, schema={STATISTICS_METRICS_LABEL: pl.String, MARGIN_LABEL: pl.Float64})
 
 def generate_net_report(positions_df: pl.DataFrame, trades_df: pl.DataFrame, account: Union[AccountAPI, None], start: date, stop: date, curves: tuple = MISSING) -> pl.DataFrame:
+    """
+    Builds the report of the closed trades and the open positions together.
+
+    Args:
+        positions_df: The open positions.
+        trades_df: The closed trades.
+        account: The account; unused when the curves give the origin.
+        start: The start of the period.
+        stop: The end of the period.
+        curves: The buy, sell and total equity curves.
+    """
     initial_balance = _balance_(account, curves)
     safe_positions = _safe_df_(positions_df)
     safe_trades = _safe_df_(trades_df)
@@ -667,6 +896,20 @@ def generate_net_report(positions_df: pl.DataFrame, trades_df: pl.DataFrame, acc
     return _report_(initial_balance, start, stop, realize_items(net_df), realize_items(aggregate_items(net_df)), columns, curves)
 
 def generate_benchmark_report(equity: Union[list, None], benchmarks: Union[dict, None], start: date, stop: date, trading_days: int = 365, risk_free: float = 0.0) -> pl.DataFrame:
+    """
+    Compares the equity of a strategy with benchmarks.
+
+    Args:
+        equity: The (time, equity) pairs of the strategy.
+        benchmarks: The benchmark series by name.
+        start: The start of the period.
+        stop: The end of the period.
+        trading_days: The days in a trading year.
+        risk_free: The annual risk-free rate.
+
+    Returns:
+        One row for the strategy and one for each benchmark; empty when there is not enough equity.
+    """
     if not equity or len(equity) < 2: return pl.DataFrame()
     spine = [stamp for stamp, _ in equity]
     values = [value for _, value in equity]

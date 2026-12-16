@@ -1,3 +1,4 @@
+"""The account's cash flows: `CashflowAPI`, a deposit, a withdrawal or an adjustment with the balance and equity after it."""
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Union, ClassVar
@@ -10,6 +11,19 @@ from Library.Book.Account import AccountAPI
 
 @dataclass
 class CashflowAPI(DatapointAPI):
+    """
+    One cash flow of an account.
+
+    Attributes:
+        UID: The identifier.
+        Account: The UID of the account.
+        Timestamp: When it happened.
+        Type: The kind of cash flow.
+        Delta: The amount, negative for a withdrawal.
+        Balance: The balance after it.
+        Equity: The equity after it.
+        Note: A free note.
+    """
 
     Schema: ClassVar[str] = BookAPI.Schema
     Table: ClassVar[str] = "Cashflow"
@@ -25,6 +39,7 @@ class CashflowAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table columns and their types."""
         return {
             self.ID.UID: PrimaryKey(pl.Int64),
             self.ID.Account: ForeignKey(pl.Int64, reference=AccountAPI.reference("ON DELETE CASCADE")),
