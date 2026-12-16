@@ -7,14 +7,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Library.Auth.Auth import AuthAPI
 from Library.Auth.Role import RoleAPI
-from Library.Auth.Team import TeamAPI
-from Library.Auth.Office import OfficeAPI
-from Library.Auth.User import UserAPI
 from Library.Credential import CredentialAPI, CredentialType, VaultAPI
 from Library.Database import PostgresDatabaseAPI
 from Library.Logging import LoggingAPI
 from Script.Setup.Credential import setup_credential
-from Script.Task import attempt, migrate
+from Script.Task import attempt
 
 # The administrator's username and e-mail
 ADMIN = "vicente.aser.lorenzo@gmail.com"
@@ -25,8 +22,7 @@ def setup_auth(db):
     Args:
         db: The open database.
     """
-    db.create(schema=AuthAPI.Schema)
-    migrate(db, TeamAPI, OfficeAPI, UserAPI)
+    AuthAPI.migrate(db)
 
 def seed_admin(auth, *, username=ADMIN, email=ADMIN, name="Vicente Lorenzo", password=None):
     """Creates the administrator when absent.
