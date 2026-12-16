@@ -1,3 +1,4 @@
+"""The Scheduler daemon: `SchedulerAPI`, which opens cycles, starts runs, supervises services and reaps dead runs, and `migrate`, which provisions its tables and triggers."""
 import time
 import subprocess
 import networkx as nx
@@ -24,6 +25,12 @@ from Library.Database import PostgresDatabaseAPI, QueryAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class SchedulerAPI:
+    """
+    The Scheduler daemon: each tick reaps dead runs, supervises services, retries crashes and advances workflows.
+
+    A tick runs when a change to the Scheduler tables wakes it (`LISTEN`/`NOTIFY` on `channel()`), or after `interval`
+    seconds at the latest; it spawns one runner process per run and never runs a task itself.
+    """
 
     def __init__(self, *, database: str, interval: int = 30, concurrency: int = 4, lease: int = 90, retire: int = 60, backoff: int = 300, settle: int = 300) -> None:
         """
@@ -61,10 +68,12 @@ class SchedulerAPI:
 
     @staticmethod
     def channel() -> str:
+        """Returns the `LISTEN`/`NOTIFY` channel the Scheduler tables' triggers wake the daemon on."""
         return "Scheduler"
 
     @staticmethod
     def _indexes_(db: PostgresDatabaseAPI) -> None:
+        """Creates the indexes behind the latest-row lookups on runs and cycles, dropping the ones they replace."""
         schema = WorkflowAPI.Schema
         db.executeone(QueryAPI(f'DROP INDEX IF EXISTS "{schema}"."Run_TID_StartedAt_idx"'))
         db.executeone(QueryAPI(f'CREATE INDEX IF NOT EXISTS "Run_TID_StartedAt_Latest_idx" ON "{schema}"."{RunAPI.Table}" ("TID", "StartedAt" DESC NULLS LAST)'))
@@ -75,6 +84,7 @@ class SchedulerAPI:
 
     @staticmethod
     def _notify_(db: PostgresDatabaseAPI) -> None:
+        """Creates the triggers that wake the daemon: any change to workflows, tasks or edges, and an inserted, deleted or re-statused cycle or run, so heartbeats stay silent."""
         schema, channel = WorkflowAPI.Schema, SchedulerAPI.channel()
         db.executeone(QueryAPI(f'CREATE OR REPLACE FUNCTION "{schema}"."Notify"() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_notify(\'{channel}\', \'\'); RETURN NULL; END $$ LANGUAGE plpgsql'))
         for table in (WorkflowAPI.Table, TaskAPI.Table, DependencyAPI.Table):
@@ -109,6 +119,11 @@ class SchedulerAPI:
 
     @staticmethod
     def migrate(db: PostgresDatabaseAPI) -> None:
+        """
+        Creates or migrates everything the Scheduler needs in a database: the log table, the notification tables, the six Scheduler tables, their indexes and triggers; safe to repeat.
+
+        The `Auth` schema must be migrated first (`AuthAPI.migrate`), since owners and auditors reference its users.
+        """
         db.create(schema=LogAPI.Schema)
         LogAPI(db=db, migrate=True)
         NotificationAPI.migrate(db)
@@ -124,6 +139,7 @@ class SchedulerAPI:
         SchedulerAPI._alert_(db)
 
     def _listen_(self) -> Union[PostgresDatabaseAPI, None]:
+        """Opens the connection that listens on the channel; None when it fails, which falls back to polling."""
         try:
             listener = PostgresDatabaseAPI(database=self._database_)
             listener.connect()
@@ -134,6 +150,7 @@ class SchedulerAPI:
             return None
 
     def _wait_(self) -> None:
+        """Waits for a notification or the interval; a lost listener is dropped and reopened after one plain interval."""
         if self._listener_ is None:
             time.sleep(self._interval_)
             self._listener_ = self._listen_()
@@ -145,32 +162,47 @@ class SchedulerAPI:
 
     @staticmethod
     def _members_(status: tuple) -> str:
+        """Returns statuses as an SQL list of literals."""
         return ", ".join(f"'{name}'" for name in status)
 
     @staticmethod
     def _next_(schedule: str, moment: datetime, zone: Union[str, None, Missing] = MISSING) -> datetime:
+        """
+        Returns the first firing of a cron schedule strictly after a moment.
+
+        The schedule is read in the zone's wall-clock time; both stamps are naive UTC. Advancing until the UTC candidate is
+        later handles the hour repeated when clocks go back.
+        """
         cron = croniter(schedule, utc_to_local(moment, zone))
         while (candidate := local_to_utc(cron.get_next(datetime), zone)) <= moment: continue
         return candidate
 
     @staticmethod
     def _previous_(schedule: str, moment: datetime, zone: Union[str, None, Missing] = MISSING) -> datetime:
+        """Returns the latest firing of a cron schedule at or before a moment, trying both readings of a repeated hour."""
         local = croniter(schedule, utc_to_local(moment, zone)).get_prev(datetime)
         return max(candidate for candidate in (local_to_utc(local, zone), local_to_utc(local.replace(fold=1), zone)) if candidate <= moment)
 
     @staticmethod
     def _due_(schedule: Union[str, None], last: Union[datetime, None], now: datetime, zone: Union[str, None, Missing] = MISSING) -> bool:
+        """Tells whether a schedule has fired since its last firing; never without a schedule, at once when it never fired."""
         if not schedule: return False
         if last is None: return True
         return SchedulerAPI._next_(schedule, last, zone) <= now
 
     @staticmethod
     def _timely_(schedule: Union[str, None], opened: Union[datetime, None], now: datetime, zone: Union[str, None, Missing] = MISSING) -> bool:
+        """Tells whether a member's gate time has passed in a cycle opened at a moment; at once without a schedule, never without a cycle."""
         if not schedule: return True
         if opened is None: return False
         return SchedulerAPI._next_(schedule, opened - timedelta(seconds=1), zone) <= now
 
     def _issue_(self, key: tuple) -> bool:
+        """
+        Tells whether a spawn of a key (cycle, task, attempt) may go out, and records it.
+
+        The same key is not spawned again within a lease, which covers the gap before the runner writes its row.
+        """
         clock = time.monotonic()
         last = self._issued_.get(key)
         if last is not None and clock - last < self._lease_: return False
@@ -179,28 +211,45 @@ class SchedulerAPI:
         return True
 
     def _spawn_(self, tid: str, cycle: Union[str, None] = None, retry: int = 0) -> subprocess.Popen:
+        """Starts a runner for one run; a test seam."""
         return ExecutorAPI.spawn(tid, database=self._database_, cycle=cycle, retry=retry)
 
     def _task_(self, db: PostgresDatabaseAPI, tid: str) -> TaskAPI:
+        """Reads a task and detaches it from the connection."""
         task = TaskAPI(UID=tid, db=db, autoload=True)
         task._db_ = None
         return task
 
     def _tasks_(self, db: PostgresDatabaseAPI) -> list[dict]:
+        """Returns the enabled task rows."""
         return db.records(schema=TaskAPI.Schema, table=TaskAPI.Table, condition='"Enabled" = :enabled:', parameters={"enabled": True})
 
     def _latest_(self, db: PostgresDatabaseAPI, tid: str) -> Union[dict, None]:
+        """Returns a task's latest run row by start time, or None."""
         return db.first(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :tid:', order='"StartedAt" DESC NULLS LAST', parameters={"tid": tid})
 
     def _dedup_(self, db: PostgresDatabaseAPI, tid: str) -> bool:
+        """Tells whether a task's latest run has not ended, so it must not start again."""
         row = self._latest_(db, tid)
         return row is not None and row["Status"] not in RunAPI.Ended
 
     def _is_latest_(self, db: PostgresDatabaseAPI, row: dict) -> bool:
+        """Tells whether no later attempt of the same task in the same cycle exists."""
         condition, parameters = db.where(TID=row["TID"], CID=row["CID"])
         return db.first(schema=RunAPI.Schema, table=RunAPI.Table, columns=["UID"], condition=f'{condition} AND "StartedAt" > :started:', parameters={**(parameters or {}), "started": row["StartedAt"]}) is None
 
     def _retry_(self, db: PostgresDatabaseAPI, now: datetime, budget: int) -> int:
+        """
+        Spawns the next attempt of every retrying run whose delay has passed.
+
+        Args:
+            db: The open connection.
+            now: The tick's time, naive UTC.
+            budget: How many runs may still be spawned.
+
+        Returns:
+            The budget left.
+        """
         for row in db.records(schema=RunAPI.Schema, table=RunAPI.Table, condition='"Status" = :retrying:', parameters={"retrying": RunStatus.Retrying.name}):
             if budget <= 0: break
             if not self._is_latest_(db, row): continue
@@ -214,10 +263,17 @@ class SchedulerAPI:
         return budget
 
     def _busy_(self, db: PostgresDatabaseAPI, scheduled: set) -> int:
+        """Counts the busy runs of scheduled tasks, which use the concurrency budget."""
         frame = db.select(schema=RunAPI.Schema, table=RunAPI.Table, columns=["TID"], condition=f'"Status" IN ({self._members_(RunAPI.Busy)})', legacy=False)
         return sum(1 for tid in frame["TID"].to_list() if tid in scheduled)
 
     def _suspended_(self, now: datetime) -> bool:
+        """
+        Tells whether reaping must wait, after a gap in the daemon's own ticks.
+
+        A gap of more than two intervals (a sleeping machine, a database outage) is time the daemon could not observe; reaping is
+        deferred one lease, so every live runner can beat again first.
+        """
         if self._ticked_ is not None and (now - self._ticked_).total_seconds() > 2 * self._interval_:
             self._grace_ = now + timedelta(seconds=self._lease_)
             self._log_.warning(lambda gap=now - self._ticked_: f"Scheduler Resume: Reap Deferred · Unobserved {gap.total_seconds():.0f}s · {self._lease_}s Grace")
@@ -225,6 +281,12 @@ class SchedulerAPI:
         return self._grace_ is not None and now < self._grace_
 
     def _reap_(self, db: PostgresDatabaseAPI, now: datetime) -> None:
+        """
+        Closes every busy run whose heartbeat is older than the lease.
+
+        A service silent since before this daemon started went down with the previous one and closes `Success`; anything else
+        closes as a failure, through retry and review. Every reaped run stops at its last heartbeat.
+        """
         stale = now - timedelta(seconds=self._lease_)
         for row in db.records(schema=RunAPI.Schema, table=RunAPI.Table, condition=f'"Status" IN ({self._members_(RunAPI.Busy)}) AND "Heartbeat" < :stale:', parameters={"stale": stale}):
             # A service silent since before this daemon started went down with the previous one (a reboot, a logoff), not on its own
@@ -240,10 +302,12 @@ class SchedulerAPI:
             self._log_.warning(lambda row=row, run=run: f"Run Reap: {RunStatus.parse(run.Status).name} ({row['UID']}) · Due to stale heartbeat")
 
     def _alive_(self, tid: str) -> bool:
+        """Tells whether the daemon's process for a service is still running."""
         handle = self._services_.get(tid)
         return handle is not None and handle.poll() is None
 
     def _useful_(self, db: PostgresDatabaseAPI, tid: str) -> bool:
+        """Tells whether a service is alive and its latest run is `Running`, the point at which its successors may start."""
         if not self._alive_(tid): return False
         row = self._latest_(db, tid)
         return row is not None and row["Status"] == RunStatus.Running.name
@@ -271,6 +335,18 @@ class SchedulerAPI:
         ManagerAPI(database=self._database_).recovered(task)
 
     def _ready_(self, db: PostgresDatabaseAPI, task: dict, kinds: dict, edges: dict) -> bool:
+        """
+        Tells whether a service's predecessors let it start.
+
+        A service predecessor must be useful; a scheduled one must have ended, either since this daemon started or inside the
+        workflow's latest cycle.
+
+        Args:
+            db: The open connection.
+            task: The service's row.
+            kinds: Each task's kind.
+            edges: The edges per workflow, filled as read.
+        """
         if task["WID"] is None or task.get("Waits") is False: return True
         if task["WID"] not in edges: edges[task["WID"]] = CoordinatorAPI.edges(db, task["WID"])
         for predecessor, successor in edges[task["WID"]]:
@@ -284,6 +360,12 @@ class SchedulerAPI:
         return True
 
     def _awaited_(self, db: PostgresDatabaseAPI, task: dict, kinds: dict, edges: dict) -> Union[str, None]:
+        """
+        Returns the scheduled ancestor a service waits for in its workflow's open cycle, or None.
+
+        An ancestor is awaited while it has not run in that cycle or is still live; one awaiting approval or review releases the
+        service.
+        """
         if task["WID"] is None: return None
         cycle = self._cycle_(db, task["WID"])
         if cycle is None or cycle["Status"] not in RunAPI.Open: return None
@@ -295,11 +377,20 @@ class SchedulerAPI:
         return None
 
     def _held_(self, db: PostgresDatabaseAPI, task: dict, workflows: dict) -> bool:
+        """Tells whether a service must stay down: its workflow is still to be boot-launched, or its upstream workflow has an open cycle."""
         if task["WID"] is None: return False
         if self._launch_ is not None and task["WID"] in self._launch_: return True
         return task["WID"] in workflows and CoordinatorAPI.held(db, workflows[task["WID"]]) is not None
 
     def _service_(self, db: PostgresDatabaseAPI, tasks: list[dict], now: datetime) -> None:
+        """
+        Supervises every service: stops one whose ancestors run, restarts a dead one after its back-off, halts one past its crash limit and retires one turned off.
+
+        Args:
+            db: The open connection.
+            tasks: The enabled task rows.
+            now: The tick's time, naive UTC.
+        """
         kinds = {task["UID"]: Kind.parse(task["Kind"]) for task in tasks}
         workflows = {row["UID"]: row for row in self._enabled_workflows_(db)}
         edges, clock = {}, time.monotonic()
@@ -341,6 +432,7 @@ class SchedulerAPI:
         self._retire_services_(db, enabled, now, clock)
 
     def _retire_services_(self, db: PostgresDatabaseAPI, enabled: set, now: datetime, clock: float) -> None:
+        """Stops the services no longer enabled once they have run `retire` seconds past it, closing their runs `Success`."""
         for uid in [uid for uid in self._services_ if uid not in enabled]:
             if not self._alive_(uid):
                 self._services_.pop(uid, None)
@@ -353,6 +445,12 @@ class SchedulerAPI:
             self._log_.info(lambda uid=uid: f"Service Retire: Stopped ({uid}) · Turned Off")
 
     def _schedule_(self, db: PostgresDatabaseAPI, tasks: list[dict], now: datetime, budget: int) -> int:
+        """
+        Spawns every standalone scheduled task whose schedule fired and whose last run has ended.
+
+        Returns:
+            The budget left.
+        """
         for task in tasks:
             if budget <= 0: break
             if task["WID"] is not None: continue
@@ -367,18 +465,23 @@ class SchedulerAPI:
         return budget
 
     def _enabled_workflows_(self, db: PostgresDatabaseAPI) -> list[dict]:
+        """Returns the enabled workflow rows."""
         return db.records(schema=WorkflowAPI.Schema, table=WorkflowAPI.Table, condition='"Enabled" = :enabled:', parameters={"enabled": True})
 
     def _cycle_(self, db: PostgresDatabaseAPI, wid: str) -> Union[dict, None]:
+        """Returns a workflow's latest cycle row by start time, or None."""
         return db.first(schema=CycleAPI.Schema, table=CycleAPI.Table, condition='"WID" = :wid:', order='"StartedAt" DESC NULLS LAST', parameters={"wid": wid})
 
     def _cycle_runs_(self, db: PostgresDatabaseAPI, cid: str) -> list[dict]:
+        """Returns every run row of a cycle."""
         return db.records(schema=RunAPI.Schema, table=RunAPI.Table, condition='"CID" = :cid:', parameters={"cid": cid})
 
     def _record_(self, db: PostgresDatabaseAPI, cycle: dict, status: str, stopped: Union[datetime, None], by: str) -> None:
+        """Saves a cycle's status and stop time."""
         CycleAPI(UID=cycle["UID"], WID=cycle["WID"], Kind=cycle["Kind"], Status=status, StartedAt=cycle["StartedAt"], StoppedAt=stopped, db=db).save(by=by)
 
     def _reset_(self, db: PostgresDatabaseAPI, cycle: dict, now: datetime) -> None:
+        """Fails a cycle that overran a workflow that does not wait: kills its active runs and closes them and the cycle `Failure`."""
         for run in self._cycle_runs_(db, cycle["UID"]):
             if run["Status"] not in RunAPI.Active: continue
             terminate(run["PID"])
@@ -387,15 +490,35 @@ class SchedulerAPI:
         self._log_.warning(lambda cycle=cycle: f"Cycle Reset: Failure ({cycle['UID']}) · Due to overrun")
 
     def _suspend_(self, db: PostgresDatabaseAPI, tid: str, now: datetime) -> None:
+        """Closes a service's busy latest run `Success`, stamped `Suspend`: the daemon stopped it, it did not fail."""
         row = self._latest_(db, tid)
         if row is None or row["Status"] not in RunAPI.Busy: return
         RunAPI.closed(row, now, Status=RunStatus.Success.name, db=db).save(by="Suspend")
 
     def _gate_(self, db: PostgresDatabaseAPI, members: list[dict], status: dict) -> dict:
+        """Adds to the statuses a `Success` for every member service that is useful, so its successors may start."""
         useful = {member["UID"]: RunStatus.Success.name for member in members if Kind.parse(member["Kind"]) is Kind.Service and self._useful_(db, member["UID"])}
         return {**status, **useful}
 
     def _advance_(self, db: PostgresDatabaseAPI, workflow: dict, members: list[dict], edges: list, now: datetime, budget: int) -> int:
+        """
+        Advances one workflow: keeps a service workflow's resident cycle, moves an open cycle on, or opens a due one.
+
+        An open cycle starts its ready members, mirrors their gates as `Approving` or `Reviewing`, and closes once nothing is
+        left to run; a due cycle of a workflow that does not wait resets the open one. A cycle opened behind a running upstream
+        waits.
+
+        Args:
+            db: The open connection.
+            workflow: The workflow's row.
+            members: Its enabled task rows.
+            edges: Its graph's edges.
+            now: The tick's time, naive UTC.
+            budget: How many runs may still be spawned.
+
+        Returns:
+            The budget left.
+        """
         launch = self._launch_ is not None and workflow["UID"] in self._launch_
         kind = Kind.parse(workflow["Kind"])
         if not isinstance(kind, Kind): kind = Kind.Scheduled if workflow["Schedule"] else Kind.Manual
@@ -473,6 +596,7 @@ class SchedulerAPI:
         return budget
 
     def _launchable_(self, db: PostgresDatabaseAPI, tasks: list[dict]) -> set:
+        """Returns the workflows to boot-launch: every workflow with a member service, and every upstream of those."""
         upstream = {row["UID"]: row["After"] for row in self._enabled_workflows_(db)}
         launch = {task["WID"] for task in tasks if task["WID"] is not None and Kind.parse(task["Kind"]) is Kind.Service}
         frontier = list(launch)
@@ -484,6 +608,7 @@ class SchedulerAPI:
         return launch
 
     def _workflows_(self, db: PostgresDatabaseAPI, tasks: list[dict], now: datetime, budget: int) -> int:
+        """Advances every enabled workflow that has members, upstreams first."""
         # An upstream due in the same tick opens its cycle first, or its dependents would find nothing to wait for
         for workflow in CoordinatorAPI.sequenced(self._enabled_workflows_(db)):
             if budget <= 0: break
@@ -493,6 +618,7 @@ class SchedulerAPI:
         return budget
 
     def _tick_(self) -> None:
+        """Runs one tick on one connection: reap, supervise services, retry, schedule standalone tasks, advance workflows."""
         now = utc_now()
         with PostgresDatabaseAPI(database=self._database_) as db:
             if not self._suspended_(now): self._reap_(db, now)
@@ -506,6 +632,7 @@ class SchedulerAPI:
             self._workflows_(db, tasks, now, budget)
 
     def start(self) -> None:
+        """Runs the daemon until `stop`; a failed tick is logged and the next one runs."""
         self._running_ = True
         self._listener_ = self._listen_()
         self._log_.info(lambda: f"Scheduler Start: Running · Push Notifications · {self._interval_}s Fallback · {self._concurrency_} Concurrency")
@@ -515,6 +642,7 @@ class SchedulerAPI:
             self._wait_()
 
     def stop(self) -> None:
+        """Stops the loop, terminates the services it runs and closes their runs `Success`, and drops the listener."""
         self._running_ = False
         stopped = [uid for uid, handle in self._services_.items() if handle is not None and handle.poll() is None]
         for uid in stopped: terminate(self._services_[uid].pid)

@@ -1,3 +1,4 @@
+"""The `Scheduler.Alert` table: `AlertAPI`, which turns run statuses into notification messages."""
 from dataclasses import dataclass
 from typing import Union, ClassVar
 
@@ -11,6 +12,23 @@ from Library.Scheduler.Task import TaskAPI
 
 @dataclass
 class AlertAPI(DatapointAPI):
+    """
+    A watch on run statuses that writes a notification message whenever a watched status is reached.
+
+    It targets one task, every task of a workflow, or, with neither set, every task. The database trigger that reads it
+    is created by `SchedulerAPI.migrate`.
+
+    Args:
+        UID: The identifier.
+        Name: The display name.
+        WID: The workflow whose tasks it watches.
+        TID: The task it watches; wins over the workflow.
+        Statuses: The watched run statuses, separated by commas.
+        Audience: The audience its messages go to.
+        Severity: The messages' severity; one audience reached by several alerts gets the highest.
+        Enabled: Whether it fires.
+        Owner: The user who created it.
+    """
 
     Schema: ClassVar[str] = WorkflowAPI.Schema
     Table: ClassVar[str] = "Alert"
@@ -30,6 +48,7 @@ class AlertAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Name: pl.String(),

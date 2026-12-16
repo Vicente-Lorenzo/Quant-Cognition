@@ -1,3 +1,4 @@
+"""The `Scheduler.Task` table: `TaskAPI`, and `TaskType`, what its path is run with."""
 from dataclasses import dataclass
 from typing import Union, ClassVar
 
@@ -10,6 +11,7 @@ from Library.Database.Database import PrimaryKey, ForeignKey
 from Library.Database.Datapoint import DatapointAPI
 
 class TaskType(EnumerationAPI):
+    """What a task's path is run with: `cmd` for a batch file, `bash` for a shell script, this interpreter for Python."""
 
     Batch = 0
     Shell = 1
@@ -17,6 +19,30 @@ class TaskType(EnumerationAPI):
 
 @dataclass
 class TaskAPI(DatapointAPI):
+    """
+    One runnable artifact, alone or a member of a workflow, owned and guarded by two role thresholds.
+
+    Args:
+        UID: The identifier.
+        WID: The workflow it belongs to; empty for a standalone task.
+        Name: The display name.
+        Owner: The owning user, whose identity a run acts under.
+        RunRole: The lowest role that may run it; empty means the owner only.
+        EditRole: The lowest role that may edit it; empty means the owner only.
+        Enabled: Whether it runs.
+        Kind: How it executes: on demand, to completion, or always on.
+        Type: What its path is run with.
+        Schedule: A standalone task's cron trigger, or a member's earliest start inside its cycle.
+        Path: The file run, relative to the project root or absolute.
+        Arguments: The command-line arguments, split like a shell would.
+        Waits: Whether it waits for its predecessors to finish; False starts it at its gate time.
+        Tolerates: Whether a failed predecessor still lets it run.
+        RequiresApproval: Whether a passing run waits for approval before it counts as a success.
+        RequiresReview: Whether a failed run waits for review before it counts as a failure.
+        MaxRetry: How often a crash is retried (for a service, how many crashes in a row are tolerated; 0 is no limit).
+        RetryDelay: Seconds before a retry or a service restart.
+        Description: Free text.
+    """
 
     Schema: ClassVar[str] = WorkflowAPI.Schema
     Table: ClassVar[str] = "Task"
@@ -46,6 +72,7 @@ class TaskAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.WID: ForeignKey(pl.String, reference=WorkflowAPI.reference()),

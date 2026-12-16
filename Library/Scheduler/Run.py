@@ -1,3 +1,4 @@
+"""The `Scheduler.Run` table: `RunAPI`, the audit record of each execution, with its statuses, events and state machine."""
 from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing_extensions import Self
@@ -15,6 +16,7 @@ from Library.Database.Datapoint import DatapointAPI
 from Library.Database.Database import DatabaseAPI, PrimaryKey, ForeignKey
 
 class RunStatus(EnumerationAPI):
+    """A run's status, in lifecycle order; rows store the name, so the numbers may change."""
 
     Waiting = 0
     Initializing = 1
@@ -28,12 +30,14 @@ class RunStatus(EnumerationAPI):
     Halted = 9
 
 class RetentionLevel(EnumerationAPI):
+    """Where a finished run's folder lives: `Temporary` under the temporary root, pruned by age; the others under the persistent root, kept."""
 
     Temporary = 0
     Persistent = 1
     Favorite = 2
 
 class RunEvent(EnumerationAPI):
+    """The events of a run's state machine (`RunAPI.machine`)."""
 
     Start = 0
     Complete = 1
@@ -47,11 +51,39 @@ class RunEvent(EnumerationAPI):
 
 @dataclass
 class RunAPI(DatapointAPI):
+    """
+    The audit record of one execution of a task, or of a skip or cancel that stood in for one.
+
+    Args:
+        UID: The identifier, also the name of the run's folder.
+        CID: The cycle it belongs to; empty for a standalone run.
+        TID: The task.
+        Kind: What triggered it: the daemon (`Scheduled`), a person (`Manual`) or supervision (`Service`).
+        Status: Its status.
+        Retention: Where its folder lives once finished.
+        Arguments: The command-line arguments it ran with.
+        StartedAt: When it started, in UTC.
+        StoppedAt: When it ended, in UTC; empty while it is open.
+        Duration: Its length in seconds.
+        Heartbeat: When its runner last reported, in UTC.
+        ExitCode: The child's exit code.
+        Retry: The attempt, from 0.
+        Memory: The peak resident memory of the child's process tree, in bytes.
+        PID: The runner's process, root of the tree a cancel kills.
+        Auditor: The user who started, skipped, cancelled or decided it.
+        LID: Its stored log record.
+        Log: The path of the console capture.
+        Progress: The fraction done the child last reported.
+        Stage: The stage the child last reported.
+        Remaining: The seconds left the child last estimated.
+    """
 
     Schema: ClassVar[str] = TaskAPI.Schema
     Table: ClassVar[str] = "Run"
     Enums: ClassVar[dict] = {"Status": RunStatus, "Retention": RetentionLevel}
 
+    # The status groups: Busy (a process holds a heartbeat) within Live (work in motion) within Active (unfinished);
+    # Open is what keeps a cycle open; Ended is what the daemon treats as finished, so an unknown status stays open
     Ended: ClassVar[tuple] = (RunStatus.Success.name, RunStatus.Failure.name, RunStatus.Halted.name)
     Busy: ClassVar[tuple] = (RunStatus.Waiting.name, RunStatus.Initializing.name, RunStatus.Running.name, RunStatus.Terminating.name)
     Live: ClassVar[tuple] = (*Busy, RunStatus.Retrying.name)
@@ -83,6 +115,7 @@ class RunAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.CID: ForeignKey(pl.String, reference=CycleAPI.reference()),
@@ -109,6 +142,17 @@ class RunAPI(DatapointAPI):
         }
 
     def _resolve_(self, event: RunEvent, by: str) -> bool:
+        """
+        Decides a run waiting for approval or review and saves it, stamped with who decided.
+
+        Args:
+            event: `Accept` or `Reject`.
+            by: The deciding user.
+
+        Returns:
+            False when the run was not waiting for a decision.
+        """
+        # The machine is replayed up to the waiting state, so the outcome comes from the same transitions as a live run
         if self.Status not in (RunStatus.Approving.name, RunStatus.Reviewing.name): return False
         machine = RunAPI.machine()
         machine.perform(RunEvent.Start, None)
@@ -119,13 +163,16 @@ class RunAPI(DatapointAPI):
         return True
 
     def accept(self, by: str = "User") -> bool:
+        """Accepts a waiting run: an approved one, or a reviewed failure salvaged, ends `Success`; returns whether it was waiting."""
         return self._resolve_(RunEvent.Accept, by)
 
     def reject(self, by: str = "User") -> bool:
+        """Rejects a waiting run, which ends `Failure`; returns whether it was waiting."""
         return self._resolve_(RunEvent.Reject, by)
 
     @staticmethod
     def machine() -> MachineAPI:
+        """Builds a fresh run state machine, at `Waiting`."""
         machine = MachineAPI(Name="Run", Events=len(RunEvent))
         waiting = machine.state(name="Waiting")
         running = machine.state(name="Running")
@@ -150,6 +197,18 @@ class RunAPI(DatapointAPI):
 
     @staticmethod
     def outcome(*, failure: bool, approval: bool, review: bool, retriable: bool = False) -> str:
+        """
+        Returns the status a finished run closes with.
+
+        Args:
+            failure: Whether it failed.
+            approval: Whether a passing run waits for approval.
+            review: Whether a failed run waits for review.
+            retriable: Whether a failure is retried; wins over review.
+
+        Returns:
+            `Success`, `Approving`, `Retrying`, `Reviewing` or `Failure`.
+        """
         machine = RunAPI.machine()
         machine.perform(RunEvent.Start, None)
         if not failure: machine.perform(RunEvent.RequireApproval if approval else RunEvent.Complete, None)
@@ -159,6 +218,17 @@ class RunAPI(DatapointAPI):
 
     @classmethod
     def closed(cls, row: dict, now: datetime, **overrides) -> Self:
+        """
+        Builds the closing of an open run row: its identity kept, stopped at `now` with the duration to it.
+
+        Args:
+            row: The open run's row.
+            now: When it stopped, in UTC.
+            **overrides: Fields set on top, such as `Status`, `Auditor` or `db`.
+
+        Returns:
+            The run, not yet saved.
+        """
         fields = {
             "UID": row["UID"],
             "CID": row["CID"],

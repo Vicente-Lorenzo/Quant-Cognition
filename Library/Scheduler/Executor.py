@@ -1,3 +1,4 @@
+"""The run executor: `ExecutorAPI` runs one task as a child process, follows it and records the run, its log and its folder."""
 import json
 import os
 import re
@@ -27,34 +28,56 @@ from Library.Scheduler.Run import RunAPI, RunStatus
 from Library.Database import PostgresDatabaseAPI, QueryAPI
 
 class ExecutorAPI:
+    """
+    Executes one run of a task as a child process and keeps its row current until it ends.
+
+    The child runs from the project root with the root on `PYTHONPATH`; its output goes to the run folder's console
+    capture, which is parsed for progress and phases and, at the end, sifted into the stored log. The run's folder is
+    named after its identifier, under the temporary root until it is retained.
+    """
 
     @staticmethod
     def _root_() -> str:
+        """Returns the project root, where every child runs."""
         return str(traceback_root())
 
     @classmethod
     def _tier_(cls, persist: bool) -> Path:
+        """Returns the runs folder under the persistent root, or under the temporary one."""
         return inspect_persistent(cls.folder()) if persist else inspect_temporary(cls.folder())
 
     @staticmethod
     def folder() -> str:
+        """Returns the name of the runs folder under either root."""
         return "Runs"
 
     @staticmethod
     def console() -> str:
+        """Returns the name of the child's console capture, deleted once sifted into the stored log."""
         return "Console.log"
 
     @staticmethod
     def record() -> str:
+        """Returns the name of the complete log a run writes in its folder."""
         return "Run.log"
 
     @classmethod
     def settle(cls, uid: str) -> Path:
+        """Returns a run's folder: the kept one when it exists, otherwise the temporary one."""
         kept = cls._tier_(True) / str(uid)
         return kept if kept.is_dir() else cls._tier_(False) / str(uid)
 
     @classmethod
     def relocate(cls, uid: str, persist: bool) -> Union[Path, None]:
+        """
+        Moves a finished run's folder to the persistent or the temporary root, replacing a stale copy there.
+
+        Returns:
+            The folder at its target, or None when the run has no folder.
+
+        Raises:
+            OSError: A copy at the target could not be removed.
+        """
         source = cls.settle(uid)
         target = cls._tier_(persist) / str(uid)
         if source == target or not source.is_dir(): return target if target.is_dir() else None
@@ -66,6 +89,13 @@ class ExecutorAPI:
         return target
 
     def __init__(self, *, database: str, poll: float = 0.2, heartbeat: float = 15.0, pulse: float = 2.0) -> None:
+        """
+        Args:
+            database: The database holding the Scheduler schema.
+            poll: Seconds between two looks at the child.
+            heartbeat: Seconds between two heartbeats when nothing else changes.
+            pulse: The shortest gap in seconds between two writes of moving progress.
+        """
         self._database_ = database
         self._poll_ = poll
         self._heartbeat_ = heartbeat
@@ -74,6 +104,7 @@ class ExecutorAPI:
 
     @staticmethod
     def _verbosity_(arguments: Union[str, None]) -> str:
+        """Returns the storage level a run asked for with `--storage <level>`, or the storage sink's default."""
         tokens = split_arguments(arguments)
         for index, token in enumerate(tokens[:-1]):
             if token == "--storage" and tokens[index + 1] in VerboseLevel.__members__: return tokens[index + 1]
@@ -81,6 +112,17 @@ class ExecutorAPI:
 
     @staticmethod
     def _sift_(content: str, level: VerboseLevel) -> tuple[str, list]:
+        """
+        Keeps the log lines up to a level, and every line the logger did not write.
+
+        Args:
+            content: The console capture.
+            level: The storage level.
+
+        Returns:
+            The kept text, logger lines first, and the lines that bypassed the logger (a native crash, an early
+            argparse error), which no level filters.
+        """
         accepted, escaped = [], []
         for line in content.splitlines():
             if ProgressAPI.SENTINEL in line: continue
@@ -92,6 +134,7 @@ class ExecutorAPI:
         return "\n".join(accepted + escaped), escaped
 
     def _open_log_(self, run: RunAPI, task: TaskAPI, path: str) -> Union[str, None]:
+        """Starts the run's stored log record; returns its identifier, or None when it could not be written."""
         try:
             with PostgresDatabaseAPI(database=self._database_) as db:
                 return LogAPI.start(db, source=task.Name, level=self._verbosity_(run.Arguments), user=run.Auditor, process=run.PID, path=path, by="Scheduler").UID
@@ -100,6 +143,7 @@ class ExecutorAPI:
             return None
 
     def _rescue_(self, folder: Path, escaped: list) -> None:
+        """Appends the lines that bypassed the logger to the run's complete log, so it stays the source of truth."""
         if not escaped: return
         try:
             with open(folder / self.record(), "a", encoding="utf-8", newline="\n") as sink:
@@ -110,6 +154,7 @@ class ExecutorAPI:
             self._log_.debug(lambda error=error: f"Run Output Rescue: Failed · {error}")
 
     def _close_log_(self, run: RunAPI, path: str) -> None:
+        """Sifts the console capture into the stored log record, rescues the escaped lines and deletes the capture."""
         source = Path(path)
         content, escaped = self._sift_(read_text(source, errors="replace"), VerboseLevel[self._verbosity_(run.Arguments)])
         self._rescue_(source.parent, escaped)
@@ -124,6 +169,17 @@ class ExecutorAPI:
 
     @staticmethod
     def _scoped_(arguments: str, folder: str, owner: Union[str, None] = None) -> str:
+        """
+        Adds the run folder and the task owner to a run that takes arguments; a run without arguments gets nothing.
+
+        Args:
+            arguments: The run's arguments.
+            folder: The run folder, passed as `--run` unless one is already given.
+            owner: The task's owner, passed as `--user`, so the run acts as the owner and not as who started it.
+
+        Returns:
+            The arguments to run with.
+        """
         if not arguments: return arguments
         tokens = shlex.split(arguments, posix=False)
         if "--run" not in tokens: tokens += ["--run", f'"{folder}"']
@@ -132,6 +188,7 @@ class ExecutorAPI:
 
     @staticmethod
     def _command_(kind: TaskType, path: str, arguments: str = None) -> list[str]:
+        """Returns the command that runs a task's path: `cmd /c` for a batch file, `bash` for a shell script, this interpreter for Python."""
         extra = split_arguments(arguments)
         if kind is TaskType.Batch: return ["cmd", "/c", path, *extra]
         if kind is TaskType.Shell: return ["bash", path, *extra]
@@ -139,6 +196,7 @@ class ExecutorAPI:
 
     @staticmethod
     def _environment_() -> dict:
+        """Returns this process's environment with the project root first on `PYTHONPATH` and UTF-8 standard streams."""
         environment = dict(os.environ)
         previous = environment.get("PYTHONPATH")
         environment["PYTHONPATH"] = ExecutorAPI._root_() + (os.pathsep + previous if previous else "")
@@ -147,6 +205,21 @@ class ExecutorAPI:
 
     @staticmethod
     def spawn(tid: str, *, database: str, cycle: Union[str, None] = None, retry: int = 0, manual: bool = False, arguments: Union[str, None] = None, auditor: Union[str, None] = None) -> subprocess.Popen:
+        """
+        Starts a runner process for one run, without a window, and returns at once.
+
+        Args:
+            tid: The task.
+            database: The database holding the Scheduler schema.
+            cycle: The cycle the run belongs to.
+            retry: The attempt.
+            manual: Whether a person started it.
+            arguments: Arguments replacing the task's own.
+            auditor: The user who started it.
+
+        Returns:
+            The runner process.
+        """
         command = [sys.executable, "-m", "Library.Scheduler.Runner", tid, "--database", database]
         if arguments: command += ["--arguments", arguments]
         if auditor: command += ["--auditor", auditor]
@@ -162,6 +235,7 @@ class ExecutorAPI:
 
     @staticmethod
     def _sample_(monitor: psutil.Process, peak: int) -> int:
+        """Returns the larger of the peak and the current resident memory of the child and all its descendants."""
         try:
             total = monitor.memory_info().rss
             for child in monitor.children(recursive=True):
@@ -198,12 +272,14 @@ class ExecutorAPI:
             finally: db.executeone(QueryAPI("SELECT pg_advisory_unlock(hashtext(:key:))"), key=key)
 
     def _persist_(self, run: RunAPI) -> None:
+        """Saves the run row on a connection of its own."""
         with PostgresDatabaseAPI(database=self._database_) as db:
             run._db_ = db
             run.save(by="Scheduler")
         run._db_ = None
 
     def _closed_(self, run: RunAPI) -> bool:
+        """Tells whether someone else already closed the run; False when the database cannot say."""
         try:
             with PostgresDatabaseAPI(database=self._database_) as db:
                 row = db.first(schema=run.Schema, table=run.Table, columns=["StoppedAt"], condition='"UID" = :uid:', parameters={"uid": run.UID})
@@ -213,6 +289,13 @@ class ExecutorAPI:
             return False
 
     def _claim_(self, run: RunAPI) -> bool:
+        """
+        Records the runner's process and log record on the run, only while it is still open.
+
+        Returns:
+            False when the run was closed before the child started, so the runner must stand down; True also when the
+            write failed, since a missed write is no reason to stop.
+        """
         try:
             with PostgresDatabaseAPI(database=self._database_) as db:
                 sql = f'UPDATE {db._target_(run.Schema, run.Table)} SET "PID" = :pid:, "LID" = :lid: WHERE "UID" = :uid: AND "StoppedAt" IS NULL RETURNING "UID"'
@@ -222,6 +305,13 @@ class ExecutorAPI:
             return True
 
     def _beat_(self, run: RunAPI) -> bool:
+        """
+        Writes the heartbeat, status and progress, only while the run is still open.
+
+        Returns:
+            False when the run was closed elsewhere (reaped, cancelled, halted), so the runner must stand down; True also
+            when the write failed, which is logged and retried at the next beat.
+        """
         run.Heartbeat = utc_now()
         try:
             with PostgresDatabaseAPI(database=self._database_) as db:
@@ -233,10 +323,18 @@ class ExecutorAPI:
 
     @staticmethod
     def _advance_(status: str, phase: Union[str, None]) -> str:
+        """Returns the status after a reported phase: a phase replaces a phase status, never with `Initializing`; anything else is ignored."""
         if status not in RunAPI.Phases or phase not in RunAPI.Phases or phase == RunStatus.Initializing.name: return status
         return phase
 
     def _follow_(self, path: str, offset: int, run: RunAPI) -> int:
+        """
+        Reads the complete lines the child wrote since the offset and applies its progress and phase reports to the run.
+
+        Returns:
+            The offset after the last complete line read; the old one when nothing new could be read.
+        """
+        # A partial last line is left for the next call, so a report is never parsed half-written
         try:
             source = Path(path)
             if not source.exists(): return offset
@@ -260,6 +358,24 @@ class ExecutorAPI:
             return offset
 
     def run(self, task: TaskAPI, *, cycle: Union[str, None] = None, retry: int = 0, manual: bool = False, arguments: Union[str, None] = None, auditor: Union[str, None] = None) -> Union[RunAPI, None]:
+        """
+        Executes one run of a task to its end and records it.
+
+        The child is tethered to this process, so it dies with the runner however the runner dies. The runner stands down
+        (stops its child and leaves the row as the closer wrote it) when the run is closed elsewhere, and never overwrites
+        a closing written by someone else.
+
+        Args:
+            task: The task.
+            cycle: The cycle the run belongs to.
+            retry: The attempt.
+            manual: Whether a person started it.
+            arguments: Arguments replacing the task's own.
+            auditor: The user who started it.
+
+        Returns:
+            The run as it ended, or None when a live run of the same task, cycle and attempt already held it.
+        """
         artifact = TaskType.parse(task.Type)
         label = artifact.name if isinstance(artifact, TaskType) else str(task.Type)
         kind = Kind.Service.name if Kind.parse(task.Kind) is Kind.Service else Kind.Manual.name if manual else Kind.Scheduled.name

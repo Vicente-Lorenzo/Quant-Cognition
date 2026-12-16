@@ -1,8 +1,10 @@
+"""The Scheduler CLI: `python -m Library.Scheduler.Main --database <name> [--user UID] <workflow|task|alert|cycle|run|serve> <action>`."""
 import sys
 from pathlib import Path
 from dataclasses import fields
 from argparse import ArgumentParser, Namespace, SUPPRESS
 
+# Run as a file, the project root must be importable before the package imports below
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from Library.Auth.Access import AccessAPI
@@ -20,36 +22,44 @@ from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Scheduler import SchedulerAPI
 
 class SchedulerCommandAPI(CommandAPI):
+    """The Scheduler CLI: every action goes through `ManagerAPI` as the user given by `--user`; `serve` runs the daemon."""
 
     def __init__(self) -> None:
+        """Names the CLI and maps a refused input or a denied permission to a refusal (exit code 1)."""
         super().__init__(name="Scheduler", refusals=(ValueError, PermissionError))
 
     @staticmethod
     def _dest_(name: str) -> str:
+        """Returns the argparse destination of a field: `MaxRetry` → `max_retry`, an all-capitals name lowercased (`UID` → `uid`)."""
         if name.isupper(): return name.lower()
         return "".join(f"_{char.lower()}" if index and char.isupper() else char.lower() for index, char in enumerate(name))
 
     @staticmethod
     def _thresholds_(parser: ArgumentParser, default) -> None:
+        """Declares `--run-role` and `--edit-role` with the given default (`SUPPRESS` on update, so an absent flag changes nothing)."""
         parser.add_argument("--run-role", default=default, choices=AccessAPI.choices())
         parser.add_argument("--edit-role", default=default, choices=AccessAPI.choices())
 
     @classmethod
     def _fields_(cls, args: Namespace, model: type) -> dict:
+        """Returns the model's fields the parsed arguments carry, by field name; a suppressed flag is absent."""
         return {field.name: getattr(args, cls._dest_(field.name)) for field in fields(model) if not field.name.startswith("_") and hasattr(args, cls._dest_(field.name))}
 
     @classmethod
     def _listed_(cls, rows: list, model: type) -> None:
+        """Prints rows as a table of the model's narrow columns, plus `Access` when the rows carry it."""
         wide = ("Description", "Path", "Memory", "PID", "Auditor", "Log", "Heartbeat", "UpdatedAt", "UpdatedBy")
         columns = [field.name for field in fields(model) if not field.name.startswith("_") and field.name not in wide] + (["Access"] if rows and "Access" in rows[0] else [])
         cls.table(rows, columns)
 
     @staticmethod
     def _annotated_(manager: ManagerAPI, rows: list, by) -> list:
+        """Adds to each row the access level the user has on it."""
         principal = manager.principal(by)
         return [{**row, "Access": manager.access(row, principal).name} for row in rows]
 
     def _workflow_(self, manager: ManagerAPI, args: Namespace) -> None:
+        """Runs a workflow action and prints its outcome."""
         by = args.user
         match args.action:
             case "create":
@@ -71,6 +81,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "list": self._listed_(self._annotated_(manager, manager.workflows(enabled=True if args.enabled else MISSING), by), WorkflowAPI)
 
     def _task_(self, manager: ManagerAPI, args: Namespace) -> None:
+        """Runs a task action and prints its outcome."""
         by = args.user
         match args.action:
             case "create": print(f"Task '{manager.create_task(by=by, Enabled=not args.disabled, RequiresApproval=args.approval, RequiresReview=args.review, Waits=not args.no_waits, Tolerates=not args.no_tolerates, **self._fields_(args, TaskAPI)).UID}' created")
@@ -91,6 +102,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "list": self._listed_(self._annotated_(manager, manager.tasks(workflow=args.workflow, enabled=True if args.enabled else MISSING), by), TaskAPI)
 
     def _alert_(self, manager: ManagerAPI, args: Namespace) -> None:
+        """Runs an alert action and prints its outcome."""
         by = args.user
         match args.action:
             case "create": print(f"Alert '{manager.create_alert(by=by, Enabled=not args.disabled, **self._fields_(args, AlertAPI)).UID}' created")
@@ -101,6 +113,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "list": self._listed_(manager.alerts(workflow=args.workflow, task=args.task), AlertAPI)
 
     def _cycle_(self, manager: ManagerAPI, args: Namespace) -> None:
+        """Shows or lists cycles."""
         match args.action:
             case "show":
                 self.detail(manager.cycle(args.uid))
@@ -108,6 +121,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "list": self._listed_(manager.cycles(workflow=args.workflow, limit=args.limit), CycleAPI)
 
     def _run_(self, manager: ManagerAPI, args: Namespace) -> None:
+        """Runs a run action and prints its outcome."""
         by = args.user
         match args.action:
             case "show": self.detail(manager.run(args.uid))
@@ -119,6 +133,7 @@ class SchedulerCommandAPI(CommandAPI):
             case "list": self._listed_(manager.runs(task=args.task, cycle=args.cycle, status=args.status, limit=args.limit), RunAPI)
 
     def arguments(self, parser: ArgumentParser) -> None:
+        """Declares the database, the two sink levels, the acting user and one subcommand per resource and action."""
         parser.add_argument("--database", required=True)
         parser.add_argument("--console", default=VerboseLevel.Info.name, choices=VerboseLevel.names())
         parser.add_argument("--file", default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
@@ -245,6 +260,13 @@ class SchedulerCommandAPI(CommandAPI):
         resource.add_parser("serve")
 
     def run(self, args: Namespace) -> int:
+        """
+        Sets the sink levels, then serves the daemon or runs the action.
+
+        Raises:
+            ValueError: The manager refused the input.
+            PermissionError: The user may not do it.
+        """
         log = LoggingAPI("Management")
         log.console.set_level(VerboseLevel[args.console])
         log.file.set_level(VerboseLevel[args.file])
