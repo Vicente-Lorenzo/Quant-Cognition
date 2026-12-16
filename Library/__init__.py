@@ -1,3 +1,4 @@
+"""Library package root; sets the OpenMP duplicate library flag and, on Windows, preloads the Intel OpenMP runtime shipped with torch so that torch and numpy can share one process."""
 import os
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
