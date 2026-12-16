@@ -309,7 +309,7 @@ class ExecutorAPI:
         Writes the heartbeat, status and progress, only while the run is still open.
 
         Returns:
-            False when the run was closed elsewhere (reaped, cancelled, halted), so the runner must stand down; True also
+            False when the run was closed elsewhere (reaped, canceled, halted), so the runner must stand down; True also
             when the write failed, which is logged and retried at the next beat.
         """
         run.Heartbeat = utc_now()

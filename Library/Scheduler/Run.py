@@ -70,7 +70,7 @@ class RunAPI(DatapointAPI):
         Retry: The attempt, from 0.
         Memory: The peak resident memory of the child's process tree, in bytes.
         PID: The runner's process, root of the tree a cancel kills.
-        Auditor: The user who started, skipped, cancelled or decided it.
+        Auditor: The user who started, skipped, canceled or decided it.
         LID: Its stored log record.
         Log: The path of the console capture.
         Progress: The fraction done the child last reported.

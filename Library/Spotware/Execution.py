@@ -71,7 +71,7 @@ class ExecutionAPI(ServiceAPI):
     def _submit_(self, name: str, **fields):
         """
         Sends an order message, and sends it again when the server refuses it because a stop loss or take profit on the symbol
-        is still being cancelled: each execution event may be that cancellation, so each one is worth another try.
+        is still being canceled: each execution event may be that cancellation, so each one is worth another try.
 
         Args:
             name: The message name.

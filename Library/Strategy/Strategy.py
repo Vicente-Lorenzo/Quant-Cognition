@@ -511,7 +511,7 @@ class StrategyAPI(ABC):
             self._log_.alert(lambda: f"Modified {update.Order.Type.name} {update.Order.Direction.name} Order")
 
         def update_closed_order(update: Any):
-            """Books the closed order as rejected when it was, cancelled otherwise, and logs it."""
+            """Books the closed order as rejected when it was, canceled otherwise, and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Rejected if update.Order.OrderStatus == OrderStatus.Rejected else OrderStatus.Cancelled

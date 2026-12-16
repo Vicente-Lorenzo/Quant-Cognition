@@ -84,7 +84,7 @@ class KillCommandAPI(CommandAPI):
             settings: The deployment's settings.
 
         Returns:
-            The numbers of positions closed and orders cancelled.
+            The numbers of positions closed and orders canceled.
         """
         with broker.client(settings.account) as client:
             positions = [row["PositionID"] for row in client.book.positions(legacy=False).to_dicts() if row["Label"] == task["UID"]]

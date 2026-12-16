@@ -26,7 +26,7 @@ class OrderType(EnumerationAPI):
     StopLimit = 3
 
 class OrderStatus(EnumerationAPI):
-    """Where an order stands: accepted, filled, rejected, expired or cancelled."""
+    """Where an order stands: accepted, filled, rejected, expired or canceled."""
 
     Accepted = 1
     Filled = 2
@@ -35,7 +35,7 @@ class OrderStatus(EnumerationAPI):
     Cancelled = 5
 
 class TimeInForce(EnumerationAPI):
-    """How long an order lives: until a date or cancelled, immediately or not at all, filled whole or not at all, or at the market open."""
+    """How long an order lives: until a date or canceled, immediately or not at all, filled whole or not at all, or at the market open."""
 
     GoodTillDate = 1
     GoodTillCancel = 2
@@ -475,7 +475,7 @@ class OrderAPI(DatapointAPI):
 
     @property
     def IsCancelled(self) -> bool:
-        """Tells whether the order is cancelled."""
+        """Tells whether the order is canceled."""
         return self._order_status_ == OrderStatus.Cancelled
 
     @property

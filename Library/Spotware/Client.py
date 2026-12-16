@@ -202,7 +202,7 @@ class ClientAPI(ClientService):
         return failure
 
     def _cancel_(self, deferred) -> None:
-        """Removes a cancelled request from the pending ones.
+        """Removes a canceled request from the pending ones.
 
         Args:
             deferred: The request's deferred.
