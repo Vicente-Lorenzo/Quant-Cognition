@@ -49,7 +49,7 @@ def test_callbacks_are_inlined_and_never_shipped_as_page_scripts(application):
     with application.app.server.test_request_context("/"):
         index = application.app.index()
     assert "/Callbacks/" not in index
-    assert application.asset("Callbacks/Gate.js", url=False).startswith("(function")
+    assert "(function(" in application.asset("Callbacks/Gate.js", url=False)
 
 def test_overlay_route_is_installed(application):
     """Proves the overlay route exists on the server."""

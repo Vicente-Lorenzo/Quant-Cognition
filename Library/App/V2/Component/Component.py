@@ -12,7 +12,6 @@ from dash import html, dcc
 import dash_bootstrap_components as dbc
 from dash.development.base_component import Component
 
-from Library.App.V2.Session import TriggerAPI
 from Library.Utility.Typing import MISSING
 
 @dataclass(kw_only=True)
@@ -369,10 +368,11 @@ class ButtonAPI(ComponentAPI):
         """Builds the button with its stores and download, wrapped in its upload area when it has one."""
         button = self.builder(self.flatten(self.label), **self.arguments())
         addons = []
+        # A trigger store starts empty, which is how a guard tells that it never fired
         if self.asyncer is not MISSING:
-            addons.append(StorageAPI(id=self.asyncer, data=TriggerAPI().dict()) if isinstance(self.asyncer, dict) else self.asyncer)
+            addons.append(StorageAPI(id=self.asyncer) if isinstance(self.asyncer, dict) else self.asyncer)
         if self.syncer is not MISSING:
-            addons.append(StorageAPI(id=self.syncer, data=TriggerAPI().dict()) if isinstance(self.syncer, dict) else self.syncer)
+            addons.append(StorageAPI(id=self.syncer) if isinstance(self.syncer, dict) else self.syncer)
         if self.download is not MISSING:
             addons.append(DownloadAPI(id=self.download) if isinstance(self.download, dict) else self.download)
         if self.upload is not MISSING:

@@ -10,7 +10,6 @@ from Library.App.V2.Core.Callback import Output, Input, State, InjectionType, cl
 from Library.App.V2.Core.Identity import GlobalAPI
 from Library.App.V2.Component.Component import Component, ComponentAPI, ButtonAPI, IconAPI, LoadingAPI, ModalAPI, StorageAPI, TextAPI
 from Library.App.V2.Core.Layout import DefaultLayoutAPI
-from Library.App.V2.Session import TriggerAPI
 
 if TYPE_CHECKING:
     from Library.App.V2.Page.Page import PageAPI
@@ -99,10 +98,10 @@ class ShellAPI(GlobalAPI):
         hidden.extend(StorageAPI(id=self.GLOBAL_REENTER_ASYNC_ID, persistence="memory").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_ROUTE_ASYNC_ID, persistence="memory").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_LEAVE_ASYNC_ID, persistence="memory").build())
-        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_MEMORY_ASYNC_ID, data=TriggerAPI().dict(), persistence="memory").build())
-        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_SESSION_ASYNC_ID, data=TriggerAPI().dict(), persistence="memory").build())
-        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_LOCAL_ASYNC_ID, data=TriggerAPI().dict(), persistence="memory").build())
-        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_RESET_ASYNC_ID, data=TriggerAPI().dict(), persistence="memory").build())
+        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_MEMORY_ASYNC_ID, persistence="memory").build())
+        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_SESSION_ASYNC_ID, persistence="memory").build())
+        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_LOCAL_ASYNC_ID, persistence="memory").build())
+        hidden.extend(StorageAPI(id=self.GLOBAL_CLEAN_RESET_ASYNC_ID, persistence="memory").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_MEMORY_STORAGE_ID, persistence="memory").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_SESSION_STORAGE_ID, persistence="session").build())
         hidden.extend(StorageAPI(id=self.GLOBAL_LOCAL_STORAGE_ID, persistence="local").build())

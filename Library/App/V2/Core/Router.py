@@ -185,7 +185,8 @@ class RouterAPI(GlobalAPI):
             navigation, sidebar, content = dash.no_update, self.GLOBAL_FORBIDDEN_LAYOUT, self.GLOBAL_FORBIDDEN_LAYOUT
             self._log_.warning(lambda: f"Access Operation: Denied ({endpoint})")
         elif page:
-            navigation = page._navigation_ if page._navigation_ else dash.no_update
+            # Written even when empty, or a page without navigation would keep the previous page's
+            navigation = page._navigation_
             dynamic = page.personalize(role)
             sidebar, content = page._sidebar_, dynamic if dynamic is not None else page._content_
         else:

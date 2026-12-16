@@ -6,5 +6,7 @@
  * @param {Array} payload.original_states
  */
 (function(payload) {
-    if (!payload.injected_inputs[0] && !payload.injected_inputs[1]) return window.dash_clientside.no_update;
+    const trigger = payload.injected_inputs[1];
+    // An empty object, which JavaScript takes as true, is a trigger that never fired
+    if (!payload.injected_inputs[0] && (!trigger || Object.keys(trigger).length === 0)) return window.dash_clientside.no_update;
 })

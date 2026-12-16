@@ -172,6 +172,10 @@ class AppAPI(ShellAPI, RouterAPI):
         self._ids_.add(key)
         return cid
 
+    def release(self, *, page: str) -> None:
+        """Frees every id reserved under a page, so the page that replaces it can register its own."""
+        self._ids_ = {key for key in self._ids_ if key[1] != page}
+
     def link(self, page: PageAPI) -> None:
         """
         Places a page in the tree and initializes it.
@@ -214,9 +218,10 @@ class AppAPI(ShellAPI, RouterAPI):
         _, existing = self.locate(endpoint=relative_endpoint)
         if existing:
             page.merge(existing)
-        else:
-            self.index(endpoint=page.endpoint, page=page)
-            self._log_.info(lambda: f"Link Operation: Linked ({page.endpoint})")
+            # The replaced page had its ids registered, and the same names come back with the new one
+            self.release(page=page.endpoint)
+        self.index(endpoint=page.endpoint, page=page)
+        self._log_.info(lambda: f"Link Operation: Linked ({page.endpoint})")
         page.attach(parent=intermediate_parent)
         page._init_()
 

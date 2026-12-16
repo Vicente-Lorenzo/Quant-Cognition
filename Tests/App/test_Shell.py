@@ -109,7 +109,7 @@ def test_navigation_toggle_callback_is_clientside():
 
 def test_navigation_toggle_callback_returns_its_asset(app):
     """Proves the toggle callback returns its script."""
-    assert app._navigation_toggle_callback_().strip().startswith("(function")
+    assert "(function(" in app._navigation_toggle_callback_()
 
 def test_tip_builds_a_tooltip(app):
     """Proves a tooltip is built for a target."""

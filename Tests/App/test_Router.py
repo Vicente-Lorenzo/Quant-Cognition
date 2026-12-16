@@ -1,8 +1,9 @@
 """Tests for the router the app inherits: anchors, endpoints, lookup, parametric fallback, redirects and the route callback."""
+import dash
 import pytest
 
-from Library.App.V2 import AppAPI, RouterAPI
-from Tests.App.Harness import build
+from Library.App.V2 import AppAPI, ButtonAPI, RouterAPI
+from Tests.App.Harness import HarnessAppAPI, HarnessPageAPI, build
 
 @pytest.fixture(scope="module")
 def app():
@@ -106,3 +107,31 @@ def test_index_registers_a_page_under_an_endpoint(app):
     page = app.locate(endpoint=app.endpointize(path="/beta", relative=True))[1]
     app.index(endpoint="/spare/", page=page)
     assert app.locate(endpoint="/spare/")[1] is page
+
+class FamilyAppAPI(HarnessAppAPI):
+    """An app whose child page is linked before its parent."""
+
+    def pages(self) -> None:
+        """Links the child first, so its missing parent starts as a placeholder."""
+        self.link(HarnessPageAPI(app=self, path="/family/child", button="Child"))
+        self.link(HarnessPageAPI(app=self, path="/family", button="Family"))
+
+def test_a_parent_linked_after_its_child_replaces_the_placeholder():
+    """Proves the late parent is the indexed page and keeps the child."""
+    family = FamilyAppAPI()
+    _, page = family.locate(endpoint=family.endpointize(path="/family", relative=True))
+    assert isinstance(page, HarnessPageAPI) and [child.button for child in page.children] == ["Child"]
+
+def test_the_login_page_clears_the_navigation(app):
+    """Proves moving to the login page, which has no navigation, empties the bar instead of leaving the last page's links."""
+    route = lambda path, routing: app._global_async_update_location_callback_(path, routing, {}, {}, {}, {})
+    _, routing, navigation, *_ = route("/alpha", {})
+    assert navigation
+    _, _, navigation, *_ = route("/login", routing)
+    assert navigation == []
+
+def test_a_trigger_store_starts_empty():
+    """Proves a trigger store holds nothing until it first fires, in a button and in the shell."""
+    assert not getattr(ButtonAPI(asyncer={"name": "asyncer"}).build()[1], "data", None)
+    stores = [item for item in build().app.layout._traverse() if isinstance(item, dash.dcc.Store) and item.id["type"] == "asyncer"]
+    assert stores and not any(getattr(store, "data", None) for store in stores)
