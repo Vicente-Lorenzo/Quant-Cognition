@@ -1,3 +1,8 @@
+"""Order execution through the Open API: market, range, limit, stop and stop-limit orders, order and position changes, and closing.
+
+Every public call takes a scalar or a sequence for each argument (scalars are repeated to the longest sequence) and returns one row
+per order with the server's answer: response type, execution type, order, position and deal ids, and an error code and description.
+"""
 import time
 import threading
 
@@ -12,19 +17,46 @@ from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class ExecutionAPI(ServiceAPI):
+    """The order calls of a session."""
 
     @staticmethod
     def _is_seq_(value) -> bool:
+        """Tells whether a value is a sequence other than text.
+
+        Args:
+            value: The value.
+        """
         return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
 
     @staticmethod
     def _keep_(fields: dict, current, *names: str) -> dict:
+        """Copies fields of the current state into a modification that does not set them, because an amendment replaces what it omits.
+
+        Args:
+            fields: The modification's fields, updated in place.
+            current: The order or position as the server holds it.
+            *names: The fields to keep.
+
+        Returns:
+            The fields.
+        """
         for name in names:
             if name not in fields and current.HasField(name): fields[name] = getattr(current, name)
         return fields
 
     @classmethod
     def _broadcast_(cls, **kwargs) -> list[dict]:
+        """Expands scalar and sequence arguments into one set of arguments per order.
+
+        Args:
+            **kwargs: The arguments; a sequence has one element per order.
+
+        Returns:
+            The argument sets.
+
+        Raises:
+            ValueError: If the sequences differ in length.
+        """
         lengths = {len(v) for v in kwargs.values() if cls._is_seq_(v)}
         if not lengths: return [kwargs]
         if len(lengths) > 1: raise ValueError(f"Batch Operation: Failed · Mismatched lengths {sorted(lengths)}")
@@ -50,6 +82,11 @@ class ExecutionAPI(ServiceAPI):
         """
         settled, deadline = threading.Event(), time.monotonic() + self._patience_()
         def _hear_(message) -> None:
+            """Marks the symbol as settled when any execution event arrives.
+
+            Args:
+                message: The message from the server.
+            """
             if message.payloadType == PROTO_OA_EXECUTION_EVENT: settled.set()
         self._api_._subscribe_(_hear_)
         try:
@@ -65,6 +102,14 @@ class ExecutionAPI(ServiceAPI):
         finally: self._api_._unsubscribe_(_hear_)
 
     def _execution_(self, payload) -> dict:
+        """Reads the server's answer to an order request into a row.
+
+        Args:
+            payload: The answer: an execution event, an order error, or `None`.
+
+        Returns:
+            The row: `ResponseType`, `ExecutionType`, `OrderID`, `PositionID`, `DealID`, `ErrorCode` and `Description`.
+        """
         row = {"ResponseType": type(payload).__name__ if payload is not None else "", "ExecutionType": None, "OrderID": None, "PositionID": None, "DealID": None, "ErrorCode": None, "Description": None}
         if isinstance(payload, ProtoOAExecutionEvent):
             row["ExecutionType"] = self._api_._named_(payload, "executionType")
@@ -104,6 +149,33 @@ class ExecutionAPI(ServiceAPI):
                 position_id: Union[int, None] = None,
                 trailing: bool = False,
                 guaranteed: bool = False) -> dict:
+        """Places one order.
+
+        Args:
+            order_type: The order type, by name or number.
+            side: `Buy` or `Sell`, by name or number.
+            symbol: The broker's symbol number.
+            volume: The volume in units.
+            limit_price: The limit price.
+            stop_price: The stop price.
+            base_slippage_price: The base price of a range order.
+            slippage_points: The slippage allowed, in points.
+            stop_loss: The absolute stop loss.
+            take_profit: The absolute take profit.
+            relative_stop_loss: The stop loss as a distance from the entry; `MISSING` and `None` send none.
+            relative_take_profit: The take profit as a distance from the entry; `MISSING` and `None` send none.
+            time_in_force: How long the order lasts.
+            expiration: When the order lapses.
+            label: The order's label.
+            comment: The order's comment.
+            client_order_id: The caller's order id.
+            position_id: The position the order belongs to.
+            trailing: Whether the stop loss trails.
+            guaranteed: Whether the stop loss is guaranteed.
+
+        Returns:
+            The answer's row.
+        """
         api = self._api_
         fields = {"symbolId": int(symbol), "orderType": api._code_(ProtoOAOrderType, order_type), "tradeSide": api._code_(ProtoOATradeSide, side), "volume": api._cents_(volume)}
         if limit_price is not None: fields["limitPrice"] = float(limit_price)
@@ -135,6 +207,23 @@ class ExecutionAPI(ServiceAPI):
                        slippage_points: Union[int, None] = None,
                        trailing: Union[bool, None] = None,
                        guaranteed: Union[bool, None] = None) -> dict:
+        """Amends one pending order, keeping the fields it does not change.
+
+        Args:
+            order: The order's id.
+            volume: The new volume in units.
+            limit_price: The new limit price.
+            stop_price: The new stop price.
+            stop_loss: The new stop loss.
+            take_profit: The new take profit.
+            expiration: The new expiry.
+            slippage_points: The new slippage allowed.
+            trailing: The new trailing flag.
+            guaranteed: The new guaranteed flag.
+
+        Returns:
+            The answer's row.
+        """
         api = self._api_
         fields = {"orderId": int(order)}
         if volume is not None: fields["volume"] = api._cents_(volume)
@@ -158,6 +247,18 @@ class ExecutionAPI(ServiceAPI):
                           take_profit: Union[float, None] = None,
                           trailing: Union[bool, None] = None,
                           guaranteed: Union[bool, None] = None) -> dict:
+        """Amends the stop loss and take profit of one position, keeping what it does not change.
+
+        Args:
+            position: The position's id.
+            stop_loss: The new stop loss.
+            take_profit: The new take profit.
+            trailing: The new trailing flag.
+            guaranteed: The new guaranteed flag.
+
+        Returns:
+            The answer's row.
+        """
         fields = {"positionId": int(position)}
         if stop_loss is not None: fields["stopLoss"] = float(stop_loss)
         if take_profit is not None: fields["takeProfit"] = float(take_profit)
@@ -168,12 +269,37 @@ class ExecutionAPI(ServiceAPI):
         return self._execution_(self._submit_("ProtoOAAmendPositionSLTPReq", **fields))
 
     def _close_order_(self, order: int) -> dict:
+        """Cancels one order.
+
+        Args:
+            order: The order's id.
+
+        Returns:
+            The answer's row.
+        """
         return self._execution_(self._submit_("ProtoOACancelOrderReq", orderId=int(order)))
 
     def _close_position_(self, position: int, volume: float) -> dict:
+        """Closes a volume of one position.
+
+        Args:
+            position: The position's id.
+            volume: The volume to close in units.
+
+        Returns:
+            The answer's row.
+        """
         return self._execution_(self._submit_("ProtoOAClosePositionReq", positionId=int(position), volume=self._api_._cents_(volume)))
 
     def _resolve_orders_(self, order: Union[int, Sequence[int], None]) -> list[int]:
+        """Lists the orders to cancel.
+
+        Args:
+            order: An id, ids, or `None` for every open order.
+
+        Returns:
+            The ids.
+        """
         if order is None:
             orders = self._api_.book.orders(legacy=False)
             return [] if orders.is_empty() else orders["OrderID"].to_list()
@@ -182,6 +308,19 @@ class ExecutionAPI(ServiceAPI):
     def _resolve_positions_(self,
                             position: Union[int, Sequence[int], None],
                             volume: Union[float, Sequence[float], None]) -> list[tuple[int, float]]:
+        """Lists the positions to close with the volume of each.
+
+        Args:
+            position: An id, ids, or `None` for every open position.
+            volume: A volume for all, one per position, or `None` for each position's whole volume.
+
+        Returns:
+            The `(id, volume)` pairs.
+
+        Raises:
+            LookupError: If a position asked for with no volume is not open.
+            ValueError: If the volumes and positions differ in number.
+        """
         if position is None:
             positions = self._api_.book.positions(legacy=False)
             return [] if positions.is_empty() else list(zip(positions["PositionID"].to_list(), positions["Volume"].to_list()))
@@ -197,6 +336,17 @@ class ExecutionAPI(ServiceAPI):
         return list(zip(ids, volume))
 
     def _place_(self, operation: str, order_type: str, batches: list[dict], legacy: Union[bool, Missing]) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places a batch of orders of one type.
+
+        Args:
+            operation: The name used in the log.
+            order_type: The Open API order type.
+            batches: The arguments of each order.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         timer, result = super()._fetch_(callback=lambda: self._api_.frame([self._order_(order_type, **batch) for batch in batches], legacy=legacy))
         self._log_.info(lambda: f"{operation} Operation: Placed {len(result)} orders ({timer.result()})")
         return result
@@ -213,6 +363,24 @@ class ExecutionAPI(ServiceAPI):
                      trailing: Union[bool, Sequence[bool]] = False,
                      guaranteed: Union[bool, Sequence[bool]] = False,
                      legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places market orders.
+
+        Args:
+            side: `Buy` or `Sell`.
+            symbol: The broker's symbol number.
+            volume: The volume in units.
+            relative_stop_loss: The stop loss as a distance from the entry.
+            relative_take_profit: The take profit as a distance from the entry.
+            label: The order's label.
+            comment: The order's comment.
+            client_order_id: The caller's order id.
+            trailing: Whether the stop loss trails.
+            guaranteed: Whether the stop loss is guaranteed.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         batches = self._broadcast_(side=side, symbol=symbol, volume=volume, relative_stop_loss=relative_stop_loss, relative_take_profit=relative_take_profit, label=label, comment=comment, client_order_id=client_order_id, trailing=trailing, guaranteed=guaranteed)
         return self._place_("Market Order", "Market", batches, legacy)
 
@@ -230,6 +398,26 @@ class ExecutionAPI(ServiceAPI):
                     trailing: Union[bool, Sequence[bool]] = False,
                     guaranteed: Union[bool, Sequence[bool]] = False,
                     legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places market-range orders, which fill within a slippage of a base price.
+
+        Args:
+            side: `Buy` or `Sell`.
+            symbol: The broker's symbol number.
+            volume: The volume in units.
+            base_price: The price the slippage is measured from.
+            slippage_points: The slippage allowed, in points.
+            relative_stop_loss: The stop loss as a distance from the entry.
+            relative_take_profit: The take profit as a distance from the entry.
+            label: The order's label.
+            comment: The order's comment.
+            client_order_id: The caller's order id.
+            trailing: Whether the stop loss trails.
+            guaranteed: Whether the stop loss is guaranteed.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         batches = self._broadcast_(side=side, symbol=symbol, volume=volume, base_slippage_price=base_price, slippage_points=slippage_points, relative_stop_loss=relative_stop_loss, relative_take_profit=relative_take_profit, label=label, comment=comment, client_order_id=client_order_id, trailing=trailing, guaranteed=guaranteed)
         return self._place_("Range Order", "MarketRange", batches, legacy)
 
@@ -248,6 +436,27 @@ class ExecutionAPI(ServiceAPI):
                     trailing: Union[bool, Sequence[bool]] = False,
                     guaranteed: Union[bool, Sequence[bool]] = False,
                     legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places limit orders.
+
+        Args:
+            side: `Buy` or `Sell`.
+            symbol: The broker's symbol number.
+            volume: The volume in units.
+            price: The limit price.
+            stop_loss: The absolute stop loss.
+            take_profit: The absolute take profit.
+            time_in_force: How long the order lasts.
+            expiration: When the order lapses.
+            label: The order's label.
+            comment: The order's comment.
+            client_order_id: The caller's order id.
+            trailing: Whether the stop loss trails.
+            guaranteed: Whether the stop loss is guaranteed.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         batches = self._broadcast_(side=side, symbol=symbol, volume=volume, limit_price=price, stop_loss=stop_loss, take_profit=take_profit, time_in_force=time_in_force, expiration=expiration, label=label, comment=comment, client_order_id=client_order_id, trailing=trailing, guaranteed=guaranteed)
         return self._place_("Limit Order", "Limit", batches, legacy)
 
@@ -266,6 +475,27 @@ class ExecutionAPI(ServiceAPI):
                    trailing: Union[bool, Sequence[bool]] = False,
                    guaranteed: Union[bool, Sequence[bool]] = False,
                    legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places stop orders.
+
+        Args:
+            side: `Buy` or `Sell`.
+            symbol: The broker's symbol number.
+            volume: The volume in units.
+            price: The stop price.
+            stop_loss: The absolute stop loss.
+            take_profit: The absolute take profit.
+            time_in_force: How long the order lasts.
+            expiration: When the order lapses.
+            label: The order's label.
+            comment: The order's comment.
+            client_order_id: The caller's order id.
+            trailing: Whether the stop loss trails.
+            guaranteed: Whether the stop loss is guaranteed.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         batches = self._broadcast_(side=side, symbol=symbol, volume=volume, stop_price=price, stop_loss=stop_loss, take_profit=take_profit, time_in_force=time_in_force, expiration=expiration, label=label, comment=comment, client_order_id=client_order_id, trailing=trailing, guaranteed=guaranteed)
         return self._place_("Stop Order", "Stop", batches, legacy)
 
@@ -285,37 +515,69 @@ class ExecutionAPI(ServiceAPI):
                          trailing: Union[bool, Sequence[bool]] = False,
                          guaranteed: Union[bool, Sequence[bool]] = False,
                          legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places stop-limit orders.
+
+        Args:
+            side: `Buy` or `Sell`.
+            symbol: The broker's symbol number.
+            volume: The volume in units.
+            price: The stop price.
+            slippage_points: The slippage allowed, in points.
+            stop_loss: The absolute stop loss.
+            take_profit: The absolute take profit.
+            time_in_force: How long the order lasts.
+            expiration: When the order lapses.
+            label: The order's label.
+            comment: The order's comment.
+            client_order_id: The caller's order id.
+            trailing: Whether the stop loss trails.
+            guaranteed: Whether the stop loss is guaranteed.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         batches = self._broadcast_(side=side, symbol=symbol, volume=volume, stop_price=price, slippage_points=slippage_points, stop_loss=stop_loss, take_profit=take_profit, time_in_force=time_in_force, expiration=expiration, label=label, comment=comment, client_order_id=client_order_id, trailing=trailing, guaranteed=guaranteed)
         return self._place_("Stop Limit Order", "StopLimit", batches, legacy)
 
     def market_buy_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places market buy orders; the arguments are those of `market_order` after the side."""
         return self.market_order("Buy", *args, **kwargs)
 
     def market_sell_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places market sell orders; the arguments are those of `market_order` after the side."""
         return self.market_order("Sell", *args, **kwargs)
 
     def range_buy_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places market-range buy orders; the arguments are those of `range_order` after the side."""
         return self.range_order("Buy", *args, **kwargs)
 
     def range_sell_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places market-range sell orders; the arguments are those of `range_order` after the side."""
         return self.range_order("Sell", *args, **kwargs)
 
     def limit_buy_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places limit buy orders; the arguments are those of `limit_order` after the side."""
         return self.limit_order("Buy", *args, **kwargs)
 
     def limit_sell_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places limit sell orders; the arguments are those of `limit_order` after the side."""
         return self.limit_order("Sell", *args, **kwargs)
 
     def stop_buy_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places stop buy orders; the arguments are those of `stop_order` after the side."""
         return self.stop_order("Buy", *args, **kwargs)
 
     def stop_sell_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places stop sell orders; the arguments are those of `stop_order` after the side."""
         return self.stop_order("Sell", *args, **kwargs)
 
     def stop_limit_buy_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places stop-limit buy orders; the arguments are those of `stop_limit_order` after the side."""
         return self.stop_limit_order("Buy", *args, **kwargs)
 
     def stop_limit_sell_order(self, *args, **kwargs) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Places stop-limit sell orders; the arguments are those of `stop_limit_order` after the side."""
         return self.stop_limit_order("Sell", *args, **kwargs)
 
     def modify_order(self,
@@ -330,6 +592,24 @@ class ExecutionAPI(ServiceAPI):
                      trailing: Union[bool, Sequence[bool], None] = None,
                      guaranteed: Union[bool, Sequence[bool], None] = None,
                      legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Amends pending orders; only the fields given change.
+
+        Args:
+            order: The order's id.
+            volume: The new volume in units.
+            limit_price: The new limit price.
+            stop_price: The new stop price.
+            stop_loss: The new stop loss.
+            take_profit: The new take profit.
+            expiration: The new expiry.
+            slippage_points: The new slippage allowed.
+            trailing: The new trailing flag.
+            guaranteed: The new guaranteed flag.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         batches = self._broadcast_(order=order, volume=volume, limit_price=limit_price, stop_price=stop_price, stop_loss=stop_loss, take_profit=take_profit, expiration=expiration, slippage_points=slippage_points, trailing=trailing, guaranteed=guaranteed)
         timer, result = super()._fetch_(callback=lambda: self._api_.frame([self._modify_order_(**batch) for batch in batches], legacy=legacy))
         self._log_.info(lambda: f"Modify Order Operation: Modified {len(result)} orders ({timer.result()})")
@@ -338,6 +618,15 @@ class ExecutionAPI(ServiceAPI):
     def close_order(self,
                     order: Union[int, Sequence[int], None] = None,
                     legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Cancels orders.
+
+        Args:
+            order: The order's id, ids, or `None` for every open order.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         timer, result = super()._fetch_(callback=lambda: self._api_.frame([self._close_order_(order=i) for i in self._resolve_orders_(order)], legacy=legacy))
         self._log_.info(lambda: f"Close Order Operation: Cancelled {len(result)} orders ({timer.result()})")
         return result
@@ -349,6 +638,19 @@ class ExecutionAPI(ServiceAPI):
                         trailing: Union[bool, Sequence[bool], None] = None,
                         guaranteed: Union[bool, Sequence[bool], None] = None,
                         legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Amends the protection of positions; only the fields given change.
+
+        Args:
+            position: The position's id.
+            stop_loss: The new stop loss.
+            take_profit: The new take profit.
+            trailing: The new trailing flag.
+            guaranteed: The new guaranteed flag.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per position.
+        """
         batches = self._broadcast_(position=position, stop_loss=stop_loss, take_profit=take_profit, trailing=trailing, guaranteed=guaranteed)
         timer, result = super()._fetch_(callback=lambda: self._api_.frame([self._modify_position_(**batch) for batch in batches], legacy=legacy))
         self._log_.info(lambda: f"Modify Position Operation: Modified {len(result)} positions ({timer.result()})")
@@ -358,6 +660,19 @@ class ExecutionAPI(ServiceAPI):
                        position: Union[int, Sequence[int], None] = None,
                        volume: Union[float, Sequence[float], None] = None,
                        legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Closes positions, wholly or in part.
+
+        Args:
+            position: The position's id, ids, or `None` for every open position.
+            volume: The volume to close; `None` closes each position's whole volume.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per position.
+
+        Raises:
+            LookupError: If a position asked for with no volume is not open.
+        """
         timer, result = super()._fetch_(callback=lambda: self._api_.frame([self._close_position_(position=i, volume=v) for i, v in self._resolve_positions_(position, volume)], legacy=legacy))
         self._log_.info(lambda: f"Close Position Operation: Closed {len(result)} positions ({timer.result()})")
         return result

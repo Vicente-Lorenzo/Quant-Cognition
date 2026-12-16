@@ -1,3 +1,7 @@
+"""The Open API protocol messages, built from the vendor's serialized schemas into protobuf message classes and enumeration constants.
+
+The schemas are the four `.proto` files of the Open API in their serialized form; importing the module builds the classes into its namespace.
+"""
 from google.protobuf import descriptor_pool
 from google.protobuf.internal import builder
 

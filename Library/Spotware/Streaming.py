@@ -1,3 +1,4 @@
+"""Live streams of the Open API: ticks, live bars and market depth, each blocking until a limit, a timeout or a disconnection."""
 from typing import Callable, Union
 
 from Library.Market.Tick import TickAPI
@@ -6,6 +7,7 @@ from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class StreamingAPI(ServiceAPI):
+    """The streaming calls of a session."""
 
     def ticks(self,
               symbols: Union[int, list[int]],
@@ -32,6 +34,14 @@ class StreamingAPI(ServiceAPI):
         wanted = frozenset(ids)
         stamp, ask, bid = str(TickAPI.ID.Timestamp), str(TickAPI.ID.Ask), str(TickAPI.ID.Bid)
         def _decode_(payload) -> list:
+            """Reads one spot event.
+
+            Args:
+                payload: The spot event.
+
+            Returns:
+                The tick as a row or a frame, or nothing when the symbol was not asked for or the event has neither side.
+            """
             if payload.symbolId not in wanted or not (payload.HasField("bid") or payload.HasField("ask")): return []
             row = {
                 "Symbol": int(payload.symbolId),
@@ -51,10 +61,31 @@ class StreamingAPI(ServiceAPI):
              frame: bool = False,
              limit: Union[int, Missing] = MISSING,
              timeout: Union[float, None] = None) -> int:
+        """Streams the live bars of a symbol, blocking until the limit, the timeout or a disconnection.
+
+        Args:
+            symbol: The broker's symbol number.
+            timeframe: The bar period.
+            callback: Receives each bar update as a row, on the connection's own thread.
+            frame: Whether each update comes as a frame instead.
+            limit: The number of updates after which to stop.
+            timeout: The seconds after which to stop.
+
+        Returns:
+            The number of updates delivered.
+        """
         sid = int(symbol)
         period = self._api_.market._period_(timeframe)
         label = ProtoOATrendbarPeriod.Name(period)
         def _decode_(payload) -> list:
+            """Reads one spot event into the updates of the streamed period.
+
+            Args:
+                payload: The spot event.
+
+            Returns:
+                The bar updates as rows or frames; none for another symbol.
+            """
             if payload.symbolId != sid: return []
             rows = [self._api_.market._trendbar_(bar, sid, label) for bar in payload.trendbar if bar.period == period]
             return [self._api_.frame([row]) for row in rows] if frame else rows
@@ -68,9 +99,29 @@ class StreamingAPI(ServiceAPI):
               frame: bool = False,
               limit: Union[int, Missing] = MISSING,
               timeout: Union[float, None] = None) -> int:
+        """Streams the order book quotes of some symbols, blocking until the limit, the timeout or a disconnection.
+
+        Args:
+            symbols: The broker's symbol numbers.
+            callback: Receives each change as rows, on the connection's own thread.
+            frame: Whether each change comes as a frame instead.
+            limit: The number of changes after which to stop.
+            timeout: The seconds after which to stop.
+
+        Returns:
+            The number of changes delivered.
+        """
         ids = [int(i) for i in self._api_.flatten(symbols)]
         ask, bid = str(TickAPI.ID.Ask), str(TickAPI.ID.Bid)
         def _decode_(payload) -> list:
+            """Reads one depth event into new and deleted quotes.
+
+            Args:
+                payload: The depth event.
+
+            Returns:
+                One batch of rows (as a frame when asked) with an `Action` of `New` or `Deleted`; none for another symbol or an empty event.
+            """
             if payload.symbolId not in ids: return []
             sid = int(payload.symbolId)
             rows = [{**self._api_.market._quote_(sid, quote), "Action": "New"} for quote in payload.newQuotes]

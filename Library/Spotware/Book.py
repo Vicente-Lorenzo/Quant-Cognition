@@ -1,3 +1,7 @@
+"""The account side of the Open API: account info, positions, orders, deals, closed trades, unrealized profit and cash flow.
+
+Each call returns a frame in the framework's column names; money amounts are divided by the message's money digits and volumes by 100.
+"""
 from typing import Union
 from datetime import datetime
 
@@ -8,8 +12,17 @@ from Library.Utility.Service import ServiceAPI
 from Library.Utility.Typing import MISSING, Missing
 
 class BookAPI(ServiceAPI):
+    """The account and trading-history calls of a session."""
 
     def _order_(self, order) -> dict:
+        """Turns an order into a row.
+
+        Args:
+            order: The order message.
+
+        Returns:
+            The row: identifiers, side, volume, type, status, prices, protection, slippage, trigger method, timestamps and label.
+        """
         api, trade = self._api_, order.tradeData
         return {
             "OrderID": order.orderId,
@@ -43,6 +56,14 @@ class BookAPI(ServiceAPI):
         }
 
     def _position_(self, position) -> dict:
+        """Turns a position into a row.
+
+        Args:
+            position: The position message.
+
+        Returns:
+            The row: identifier, side, volume, entry, protection, swap, commission and used margin (money in units), label and comment.
+        """
         api, trade, money = self._api_, position.tradeData, self._api_._money_(position)
         return {
             "PositionID": position.positionId,
@@ -61,6 +82,14 @@ class BookAPI(ServiceAPI):
         }
 
     def _trade_(self, deal) -> dict:
+        """Turns a closing deal into a closed-trade row.
+
+        Args:
+            deal: A deal that closes a position.
+
+        Returns:
+            The row; the direction is the position's (the opposite of the closing deal's side) and the net profit is gross plus commission plus swap.
+        """
         api, close, money = self._api_, deal.closePositionDetail, self._api_._money_(deal)
         gross, commission, swap = close.grossProfit / money, close.commission / money, close.swap / money
         return {
@@ -80,6 +109,14 @@ class BookAPI(ServiceAPI):
         }
 
     def _deal_(self, deal) -> dict:
+        """Turns a deal into a row, with the closing details when it closes a position.
+
+        Args:
+            deal: The deal message.
+
+        Returns:
+            The row; the closing columns are `None` for a deal that does not close.
+        """
         api, money = self._api_, self._api_._money_(deal)
         closing = deal.HasField("closePositionDetail")
         close = deal.closePositionDetail if closing else None
@@ -105,6 +142,21 @@ class BookAPI(ServiceAPI):
         }
 
     def _paged_(self, request: str, field: str, key: str, start: datetime, stop: Union[datetime, None], **fields) -> list:
+        """Collects every item of a time-windowed list, following the server's paging.
+
+        Each page that has more moves the upper bound back to its oldest update; items are kept once by key.
+
+        Args:
+            request: The request class.
+            field: The reply field that holds the items.
+            key: The item field that identifies it.
+            start: The first moment.
+            stop: The last moment; `None` is now.
+            **fields: Further request fields.
+
+        Returns:
+            The items.
+        """
         api = self._api_
         lower, upper, found = api._epoch_(start), api._epoch_(stop or utc_now()), {}
         while True:
@@ -116,6 +168,14 @@ class BookAPI(ServiceAPI):
             if upper < lower: return list(found.values())
 
     def _cashflow_(self, entry) -> dict:
+        """Turns a balance history entry into a row.
+
+        Args:
+            entry: The deposit or withdrawal message.
+
+        Returns:
+            The row: id, operation, balance, delta, optional equity and version, timestamp, note and money digits.
+        """
         api, money = self._api_, self._api_._money_(entry)
         return {
             "BalanceHistoryId": entry.balanceHistoryId,
@@ -130,7 +190,16 @@ class BookAPI(ServiceAPI):
         }
 
     def account(self, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches the trading account's details.
+
+        Args:
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row: account id and type, margin mode, balance, leverage, broker, deposit asset, login, registration and money digits.
+        """
         def _fetch_():
+            """Requests the trader and shapes it into a one-row frame."""
             api = self._api_
             trader = api._request_("ProtoOATraderReq").trader
             row = {
@@ -151,7 +220,16 @@ class BookAPI(ServiceAPI):
         return result
 
     def accounts(self, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches the accounts the access token reaches.
+
+        Args:
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per account: `AccountID`, `IsLive` and `TraderLogin`.
+        """
         def _fetch_():
+            """Requests the account list of the access token and shapes it into a frame."""
             api = self._api_
             response = api._request_("ProtoOAGetAccountListByAccessTokenReq", accessToken=api._access_token_)
             rows = [{"AccountID": account.ctidTraderAccountId, "IsLive": account.isLive, "TraderLogin": api._optional_(account, "traderLogin")} for account in response.ctidTraderAccount]
@@ -163,7 +241,17 @@ class BookAPI(ServiceAPI):
     def order(self,
               id: int,
               legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches one order.
+
+        Args:
+            id: The order's id.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            A one-row frame, empty when the order is not found.
+        """
         def _fetch_():
+            """Requests the order's details and shapes them into a frame."""
             response = self._api_._request_("ProtoOAOrderDetailsReq", orderId=int(id))
             rows = [self._order_(response.order)] if response.HasField("order") else []
             return self._api_.frame(rows, legacy=legacy)
@@ -175,7 +263,18 @@ class BookAPI(ServiceAPI):
                start: Union[datetime, None] = None,
                stop: Union[datetime, None] = None,
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches orders: the open ones, or those updated in a period.
+
+        Args:
+            start: The first moment of a period; `None` fetches the open orders.
+            stop: The last moment of the period; `None` is now.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per order.
+        """
         def _fetch_():
+            """Requests the open orders, or the period's orders page by page."""
             api = self._api_
             if start is None: return api.frame([self._order_(order) for order in api._request_("ProtoOAReconcileReq").order], legacy=legacy)
             return api.frame([self._order_(order) for order in self._paged_("ProtoOAOrderListReq", "order", "orderId", start, stop)], legacy=legacy)
@@ -186,7 +285,17 @@ class BookAPI(ServiceAPI):
     def position(self,
                  id: int,
                  legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches one open position.
+
+        Args:
+            id: The position's id.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            A one-row frame, empty when the position is not open.
+        """
         def _fetch_():
+            """Requests the open positions and keeps the one asked for."""
             response = self._api_._request_("ProtoOAReconcileReq")
             return self._api_.frame([self._position_(position) for position in response.position if position.positionId == int(id)], legacy=legacy)
         timer, result = super()._fetch_(callback=_fetch_)
@@ -194,7 +303,16 @@ class BookAPI(ServiceAPI):
         return result
 
     def positions(self, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches the open positions.
+
+        Args:
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per position.
+        """
         def _fetch_():
+            """Requests the open positions and shapes them into a frame."""
             response = self._api_._request_("ProtoOAReconcileReq")
             return self._api_.frame([self._position_(position) for position in response.position], legacy=legacy)
         timer, result = super()._fetch_(callback=_fetch_)
@@ -206,7 +324,19 @@ class BookAPI(ServiceAPI):
               start: datetime,
               stop: Union[datetime, None] = None,
               legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches one closed trade.
+
+        Args:
+            id: The id of the deal that closed the position.
+            start: The first moment of the search.
+            stop: The last moment; `None` is now.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            A one-row frame, empty when no such closing deal is in the period.
+        """
         def _fetch_():
+            """Requests the period's deals and keeps the closing deal asked for."""
             deals = self._paged_("ProtoOADealListReq", "deal", "dealId", start, stop)
             return self._api_.frame([self._trade_(deal) for deal in deals if deal.dealId == int(id) and deal.HasField("closePositionDetail")], legacy=legacy)
         timer, result = super()._fetch_(callback=_fetch_)
@@ -218,7 +348,19 @@ class BookAPI(ServiceAPI):
                stop: Union[datetime, None] = None,
                rows: int = 1000,
                legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches the closed trades of a period.
+
+        Args:
+            start: The first moment.
+            stop: The last moment; `None` is now.
+            rows: The most deals a page holds.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per deal that closed a position.
+        """
         def _fetch_():
+            """Requests the period's deals and keeps the closing ones."""
             deals = self._paged_("ProtoOADealListReq", "deal", "dealId", start, stop, maxRows=int(rows))
             return self._api_.frame([self._trade_(deal) for deal in deals if deal.HasField("closePositionDetail")], legacy=legacy)
         timer, result = super()._fetch_(callback=_fetch_)
@@ -230,7 +372,19 @@ class BookAPI(ServiceAPI):
               stop: Union[datetime, None] = None,
               rows: int = 1000,
               legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches every deal of a period.
+
+        Args:
+            start: The first moment.
+            stop: The last moment; `None` is now.
+            rows: The most deals a page holds.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per deal, in execution order.
+        """
         def _fetch_():
+            """Requests the period's deals and sorts them by execution."""
             deals = self._paged_("ProtoOADealListReq", "deal", "dealId", start, stop, maxRows=int(rows))
             return self._api_.frame(sorted((self._deal_(deal) for deal in deals), key=lambda row: (row["ExecutionTimestamp"] or row["CreateTimestamp"], row["DealID"])), legacy=legacy)
         timer, result = super()._fetch_(callback=_fetch_)
@@ -238,7 +392,16 @@ class BookAPI(ServiceAPI):
         return result
 
     def pnl(self, legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches the unrealized profit of the open positions.
+
+        Args:
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per position: `PositionID`, `GrossPnL` and `NetPnL`.
+        """
         def _fetch_():
+            """Requests the unrealized profit and shapes it into a frame."""
             response = self._api_._request_("ProtoOAGetPositionUnrealizedPnLReq")
             money = self._api_._money_(response)
             rows = [{"PositionID": position.positionId, "GrossPnL": position.grossUnrealizedPnL / money, "NetPnL": position.netUnrealizedPnL / money} for position in response.positionUnrealizedPnL]
@@ -251,7 +414,18 @@ class BookAPI(ServiceAPI):
                  start: datetime,
                  stop: Union[datetime, None] = None,
                  legacy: Union[bool, Missing] = MISSING) -> Union[pd.DataFrame, pl.DataFrame]:
+        """Fetches the deposits and withdrawals of a period.
+
+        Args:
+            start: The first moment.
+            stop: The last moment; `None` is now.
+            legacy: Whether to return pandas; `MISSING` follows the session.
+
+        Returns:
+            One row per balance history entry.
+        """
         def _fetch_():
+            """Requests the period one week at a time, as the server allows, keeping each entry once."""
             api = self._api_
             lower, upper = api._epoch_(start), api._epoch_(stop or utc_now())
             entries = {}
