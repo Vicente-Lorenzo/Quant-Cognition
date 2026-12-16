@@ -27,3 +27,15 @@ def test_parse_accepts_names_values_and_members():
     assert Color.parse(Color.Blue) is Color.Blue
     assert Color.parse("Nope") == "Nope"
     assert Color.parse(None) is None
+
+class Side(EnumerationAPI):
+    """An enumeration whose values are strings different from its names."""
+
+    Buy = "B"
+    Sell = "S"
+
+def test_parse_reads_a_string_value_as_its_member():
+    """A member's string value gives the member, an exact name still wins, and a loose spelling is never accepted."""
+    assert Side.parse("B") is Side.Buy
+    assert Side.parse("Sell") is Side.Sell
+    assert Side.parse("sel") == "sel"

@@ -47,6 +47,16 @@ def test_split_arguments_round_trips_join_arguments():
     parts = ["--strategy", "Trend", "--run", "C:\\Temp\\Runs\\a b", "--label", ""]
     assert split_arguments(join_arguments(parts)) == parts
 
+def test_join_arguments_round_trips_quotes_and_every_blank():
+    """An argument holding a double quote, a single quote, a tab or a line break comes back whole from `split_arguments`."""
+    parts = ['say "hi"', 'x"y', '"lead', "'lead", "it's", "a\tb", "a\nb", "a\rb", "plain", ""]
+    assert split_arguments(join_arguments(parts)) == parts
+
+def test_join_arguments_refuses_what_no_quoting_can_carry():
+    """An argument needing quotes that holds both quote characters raises, instead of joining a line that splits differently."""
+    with pytest.raises(ValueError):
+        join_arguments(["it's \"both\""])
+
 def test_split_arguments_agrees_with_non_posix_shlex():
     """On 20,000 random strings `split_arguments` gives the same result, or the same refusal, as the `shlex` reference."""
     # A fixed seed keeps the strings identical on every run; the alphabet is chosen to collide quotes, whitespace and escapes
@@ -95,6 +105,29 @@ def test_releasing_a_job_ends_what_is_left_in_it():
     release(job)
     child.wait(timeout=10)
     assert child.returncode is not None
+
+def test_terminate_ignores_a_process_that_ends_while_its_children_are_listed(monkeypatch):
+    """A process that ends between being found and having its children listed is still ended quietly, never raised on."""
+    class _VanishingAPI_:
+        """A process stand-in that is gone by the time its children are asked for, as a racing exit leaves it."""
+
+        def __init__(self, pid: int) -> None:
+            """Keeps the id and records nothing terminated yet."""
+            self.pid = pid
+            self.ended = []
+
+        def children(self, recursive: bool = False) -> list:
+            """Raises as psutil does for a process that has just exited."""
+            raise psutil.NoSuchProcess(self.pid)
+
+        def terminate(self) -> None:
+            """Records the request; the process is already gone."""
+            self.ended.append(self.pid)
+    found = []
+    monkeypatch.setattr(psutil, "Process", lambda pid: found.append(_VanishingAPI_(pid)) or found[-1])
+    monkeypatch.setattr(psutil, "wait_procs", lambda processes, timeout: (processes, []))
+    runtime.terminate(4242)
+    assert found[0].ended == [4242]
 
 def test_the_wait_for_processes_ends_with_the_last_of_them_or_at_its_limit():
     """The wait returns as soon as every process has ended, and names the ones still running when its time is up."""
@@ -288,3 +321,9 @@ def test_an_explicit_root_may_be_dotted_or_several(module, package, expected):
     # A frame is simulated by the only thing the lookup reads here: its module name
     frame = types.SimpleNamespace(f_globals={"__name__": module})
     assert find_frame_package(frame, package=package) == expected
+
+def test_match_env_vars_reads_the_name_or_the_value(monkeypatch):
+    """A keyword found in the name alone or in the value alone matches; case counts only when asked to."""
+    monkeypatch.setattr(runtime.os, "environ", {"PROBE_HOST": "local", "TARGET": "the probe", "OTHER": "none"})
+    assert runtime.match_env_vars(keyword="PROBE") == {"PROBE_HOST": "local"}
+    assert runtime.match_env_vars(keyword="probe", case_sensitive=False) == {"PROBE_HOST": "local", "TARGET": "the probe"}

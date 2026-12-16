@@ -72,3 +72,15 @@ def test_the_base_refuses_an_unimplemented_check():
         """A service implementing nothing."""
     with pytest.raises(NotImplementedError):
         Bare().connected()
+
+def test_collecting_a_child_leaves_the_shared_connection_open():
+    """A child that delegates to a parent is collected without closing the connection the parent and its other children share."""
+    import gc
+    parent = DummyServiceAPI()
+    parent.connect()
+    child = ServiceAPI(api=parent)
+    assert child.connected()
+    del child
+    gc.collect()
+    assert parent.connected()
+    parent.disconnect()

@@ -80,9 +80,24 @@ def test_a_cell_in_a_notebook_with_a_session_resolves_to_its_file(notebook):
     assert _cell_() == "C:/Notebooks/Report.ipynb"
 
 def test_a_path_in_a_notebook_without_a_session_anchors_on_the_working_folder(notebook, monkeypatch, tmp_path):
-    """A relative `PathAPI` in an unnamed notebook resolves against the working folder."""
+    """A relative `PathAPI` built in a cell of an unnamed notebook resolves against the working folder."""
     monkeypatch.chdir(tmp_path)
-    assert PathAPI(path="Data.csv").file == Path(os.getcwd()).resolve() / "Data.csv"
+    scope = {"PathAPI": PathAPI}
+    exec(compile("found = PathAPI(path='Data.csv').file", "<cell>", "exec"), scope)
+    assert scope["found"] == Path(os.getcwd()).resolve() / "Data.csv"
+
+def test_a_path_without_a_module_anchors_on_the_calling_file_whatever_the_working_folder(monkeypatch, tmp_path):
+    """A relative `PathAPI` built in a module resolves against that module's folder, not the working folder."""
+    monkeypatch.chdir(tmp_path)
+    assert PathAPI(path="Data.csv").file == Path(__file__).resolve().parent / "Data.csv"
+
+def test_a_folder_with_a_dot_in_its_name_is_its_own_module(tmp_path):
+    """An existing folder named like a file is its own folder, and an existing file without an extension has its parent."""
+    (tmp_path / "Release.2026").mkdir()
+    (tmp_path / "Makefile").write_text("", encoding="utf-8")
+    assert inspect_module(tmp_path / "Release.2026") == tmp_path / "Release.2026"
+    assert inspect_module(tmp_path / "Makefile") == tmp_path
+    assert inspect_module(PurePath("Vendor/Report.csv")) == PurePath("Vendor")
 
 def _entry_(monkeypatch, file=None) -> None:
     """Replaces the `__main__` module, simulating a process started from another script.

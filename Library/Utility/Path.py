@@ -171,12 +171,14 @@ def inspect_file_path(file: Union[PurePath, str, None], *, header: bool = None, 
     return inspect_path(file=path, footer=footer)
 
 def inspect_module(file: Union[PurePath, str, None], *, header: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> Union[PurePath, Path]:
-    """Returns the folder of a path: its parent when the name has an extension, else the path itself.
+    """Returns the folder of a path: the path itself when it is a folder, else its parent.
 
-    Judged by the name alone, so it also works for pure paths; a folder with a dot in its name reads as a file.
-    Options as in `inspect_file`.
+    An existing path is judged by the disk, so a folder with a dot in its name is its own folder and a file without an
+    extension has its parent. A pure path, or one that does not exist, is judged by its name: an extension makes it a
+    file. Options as in `inspect_file`.
     """
     path: PurePath = inspect_file(file=file, header=header, resolve=resolve, builder=builder)
+    if isinstance(path, Path) and path.exists(): return path if path.is_dir() else path.parent
     return path.parent if path.suffix else path
 
 def inspect_module_path(file: Union[str, None], *, header: bool = None, footer: bool = None, resolve: bool = False, builder: type[PurePath] = Path) -> str:
@@ -418,9 +420,8 @@ def traceback_root(*, package: str | Missing = MISSING) -> Path:
 class PathAPI:
     """A path anchored on a module's folder, so a package finds its own files whatever the working folder is.
 
-    Pass `module` to anchor on a package's folder. Omitted, the anchor is the working folder, or the notebook's folder
-    in a kernel that names its notebook: the nearest frame outside this module is the generated dataclass `__init__`,
-    which belongs to no file and reads as a cell.
+    Pass `module` to anchor on a package's folder. Omitted, the anchor is the folder of the file that builds the path;
+    built in a notebook cell, it is the notebook's folder when the kernel names its notebook, else the working folder.
     """
 
     path: InitVar[Union[str, Path]] = field(init=True, repr=True)
@@ -434,14 +435,20 @@ class PathAPI:
 
         Args:
             path: The path relative to the anchor; an absolute one ignores the anchor.
-            module: The anchor: a folder or a file in it as text, or a `Path` folder used as given.
+            module: The anchor: a folder or a file in it as text, or a `Path` folder used as given; omitted, the caller's folder.
         """
         if isinstance(path, str):
             self._path_ = inspect_file(path)
         else:
             self._path_ = path
         if module is None:
-            self._module_: Path = traceback_current_module(resolve=True)
+            # The caller is the nearest frame outside this module and outside the generated dataclass `__init__`,
+            # which belongs to no file and would read as a notebook cell
+            inits = {getattr(owner.__dict__.get("__init__"), "__code__", None) for owner in type(self).__mro__}
+            depth = 1
+            while (code := _getframe(depth).f_code).co_filename == __file__ or code in inits: depth += 1
+            # One level deeper, since `traceback_depth` counts its own frame
+            self._module_: Path = inspect_module(traceback_depth(depth=depth + 1), resolve=True)
         elif isinstance(module, str):
             self._module_: Path = inspect_module(module, resolve=True)
         else:

@@ -68,3 +68,11 @@ def test_saving_keeps_the_key_order_because_order_can_be_load_bearing(document):
     parameter = Parameter({"TechnicalManagement": {"Zeta": [1], "Alpha": [2]}}, document)
     parameter.TechnicalManagement.Zeta = [3]
     assert list(yaml.safe_load(document.read_text(encoding="utf-8"))["TechnicalManagement"]) == ["Zeta", "Alpha"]
+
+@pytest.mark.parametrize("key", ["data", "path", "parent", "parent_key", "_cache_"])
+def test_item_assignment_writes_a_key_named_like_a_node_field(document, key):
+    """A key that shares its name with one of the node's own fields is stored and saved by item assignment, and the node keeps working."""
+    parameter = Parameter({"Name": "Run"}, document)
+    parameter[key] = "Value"
+    assert parameter[key] == "Value" and parameter.Name == "Run"
+    assert yaml.safe_load(document.read_text(encoding="utf-8")) == {"Name": "Run", key: "Value"}

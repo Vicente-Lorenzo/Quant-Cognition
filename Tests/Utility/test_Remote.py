@@ -138,3 +138,28 @@ def test_a_server_binds_to_localhost_unless_told_otherwise(records, monkeypatch,
         if bind is MISSING: server.serve(port=20001)
         else: server.serve(port=20001, bind=bind)
     assert bound == [address]
+
+class _BrokenAPI_(RemoteAPI):
+    """A remote service whose every stream fails to start."""
+
+    def _publish_(self, name: str, args: list, kwargs: dict):
+        """Fails as a stream with bad arguments would, before it yields anything."""
+        raise ValueError("Unknown Stream")
+
+class _PublisherAPI_:
+    """An XPUB socket stand-in that records whether it was closed."""
+
+    def __init__(self) -> None:
+        """Starts open."""
+        self.closed = False
+
+    def close(self) -> None:
+        """Records the close."""
+        self.closed = True
+
+def test_a_stream_that_fails_to_start_is_logged_and_its_socket_closed(records):
+    """A failing `_publish_` never escapes the stream thread: it is logged as a failure and the stream's socket is closed."""
+    publisher = _PublisherAPI_()
+    _BrokenAPI_()._broadcast_(publisher, {"call": "Ticks", "args": [], "kwargs": {}, "stream": None})
+    assert publisher.closed
+    assert ("Failure", "Stream Operation: Failed · Unknown Stream") in records

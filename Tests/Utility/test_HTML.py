@@ -74,3 +74,9 @@ def test_diff_marks_kept_removed_and_added_lines():
     assert '<span style="background:#f8d7da;color:#721c24">- old</span>' in diff
     assert '<span style="background:#d4edda;color:#155724">+ new</span>' in diff
     assert "? " not in diff
+
+def test_a_void_element_has_no_closing_tag():
+    """A line break and a rule render as one tag each, since HTML reads `</br>` as a second break."""
+    assert htmlize(html.Br()) == "<br>"
+    assert htmlize(html.Div(["a", html.Br(), "b", html.Hr(className="rule")])) == '<div>a<br>b<hr class="rule"></div>'
+    assert htmlize(html.Img(src="logo.png")) == '<img src="logo.png">'

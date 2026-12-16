@@ -93,3 +93,12 @@ def test_main_forwards_constructor_arguments_to_the_subclass(ran):
     """Extra keyword arguments of `main` reach the subclass's constructor."""
     _ConfiguredTrayAPI.main(_LogAPI(), lambda: pytest.fail("Headless"), database="Tests")
     assert ran[0].database == "Tests"
+
+def test_restart_starts_this_same_program_again_by_default(ran, monkeypatch):
+    """Without an override Restart launches the running program anew, with its interpreter and arguments, then closes the tray."""
+    import Library.Utility.Tray as tray
+    launched = []
+    monkeypatch.setattr(tray.subprocess, "Popen", lambda command, **kwargs: launched.append(command))
+    TrayAPI.main(_LogAPI(), lambda: pytest.fail("Headless"))
+    ran[0]._restart_()
+    assert launched == [[tray.sys.executable, *tray.sys.orig_argv[1:]]]

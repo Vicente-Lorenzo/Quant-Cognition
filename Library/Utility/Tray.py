@@ -3,7 +3,9 @@
 A subclass names the service, draws its icon and implements the `_start_`/`_stop_` hooks; `main` runs the tray, or the
 service headless where no tray can be shown.
 """
+import os
 import sys
+import subprocess
 from pathlib import Path
 from typing import Callable, Union
 
@@ -78,8 +80,12 @@ class TrayAPI:
         pass
 
     def _relaunch_(self) -> None:
-        """Starts the process that replaces this one on Restart; a subclass seam, nothing by default."""
-        pass
+        """Starts the process that replaces this one on Restart; a subclass seam.
+
+        By default the same program again: this interpreter with the original arguments (`-m` included), in the same
+        working folder.
+        """
+        subprocess.Popen([sys.executable, *sys.orig_argv[1:]], cwd=os.getcwd())
 
     def _image_(self):
         """Returns the icon image, drawn by `_draw_`."""
@@ -118,8 +124,7 @@ class TrayAPI:
     def _restart_(self, icon=MISSING, item=MISSING) -> None:
         """Stops the service, starts the replacement process through `_relaunch_` and closes this tray.
 
-        A new process, not a new service in this one, so a restart also loads changed code. With the default
-        `_relaunch_` nothing replaces the tray, and Restart ends it like Quit.
+        A new process, not a new service in this one, so a restart also loads changed code.
         """
         self._shutdown_()
         self._relaunch_()

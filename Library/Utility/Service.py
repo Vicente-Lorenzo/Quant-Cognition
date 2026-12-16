@@ -166,8 +166,10 @@ class ServiceAPI(ABC):
         return not exc_type
 
     def __del__(self):
-        """Disconnects on collection; any failure is swallowed, since a finalizer must never raise."""
-        try: self.disconnect()
+        """Disconnects a parent on collection; a child leaves the shared connection to its parent. Any failure is swallowed, since a finalizer must never raise."""
+        # A child's `disconnect` would close the connection its parent and every other child still use
+        try:
+            if self._parent_: self.disconnect()
         except Exception: pass
 
     def _attempt_(self, operation: str, callback: Callable, abort: Callable | Missing = MISSING) -> tuple:

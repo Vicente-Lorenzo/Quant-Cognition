@@ -162,7 +162,7 @@ class PipeAPI:
         self._known_.set()
 
     def start(self) -> Self:
-        """Creates the pipe instances and starts one daemon thread per instance.
+        """Creates the pipe instances and starts one daemon thread per instance; a stopped pipe starts again.
 
         Returns:
             The pipe itself, for chaining and `with`.
@@ -172,6 +172,9 @@ class PipeAPI:
         """
         if not is_windows(): raise OSError("Pipe Operation: Failed · Named pipes need Windows")
         self._kernel_ = self._kernel32_()
+        # A previous `stop` set both events; a process admitted before stays admitted
+        self._stopped_.clear()
+        if self._admitted_ is None: self._known_.clear()
         handles = [self._create_(first=True), *(self._create_() for _ in range(self._depth_ - 1))]
         self._threads_ = [threading.Thread(target=self._serve_, args=(handle,), name="PipeAPI", daemon=True) for handle in handles]
         for thread in self._threads_: thread.start()

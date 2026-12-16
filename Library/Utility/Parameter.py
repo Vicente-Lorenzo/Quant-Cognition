@@ -68,33 +68,35 @@ class Parameter:
         value = self.__getattr__(key)
         return value[0] if value else default
 
-    def __setattr__(self, key: str, value: Any) -> None:
+    def _assign_(self, key: str, value: Any) -> None:
         """
-        Sets a key and saves the tree; the node's own fields are set as plain attributes instead.
+        Sets a key of the data and saves the tree, whatever the key is named.
 
         A `Parameter` value is adopted as a child, a dictionary is wrapped in a new child, and any other
         value replaces a cached child under the same key.
         """
-        # The node's own fields must bypass the data dictionary, or __init__ would recurse into saving
-        if key in ("data", "path", "parent", "parent_key", "_cache_"):
-            super().__setattr__(key, value)
+        if isinstance(value, Parameter):
+            self.data[key] = value.data
+            self._cache_[key] = value
+            value.parent = self
+            value.parent_key = key
+        elif isinstance(value, dict):
+            self.data[key] = value
+            self._cache_[key] = Parameter(value, self.path, parent=self, parent_key=key)
         else:
-            if isinstance(value, Parameter):
-                self.data[key] = value.data
-                self._cache_[key] = value
-                value.parent = self
-                value.parent_key = key
-            elif isinstance(value, dict):
-                self.data[key] = value
-                self._cache_[key] = Parameter(value, self.path, parent=self, parent_key=key)
-            else:
-                self.data[key] = value
-                self._cache_.pop(key, None)
-            self._save_()
+            self.data[key] = value
+            self._cache_.pop(key, None)
+        self._save_()
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        """Sets a key and saves the tree (see `_assign_`); the node's own fields are set as plain attributes instead."""
+        # The node's own fields must bypass the data dictionary, or __init__ would recurse into saving
+        if key in ("data", "path", "parent", "parent_key", "_cache_"): super().__setattr__(key, value)
+        else: self._assign_(key, value)
 
     def __setitem__(self, key: str, value: Any) -> None:
-        """Sets a key and saves the tree, as attribute assignment does."""
-        self.__setattr__(key, value)
+        """Sets a key and saves the tree (see `_assign_`); a key named like one of the node's own fields is data here too."""
+        self._assign_(key, value)
 
     def __delattr__(self, key: str) -> None:
         """

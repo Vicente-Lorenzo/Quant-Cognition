@@ -82,6 +82,8 @@ def htmlize(node) -> str:
     if isinstance(node, Component):
         tag = node.__class__.__name__.lower()
         attributes = stylize(node)
+        # A void element has no content and no closing tag: HTML reads a stray `</br>` as a second line break
+        if tag in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"): return f"<{tag}{attributes}>"
         children = htmlize(node.children)
         return f"<{tag}{attributes}>{children}</{tag}>"
     raise TypeError(f"Unsupported type for htmlize(): {type(node)}")

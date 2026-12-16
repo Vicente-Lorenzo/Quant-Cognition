@@ -72,3 +72,12 @@ def test_a_client_that_opens_the_pipe_again_at_once_always_finds_an_instance():
         process = subprocess.Popen([sys.executable, "-c", HOLDER, pipe.Path, "3"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         output, error = process.communicate(timeout=30)
         assert process.returncode == 0 and output == b"3", error
+
+def test_a_pipe_started_again_after_a_stop_serves_again():
+    """Stopping a pipe and starting it again serves the admitted process as before."""
+    pipe = PipeAPI(b"secret", timeout=5)
+    pipe.start()
+    pipe.stop()
+    with pipe:
+        assert _read_(pipe) == b"secret"
+        assert pipe.Served == 1

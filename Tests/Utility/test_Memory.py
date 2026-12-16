@@ -1,10 +1,11 @@
-"""Tests for `Library.Utility.Memory`: byte-size formatting and `ParcelAPI`, which hands a value to another process through shared memory."""
+"""Tests for `Library.Utility.Memory`: byte-size formatting, `BlockAPI` and the resource tracker, and `ParcelAPI`, which hands a value to another process through shared memory."""
 import pytest
 
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing.shared_memory import SharedMemory
 
-from Library.Utility.Memory import ParcelAPI, memory_to_string
+import Library.Utility.Memory as memory
+from Library.Utility.Memory import BlockAPI, ParcelAPI, memory_to_string
 
 def _shared_() -> bool:
     """Tells whether this process may create a shared memory block; sandboxes and some containers refuse it."""
@@ -64,3 +65,26 @@ def test_a_closed_parcel_is_gone():
     handle = parcel.handle()
     parcel.close()
     with pytest.raises(FileNotFoundError): ParcelAPI.attach(handle)
+
+@shared
+def test_an_attachment_leaves_the_creators_registration_in_place(monkeypatch):
+    """On POSIX an attaching process shares its creator's resource tracker, so attaching and closing must never drop the creator's registration.
+
+    The tracker is replaced by a set and POSIX is simulated, so the test runs on every platform; the creator's
+    registration is added by hand, since only a POSIX creator makes one itself.
+    """
+    from multiprocessing import resource_tracker
+    registry = set()
+    monkeypatch.setattr(resource_tracker, "register", lambda name, rtype: registry.add(name))
+    monkeypatch.setattr(resource_tracker, "unregister", lambda name, rtype: registry.discard(name))
+    creator = BlockAPI(create=True, size=16)
+    try:
+        registry.add(creator._name)
+        monkeypatch.setattr(memory.os, "name", "posix")
+        attached = BlockAPI(name=creator.name)
+        attached.close()
+        assert registry == {creator._name}
+    finally:
+        # Removed while the stand-in tracker is still in place, so the real one is never told of a block it never saw
+        creator.close()
+        creator.unlink()

@@ -151,7 +151,7 @@ def find_env_var(key: str, *, case_sensitive: bool = True) -> Union[str, None]:
     return None
 
 def match_env_vars(*, keyword: str, case_sensitive: bool = True) -> dict[str, str]:
-    """Returns the environment variables that hold a keyword in both their name and their value.
+    """Returns the environment variables that hold a keyword in their name or their value.
 
     Args:
         keyword: The text searched for.
@@ -160,20 +160,8 @@ def match_env_vars(*, keyword: str, case_sensitive: bool = True) -> dict[str, st
     Returns:
         The matching variables, name to value.
     """
-    matches: dict[str, str] = {}
-    keyword = keyword if case_sensitive else keyword.lower()
-    for env_key, env_value in os.environ.items():
-        if case_sensitive:
-            key_match = keyword in env_key
-        else:
-            key_match = keyword in env_key.lower()
-        if case_sensitive:
-            value_match = keyword in env_value
-        else:
-            value_match = keyword in env_value.lower()
-        if key_match and value_match:
-            matches[env_key] = env_value
-    return matches
+    fold = str if case_sensitive else str.lower
+    return {name: value for name, value in os.environ.items() if fold(keyword) in fold(name) or fold(keyword) in fold(value)}
 
 def find_host_port(*, host: str = "localhost", port_min: int = 1024, port_max: int = 65535, timeout: float = 0.25) -> int:
     """Finds the first port in a range that a server can bind on `host` and nothing answers on.
@@ -375,14 +363,24 @@ def split_arguments(arguments: Union[str, None]) -> list[str]:
     return [token[1:-1] if len(token) > 1 and token[0] == token[-1] and token[0] in "\"'" else token for token in tokens]
 
 def join_arguments(parts) -> str:
-    """Joins arguments into one command line, double-quoting those that are empty or hold a space; the inverse of `split_arguments`.
+    """Joins arguments into one command line; the inverse of `split_arguments`.
 
-    Nothing is escaped: an argument holding a double quote, or a tab or line break without a space, does not survive the round trip.
+    An argument that is empty, holds a blank (space, tab or line break) or starts with a quote is quoted: in double
+    quotes, or in single quotes when it holds a double quote. Nothing is escaped, since `split_arguments` has no escapes.
 
     Args:
         parts: The arguments, rendered with `str`.
+
+    Raises:
+        ValueError: An argument that must be quoted holds both quote characters, which no quoting can carry.
     """
-    return " ".join(f'"{part}"' if not part or " " in part else part for part in (str(part) for part in parts))
+    joined = []
+    for part in (str(part) for part in parts):
+        if part and not any(blank in part for blank in " \t\r\n") and part[0] not in "\"'": joined.append(part)
+        elif '"' not in part: joined.append(f'"{part}"')
+        elif "'" not in part: joined.append(f"'{part}'")
+        else: raise ValueError(f"Argument Join: Failed · Both Quotes in One Argument ({part})")
+    return " ".join(joined)
 
 def windowless() -> dict:
     """Returns the `subprocess` keyword arguments that keep a console child from opening a window; empty off Windows."""
@@ -398,8 +396,11 @@ def terminate(pid: Union[int, None]) -> None:
     if pid is None: return
     try: parent = psutil.Process(pid)
     except psutil.Error: return
-    # Listed before anything ends, children first: once the parent is gone its descendants can no longer be found
-    processes = parent.children(recursive=True) + [parent]
+    # Listed before anything ends: once the parent is gone its descendants can no longer be found; a parent that ends
+    # while they are listed leaves only itself to end
+    try: children = parent.children(recursive=True)
+    except psutil.Error: children = []
+    processes = children + [parent]
     for process in processes:
         try: process.terminate()
         except psutil.Error: pass

@@ -285,9 +285,11 @@ class RemoteAPI(ServiceAPI):
             publisher: The XPUB socket bound for this stream.
             envelope: The request, whose `stream` value is the update limit (None for unlimited).
         """
-        source = self._publish_(envelope["call"], envelope["args"], envelope["kwargs"])
+        source = None
         limit = envelope["stream"]
+        # The source is built inside the guard, so a stream that fails to start is logged and its socket still closed
         try:
+            source = self._publish_(envelope["call"], envelope["args"], envelope["kwargs"])
             if publisher.poll(self._PING_ * 1000) == 0:
                 self._log_.warning(lambda: "Stream Operation: Aborted · No Subscriber Arrived")
                 return
@@ -305,7 +307,7 @@ class RemoteAPI(ServiceAPI):
         except Exception as e:
             self._log_.failure(lambda e=e: f"Stream Operation: Failed · {e}")
         finally:
-            source.close()
+            if source is not None: source.close()
             publisher.close()
 
     def serve(self,

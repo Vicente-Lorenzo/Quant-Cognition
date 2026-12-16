@@ -27,16 +27,19 @@ class EnumerationAPI(Enum):
         """Reads a value as a member when it names or holds one, passing anything else through.
 
         Args:
-            value: A member, a member's exact name, a member's non-string value or anything else.
+            value: A member, a member's exact name, a member's value or anything else.
 
         Returns:
             The member; `None` for `None`; the value unchanged when no member matches, so a caller can report it.
         """
         if value is None: return None
         if isinstance(value, cls): return value
-        # A string counts only as an exact name, never as a value or a loose spelling; anything else is looked up by value
-        try: return cls.__members__[value] if isinstance(value, str) else cls(value)
-        except (KeyError, ValueError): return value
+        # A string is an exact name first, then an exact value, never a loose spelling; anything else is looked up by value
+        if isinstance(value, str):
+            if value in cls.__members__: return cls.__members__[value]
+            return next((member for member in cls if member.value == value), value)
+        try: return cls(value)
+        except ValueError: return value
 
     @classmethod
     def _missing_(cls, value: object) -> Union[EnumerationAPI, None]:

@@ -4,10 +4,16 @@
 `ParcelAPI` hands any picklable value to child processes through one block.
 """
 import os
+import sys
 import pickle
+import threading
 
 from typing import Any, Union
 from multiprocessing.shared_memory import SharedMemory
+
+# Serializes the swap of the resource tracker's `register` an attachment makes before Python 3.13, so two threads
+# attaching at once never restore each other's stand-in
+_TRACKER_ = threading.Lock()
 
 def memory_to_string(size: Union[int, float, None]) -> str:
     """Renders a byte count with 1024-scaled units: whole bytes, one decimal from kB up.
@@ -36,12 +42,26 @@ class BlockAPI(SharedMemory):
             create: Whether to create the block rather than attach to an existing one.
             size: The size in bytes when creating.
         """
-        super().__init__(name=name, create=create, size=size)
-        # On POSIX an attaching process registers the block with its resource tracker, which unlinks it at exit
-        # and warns of a leak; only the creator owns the block, so an attachment unregisters
-        if not create and os.name == "posix":
-            from multiprocessing import resource_tracker
-            resource_tracker.unregister(self._name, "shared_memory")
+        # On POSIX an attachment must never touch the resource tracker: registered, the block is unlinked when the
+        # attaching process's tracker ends; unregistered afterwards, a tracker shared with the creator (any process
+        # multiprocessing started) forgets the creator's own registration. Only the creator owns the block
+        if create or os.name != "posix": super().__init__(name=name, create=create, size=size)
+        elif sys.version_info >= (3, 13): super().__init__(name=name, size=size, track=False)
+        else: self._attach_(name, size)
+
+    def _attach_(self, name: str, size: int) -> None:
+        """Attaches to a block without registering it, for Python before 3.13, which has no `track` argument.
+
+        The tracker's `register` is swapped for one that passes over this block's registration alone; any other
+        registration made meanwhile, by another thread, still goes through.
+        """
+        from multiprocessing import resource_tracker
+        with _TRACKER_:
+            original = resource_tracker.register
+            # The tracker sees the name with the leading slash `SharedMemory` adds on POSIX
+            resource_tracker.register = lambda named, kind: None if kind == "shared_memory" and named.lstrip("/") == name.lstrip("/") else original(named, kind)
+            try: super().__init__(name=name, size=size)
+            finally: resource_tracker.register = original
 
     def __del__(self) -> None:
         """Closes the mapping on collection, ignoring a live view or an already released handle."""
