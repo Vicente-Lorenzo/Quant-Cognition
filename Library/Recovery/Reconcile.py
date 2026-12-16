@@ -1,9 +1,30 @@
+"""Reconciliation of a strategy's snapshot with the broker.
+
+`ReconcileAPI` compares what the strategy knew when it stopped with what the broker holds now and turns the difference into the updates live trading would have delivered.
+"""
 from datetime import datetime
 from typing import Union
 
 class ReconcileAPI:
+    """Turns the difference between a snapshot and the broker's current picture into the missed events, lane by lane.
+
+    Only the positions and orders carrying the deployment's label, on its symbols, are considered. Problems found while reconciling (an unexplained volume or a vanished order) are listed in `Problems`.
+
+    Args:
+        state: The snapshot's state, with its lanes.
+        outbox: The actions the strategy was about to send.
+        positions: The broker's open positions.
+        orders: The broker's pending orders.
+        deals: The broker's deals.
+        history: The broker's order history.
+        symbols: The tickers by broker symbol id.
+        lots: The lot size by ticker.
+        label: The deployment's label on positions and orders.
+        moment: The time given to events that have no time of their own.
+    """
 
     def __init__(self, *, state: dict, outbox: list[dict], positions: list[dict], orders: list[dict], deals: list[dict], history: list[dict], symbols: dict, lots: dict, label: str, moment: datetime) -> None:
+        """Indexes the broker's rows by id, keeping the labeled ones on known symbols and the filled deals in execution order."""
         self._state_ = state
         self._outbox_ = outbox
         self._symbols_ = symbols
@@ -18,39 +39,54 @@ class ReconcileAPI:
 
     @staticmethod
     def _iso_(value: Union[datetime, str, None]) -> Union[str, None]:
+        """Converts a datetime to ISO text, leaving other values as they are."""
         return value.isoformat() if isinstance(value, datetime) else value
 
     @staticmethod
     def _moment_of_(value: Union[datetime, str, None]) -> Union[datetime, None]:
+        """Converts ISO text to a datetime, leaving other values as they are."""
         return datetime.fromisoformat(value) if isinstance(value, str) else value
 
     @staticmethod
     def _same_(first: Union[float, None], second: Union[float, None]) -> bool:
+        """Compares two optional prices within a relative tolerance of 1e-7; two missing ones are equal."""
         if first is None or second is None: return first is None and second is None
         return abs(first - second) <= 1e-7 * max(1.0, abs(first))
 
     @staticmethod
     def _reference_(comment: Union[str, None]) -> Union[str, None]:
+        """Extracts the order reference, the last part of a `|`-separated comment."""
         if not comment: return None
         return comment.split("|")[-1]
 
     @staticmethod
     def _type_(comment: Union[str, None]) -> str:
+        """Extracts the position type from a comment: Continuation or Normal."""
         head = (comment or "Normal").split("|")[0]
         return head if head in ("Normal", "Continuation") else "Normal"
 
     @staticmethod
     def _event_(moment: datetime, ticker: str, update: str, position: Union[dict, None] = None, trade: Union[dict, None] = None, order: Union[dict, None] = None, action: Union[str, None] = None) -> dict:
+        """Builds an event record."""
         return {"Time": moment, "Ticker": ticker, "Update": update, "Position": position, "Trade": trade, "Order": order, "Action": action}
 
     def _ticker_(self, symbol: int) -> str:
+        """Returns the ticker of a broker symbol id."""
         return self._symbols_[symbol]
 
     def _quantity_(self, ticker: str, volume: float) -> float:
+        """Converts a volume to a quantity in lots, leaving it as it is for a ticker without a lot size."""
         lot = self._lots_.get(ticker)
         return volume / lot if lot else volume
 
     def _position_(self, ticker: str, row: dict, known: Union[dict, None]) -> dict:
+        """Builds the strategy's record of a position from the broker's row, keeping what an earlier record already knew.
+
+        Args:
+            ticker: The position's ticker.
+            row: The broker's row.
+            known: The earlier record, or None for a new position.
+        """
         record = dict(known) if known is not None else {"UID": row["PositionID"], "GrossPnL": 0.0, "SpreadPnL": None, "NetPnL": 0.0, "Label": self._label_}
         record.update({
             "UID": row["PositionID"],
@@ -70,6 +106,7 @@ class ReconcileAPI:
         return record
 
     def _order_(self, row: dict) -> dict:
+        """Builds the strategy's record of an order from the broker's row; a limit order has no stop price."""
         return {
             "UID": row["OrderID"],
             "Direction": row["Direction"],
@@ -84,6 +121,13 @@ class ReconcileAPI:
         }
 
     def _trade_(self, ticker: str, position: dict, deal: dict) -> dict:
+        """Builds the strategy's record of a trade from the closing deal of a position.
+
+        Args:
+            ticker: The position's ticker.
+            position: The position record before the deal.
+            deal: The closing deal.
+        """
         volume = deal["ClosedVolume"] if deal["ClosedVolume"] is not None else deal["Volume"]
         gross, commission, swap = deal["GrossPnL"] or 0.0, deal["ClosingCommission"] or 0.0, deal["SwapPnL"] or 0.0
         return {
@@ -106,6 +150,11 @@ class ReconcileAPI:
         }
 
     def _reason_(self, position: dict, deal: dict) -> str:
+        """Tells why a deal closed a position.
+
+        Returns:
+            MarginCall for a stop-out, Closed for a close that was not a stop or target, otherwise StopLoss or TakeProfit by which level the execution price is nearer to.
+        """
         order = self._history_.get(deal["OrderID"])
         if order is not None and order["IsStopOut"]: return "MarginCall"
         if order is None or order["OrderType"] != "StopLossTakeProfit": return "Closed"
@@ -117,6 +166,17 @@ class ReconcileAPI:
         return "StopLoss" if min(abs(price - value) for value in stops) <= min(abs(price - value) for value in targets) else "TakeProfit"
 
     def _closings_(self, uid: int, closed: float) -> list[dict]:
+        """Finds the closing deals that explain a closed volume, taking the latest ones first.
+
+        A mismatch between the deals' volume and the closed volume is added to `Problems`.
+
+        Args:
+            uid: The position id.
+            closed: The volume closed while down.
+
+        Returns:
+            The deals, oldest first.
+        """
         found, total = [], 0.0
         for deal in reversed([deal for deal in self._deals_ if deal["PositionID"] == uid and deal["Closing"]]):
             if total >= closed - 1e-9: break
@@ -126,6 +186,13 @@ class ReconcileAPI:
         return list(reversed(found))
 
     def _closing_events_(self, ticker: str, position: dict, deals: list[dict]) -> list[dict]:
+        """Turns the closing deals of a position into events: a decrease while some volume remains, and the closing event (named by its reason) when none does.
+
+        Args:
+            ticker: The position's ticker.
+            position: The position record before the deals.
+            deals: The closing deals, oldest first.
+        """
         events, volume = [], position["Volume"]
         for deal in deals:
             closed = deal["ClosedVolume"] if deal["ClosedVolume"] is not None else deal["Volume"]
@@ -141,9 +208,23 @@ class ReconcileAPI:
         return events
 
     def _opening_(self, uid: int) -> Union[dict, None]:
+        """Finds the first opening deal of a position."""
         return next((deal for deal in self._deals_ if deal["PositionID"] == uid and not deal["Closing"]), None)
 
     def _orphans_(self, ticker: str, known: dict, live: dict, created: datetime) -> dict:
+        """Finds the positions opened and gone while down, which neither the snapshot nor the broker's open positions show.
+
+        They are recovered from the order history: filled opening orders with the deployment's label on the ticker, whose first deal came after the snapshot.
+
+        Args:
+            ticker: The lane's ticker.
+            known: The snapshot's positions by id.
+            live: The broker's open positions by id.
+            created: When the snapshot was written.
+
+        Returns:
+            Position rows by id, shaped like the broker's.
+        """
         found = {}
         for order in self._history_.values():
             uid = order.get("PositionID")
@@ -155,6 +236,11 @@ class ReconcileAPI:
         return found
 
     def _filled_(self, ticker: str, uid: int, known_orders: dict) -> list[dict]:
+        """Builds the fill event of a pending order that opened a position while down.
+
+        Returns:
+            A one-event list, empty when the order was not in the snapshot.
+        """
         opening = self._opening_(uid)
         order = self._history_.get(opening["OrderID"]) if opening is not None else None
         if order is None or order["OrderID"] not in known_orders: return []
@@ -162,6 +248,16 @@ class ReconcileAPI:
         return [self._event_(opening["ExecutionTimestamp"], ticker, f"Filled{record['Direction']}{record['OrderType']}Order", order=record)]
 
     def _lane_positions_(self, ticker: str, lane: dict, created: datetime) -> tuple[list[dict], set]:
+        """Builds the position events of a lane: opens, closes, decreases, increases and stop loss and take profit changes.
+
+        Args:
+            ticker: The lane's ticker.
+            lane: The lane's snapshot.
+            created: When the snapshot was written.
+
+        Returns:
+            The events and the ids of the pending orders that were filled.
+        """
         events, filled = [], set()
         known = {record["UID"]: record for record in lane["Positions"]}
         known_orders = {record["UID"]: record for record in lane["Orders"]}
@@ -194,6 +290,16 @@ class ReconcileAPI:
         return events, filled
 
     def _lane_orders_(self, ticker: str, lane: dict, filled: set) -> list[dict]:
+        """Builds the order events of a lane: opens, cancellations, expirations and modifications.
+
+        Args:
+            ticker: The lane's ticker.
+            lane: The lane's snapshot.
+            filled: The ids of the orders already reported as filled.
+
+        Returns:
+            The events; an order that vanished without a cancellation or expiry is added to `Problems`.
+        """
         events = []
         known = {record["UID"]: record for record in lane["Orders"]}
         live = {uid: row for uid, row in self._orders_.items() if self._ticker_(row["Symbol"]) == ticker}
@@ -221,6 +327,14 @@ class ReconcileAPI:
         return events
 
     def _observed_(self, record: dict) -> bool:
+        """Tells whether the broker shows the effect of an action that was about to be sent.
+
+        Args:
+            record: The action record from the outbox.
+
+        Returns:
+            True when the effect is visible: an open's reference exists, a close's target is gone or a modification's value is in place.
+        """
         name = record["ActionID"]
         references = {self._reference_(row.get("Comment")) for row in (*self._positions_.values(), *self._orders_.values(), *self._history_.values())}
         if name.startswith("Open"): return not record.get("Reference") or record["Reference"] in references
@@ -241,6 +355,11 @@ class ReconcileAPI:
         return True
 
     def _denials_(self, created: datetime) -> list[dict]:
+        """Builds a denial for every outbox action whose effect the broker does not show, so the strategy learns it never took place.
+
+        Args:
+            created: The time given to the events.
+        """
         events, default = [], self._state_["Lanes"][0]["Ticker"]
         for record in self._outbox_:
             if not record["ActionID"].startswith(("Open", "Modify", "Close", "Increase", "Decrease")): continue
@@ -248,6 +367,14 @@ class ReconcileAPI:
         return events
 
     def events(self, created: datetime) -> list[dict]:
+        """Builds every missed event.
+
+        Args:
+            created: When the snapshot was written.
+
+        Returns:
+            The denials first, then the lane events in time order.
+        """
         events = []
         for lane in self._state_["Lanes"]:
             moved, filled = self._lane_positions_(lane["Ticker"], lane, created)
