@@ -1,3 +1,9 @@
+/*
+ * Stylesheet of the V2 app: the theme variables, then the shell, the pages and the components, in the order they are laid out.
+ *
+ * The Bootstrap variables are redefined for each theme so every component follows the active theme; Lightweight.js and the tables use them too.
+ * Rules marked !important override the inline styles and the stylesheet that Dash tables ship with.
+ */
 :root,
 [data-bs-theme="light"] {
     --bs-primary: #2962ff;
@@ -29,6 +35,9 @@
     --bs-emphasis-color: #ffffff;
 }
 
+/*
+ * Buttons: an outline style for every color, with the color only on the text and the border until hover.
+ */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.34rem 0.75rem; font-size: 0.8rem; font-weight: 500; line-height: 1.4; border-radius: 6px; background: transparent; border: 1px solid var(--bs-border-color); color: var(--bs-secondary-color); box-shadow: none; }
 .btn:hover, .btn:focus { color: var(--bs-body-color); background: var(--bs-tertiary-bg); border-color: var(--bs-secondary-color); box-shadow: none; }
 
@@ -47,6 +56,9 @@
 .btn-secondary { color: var(--bs-secondary-color); border-color: var(--bs-border-color); background: transparent; }
 .btn-secondary:hover, .btn-secondary:focus, .btn-secondary:active { color: var(--bs-body-color); border-color: var(--bs-secondary-color); background: var(--bs-tertiary-bg); box-shadow: none; }
 
+/*
+ * Page-wide spacing variables and the base reset: border-box sizing, a full-height page and no sideways scroll.
+ */
 :root { --app-gutter: 1rem; --app-bar-gutter: 0.5rem; --app-footer-height: 2.6rem; }
 
 body { -webkit-font-smoothing: antialiased; }
@@ -55,6 +67,11 @@ body { -webkit-font-smoothing: antialiased; }
 
 html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
+/*
+ * The app shell: a column as high as the window, with the header on top, the body in the middle and the footer at the bottom.
+ *
+ * The 100dvh line follows the 100vh line, so a browser that knows dynamic viewport units uses it and the others keep 100vh.
+ */
 .app-shell {
     display: flex;
     flex-direction: column;
@@ -62,6 +79,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
     min-height: 100dvh;
 }
 
+/*
+ * The header: sticky at the top above the page content; the z-index puts it over the content and below the modals.
+ */
 .app-header {
     display: flex;
     align-items: stretch;
@@ -75,6 +95,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
     z-index: 1030;
 }
 
+/*
+ * The brand at the left of the header: the logo and the titles.
+ */
 .app-brand {
     display: flex;
     align-items: center;
@@ -86,6 +109,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-logo { height: 1.75rem; width: auto; border-radius: 50%; }
 
+/*
+ * The account menu at the right of the header: its toggle, the role colors of the account icon and the dropdown.
+ */
 .app-menu { margin-left: auto; display: flex; align-items: center; }
 
 .app-menu .dropdown-toggle {
@@ -149,6 +175,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-menu .dropdown-divider { margin: 0.35rem 0.3rem; border-top-color: var(--bs-border-color); }
 
+/*
+ * The toasts: fixed at the bottom right, above everything else (z-index above the modals); only the toast itself takes the pointer.
+ */
 .app-notifications {
     position: fixed;
     right: 1rem;
@@ -160,6 +189,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 }
 
 .app-toast { pointer-events: auto; background: var(--bs-secondary-bg); border: 1px solid var(--bs-border-color); }
+/*
+ * A tooltip never takes the pointer, so it cannot block the element under it.
+ */
 .tooltip { pointer-events: none; }
 
 .app-toast .toast-header { background: transparent; color: var(--bs-body-color); border-bottom-color: var(--bs-border-color); }
@@ -174,6 +206,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-toast-error .toast-header .title i { color: #ef5350; }
 
+/*
+ * The settings page: rows, the tab list on the left and the editors.
+ */
 .settings-panel { margin-bottom: 1.25rem; }
 
 .settings-panel .container-fluid { padding-left: 0; padding-right: 0; }
@@ -196,6 +231,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .settings-tabs > .nav-tabs .nav-link.active { color: var(--bs-body-color); background: var(--bs-tertiary-bg); border-left-color: var(--bs-primary); }
 
+/*
+ * min-width at 0 lets the tab content shrink instead of stretching the row.
+ */
 .settings-tabs > .tab-content { flex: 1 1 auto; min-width: 0; }
 
 .settings-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0; }
@@ -206,12 +244,18 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .settings-textarea { width: 100%; min-height: 8rem; margin-top: 0.6rem; padding: 0.6rem 0.75rem; font-family: var(--bs-font-monospace); font-size: 0.82rem; line-height: 1.5; color: var(--bs-body-color); background: var(--bs-body-bg); border: 1px solid var(--bs-border-color); border-radius: 4px; resize: vertical; }
 
+/*
+ * The launchpad: the grid of tiles of the home page, centered under the header.
+ */
 .app-launchpad { display: flex; flex-direction: column; justify-content: center; min-height: calc(100vh - 10rem); min-height: calc(100dvh - 10rem); }
 
 .app-launchpad-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1.5rem; width: 100%; max-width: 1240px; margin: 0 auto; }
 
 .app-launchpad-empty { text-align: center; color: var(--bs-secondary-color); }
 
+/*
+ * The login page: a centered card with its form, its links and its guest button.
+ */
 .app-login-page {
     display: flex;
     align-items: center;
@@ -267,6 +311,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-login-guest:hover { color: var(--bs-body-color); }
 
+/*
+ * A tile of the launchpad: a card that lifts on hover, with a locked variant that looks disabled.
+ */
 .app-tile.btn, a.app-tile {
     position: relative;
     display: flex;
@@ -314,6 +361,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-tile-lock { position: absolute; top: 0.85rem; right: 0.95rem; font-size: 0.9rem; color: var(--bs-secondary-color); }
 
+/*
+ * Panels and the page titles, notes and status line.
+ */
 .panel {
     border: 1px solid var(--bs-border-color);
     border-radius: 0.75rem;
@@ -330,22 +380,34 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .status-line { font-family: var(--bs-font-monospace); font-size: 0.85rem; color: var(--bs-secondary-color); }
 
+/*
+ * The modal's title and footer buttons keep their icon next to the text.
+ */
 .modal-title { display: inline-flex; align-items: center; gap: 0.5rem; }
 
 .modal-footer .btn { display: inline-flex; align-items: center; gap: 0.4rem; }
 
+/*
+ * The titles next to the brand logo.
+ */
 .app-brand-titles { display: flex; flex-direction: column; justify-content: center; }
 
 .app-brand-name { font-size: 1.05rem; font-weight: 600; margin: 0; line-height: 1.2; }
 
 .app-brand-team { font-size: 0.72rem; font-weight: 400; line-height: 1.1; color: var(--bs-secondary-color); }
 
+/*
+ * The body: the sidebar and the content side by side between the header and the footer; the content scrolls inside itself.
+ */
 .app-body { flex: 1 1 auto; display: flex; flex-direction: row; align-items: stretch; min-height: 0; }
 
 .app-body .aside { display: flex; }
 
 .app-body .sidebar-collapse { height: 100%; }
 
+/*
+ * The sidebar: a tinted column that scrolls on its own.
+ */
 .app-body .sidebar {
     height: 100%;
     width: 18rem;
@@ -361,6 +423,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-body .content { flex: 1 1 auto; padding: 1.25rem var(--app-gutter); overflow-x: hidden; overflow-y: auto; }
 
+/*
+ * The footer: a row with a left part, a center part and a right part.
+ */
 .app-footer {
     display: flex;
     flex-direction: row;
@@ -372,6 +437,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
     background: var(--bs-body-bg);
 }
 
+/*
+ * The left and right parts share the free width equally, so the center stays centered.
+ */
 .app-footer .left, .app-footer .right { flex: 1 1 0; display: flex; flex-direction: row; align-items: center; gap: 0.5rem; position: relative; }
 
 .app-footer .left { justify-content: flex-start; }
@@ -382,8 +450,14 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-motto { font-size: 0.78rem; font-style: italic; color: var(--bs-secondary-color); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/*
+ * The footer's panel opens upward over the page; the z-index keeps it above the content and the footer.
+ */
 .app-footer .panel { position: absolute; left: 0; bottom: 3rem; z-index: 1040; min-width: 16rem; }
 
+/*
+ * The status block of an empty or failed page: an icon, a title and a description.
+ */
 .status { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.35rem; padding: 4rem 1rem; text-align: center; }
 
 .status-icon { font-size: 3rem; color: var(--bs-primary); }
@@ -396,6 +470,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-launchpad-title { margin-bottom: 2rem; font-weight: 700; font-size: 2.5rem; text-align: center; letter-spacing: -0.02em; }
 
+/*
+ * Navigation, paginator and form blocks.
+ */
 .navigation { display: flex; flex-direction: row; gap: 0.5rem; align-items: center; }
 
 .paginator { display: inline-flex; }
@@ -412,6 +489,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .form-next { margin-left: auto; }
 
+/*
+ * The navigation of the header: links with an underline for the active one.
+ */
 .app-nav { display: flex; align-items: stretch; margin-left: 0.5rem; flex: 0 0 auto; }
 
 .app-nav-inner { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0.5rem; align-items: stretch; white-space: nowrap; }
@@ -440,8 +520,14 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-navlink-drop .dropdown-toggle { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0 0.6rem; font-size: 0.85rem; color: var(--bs-secondary-color); }
 
+/*
+ * The collapsed sidebar keeps the full height.
+ */
 .sidebar-collapse.collapse-horizontal { height: 100%; }
 
+/*
+ * The scheduler pages: toolbars, the cron field and its helpers.
+ */
 .scheduler-subtitle { margin: 1.6rem 0 0.7rem; font-weight: 600; font-size: 0.72rem; color: var(--bs-secondary-color); text-transform: uppercase; letter-spacing: 0.06em; }
 
 .scheduler-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1.25rem; }
@@ -461,6 +547,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 .scheduler-cron-actions { display: flex; align-items: center; gap: 0.75rem; }
 .scheduler-cron-actions .btn { padding: 0.1rem 0.5rem; font-size: 0.72rem; }
 
+/*
+ * A switch with its label, and the table count and toolbar.
+ */
 .app-switch { display: inline-flex; align-items: center; align-self: center; margin: 0 0.25rem; font-size: 0.8rem; color: var(--bs-secondary-color); min-height: 0; padding-left: 2.5em; }
 .app-switch .form-check-input { margin-top: 0; float: none; margin-left: -2.5em; }
 .app-switch .form-check-label { margin: 0 0 0 0.45rem; line-height: 1; }
@@ -471,12 +560,18 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .table-toolbar .form-select, .table-toolbar .form-control { width: auto; height: auto; padding-top: 0.34rem; padding-bottom: 0.34rem; font-size: 0.8rem; line-height: 1.4; border-radius: 6px; }
 
+/*
+ * Dash tables take their hover and accent colors from variables; the !important wins over the table's own stylesheet.
+ */
 .dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner table { --hover: rgba(41, 98, 255, 0.13) !important; --accent: var(--bs-primary) !important; --text-color: var(--bs-body-color) !important; }
 
 [data-bs-theme="dark"] .dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner table { --hover: rgba(41, 98, 255, 0.26) !important; }
 
 .dash-table-container .dash-spreadsheet tr:hover td.dash-cell { color: var(--bs-body-color) !important; }
 
+/*
+ * Field labels, help marks and switches of the forms.
+ */
 .app-field-label { display: inline-flex; align-items: center; gap: 0.35rem; }
 .app-field-label .form-label { margin: 0; }
 
@@ -490,6 +585,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .scheduler-arrow { color: var(--bs-secondary-color); font-size: 1.15rem; line-height: 1; padding: 0 0.1rem; }
 
+/*
+ * A form field and a row of fields.
+ */
 .app-field { margin-bottom: 1rem; }
 
 .app-field label { font-size: 0.78rem; font-weight: 500; color: var(--bs-secondary-color); margin-bottom: 0.3rem; }
@@ -498,8 +596,16 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-field-row > * { flex: 1; }
 
+/*
+ * The scheduler graph and the legend of the run statuses.
+ */
 .scheduler-graph { height: 380px; margin-top: 0.5rem; }
 
+/*
+ * The legend of the statuses: fixed above the footer and hidden; it appears while a status tag of a table or of a detail is hovered.
+ *
+ * The pointer-events at none lets the mouse pass through it when it is hidden or shown.
+ */
 .scheduler-legend {
     position: fixed;
     right: var(--app-bar-gutter);
@@ -523,9 +629,15 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .scheduler-legend span { display: inline-flex; align-items: center; white-space: nowrap; }
 
+/*
+ * The legend shows while a status tag is hovered.
+ */
 .page:has(.lw-grid .led-tag:hover) .scheduler-legend,
 .page:has(.scheduler-detail .led-tag:hover) .scheduler-legend { opacity: 1; visibility: visible; }
 
+/*
+ * The status tags: a colored LED per status, pulsing while the run is active.
+ */
 .led-tag { display: inline-flex; align-items: center; }
 
 .led { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin: 0 0.5rem 0 2px; vertical-align: middle; background: currentColor; box-shadow: 0 0 5px 0 currentColor; }
@@ -556,18 +668,30 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 @keyframes led-pulse { 0%, 100% { box-shadow: 0 0 2px 0 currentColor; } 50% { box-shadow: 0 0 7px 1px currentColor; } }
 
+/*
+ * Dash tables are drawn with the page background: the transparent backgrounds override the table's own white cells.
+ */
 .dash-spreadsheet-container, .dash-spreadsheet-inner, .dash-spreadsheet-container .dash-spreadsheet-inner table { background-color: transparent !important; }
 
 .dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner td, .dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner th { background-color: transparent !important; }
 
+/*
+ * The paging controls and the sort icons of Dash tables take the secondary color; the focused cell has no outline.
+ */
 .dash-table-container .previous-page, .dash-table-container .next-page, .dash-table-container .first-page, .dash-table-container .last-page, .dash-table-container .page-number, .dash-table-container .column-header--sort { color: var(--bs-secondary-color) !important; }
 
 .dash-table-container .dash-spreadsheet td.focused { outline: none !important; }
 
+/*
+ * A markdown cell shows its whole content instead of being cut.
+ */
 .dash-spreadsheet td:has(.cell-markdown), .dash-spreadsheet .cell-markdown, .dash-spreadsheet .cell-markdown p { overflow: visible !important; }
 
 .dash-spreadsheet .cell-markdown p { margin: 0; }
 
+/*
+ * The breadcrumb trail.
+ */
 .breadcrumb-trail { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; margin-bottom: 1.25rem; }
 
 .crumb { color: var(--bs-secondary-color); text-decoration: none; }
@@ -578,6 +702,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .crumb-current { color: var(--bs-body-color); font-weight: 500; }
 
+/*
+ * The detail list of a scheduler entity: a two-column grid of key and value.
+ */
 .scheduler-detail { display: grid; grid-template-columns: max-content 1fr; gap: 0.45rem 1.75rem; margin: 0.75rem 0 0.5rem; font-size: 0.85rem; max-width: 760px; }
 
 .scheduler-detail-row { display: contents; }
@@ -586,6 +713,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .scheduler-detail-val { color: var(--bs-body-color); word-break: break-word; }
 
+/*
+ * The credential pages: the panel, the secret and its rows.
+ */
 .credential-panel { max-width: none; padding: 0.75rem 1rem; margin: 0 0 0.75rem; }
 
 .credential-panel .panel-title { margin-bottom: 0.35rem; font-size: 0.95rem; }
@@ -600,8 +730,14 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .credential-value { display: block; margin: 0.2rem 0 0.35rem 1.1rem; font-family: var(--bs-font-monospace, monospace); word-break: break-all; user-select: all; }
 
+/*
+ * The log view: a scrolling monospaced box.
+ */
 .scheduler-log { max-height: 55vh; overflow: auto; margin: 0; padding: 0.9rem 1rem; font-family: var(--bs-font-monospace, monospace); font-size: 0.78rem; line-height: 1.5; color: var(--bs-body-color); background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: 6px; white-space: pre-wrap; }
 
+/*
+ * Icon colors.
+ */
 .icon-primary { color: var(--bs-primary); }
 
 .icon-success { color: #2f9e44; }
@@ -610,22 +746,37 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .icon-warning { color: #c79a4b; }
 
+/*
+ * The toolbar and the bar of a table.
+ */
 .table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1.25rem; }
 
 .table-toolbar .btn i, .table-bar .btn i { font-size: 0.9rem; }
 
 .table-bar { display: flex; align-items: center; gap: 0.5rem; margin-top: 1.25rem; }
 
+/*
+ * The selection column of a Dash table: the clip and the visible overflow keep the checkbox from being cut.
+ */
 .dash-table-container td.dash-select-cell, .dash-table-container th.dash-select-header { text-overflow: clip !important; overflow: visible !important; width: 32px; min-width: 32px; text-align: center; }
 
 .dash-table-container td.dash-select-cell input, .dash-table-container th.dash-select-header input { cursor: pointer; margin: 0; vertical-align: middle; accent-color: var(--bs-primary); }
 
 
+/*
+ * The scheduler split: the detail on the left and the graph on the right, a column on narrow windows.
+ */
 .scheduler-split { display: flex; flex-direction: row; align-items: stretch; gap: 1.5rem; }
+/*
+ * min-width at 0 lets both sides shrink instead of stretching the row.
+ */
 .scheduler-split-detail { flex: 0 1 32rem; min-width: 0; }
 .scheduler-split-graph { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 0.35rem; }
 .scheduler-link-row { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-left: auto; }
 
+/*
+ * The panel that surrounds a scheduler graph.
+ */
 .scheduler-panel {
     padding: 0.5rem;
     border: 1px solid var(--bs-border-color);
@@ -635,14 +786,23 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .scheduler-overview { flex: 0 0 auto; margin-bottom: 1.25rem; }
 
+/*
+ * A page is a column that fills its container.
+ */
 .page { display: flex; flex-direction: column; min-height: 100%; }
 
+/*
+ * Windows up to 1200px wide: the scheduler split becomes a column.
+ */
 @media (max-width: 1200px) {
     .scheduler-split { flex-direction: column; gap: 0.75rem; }
     .scheduler-link-row { margin-left: 0; }
     .scheduler-split-detail { flex: 1 1 auto; }
 }
 
+/*
+ * The navigation toggle of the compact header: hidden until the header is compact (Menu.js sets the stage classes).
+ */
 .app-nav-toggle {
     display: none;
     align-items: center;
@@ -659,11 +819,17 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-nav-toggle:hover { color: var(--bs-body-color); border-color: var(--bs-secondary-color); }
 
+/*
+ * The header stages: tight drops the team name, lean drops the titles and compact drops the brand and moves the navigation under the toggle.
+ */
 .app-header-tight .app-brand-team { display: none; }
 .app-header-lean .app-brand-titles { display: none; }
 .app-header-compact .app-brand, .app-header-compact .app-brand-titles { display: none; }
 .app-header-compact .app-nav-toggle { display: inline-flex; order: -1; margin-left: 0; margin-right: auto; }
 
+/*
+ * In the compact header the navigation is a panel under the header: positioned against the header, over the page (z-index), and shown only when open.
+ */
 .app-header-compact .app-nav {
     display: none;
     flex: 1 1 auto;
@@ -682,6 +848,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 .app-header-compact .app-nav-inner { flex-direction: column; align-items: stretch; gap: 0.15rem; }
 .app-header-compact .app-nav-inner .nav-link, .app-header-compact .app-nav-inner .app-navlink { padding: 0.55rem 0.75rem; border-radius: 6px; }
 
+/*
+ * Windows up to 900px wide: smaller gutters, the sidebar above the content and a wrapping footer.
+ */
 @media (max-width: 900px) {
     :root { --app-gutter: 0.75rem; }
     .app-brand-name { font-size: 0.95rem; }
@@ -700,6 +869,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
     .modal-dialog { margin: 0.5rem; }
 }
 
+/*
+ * Windows up to 560px wide: the footer keeps only its left and right parts, and the text gets smaller.
+ */
 @media (max-width: 560px) {
     .app-menu-label span:last-child { display: none; }
     .app-motto { display: none; }
@@ -710,6 +882,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
     .breadcrumb-trail { font-size: 0.72rem; }
 }
 
+/*
+ * The result page: a frame for the chart view and the overview of the metrics.
+ */
 .result-frame { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin-top: 0.75rem; }
 
 .result-view {
@@ -723,8 +898,14 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .page-note { font-size: 0.74rem; color: var(--bs-secondary-color); margin: 0.6rem 0 0; }
 
+/*
+ * A long cell is cut with an ellipsis instead of widening the table.
+ */
 .lw-grid tbody td { max-width: 32rem; overflow: hidden; text-overflow: ellipsis; }
 
+/*
+ * A segmented control: buttons that share one border, the active one filled.
+ */
 .app-segment { display: inline-flex; align-items: center; gap: 0; border: 1px solid var(--bs-border-color); border-radius: 6px; overflow: hidden; }
 
 .app-segment .btn { border: none; border-radius: 0; box-shadow: none; }
@@ -735,14 +916,23 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .app-segment .btn.active i { color: #fff; }
 
+/*
+ * The result overview: the metric groups at the left and the content at the right.
+ */
 .result-overview { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 1.6rem; align-items: start; margin-top: 0.4rem; }
 
+/*
+ * min-width at 0 lets both columns shrink instead of stretching the grid.
+ */
 .result-side { min-width: 0; }
 
 .result-main { min-width: 0; }
 
 .result-metrics { display: flex; flex-direction: column; gap: 0.75rem; }
 
+/*
+ * A metric group has one accent color, set by its own class and used by its title and the left border of its cards.
+ */
 .result-group { --result-accent: var(--bs-secondary-color); }
 
 .result-group-activity { --result-accent: #6b7bb8; }
@@ -761,10 +951,16 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .result-group .result-card { border-left: 2px solid var(--result-accent); }
 
+/*
+ * The colors of a good and a bad value follow the chart colors.
+ */
 .result-value-good { color: var(--lw-up, #089981); }
 
 .result-value-bad { color: var(--lw-down, #f23645); }
 
+/*
+ * The metric cards.
+ */
 .result-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 0.4rem; }
 
 .result-card { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.4rem 0.55rem; border: 1px solid var(--bs-border-color); border-radius: 0.35rem; background: var(--bs-body-bg); }
@@ -773,29 +969,50 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 .result-card-val { font-size: 0.92rem; font-variant-numeric: tabular-nums; }
 
+/*
+ * Windows up to 900px wide: the overview becomes one column.
+ */
 @media (max-width: 900px) { .result-overview { grid-template-columns: 1fr; gap: 1rem; } }
 
+/*
+ * The hint shown when the browser blocks the extra tabs (Open.js): fixed at the bottom, above every other layer.
+ */
 .app-popup-hint { position: fixed; left: 50%; bottom: 2.2rem; transform: translateX(-50%); z-index: 2000; max-width: min(90vw, 620px); padding: 0.6rem 0.9rem; border: 1px solid var(--bs-warning-border-subtle, var(--bs-border-color)); border-radius: 0.4rem; background: var(--bs-warning-bg-subtle, var(--bs-body-bg)); color: var(--bs-body-color); font-size: 0.85rem; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); }
 
+/*
+ * The wide variant of the cards, and the rows of the rival runs.
+ */
 .result-cards-wide { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
 
 .result-rival { display: flex; justify-content: space-between; gap: 0.6rem; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 
 .result-rival-name { color: var(--bs-secondary-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/*
+ * The strategy parameter grid (Grid.js): the toolbar, the controls and the host that scrolls.
+ */
 .grid-toolbar { display: flex; align-items: center; gap: .5rem; margin-bottom: 1.25rem; }
 .grid-toolbar-foot { margin-top: 1.25rem; margin-bottom: 0; }
 .grid-status { color: var(--bs-secondary-color); font-size: .85rem; margin-left: .5rem; }
 .grid-controls { display: grid; grid-template-columns: repeat(4, minmax(160px, 1fr)); gap: .75rem; margin-bottom: 1.25rem; }
 .grid-control-label { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--bs-secondary-color); margin-bottom: .15rem; }
+/*
+ * The host of the grid scrolls on its own; the grid inside takes the width of its content.
+ */
 .grid-host { border: 1px solid var(--bs-border-color); border-radius: .5rem; overflow: auto; }
 .grid { min-width: max-content; font-size: .85rem; }
+/*
+ * The header row of the grid stays at the top of the host while it scrolls; the z-index keeps it over the rows.
+ */
 .grid-head { display: grid; position: sticky; top: 0; z-index: 3; background: var(--bs-tertiary-bg); border-bottom: 1px solid var(--bs-border-color); }
 .grid-corner { padding: .5rem .75rem; font-weight: 600; }
 .grid-scope { padding: .5rem .75rem; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: .35rem; cursor: pointer; border-left: 1px solid var(--bs-border-color); }
 .grid-scope-fold { color: var(--bs-secondary-color); font-size: .8rem; }
 .grid-scope.grid-folded .grid-scope-name { display: none; }
 .grid-scope.grid-folded { writing-mode: vertical-rl; padding: .5rem .25rem; }
+/*
+ * The bands, the sections and the rows of the grid; a folded band, section or column hides its content.
+ */
 .grid-band { border-bottom: 1px solid var(--bs-border-color); }
 .grid-band-head { display: flex; align-items: center; gap: .5rem; padding: .4rem .75rem; background: var(--bs-secondary-bg); cursor: pointer; position: sticky; top: 2.2rem; z-index: 2; }
 .grid-band-name { font-weight: 600; letter-spacing: .03em; text-transform: uppercase; font-size: .78rem; }
@@ -810,23 +1027,41 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 .grid-label { padding: .35rem .75rem .35rem 2.25rem; display: flex; align-items: center; gap: .4rem; }
 .grid-section-empty { margin-left: .45rem; font-size: .7rem; font-weight: 400; color: var(--bs-secondary-color); }
 .grid-section-unset .grid-chevron { visibility: hidden; }
+/*
+ * The value of a cell: its pills wrap, and the text rule below it cuts what does not fit.
+ */
 .grid-value { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .3rem; min-width: 0; }
 .grid-pill { padding: .05rem .4rem; border-radius: .35rem; background: var(--bs-secondary-bg); border: 1px solid var(--bs-border-color); font-size: .78rem; line-height: 1.45; white-space: nowrap; }
 .grid-pill-auto { background: rgba(127, 75, 196, .16); border-color: rgba(127, 75, 196, .55); }
 .grid-pill-range { font-variant-numeric: tabular-nums; }
 .grid-slot-sep { padding: 0 .1rem; color: var(--bs-secondary-color); }
 .grid-differs { color: #d19c00; font-size: .75rem; }
+/*
+ * The cells of the grid: a hovered, a changed, an edited and a void cell.
+ */
 .grid-cell { padding: .35rem .6rem; border-left: 1px solid var(--bs-border-color); display: flex; align-items: center; gap: .4rem; cursor: text; min-width: 0; }
 .grid-cell:hover { background: var(--bs-secondary-bg); }
 .grid-cell-differs { background: rgba(209, 156, 0, .06); }
 .grid-cell-pending { background: rgba(41, 98, 255, .10); }
+/*
+ * Cut long values with an ellipsis; this rule follows the wrapping rule above and takes precedence over its overflow.
+ */
 .grid-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/*
+ * The dot that tells where a value comes from: here, parent or default.
+ */
 .grid-dot { width: .5rem; height: .5rem; border-radius: 50%; flex: 0 0 auto; }
 .cell-here { background: #2962ff; }
 .cell-parent { background: transparent; border: 1px solid #8a94a6; }
 .cell-default { background: transparent; border: 1px dashed #c2c8d2; }
+/*
+ * A folded column shrinks to a thin strip and hides its content.
+ */
 .grid-column-folded { padding: 0; width: 6px; overflow: hidden; }
 .grid-column-folded > * { display: none; }
+/*
+ * The editors of a cell: the field and the chips.
+ */
 .grid-input { width: 100%; border: 1px solid var(--bs-primary); border-radius: .25rem; padding: .1rem .35rem; font-size: .85rem; background: var(--bs-body-bg); color: var(--bs-body-color); }
 .grid-editor { display: flex; flex-wrap: wrap; gap: .25rem; width: 100%; }
 .grid-slot { display: inline-flex; gap: .2rem; align-items: center; padding: .1rem .2rem; border: 1px dashed var(--bs-border-color); border-radius: .25rem; }
@@ -835,6 +1070,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 .grid-chip-kill:hover { color: var(--bs-danger); }
 .grid-chip-add { cursor: pointer; border-style: dashed; }
 
+/*
+ * The diff view of the changes: blocks of lines with the old and the new value.
+ */
 .diff { display: flex; flex-direction: column; gap: .75rem; }
 .diff-block { border: 1px solid var(--bs-border-color); border-radius: .4rem; overflow: hidden; }
 .diff-head { display: flex; align-items: center; gap: .5rem; padding: .4rem .6rem; background: var(--bs-tertiary-bg); font-size: .8rem; }
@@ -850,6 +1088,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 .diff-before { color: var(--bs-secondary-color); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; }
 .diff-arrow { color: var(--bs-secondary-color); text-align: center; }
 .diff-after { color: var(--bs-success); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+/*
+ * The editor of a list slot and of a range slot (Grid.js): the later grid-slot rule replaces the one above with a column layout.
+ */
 .grid-chip-input { width: 5rem; border: 1px solid var(--bs-primary); border-radius: 999px; padding: 0 .4rem; font-size: .78rem; background: var(--bs-body-bg); color: var(--bs-body-color); }
 .grid-slot { display: inline-flex; flex-direction: column; gap: .2rem; padding: .2rem .3rem; border: 1px dashed var(--bs-border-color); border-radius: .3rem; }
 .grid-modes { display: inline-flex; gap: 0; border-radius: .25rem; overflow: hidden; align-self: flex-start; }
@@ -865,6 +1106,9 @@ html, body { height: 100%; margin: 0; overflow-x: hidden; }
 .grid-chip-auto { background: rgba(41, 98, 255, .12); border-color: var(--bs-primary); }
 .grid-auto-note { font-size: .68rem; color: var(--bs-secondary-color); }
 
+/*
+ * Dash dropdowns follow the theme: the button, the list, the options and the icons.
+ */
 button.dash-dropdown { background: var(--bs-body-bg); color: var(--bs-body-color); border-color: var(--bs-border-color); }
 [role="dialog"].dash-dropdown-content { background: var(--bs-body-bg); color: var(--bs-body-color); border: 1px solid var(--bs-border-color); }
 input.dash-dropdown-search { background: var(--bs-body-bg); color: var(--bs-body-color); border-color: var(--bs-border-color); }
@@ -876,6 +1120,9 @@ button.dash-dropdown-action-button { color: var(--bs-secondary-color); }
 button.dash-dropdown-action-button:hover { color: var(--bs-body-color); }
 div.dash-dropdown-search-container { background: var(--bs-body-bg); }
 .dash-dropdown .dash-dropdown-value-count { background: var(--bs-secondary-bg); color: var(--bs-secondary-color); }
+/*
+ * A void cell, a page title without a lead and the unset bands of the grid.
+ */
 .grid-cell-void { cursor: default; background: repeating-linear-gradient(135deg, transparent, transparent 6px, var(--bs-tertiary-bg) 6px, var(--bs-tertiary-bg) 7px); }
 .page-title:last-child, .page-title + :not(.page-lead) { margin-top: 0; }
 .grid-band-unset > .grid-band-head { color: var(--bs-secondary-color); }
@@ -885,8 +1132,14 @@ svg.dash-dropdown-trigger-icon, svg.dash-dropdown-trigger-icon path { fill: var(
 .dash-dropdown:hover svg.dash-dropdown-trigger-icon, .dash-dropdown:hover svg.dash-dropdown-trigger-icon path { fill: var(--bs-body-color); color: var(--bs-body-color); }
 .dash-dropdown-clear:hover svg, .dash-dropdown-clear:hover svg path { color: var(--bs-body-color); fill: var(--bs-body-color); stroke: var(--bs-body-color); }
 
+/*
+ * A hint text.
+ */
 .app-hint { color: var(--bs-secondary-color); font-size: 0.8rem; }
 
+/*
+ * The strip of small cells, colored by the state of each cell.
+ */
 .app-strip { display: flex; flex-direction: column; gap: 2px; overflow-x: auto; padding-bottom: 0.25rem; }
 
 .app-strip-row { display: flex; align-items: center; gap: 0.5rem; }

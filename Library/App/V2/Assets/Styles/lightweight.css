@@ -1,3 +1,9 @@
+/*
+ * Lightweight Charts colors and layout for the V2 app.
+ *
+ * The --lw-* variables are read by Lightweight.js when it draws a host (one token per color, with the benchmark colors numbered), so a
+ * theme change only needs the variables below to differ. Light is the default and the dark theme replaces every token.
+ */
 :root,
 [data-bs-theme="light"] {
     --lw-plane: #ffffff;
@@ -25,6 +31,9 @@
     --lw-traded: #6f8fbf;
 }
 
+/*
+ * Dark theme: the same tokens on a darker plane, with brighter series colors.
+ */
 [data-bs-theme="dark"] {
     --lw-plane: #0b0e14;
     --lw-surface: #131722;
@@ -51,6 +60,11 @@
     --lw-benchmark-3: #ffd23d;
 }
 
+/*
+ * The host of a workspace: a column that can shrink below its content, so a chart or a table scrolls inside it.
+ *
+ * min-height at 0 lets a flex child be smaller than what it holds.
+ */
 .lightweight {
     display: flex;
     flex-direction: column;
@@ -66,10 +80,18 @@
     overflow-y: auto;
 }
 
+/*
+ * A chart host with no fill class takes a share of the window height.
+ */
 .lightweight-chart {
     height: 70vh;
 }
 
+/*
+ * A page whose workspace fills it: the page becomes a column as high as its container, and the workspace takes what is left.
+ *
+ * min-height at 0 lets the workspace shrink instead of stretching the page.
+ */
 .page:has(> .lightweight-fill) {
     display: flex;
     flex-direction: column;
@@ -82,6 +104,11 @@
     min-height: 0;
 }
 
+/*
+ * A chart pane: a bar with the title and the legend chips above its chart, with a minimum height so it never collapses to nothing.
+ *
+ * A collapsed pane drops the minimum and keeps only its bar.
+ */
 .lw-pane {
     display: flex;
     flex-direction: column;
@@ -94,12 +121,20 @@
 
 
 
+/*
+ * The chart of a pane takes the room left under the bar; position relative anchors what Lightweight Charts places inside it.
+ *
+ * min-height at 0 lets it shrink with its pane.
+ */
 .lw-chart {
     flex: 1 1 auto;
     min-height: 0;
     position: relative;
 }
 
+/*
+ * The bar above a chart or a table: title, chips, buttons and count in one row that scrolls sideways instead of wrapping.
+ */
 .lw-bar {
     flex: 0 0 auto;
     display: flex;
@@ -110,6 +145,9 @@
     scrollbar-width: thin;
 }
 
+/*
+ * The small upper-case title of a bar.
+ */
 .lw-title {
     font-size: 0.62rem;
     color: var(--lw-muted);
@@ -119,12 +157,18 @@
     flex: 0 0 auto;
 }
 
+/*
+ * The row of chips of a bar.
+ */
 .lw-chips {
     display: flex;
     gap: 0.3rem;
     flex-wrap: nowrap;
 }
 
+/*
+ * A chip: a pill that toggles a series, a level or a sheet; the off state fades it.
+ */
 .lw-chip {
     display: inline-flex;
     align-items: center;
@@ -155,6 +199,9 @@
     font-variant-numeric: tabular-nums;
 }
 
+/*
+ * The colored square of a chip.
+ */
 .lw-swatch {
     width: 0.55rem;
     height: 0.55rem;
@@ -162,6 +209,9 @@
     flex: 0 0 auto;
 }
 
+/*
+ * A muted text label with an inline icon.
+ */
 .lw-glyph {
     display: inline-flex;
     align-items: center;
@@ -179,6 +229,9 @@
     line-height: 1;
 }
 
+/*
+ * The count of rows of a table, pushed to the right end of the bar.
+ */
 .lw-count {
     font-size: 0.66rem;
     color: var(--lw-muted);
@@ -186,6 +239,11 @@
     white-space: nowrap;
 }
 
+/*
+ * A table workspace: a bar over a scrolling grid.
+ *
+ * min-height at 0 lets the grid scroll inside the available height.
+ */
 .lw-table {
     display: flex;
     flex-direction: column;
@@ -193,6 +251,9 @@
     min-height: 0;
 }
 
+/*
+ * The scroll area of a table.
+ */
 .lw-grid {
     flex: 1 1 auto;
     overflow: auto;
@@ -200,6 +261,9 @@
     border-top: 1px solid var(--lw-border);
 }
 
+/*
+ * The table: collapsed borders and tabular figures so digits line up.
+ */
 .lw-grid table {
     border-collapse: collapse;
     width: 100%;
@@ -207,6 +271,9 @@
     font-variant-numeric: tabular-nums;
 }
 
+/*
+ * The header cells stay at the top of the scroll area while the rows scroll; the z-index keeps them above the rows.
+ */
 .lw-grid thead th {
     position: sticky;
     top: 0;
@@ -225,11 +292,17 @@
     z-index: 1;
 }
 
+/*
+ * The first column is text, so it aligns left while the others align right.
+ */
 .lw-grid thead th:first-child,
 .lw-grid tbody td:first-child {
     text-align: left;
 }
 
+/*
+ * The sort direction arrow of the sorted column.
+ */
 .lw-grid thead th.asc::after {
     content: " ↑";
     color: var(--lw-accent);
@@ -240,6 +313,9 @@
     color: var(--lw-accent);
 }
 
+/*
+ * The body cells. The height matches the row height that Lightweight.js uses to place the rows it draws.
+ */
 .lw-grid tbody td {
     padding: 0.3rem 0.75rem;
     border-bottom: 1px solid var(--lw-grid);
@@ -249,12 +325,18 @@
     height: 26px;
 }
 
+/*
+ * The two spacer rows hold the height of the rows that are not drawn, so they take no padding or border.
+ */
 .lw-grid tbody tr.lw-spacer td {
     padding: 0;
     border: none;
     height: 0;
 }
 
+/*
+ * Row states: hover, a row that links to a page, and a selected row with an accent edge.
+ */
 .lw-grid tbody tr:hover td {
     background: rgba(var(--bs-primary-rgb), 0.08);
 }
@@ -269,6 +351,9 @@
     box-shadow: inset 2px 0 0 var(--lw-accent);
 }
 
+/*
+ * An editable cell: a text cursor and an underline.
+ */
 .lw-grid tbody td.lw-writable {
     cursor: text;
     box-shadow: inset 0 -1px 0 var(--lw-border);
@@ -278,6 +363,9 @@
     background: rgba(var(--bs-primary-rgb), 0.14);
 }
 
+/*
+ * The field that edits a cell: it takes the cell's font and alignment.
+ */
 .lw-input {
     width: 100%;
     min-width: 60px;
@@ -291,6 +379,9 @@
     outline: none;
 }
 
+/*
+ * The message of a table with no rows.
+ */
 .lw-empty {
     padding: 1.25rem;
     font-size: 0.8rem;
@@ -298,10 +389,16 @@
     text-align: center;
 }
 
+/*
+ * A network graph lets the page scroll vertically with a touch drag, since the graph takes the other gestures.
+ */
 .network-host {
     touch-action: pan-y;
 }
 
+/*
+ * Icons of the bars: a mask filled with the text color, so they follow the theme. One rule per icon: image, CSV and chevron.
+ */
 .lw-icon { display: inline-block; width: 15px; height: 15px; vertical-align: -2px; background-color: currentColor; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; -webkit-mask-size: 15px 15px; mask-size: 15px 15px; }
 
 .lw-icon-image { -webkit-mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.3%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M8%201.6v7.2%22%2F%3E%3Cpath%20d%3D%22M5.2%206.2%208%209l2.8-2.8%22%2F%3E%3Cpath%20d%3D%22M2.4%2011.2v2.2h11.2v-2.2%22%2F%3E%3C%2Fsvg%3E"); mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.3%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M8%201.6v7.2%22%2F%3E%3Cpath%20d%3D%22M5.2%206.2%208%209l2.8-2.8%22%2F%3E%3Cpath%20d%3D%22M2.4%2011.2v2.2h11.2v-2.2%22%2F%3E%3C%2Fsvg%3E"); }
@@ -310,6 +407,9 @@
 
 .lw-icon-chevron { -webkit-mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5l4-4%22%2F%3E%3C%2Fsvg%3E"); mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5l4-4%22%2F%3E%3C%2Fsvg%3E"); transition: transform 120ms ease; }
 
+/*
+ * The buttons that save a pane or a table, and the collapse toggle of a pane. The chevron turns when the pane is collapsed.
+ */
 .lw-save { margin-left: 0.35rem; padding: 0.15rem 0.3rem; cursor: pointer; user-select: none; line-height: 1; color: var(--lw-muted); border: 1px solid transparent; border-radius: 0.25rem; }
 
 .lw-save:hover { color: var(--lw-ink); border-color: var(--lw-border); }
@@ -318,12 +418,18 @@
 
 .lw-collapse:hover { color: var(--lw-ink); }
 
+/*
+ * A collapsed pane hides its chart and turns its chevron.
+ */
 .lw-pane.lw-collapsed .lw-chart { display: none; }
 
 .lw-pane.lw-collapsed .lw-icon-chevron { transform: rotate(-90deg); }
 
 .lw-save-text { margin-left: 0.28rem; font-size: 0.66rem; letter-spacing: 0.04em; vertical-align: 1px; }
 
+/*
+ * The range slider above the charts: the first and last dates on each side of a track, with a window that pans and two grips that resize it.
+ */
 .lw-range { display: flex; align-items: center; gap: 0.6rem; flex: 0 0 auto; padding: 0.1rem 0.2rem 0.5rem; }
 
 .lw-range-edge { font-size: 0.68rem; color: var(--lw-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

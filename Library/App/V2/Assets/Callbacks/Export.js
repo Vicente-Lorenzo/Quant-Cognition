@@ -1,3 +1,12 @@
+/**
+ * Downloads a snapshot of the page: a JSON file with the id, the property and the value of every portable component that has a value.
+ *
+ * The components are read from the callback's states, so the Python side decides which properties are portable.
+ *
+ * @param {number} clicks The button's click count.
+ * @param {string} pathname The page's path, kept in the file and used in its name.
+ * @returns {Object} The download: content, filename and type.
+ */
 (function(clicks, pathname) {
     if (!clicks) return window.dash_clientside.no_update;
     const context = window.dash_clientside.callback_context;

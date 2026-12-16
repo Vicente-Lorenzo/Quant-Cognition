@@ -1,18 +1,39 @@
+/**
+ * Draws the workspaces of the V2 app with Lightweight Charts: a set of linked chart panes or a sortable table.
+ *
+ * Every element with data-role (chart or table) and data-workspace holds a script.lightweight-payload with the JSON to draw (built by
+ * App/V2/Lightweight/Lightweight.py and Table.py; Statistic/Workspace.py inlines this file into the standalone page). The element is drawn
+ * again when its payload text changes, when the theme changes and, for the time axes, when the zone changes. The hosts of one data-workspace
+ * share a space, so a selection in a table highlights the deals and the markers in the charts. A table publishes its selection and its edits
+ * to the Dash stores named in its payload (outbound and edition). Exposes window.Quant.lightweight with mount, unmount, refresh, scan and spaces.
+ */
 (function () {
     "use strict";
 
+    // The colors of a chart come from the CSS variables --lw-<token>, with a gray when a variable is missing
     var TOKENS = ["plane", "surface", "ink", "secondary", "muted", "grid", "border", "up", "down", "datum", "band",
                   "accent", "equity", "balance", "entry", "exit", "long", "short", "traded",
                   "benchmark0", "benchmark1", "benchmark2", "benchmark3"];
 
+    // The state of each workspace, by name
     var spaces = {};
+    // The drawn instance of each host
     var hosts = new WeakMap();
+    // The hosts whose mount waits for the Lightweight Charts library to load
     var pending = new WeakMap();
 
     var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+    /** Does nothing. */
     var noop = function () {};
 
+    /**
+     * Reads the colors of a host from its CSS variables, with the payload's own colors taking precedence.
+     *
+     * @param {Element} node
+     * @param {Object} [override] Colors by token.
+     * @returns {Object} The color of each token and the font.
+     */
     var palette = function (node, override) {
         var styles = getComputedStyle(node);
         var theme = {};
@@ -26,12 +47,26 @@
         return theme;
     };
 
+    /**
+     * Turns a color name into a color: a literal color is kept, a token name gives the theme's color, an empty value the fallback.
+     *
+     * @param {Object} theme
+     * @param {string} [value]
+     * @param {string} [fallback] The token used when the value is empty, accent by default.
+     * @returns {string}
+     */
     var tint = function (theme, value, fallback) {
         if (!value) return theme[fallback || "accent"];
         if (value.charAt(0) === "#" || value.indexOf("rgb") === 0 || value.indexOf("hsl") === 0) return value;
         return theme[value] || value;
     };
 
+    /**
+     * Builds the sorted list of the times found in the series of a pane, which an index axis uses as its backbone.
+     *
+     * @param {Object} pane
+     * @returns {Array<{time: number}>}
+     */
     var ticks = function (pane) {
         var stamps = {};
         (pane.series || []).forEach(function (series) {
@@ -40,6 +75,13 @@
         return Object.keys(stamps).map(Number).sort(function (a, b) { return a - b; }).map(function (time) { return {time: time}; });
     };
 
+    /**
+     * Formats a value for an axis or a legend according to the pane's format; a missing value is a dash.
+     *
+     * @param {string} kind signal, volume, price, percent or integer; anything else gives two decimals.
+     * @param {number|null} value
+     * @returns {string}
+     */
     var format = function (kind, value) {
         if (value === undefined || value === null) return "–";
         if (kind === "signal") return value.toFixed(4);
@@ -50,15 +92,34 @@
         return value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
     };
 
+    /**
+     * Writes the date parts as yyyy-mm-dd.
+     *
+     * @param {Object} values The parts from AppZone.epoch.
+     * @returns {string}
+     */
     var date = function (values) {
         return values.year + "-" + values.month + "-" + values.day;
     };
 
+    /**
+     * Formats a time in seconds as the date and the hour in the active zone, for the crosshair label.
+     *
+     * @param {number} time
+     * @returns {string}
+     */
     var clock = function (time) {
         var values = window.AppZone.epoch(time);
         return date(values) + " " + values.hour + ":" + values.minute;
     };
 
+    /**
+     * Formats a mark of the time axis in the active zone, according to the mark's weight: year, month, day, hour and minute, or with seconds.
+     *
+     * @param {number} time
+     * @param {number} type A LightweightCharts.TickMarkType.
+     * @returns {string}
+     */
     var tickmark = function (time, type) {
         var values = window.AppZone.epoch(time);
         if (type === LightweightCharts.TickMarkType.Year) return values.year;
@@ -68,16 +129,36 @@
         return values.hour + ":" + values.minute + ":" + values.second;
     };
 
+    /**
+     * Returns the shared state of a workspace, creating it on first use.
+     *
+     * @param {string} name
+     * @returns {Object} The charts, tables, priced series, deals, spans of the deals and the highlight lines.
+     */
     var space = function (name) {
         if (!spaces[name]) spaces[name] = {charts: [], tables: [], priced: [], deals: [], spans: {}, markers: true, dealmap: false, lines: []};
         return spaces[name];
     };
 
+    /**
+     * Sends a value to a Dash store as its data.
+     *
+     * @param {Object|string} outbound The store's id.
+     * @param {Object} payload
+     */
     var publish = function (outbound, payload) {
         if (!outbound || !window.dash_clientside || !window.dash_clientside.set_props) return;
         try { window.dash_clientside.set_props(outbound, {data: payload}); } catch (error) {}
     };
 
+    /**
+     * Creates an element, with an optional class and parent.
+     *
+     * @param {string} tag
+     * @param {string} [className]
+     * @param {Element} [parent]
+     * @returns {Element}
+     */
     var element = function (tag, className, parent) {
         var node = document.createElement(tag);
         if (className) node.className = className;
@@ -85,17 +166,36 @@
         return node;
     };
 
+    /**
+     * Returns the marker layer of a series, created on first use.
+     *
+     * @param {Object} series
+     * @returns {Object}
+     */
     var stamps = function (series) {
         if (!series.__stamps__) series.__stamps__ = LightweightCharts.createSeriesMarkers(series, []);
         return series.__stamps__;
     };
 
+    /**
+     * Removes the highlight: the price lines are deleted and every marker returns to its own look.
+     *
+     * @param {Object} state The workspace.
+     */
     var clear = function (state) {
         state.lines.forEach(function (entry) { try { entry.series.removePriceLine(entry.line); } catch (error) {} });
         state.lines = [];
         state.priced.forEach(function (series) { stamps(series).setMarkers(state.markers ? series.__markers__ : []); });
     };
 
+    /**
+     * Highlights the deals picked in a table: the chosen markers grow and the others fade, entry and exit price lines are drawn, and the
+     * charts zoom to the span of the choice.
+     *
+     * @param {Object} state The workspace.
+     * @param {Array} keys The deal ids picked.
+     * @param {Object} theme
+     */
     var highlight = function (state, keys, theme) {
         clear(state);
         var chosen = keys.map(function (key) { return state.spans[key]; }).filter(Boolean);
@@ -122,10 +222,20 @@
         var starts = chosen.map(function (span) { return span.entry; });
         var ends = chosen.map(function (span) { return span.exit || span.entry; });
         var from = Math.min.apply(null, starts), to = Math.max.apply(null, ends);
+        // The view spans the choice with a margin of one and a half times its length on each side, and at least a day
         var pad = Math.max((to - from) * 1.5, 86400);
         state.charts.forEach(function (chart) { chart.timeScale().setVisibleRange({from: from - pad, to: to + pad}); });
     };
 
+    /**
+     * Draws the chart panes of a host: one chart per pane with its series, legend chips, markers, deal lines and the range slider.
+     *
+     * The panes of one scale (time or index) follow each other's visible range and crosshair.
+     *
+     * @param {Element} host
+     * @param {Object} data The payload.
+     * @returns {{theme: Object, rezone: Function, dispose: Function}}
+     */
     var chart = function (host, data) {
         var theme = palette(host, data.theme);
         var body = host.querySelector(":scope > .lightweight-body");
@@ -135,6 +245,7 @@
         state.dealmap = !!(data.defaults && data.defaults.deals);
         state.sides = {Buy: state.dealmap, Sell: state.dealmap};
         var charts = [], registry = [], priced = [], dealSeries = [], frames = [], watchers = [];
+        /** Shows the time axis only on the last pane that is not collapsed, one per scale. */
         var refreshAxis = function () {
             var live = frames.filter(function (frame) { return !frame.section.classList.contains("lw-collapsed"); });
             var trailing = {};
@@ -163,6 +274,11 @@
             var zoned = !ordinal && !!window.AppZone;
             var spine = [];
             var marks = pane.labels || [];
+            /**
+             * Gives the label of an index axis: the label of the position, or the position itself when it has none.
+             *
+             * @param {number} value A position scaled by one day.
+             */
             var ticker = function (value) {
                 var position = Math.round(value / 86400);
                 var label = marks[position - 1];
@@ -211,6 +327,11 @@
             instance.__primary__ = backbone;
             var bandOwner = null, bandHandles = [];
             var bandState = (pane.lines || []).map(function () { return true; });
+            /**
+             * Draws the level lines of the pane, and its datum line, on the first series that uses the right axis.
+             *
+             * Called again whenever a level chip is toggled.
+             */
             var renderBands = function () {
                 if (!bandOwner) return;
                 bandHandles.forEach(function (handle) { try { bandOwner.series.removePriceLine(handle); } catch (error) {} });
@@ -234,6 +355,13 @@
                 chip.children[2].textContent = format(pane.format, level.price);
                 chip.onclick = function () { bandState[index] = !bandState[index]; chip.classList.toggle("off", !bandState[index]); renderBands(); };
             });
+            /**
+             * Adds one series to the pane's chart.
+             *
+             * @param {Object} spec The series description.
+             * @param {string} kind candlestick, bar, histogram, area, baseline or line.
+             * @returns {Object} The series.
+             */
             var buildSeries = function (spec, kind) {
                 var base = {priceLineVisible: false, lastValueVisible: false, priceScaleId: spec.axis === "left" ? "left" : "right"};
                 if (spec.axis !== "left" && pane.bound) base.autoscaleInfoProvider = function () { return {priceRange: {minValue: -pane.bound, maxValue: pane.bound}}; };
@@ -288,6 +416,7 @@
                 if (spec.toggle) {
                     var kind = spec.type;
                     var toggle = element("span", "lw-chip", chips);
+                    /** Writes the label of the chip that switches a series between lines and bars. */
                     var paint = function () {
                         toggle.innerHTML = "<span></span> <b></b>";
                         toggle.children[0].textContent = spec.name || spec.key;
@@ -296,6 +425,7 @@
                     paint();
                     toggle.onclick = function () {
                         var visible = entry.series.options().visible !== false;
+                        // The series is replaced by one of the other kind, and keeps its visibility
                         instance.removeSeries(entry.series);
                         kind = kind === "line" ? "histogram" : "line";
                         entry.series = buildSeries(Object.assign({}, spec, {visible: visible}), kind);
@@ -332,6 +462,7 @@
         if (charts.length) {
             (data.deals || []).forEach(function (deal) {
                 var color = tint(theme, deal.color, "up");
+                // A deal line must not take part in the scale
                 var line = charts[0].addSeries(LightweightCharts.LineSeries, {color: color, lineWidth: 3, priceLineVisible: false, lastValueVisible: false,
                                                     crosshairMarkerVisible: false, visible: state.sides[deal.side] !== false && state.dealmap,
                                                     autoscaleInfoProvider: function () { return null; }});
@@ -341,6 +472,7 @@
                 dealSeries.push(line);
             });
         }
+        // Set while the charts are moved by code, so that their range handlers do not echo the move back
         var syncing = false;
         var stamps_ = (data.timeline || []).map(function (point) { return point.time; });
         var brush = null, current = null;
@@ -354,11 +486,22 @@
             element("span", "lw-range-grip lw-range-grip-left", window_);
             element("span", "lw-range-grip lw-range-grip-right", window_);
             var last = stamps_.length - 1;
+            /**
+             * Gives the date of a position of the timeline for the slider's ends.
+             *
+             * @param {number} index
+             * @returns {string}
+             */
             var moment = function (index) {
                 var stamp = stamps_[Math.max(0, Math.min(last, Math.round(index)))];
                 return window.AppZone ? date(window.AppZone.epoch(stamp)) : new Date(stamp * 1000).toISOString().slice(0, 10);
             };
             current = {from: 0, to: last};
+            /**
+             * Moves the slider's window to a visible range of the charts.
+             *
+             * @param {{from: number, to: number}} range In positions of the timeline.
+             */
             brush = function (range) {
                 if (!range) return;
                 current = {from: Math.max(0, range.from), to: Math.min(last, range.to)};
@@ -368,6 +511,12 @@
                 opening.textContent = moment(current.from);
                 closing.textContent = moment(current.to);
             };
+            /**
+             * Starts a drag of the slider: the window moves (pan) or one of its ends does (left, right), and the charts follow.
+             *
+             * @param {PointerEvent} event
+             * @param {string} mode pan, left or right.
+             */
             var drag = function (event, mode) {
                 event.preventDefault();
                 var rect = track.getBoundingClientRect();
@@ -400,6 +549,12 @@
             window_.querySelector(".lw-range-grip-right").addEventListener("pointerdown", function (event) { drag(event, "right"); });
         }
 
+        /**
+         * Lists the charts that use the same scale as a chart.
+         *
+         * @param {Object} instance
+         * @returns {Array}
+         */
         var kin = function (instance) {
             return charts.filter(function (other) { return (other.__scale__ || "time") === (instance.__scale__ || "time"); });
         };
@@ -434,12 +589,14 @@
         requestAnimationFrame(function () { charts.forEach(function (instance) { instance.timeScale().fitContent(); }); refreshAxis(); });
         return {
             theme: theme,
+            /** Applies the zone to the time labels of the charts that use it and to the slider. */
             rezone: function () {
                 frames.forEach(function (frame) {
                     if (frame.zoned) frame.instance.applyOptions({timeScale: {tickMarkFormatter: tickmark}, localization: {timeFormatter: clock}});
                 });
                 if (brush) brush(current);
             },
+            /** Stops the observers, removes the charts and takes them out of the workspace. */
             dispose: function () {
                 watchers.forEach(function (watcher) { try { watcher.disconnect(); } catch (error) {} });
                 charts.forEach(function (instance) { try { instance.remove(); } catch (error) {} });
@@ -451,6 +608,16 @@
         };
     };
 
+    /**
+     * Draws the table of a host: a header bar with the sheet tabs and the PNG and CSV buttons, and a grid that draws only the rows in view.
+     *
+     * A click selects a row (shift selects a range, ctrl or the meta key adds to the selection), a double click on a row goes to its page, and a
+     * double click on an editable cell edits it. The selection goes to the outbound store and highlights the charts of the workspace.
+     *
+     * @param {Element} host
+     * @param {Object} data The payload.
+     * @returns {{theme: Object, dispose: Function}}
+     */
     var table = function (host, data) {
         var theme = palette(host, data.theme);
         var body = host.querySelector(":scope > .lightweight-body");
@@ -491,6 +658,11 @@
         var tailCell = element("td", null, tail);
         var height = 26, window_ = 60, ticking = false;
 
+        /**
+         * Lists the keys of the deals linked to the selected rows.
+         *
+         * @returns {Array}
+         */
         var selected = function () {
             var keys = [];
             for (var index in chosen) if (chosen[index]) {
@@ -500,6 +672,11 @@
             return keys;
         };
 
+        /**
+         * Lists the selected rows as records by column name.
+         *
+         * @returns {Array<Object>}
+         */
         var picked = function () {
             var names = current.columns.map(function (definition) { return definition.name; });
             var records = [];
@@ -511,18 +688,26 @@
             return records;
         };
 
+        /** Publishes the selection to the outbound store. */
         var report = function () {
             var indices = Object.keys(chosen).filter(function (index) { return chosen[index]; }).map(Number);
             publish(outbound, {selected: selected(), indices: indices, rows: picked(), total: current.height || current.rows.length,
                                shown: view.length, sheet: current.name, base: navigation.base || null, key: navigation.key || null});
         };
 
+        /** Highlights the selection in the charts and publishes it. */
         var sync = function () {
             var keys = selected();
             if (state.charts.length) highlight(state, keys, theme);
             report();
         };
 
+        /**
+         * Gives the id of a row: the first key it carries, or the value of its key column (UID by default).
+         *
+         * @param {number} index The row's position in the sheet.
+         * @returns {string|null}
+         */
         var identity = function (index) {
             var carried = (current.keys || [])[index];
             if (carried && carried.length) return carried[0];
@@ -531,6 +716,12 @@
             return column < 0 ? null : (current.rows[index] || [])[column];
         };
 
+        /**
+         * Writes a cell's text; a text shaped as a UTC time keeps its data-utc so that Zone.js shows it in the active zone.
+         *
+         * @param {Element} cell
+         * @param {*} text
+         */
         var fill = function (cell, text) {
             var value = text == null ? "" : String(text);
             if (window.AppZone && window.AppZone.pattern.test(value)) cell.setAttribute("data-utc", value);
@@ -540,6 +731,13 @@
             else cell.removeAttribute("title");
         };
 
+        /**
+         * Opens the field that edits a cell, and publishes the change when its value is committed.
+         *
+         * @param {Element} cell
+         * @param {{index: number, cells: Array}} record
+         * @param {number} column
+         */
         var edit = function (cell, record, column) {
             if (cell.firstChild && cell.firstChild.tagName === "INPUT") return;
             var definition = current.columns[column];
@@ -549,6 +747,11 @@
             cell.textContent = "";
             var input = element("input", "lw-input", cell);
             input.value = original;
+            /**
+             * Closes the field: the new value is kept and published when committed and changed, otherwise the old one is restored.
+             *
+             * @param {boolean} commit
+             */
             var settle = function (commit) {
                 if (settled) return;
                 settled = true;
@@ -573,10 +776,23 @@
             input.select();
         };
 
+        /**
+         * Makes the double click handler of a cell.
+         *
+         * @param {Element} cell
+         * @param {{index: number, cells: Array}} record
+         * @param {number} column
+         * @returns {Function}
+         */
         var editor = function (cell, record, column) {
             return function (event) { event.stopPropagation(); edit(cell, record, column); };
         };
 
+        /**
+         * Draws the rows in view, with a margin, between two spacer rows that stand for the rows left out.
+         *
+         * The row height is a constant, so the spacers have the height of the rows they replace.
+         */
         var paint = function () {
             var total = view.length;
             var top = Math.max(0, Math.floor(scroller.scrollTop / height) - 10);
@@ -611,11 +827,13 @@
             tally();
         };
 
+        /** Writes the count of total, shown and selected rows. */
         var tally = function () {
             count.textContent = (current.height || 0) + " total · " + view.length + " shown · "
                 + Object.keys(chosen).filter(function (index) { return chosen[index]; }).length + " selected";
         };
 
+        /** Marks the selected rows on the screen, without drawing the rows again. */
         var mark = function () {
             var rows = trunk.querySelectorAll("tr[data-index]");
             for (var index = 0; index < rows.length; index++) {
@@ -624,6 +842,7 @@
             tally();
         };
 
+        /** Builds the order of the rows (by the sorted column as numbers when every value is one, otherwise as text) and draws them. */
         var arrange = function () {
             view = current.rows.map(function (cells, index) { return {index: index, cells: cells}; });
             if (order !== null) {
@@ -641,6 +860,7 @@
             paint();
         };
 
+        /** Draws the header, with a click on a column sorting by it, and a second click reversing the order. */
         var columns = function () {
             head.innerHTML = "";
             var row = element("tr", null, head);
@@ -659,6 +879,11 @@
             });
         };
 
+        /**
+         * Builds the file name stem from the page title, with every character outside letters, digits, dot and dash replaced by a dash.
+         *
+         * @returns {string}
+         */
         var stem = function () {
             return ((document.querySelector(".page-title") || {}).textContent || data.title || "table").trim().replace(/[^\w.-]+/g, "-").slice(0, 60);
         };
@@ -670,6 +895,11 @@
                               stem() + "." + String(current.name || "Sheet") + ".csv");
         };
 
+        /**
+         * Shows a sheet: resets the sort and the selection, draws the header and the rows, and publishes the empty selection.
+         *
+         * @param {Object} sheet
+         */
         var draw = function (sheet) {
             current = Object.assign({}, sheet, {columns: (sheet.columns || []).map(function (entry) {
                 return typeof entry === "string" ? {name: entry, label: entry} : entry;
@@ -685,6 +915,7 @@
             report();
         };
 
+        /** Sizes the grid to its rows, up to the host's maximum height. */
         var cap = function () {
             scroller.style.height = "";
             paint();
@@ -696,6 +927,7 @@
             paint();
         };
 
+        /** Sizes the grid to the room left in the window when the host fills the page, otherwise to its rows. */
         var fit = function () {
             if (!host.classList.contains("lightweight-fill")) return cap();
             var page = host.closest(".page") || document.body;
@@ -706,6 +938,7 @@
             scroller.style.height = Math.max(180, Math.floor(available)) + "px";
             paint();
         };
+        // Resizes are handled once they stop for 150 milliseconds
         var resize = function () { clearTimeout(resize.timer); resize.timer = setTimeout(fit, 150); };
         window.addEventListener("resize", resize);
 
@@ -767,8 +1000,15 @@
         };
     };
 
+    /**
+     * Gives a host with data-fill the height that is left in the window below it, and keeps it so on resize.
+     *
+     * @param {Element} host
+     * @returns {Function} Stops the listeners.
+     */
     var stretch = function (host) {
         if (!host || host.dataset.fill !== "1") return function () {};
+        /** Sets the height of the host. */
         var apply = function () {
             var top = host.getBoundingClientRect().top;
             var footer = document.querySelector(".app-footer");
@@ -788,6 +1028,12 @@
         };
     };
 
+    /**
+     * Reads the payload of a host, or the page's payload element when the host has none.
+     *
+     * @param {Element} host
+     * @returns {{data: Object, raw: string}|null} The parsed payload with its text, or null when there is none or it is not valid JSON.
+     */
     var payload = function (host) {
         var node = host.querySelector(":scope > script.lightweight-payload") || document.getElementById("lightweight-payload");
         if (!node) return null;
@@ -795,6 +1041,11 @@
         try { return {data: JSON.parse(raw), raw: raw}; } catch (error) { return null; }
     };
 
+    /**
+     * Disposes of the drawing of a host.
+     *
+     * @param {Element} host
+     */
     var unmount = function (host) {
         var instance = hosts.get(host);
         if (!instance) return;
@@ -803,6 +1054,11 @@
         hosts.delete(host);
     };
 
+    /**
+     * Draws a host, unless its payload is unchanged since it was drawn; waits for the Lightweight Charts library when it has not loaded.
+     *
+     * @param {Element} host
+     */
     var mount = function (host) {
         if (!window.LightweightCharts) {
             if (pending.get(host)) return;
@@ -826,6 +1082,11 @@
         hosts.set(host, instance);
     };
 
+    /**
+     * Draws every host inside an element, and the element itself.
+     *
+     * @param {Element} root
+     */
     var scan = function (root) {
         if (!root || root.nodeType !== 1) return;
         if (root.hasAttribute && root.hasAttribute("data-role") && root.hasAttribute("data-workspace")) mount(root);
@@ -833,6 +1094,11 @@
         for (var index = 0; index < nodes.length; index++) mount(nodes[index]);
     };
 
+    /**
+     * Disposes of every host inside an element, and the element itself.
+     *
+     * @param {Element} root
+     */
     var sweep = function (root) {
         if (!root || root.nodeType !== 1) return;
         if (root.hasAttribute && root.hasAttribute("data-role") && root.hasAttribute("data-workspace")) unmount(root);
@@ -840,6 +1106,7 @@
         for (var index = 0; index < nodes.length; index++) unmount(nodes[index]);
     };
 
+    /** Draws every host again, for a theme change. */
     var refresh = function () {
         var nodes = document.querySelectorAll("[data-role][data-workspace]");
         for (var index = 0; index < nodes.length; index++) {
@@ -849,6 +1116,7 @@
         }
     };
 
+    /** Scans the page once, 30 milliseconds after the last request. */
     var schedule = (function () {
         var timer = null;
         return function () {
@@ -857,6 +1125,12 @@
         };
     })();
 
+    /**
+     * Tells whether a node is a payload element or sits inside one.
+     *
+     * @param {Node} node
+     * @returns {boolean}
+     */
     var carried = function (node) {
         while (node) {
             if (node.classList && node.classList.contains("lightweight-payload")) return true;
@@ -865,6 +1139,7 @@
         return false;
     };
 
+    // Hosts that leave the page are disposed of, and a change in a payload or an added element schedules a scan
     new MutationObserver(function (mutations) {
         for (var index = 0; index < mutations.length; index++) {
             var mutation = mutations[index];
@@ -876,6 +1151,7 @@
         }
     }).observe(document.body, {childList: true, subtree: true, characterData: true});
 
+    /** Applies the active zone to every drawn host. */
     var rezone = function () {
         var nodes = document.querySelectorAll("[data-role][data-workspace]");
         for (var index = 0; index < nodes.length; index++) {
@@ -884,8 +1160,10 @@
         }
     };
 
+    // A theme change draws the hosts again, because their colors are read when drawn
     new MutationObserver(function () { refresh(); }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-bs-theme"]});
 
+    // A zone change only rewrites the time labels
     new MutationObserver(function () { rezone(); }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-zone"]});
 
     window.Quant = window.Quant || {};

@@ -1,3 +1,11 @@
+/**
+ * Saves the tables of the page as CSV files: one table as a CSV, several as one zip.
+ *
+ * The tables are read from the script.lightweight-payload element, and the file name comes from the page title. A CSV starts with a
+ * byte order mark so spreadsheet programs read it as UTF-8. Works through window.Quant, which Archive.js and Lightweight.js define.
+ *
+ * @param {number} clicks The button's click count.
+ */
 (function(clicks) {
     var nu = window.dash_clientside.no_update;
     if (!clicks) return nu;

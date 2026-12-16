@@ -1,3 +1,13 @@
+/**
+ * Opens the selected rows of a table: one row opens in this tab, and every further row opens in a new tab.
+ *
+ * The first selected row is the one that returns the address for this tab. When the browser blocks the extra tabs, a hint is
+ * added to the page and removed after eight seconds.
+ *
+ * @param {number} clicks The click count of the Open button, unused.
+ * @param {Object} state The table's state, with the base path and the selected ids.
+ * @returns {string} The address to open in this tab.
+ */
 (function(clicks, state) {
     var nu = window.dash_clientside.no_update;
     if (!state || !state.base || !state.selected || !state.selected.length) return nu;

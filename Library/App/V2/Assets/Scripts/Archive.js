@@ -1,4 +1,11 @@
+/**
+ * Browser-side file helpers: a zip writer, a CSV writer, a PNG capture of the charts and tables, and the download of a blob.
+ *
+ * Exposes window.Quant.archive, save, csv, blob, sheetCanvas, payload, capture and decode. The download callbacks (Download.js and Sheets.js)
+ * and Lightweight.js call them; Statistic/Workspace.py also inlines this file into the standalone workspace page.
+ */
 (function () {
+    /** Lookup table of the CRC-32 checksum, one entry per byte value. */
     var table = (function () {
         var lookup = new Uint32Array(256);
         for (var index = 0; index < 256; index++) {
@@ -9,18 +16,36 @@
         return lookup;
     })();
 
+    /**
+     * Computes the CRC-32 checksum that the zip format stores for each file.
+     *
+     * @param {Uint8Array} bytes
+     * @returns {number} The unsigned checksum.
+     */
     var crc32 = function (bytes) {
         var crc = 0xFFFFFFFF;
         for (var index = 0; index < bytes.length; index++) crc = table[(crc ^ bytes[index]) & 0xFF] ^ (crc >>> 8);
         return (crc ^ 0xFFFFFFFF) >>> 0;
     };
 
+    /**
+     * Packs a date into the two 16-bit fields of the zip format (MS-DOS time and date).
+     *
+     * @param {Date} moment
+     * @returns {{time: number, date: number}}
+     */
     var stamp = function (moment) {
         var time = ((moment.getHours() << 11) | (moment.getMinutes() << 5) | (moment.getSeconds() / 2)) >>> 0;
         var date = (((moment.getFullYear() - 1980) << 9) | ((moment.getMonth() + 1) << 5) | moment.getDate()) >>> 0;
         return {time: time & 0xFFFF, date: date & 0xFFFF};
     };
 
+    /**
+     * Creates a fixed-size little-endian byte writer, as the zip format needs.
+     *
+     * @param {number} size The exact number of bytes that will be written.
+     * @returns {Object} The methods byte, short, long and bytes to write, at for the cursor and done for the written part.
+     */
     var writer = function (size) {
         var buffer = new Uint8Array(size), cursor = 0;
         return {
@@ -35,6 +60,12 @@
 
     window.Quant = window.Quant || {};
 
+    /**
+     * Builds a zip file whose entries are stored without compression.
+     *
+     * @param {Array<{name: string, bytes: Uint8Array, body: string}>} files Each file has a name and either its bytes or its text body.
+     * @returns {Blob} The zip file.
+     */
     window.Quant.archive = function (files) {
         var encoder = new TextEncoder();
         var entries = files.map(function (file) {
@@ -70,6 +101,12 @@
         return new Blob([out.done()], {type: "application/zip"});
     };
 
+    /**
+     * Downloads a blob through a temporary link.
+     *
+     * @param {Blob} blob
+     * @param {string} name The file name.
+     */
     window.Quant.save = function (blob, name) {
         var url = URL.createObjectURL(blob);
         var link = document.createElement("a");
@@ -82,6 +119,12 @@
     };
 
 
+    /**
+     * Writes a table as CSV text with CRLF line ends, quoting the values that hold a quote, a comma or a line break.
+     *
+     * @param {{columns: Array<{name: string}>, rows: Array<Array>}} sheet
+     * @returns {string}
+     */
     window.Quant.csv = function (sheet) {
         var quote = function (value) {
             var text = value === null || value === undefined ? "" : String(value);
@@ -94,10 +137,23 @@
         return lines.join(String.fromCharCode(13) + String.fromCharCode(10));
     };
 
+    /**
+     * Wraps the PNG of a canvas into a blob.
+     *
+     * @param {HTMLCanvasElement} canvas
+     * @returns {Blob}
+     */
     window.Quant.blob = function (canvas) {
         return new Blob([window.Quant.decode(canvas.toDataURL("image/png"))], {type: "image/png"});
     };
 
+    /**
+     * Draws a table on a new canvas, with the page's font and colors, so that it can be saved as a PNG.
+     *
+     * @param {{columns: Array<{name: string}>, rows: Array<Array>}} sheet
+     * @param {number} [limit] The most rows drawn, 2000 by default.
+     * @returns {HTMLCanvasElement}
+     */
     window.Quant.sheetCanvas = function (sheet, limit) {
         var body = getComputedStyle(document.body);
         var pad = 10, line = 22, font = "13px " + (body.fontFamily || "sans-serif");
@@ -131,12 +187,22 @@
         return canvas;
     };
 
+    /**
+     * Reads the JSON payload carried by the page's script.lightweight-payload element.
+     *
+     * @returns {Object|null} The payload, or null when there is none or it is not valid JSON.
+     */
     window.Quant.payload = function () {
         var carrier = document.querySelector("script.lightweight-payload");
         if (!carrier) return null;
         try { return JSON.parse(carrier.textContent || "{}"); } catch (error) { return null; }
     };
 
+    /**
+     * Takes a picture of every chart of the page, or of every table when the page has a table grid and no chart.
+     *
+     * @returns {Array<{name: string, canvas: HTMLCanvasElement}>} One entry per pane or sheet, named after its id.
+     */
     window.Quant.capture = function () {
         var data = window.Quant.payload() || {};
         var runtime = window.Quant.lightweight;
@@ -158,6 +224,12 @@
         return images;
     };
 
+    /**
+     * Decodes the base64 part of a data URL into bytes.
+     *
+     * @param {string} dataurl
+     * @returns {Uint8Array}
+     */
     window.Quant.decode = function (dataurl) {
         var comma = dataurl.indexOf(",");
         var binary = atob(dataurl.slice(comma + 1));
