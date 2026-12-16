@@ -410,6 +410,7 @@ class LearningAPI(BacktestingAPI):
                 self._pass_(start, mirrors[start], False, mirror=True)
                 dataset = self._tapes_[(start, mirrors[start], True)]
                 frozen[(start, True)] = (dataset.IndicatorResults, len(dataset.ExecutionBars))
+            # The window's tape is released once its indicators are frozen
             self._tapes_.clear()
             self._PRELOAD_CACHE_.clear()
             self._TAPE_CACHE_.clear()
@@ -462,6 +463,7 @@ class LearningAPI(BacktestingAPI):
         warmup = dataset.WarmupBars
         source = warmup if warmup is not None and warmup.height else rows
         anchor_price = source[str(BarAPI.OID.ClosePoint.BidTick.Bid)][0] if source is not None and source.height else 1.0
+        # Mirroring prices as anchor / price keeps the first close at the same level, so only the direction of the moves flips
         anchor = anchor_price * anchor_price
         base, quote = self._account_asset_ == self._quote_asset_, self._account_asset_ == self._base_asset_
         mirrored_warmup = self._mirror_frame_(warmup, anchor, base, quote)
@@ -737,6 +739,7 @@ class LearningAPI(BacktestingAPI):
         fold_metrics = []
         fold_returns = []
         for index, (train_window, validation_window) in enumerate(folds, start=1):
+            # Only the windows the fold needs stay in memory
             self._tapes_ = {key: tape for key, tape in self._tapes_.items() if key[:2] in (train_window, validation_window)}
             if self._continuous_ and self._strategy_.Agent is not None:
                 self.strategy.load()
@@ -765,6 +768,7 @@ class LearningAPI(BacktestingAPI):
                     attempts.append((episode, selection, self._net_return_(), self._tracked_(), train_metric))
                     self.strategy.save()
                     self._stash_(directory, f"Episode {episode}")
+                # An eligible episode always beats an ineligible one; among equals the better score wins
                 if (eligible and not best_eligible) or (eligible == best_eligible and improved):
                     best_validation = selection
                     best_return = self._net_return_()

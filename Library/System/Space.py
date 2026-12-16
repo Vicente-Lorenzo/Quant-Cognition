@@ -165,6 +165,7 @@ class SpaceAPI:
         for section, data in cls.flatten_space(block).items():
             if not isinstance(data, dict) or not data: continue
             if not SyntaxAPI.numbered(data):
+                # A section is either all stages or all parameters
                 if any(cls._STAGE_.match(str(key)) for key in data):
                     raise ValueError(f"Section {section}: Failed · Mixes stage numbers with parameter names")
                 constant[section] = data
@@ -450,6 +451,7 @@ class SpaceAPI:
                 grid = cls.build_grid(space, chosen, position)
                 if not grid: break
                 total += len(grid)
+                # The winners are unknown without running, so the middle candidate stands in to size the next round
                 chosen = grid[len(grid) // 2].pinned()
         return total
 

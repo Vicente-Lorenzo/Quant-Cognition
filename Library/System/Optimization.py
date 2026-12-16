@@ -287,6 +287,7 @@ class OptimizationAPI(BacktestingAPI):
         Returns:
             The `(candidate, fitness)` pairs by candidate index.
         """
+        # The parent's own connection is closed before the pool starts, to stay within the connection budget
         self._disconnect_()
         pool = self._acquire_(start, stop, max(self._reach_(candidate) for candidate in grid))
         ledger = {candidate.index: candidate for candidate in grid}
@@ -317,10 +318,12 @@ class OptimizationAPI(BacktestingAPI):
         space = SpaceAPI.unpack_section(SpaceAPI.resolve_inheritance(stage, winners, order - 1))
         depth = SpaceAPI.rounds_space(space)
         chosen, outcome, width = seeded, None, 0
+        # A continuous run seeded from the previous fold skips the coarse round and refines around the previous winner
         for position in range(1 if seeded is not None and depth > 1 else 0, depth):
             grid = SpaceAPI.build_grid(space, chosen, position)
             if not grid: break
             scored = self._sweep_(grid, span[0], span[1], tracker)
+            # Trials count every candidate that produced a fitness, across all stages, rounds and folds, since the search compounds its own overfitting
             self._trials_ += sum(1 for _, score in scored if score is not None)
             for candidate, score in scored:
                 self._record_(Fold=fold, Stage=order, Round=position + 1, Candidate=candidate.index, Fitness=score, **candidate.settings())

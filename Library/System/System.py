@@ -352,6 +352,7 @@ class SystemAPI(ServiceAPI, ABC):
         if not self.markets: return
         groups = [self.markets, *({name: getattr(indicator, kind) for name, indicator in self.indicators.items() if getattr(indicator, kind) is not None} for kind in ("Technical", "Fundamental", "Sentimental"))]
         for group in groups:
+            # Names are cleared first so the clash check does not see the previous naming
             for each in group.values(): each._named_ = {}
             for each in group.values():
                 clash = next((name for name in self.markets if hasattr(each, name)), None)
@@ -407,6 +408,7 @@ class SystemAPI(ServiceAPI, ABC):
 
     def _connect_(self) -> None:
         """Takes each lane's indicators, names its markets and marks the system connected."""
+        # Reversed, so the run ends on lane 0 and its attributes stay the run's own
         for lane in reversed(self.lanes):
             self._enter_(lane.Index)
             if self.indicator is not None:
@@ -655,6 +657,7 @@ class SystemAPI(ServiceAPI, ABC):
             The bar's time, or `None`.
         """
         if stamp is None or not bars: return None
+        # The bar holding a moment is the last one that opened at or before it
         index = bisect.bisect_right(bars, stamp, key=lambda bar: bar[5]) - 1
         return bars[index][0] if index >= 0 else None
 
@@ -1326,6 +1329,7 @@ class SystemAPI(ServiceAPI, ABC):
             update_id = pending if pending is not None else self.receive_update_id()
             pending = None
             if self._event_ is None: self._event_ = update_id
+            # Updates of the whole account name no lane; the others are routed to the lane they belong to
             if self._several_ and not self._wide_(update_id): self._enter_(self._receive_update_lane_())
             match update_id:
                 case UpdateID.Init:
@@ -1358,6 +1362,7 @@ class SystemAPI(ServiceAPI, ABC):
                         if self._reviewing_ and closed[-1].Market.Name == self._markets_[0].Name: self._closures_.append((self._lane_, closed[-1].Bar.Timestamp.DateTime))
                         update_id = self.receive_update_id()
                         if self._several_ and update_id is UpdateID.BarClosed: self._enter_(self._receive_update_lane_())
+                    # The update that ended the group of closed bars is handled on the next turn
                     pending = update_id
                     if len(closed) == 1: actions += engine.perform(UpdateID.BarClosed, closed[0], closed[0].Market.Name)
                     else:
@@ -1878,6 +1883,7 @@ class SystemAPI(ServiceAPI, ABC):
                 self._proposed_, self._released_ = [], self._boundary_
             self._boundary_, self._frontier_[lane] = stamp, stamp
         self._proposed_ += trading
+        # The review waits until every lane has closed the boundary bar, so the portfolio judges the lanes' proposals together
         if all((closed is not None and closed >= self._boundary_) or (self._released_ is not None and (closed is None or closed < self._released_)) for closed in self._frontier_):
             reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
             self._proposed_, self._released_, self._boundary_ = [], self._boundary_, None
@@ -2090,6 +2096,7 @@ class SystemAPI(ServiceAPI, ABC):
         engine.focus(self._lane_)
         self._engine_ = engine
         self.restore(state, book=False)
+        # A round trip through the snapshot must reproduce the state exactly, or a real restart would resume somewhere else
         if self._saved_state_() != state: raise RuntimeError("Revive Operation: Failed · The restored strategy differs from the one saved")
 
     def layout(self) -> str:
@@ -2103,6 +2110,7 @@ class SystemAPI(ServiceAPI, ABC):
         parts = [f"{type(lane.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.lane(lane.Index)) + ":" + ",".join(lane.Strategy.memory()) for lane in self.lanes]
         portfolio = self._engine_.Portfolio
         if portfolio is not None: parts.append(f"{portfolio.Name}={','.join(portfolio.states())}")
+        # The layout names every machine state and memory field, so a snapshot is never restored into a strategy whose structure changed
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
     def deploy(self) -> None:
@@ -2137,6 +2145,7 @@ class SystemAPI(ServiceAPI, ABC):
             engine = self._engine_
             self._closures_, self._event_ = [], None
             actions = self._process_updates_(engine)
+            # A machine that never ends would make the loop wait for updates that never come
             if self._shutdown_ and not engine.IsTerminated: raise RuntimeError(f"Strategy Shutdown: Failed · {' · '.join(machine.Name for machine in engine._machines_ if not machine.At.End)} never reached an end state")
             if self._reviewing_: actions = self._review_(engine, actions)
             self._process_actions_(actions, engine.IsTerminated)

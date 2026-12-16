@@ -247,6 +247,7 @@ class BacktestingAPI(SystemAPI):
         Raises:
             ValueError: If the resolution is coarser than the execution timeframe, or the account digits are neither given nor stored.
         """
+        # A run that fans out publishes its tapes first, so the parent holds no private copy and workers attach to the shared ones
         if self._spawns_(): self._shelve_()
         if self._stack_ is None:
             self._stack_ = contextlib.ExitStack()
@@ -274,6 +275,7 @@ class BacktestingAPI(SystemAPI):
             self._executors_ = []
             if self._several_: self._executors_ = [self._executor_(lane) for lane in self.lanes]
             else: self._preload_()
+            # Lanes share one list of armed margin-call levels, so a level fired by one lane is not fired again by another
             for executor in self._executors_: executor._siblings_, executor._armed_ = self._executors_, self._executors_[0]._armed_
         except Exception:
             self._hangup_()
@@ -335,6 +337,7 @@ class BacktestingAPI(SystemAPI):
             The executor, loaded and reset.
         """
         executor = object.__new__(BacktestingAPI)
+        # A shallow copy shares the account, the queues and the counters, so every lane draws from one clock and one set of identifiers
         executor.__dict__.update(self.__dict__)
         executor._tag_, executor._lane_, executor._contract_snapshot_ = lane.Index, lane.Index, None
         executor._security_ = executor.security = lane.Security
@@ -579,6 +582,7 @@ class BacktestingAPI(SystemAPI):
             The warmup, the bars of the run and where each falls among the executed closes; a warmup the tape cannot supply is read from before it.
         """
         bars = tape.bars(timeframe, workers=self._readers_).filter(pl.col("Timestamp") <= datetime_to_epoch(self._stop_))
+        # Bars of the coarser timeframe that closed before the first executed close are warmup; the rest close during the run
         settled = bars["Close"].to_numpy() <= closes[0]
         early, later = bars.filter(settled), bars.filter(~settled)
         positions = np.searchsorted(closes[1:], later["Close"].to_numpy())
@@ -606,6 +610,7 @@ class BacktestingAPI(SystemAPI):
         early = tape.materialize(bars.filter(pl.col("Timestamp") < start), self._timeframe_)
         executed = bars.filter(pl.col("Timestamp") >= start)
         rows = tape.materialize(executed, self._timeframe_, *conversions[:2]) if executed.height else None
+        # At least two executed bars are needed, since each bar is walked through the ticks between its open and the next one's
         if executed.height < 2: return early, (None, None), rows, [], TapeAPI.empty(tape.Security), None, [None], {}
         closes = executed["Close"].to_numpy()
         loaded = {name: self._load_context_(tape, timeframe, closes, conversions, self._indicator_window_(timeframe.UID)) for name, timeframe in contexts.items()}
@@ -615,6 +620,7 @@ class BacktestingAPI(SystemAPI):
         if self._walks_ticks_(): return early, conversions, rows, walked, window, points, [None], loaded
         visited = executed.slice(1)
         stamps = points.Stamps if points is not None else tape.Stamps[np.concatenate((visited["Open"].to_numpy(), visited["HighAsk"].to_numpy(), visited["HighBid"].to_numpy(), visited["LowAsk"].to_numpy(), visited["LowBid"].to_numpy(), visited["Close"].to_numpy()))]
+        # Swap rolls are kept as instants so the reduced conversion rates can still price them
         stamps = np.unique(np.concatenate((stamps, self._rolls_[0])))
         return early, tuple(self._reduce_(source, stamps) for source in conversions), rows, walked, TapeAPI.empty(tape.Security), points, [None], loaded
 
@@ -633,7 +639,9 @@ class BacktestingAPI(SystemAPI):
         """
         count = max(self._window_ - early.height, 0)
         if history[0] is None: history[0] = self._history_.get(self._start_)
+        # The history before the start is read once and reused; it is read again, twice as far back, only when a longer window needs it
         if history[0] is None or history[0][1] < count:
+            # Doubling bounds the number of reads when windows grow one after another
             reach = max(count, 2 * history[0][1] if history[0] is not None else 0)
             prior_tape, prior = TapeAPI.before(self._db_, self._security_.UID, self._timeframe_, self._start_, reach, workers=self._readers_, shelf=self._shelf_.get(self._security_.UID, MISSING))
             history[0] = (prior_tape.materialize(prior, self._timeframe_), reach)
@@ -674,6 +682,7 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The value and whether it was already cached.
         """
+        # The cache keeps one key only, so a sweep over many windows does not hold every dataset in memory
         with lock:
             reused = key in cache
             if not reused:
@@ -831,6 +840,7 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The run's fitness.
         """
+        # Keeps the database connection and the loaded tape; only the system is reset, which makes a replay far cheaper than a reconnect
         super()._disconnect_()
         self._start_, self._stop_ = start, stop
         with self.quieted():
@@ -1362,6 +1372,7 @@ class BacktestingAPI(SystemAPI):
         """
         step = executor._contract_.VolumeStep or position.Volume
         low, high = 1, max(1, math.ceil(position.Volume / step - EPSILON))
+        # The least volume that restores the level is found by bisection over the steps, since closing more never lowers the level
         while low < high:
             middle = (low + high) // 2
             if self._restores_(executor, position, min(round(middle * step, 8), position.Volume), equity): high = middle
@@ -1645,6 +1656,7 @@ class BacktestingAPI(SystemAPI):
         position.CommissionPnL = quantize(sum(lot[3] for lot in lots), self._account_digits_)
         position.SpreadPnL = sum(lot[4] for lot in lots)
         position.SwapPnL = (position.SwapPnL.PnL if position.SwapPnL else 0.0) * (remaining / (remaining + volume))
+        # The position is repriced at the tick, so its gross is what remains after its commission and swap
         net = self._pnl_at_(position, self._tick_, self._conversions_(self._tick_)[1])
         position.GrossPnL = net - position.CommissionPnL.PnL - position.SwapPnL.PnL
         position.NetPnL = net
@@ -1971,7 +1983,7 @@ class BacktestingAPI(SystemAPI):
     def _fill_order_(self, order: OrderAPI, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> None:
         """Fills a pending order at the tick that triggered it, or closes it.
 
-        A stop-limit whose tick is already beyond its limit is cancelled, and an order the account cannot afford is rejected with
+        A stop-limit whose tick is already beyond its limit is canceled, and an order the account cannot afford is rejected with
         no fill, as cTrader removes it. A filled order opens its position, its levels staying relative to the fill when they moved with the order.
 
         Args:
@@ -2224,6 +2236,7 @@ class BacktestingAPI(SystemAPI):
         covered = all(first <= datetime_to_epoch(tick.Timestamp.DateTime) <= last for tick in extremes)
         if self._positions_ and not covered:
             longs, shorts = any(position.Direction == Direction.Buy for position in self._positions_.values()), any(position.Direction == Direction.Sell for position in self._positions_.values())
+            # Only the extremes a position can reach are searched: ask highs for shorts and bid lows for longs
             ask_high, ask_low = (low + int(np.argmax(asks[low:high])), low + int(np.argmin(asks[low:high]))) if shorts else (low, low)
             bid_high, bid_low = (low + int(np.argmax(bids[low:high])), low + int(np.argmin(bids[low:high]))) if longs else (low, low)
             points = (low, ask_high, bid_high, ask_low, bid_low, high - 1)
@@ -2232,6 +2245,7 @@ class BacktestingAPI(SystemAPI):
         rates = [[None if rate != rate else float(rate) for rate in column] for column in self._rates_(stamps[index], asks[index], bids[index])]
         ticks = {int(at): TickAPI(Security=self._security_, Timestamp=epoch_to_datetime(int(stamps[at])), Ask=float(asks[at]), Bid=float(bids[at]), AskBaseConversion=rates[0][k], BidBaseConversion=rates[1][k], AskQuoteConversion=rates[2][k], BidQuoteConversion=rates[3][k], Volume=1.0) for k, at in enumerate(index)}
         opened, high_ask, high_bid, low_ask, low_bid, closed = (ticks[point] for point in points)
+        # The bar's own extremes lie inside the segment, so they stand in for the ones searched
         if self._positions_ and covered: high_ask, high_bid, low_ask, low_bid = extremes
         return BarAPI(Security=self._security_, Timeframe=self._timeframe_, Timestamp=bar.Timestamp.DateTime, GapPoint=bar.GapPoint, OpenPoint=PointAPI(AskTick=opened, MidTick=opened, BidTick=opened),
                       HighPoint=PointAPI(AskTick=high_ask, BidTick=high_bid), LowPoint=PointAPI(AskTick=low_ask, BidTick=low_bid), ClosePoint=PointAPI(AskTick=closed, MidTick=closed, BidTick=closed), Volume=float(high - low))
@@ -2243,6 +2257,7 @@ class BacktestingAPI(SystemAPI):
             stamp: The instant.
         """
         self._roll_through_(self._walked_, stamp)
+        # The bar was already cut at this instant
         if self._segmented_ and self._mark_ == stamp: return
         segment = self._segment_(self._walked_, self._mark_, stamp)
         if segment is not None:
@@ -2367,6 +2382,7 @@ class BacktestingAPI(SystemAPI):
             A boolean, or an array of them, true where an armed level can be reached.
         """
         pad, reach = 10.0 ** -self._digits_, False
+        # Each armed level is tested with a margin of one price digit, so rounding can only add ticks to walk, never drop one
         if self._ask_above_ is not None: reach = reach | (ask_high >= self._ask_above_ - pad)
         if self._ask_below_ is not None: reach = reach | (ask_low <= self._ask_below_ + pad)
         if self._bid_above_ is not None: reach = reach | (bid_high >= self._bid_above_ - pad)
@@ -2381,6 +2397,7 @@ class BacktestingAPI(SystemAPI):
             if position is None or position.StopLossPrice is None: continue
             if position.Direction == Direction.Buy: reach = reach | (bid_high >= position.StopLossPrice.Price + distance + pad / 2)
             else: reach = reach | (ask_low <= position.StopLossPrice.Price - distance - pad / 2)
+        # Equity is linear in bid and ask, so its lowest point over the range is checked against the stop-out floor without walking the ticks
         exposure = self._exposure_()
         if exposure is not None:
             base, longs, shorts, floor = exposure
@@ -2434,6 +2451,7 @@ class BacktestingAPI(SystemAPI):
         while cursor < size:
             if version != self._arm_version_:
                 version = self._arm_version_
+                # Candidates depend only on what is armed, so they are found again only when an action changes it
                 candidates, expiry = np.flatnonzero(self._reachable_(bid, bid, ask_low, ask_high)), self._expiry_()
                 if expiry is not None: candidates = np.union1d(candidates, np.flatnonzero(times >= expiry)[:1])
                 pointer = int(np.searchsorted(candidates, cursor, side="left"))
@@ -2460,6 +2478,7 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The tape of the open, the highs, the lows and the close of each bar, each tick once, in time order.
         """
+        # Sorting the six indexes of each bar puts its points in time order, and keeping the changed ones drops a tick that serves as several
         rows = np.sort(np.column_stack((bars["Open"].to_numpy(), bars["HighAsk"].to_numpy(), bars["HighBid"].to_numpy(), bars["LowAsk"].to_numpy(), bars["LowBid"].to_numpy(), bars["Close"].to_numpy())), axis=1)
         distinct = np.ones(rows.shape, dtype=bool)
         distinct[:, 1:] = rows[:, 1:] != rows[:, :-1]
@@ -2480,6 +2499,7 @@ class BacktestingAPI(SystemAPI):
         Yields:
             The ticks as `(time, ask, bid)`, each preceded by its time when paced.
         """
+        # The gate asks the filter's question of the whole bar, so a bar nothing can reach is skipped without touching its ticks
         if self._auto_:
             if not self._gate_(bar):
                 self._skipped_ += 1
@@ -2655,6 +2675,7 @@ class BacktestingAPI(SystemAPI):
             self.ledger.settle()
             return
         if self._dataset_.ExecutionBars: self.book.update_data(self._dataset_.ExecutionBars[-1])
+        # Rolls up to the end of the run are charged before the closing commission, as cTrader settles the open positions
         self._accrue_(datetime_to_epoch(self._stop_))
         if not self._positions_ or self._tick_ is None: return
         for position in self._positions_.values(): self.book.charge(position, commission=self._fee_(position.Volume, self._tick_))

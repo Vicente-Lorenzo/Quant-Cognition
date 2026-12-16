@@ -45,6 +45,7 @@ class LifecycleAPI(EngineAPI):
         ])
         self._routes_ = [self._machines_, *([system, strategy or self._dummy_(), signal or self._dummy_(), risk or self._dummy_(), *portfolio] for strategy, signal, risk in lanes)]
         self._route_ = self._machines_
+        # Termination looks at every machine of every lane, not only the focused route
         self._every_ = self._machines_ if len(self._routes_) == 1 else [*self._machines_, *(machine for route in self._routes_[1:] for machine in route[1:4])]
         self._tags_ = tuple(tags) if tags else (None,)
         self._tag_ = self._tags_[0]

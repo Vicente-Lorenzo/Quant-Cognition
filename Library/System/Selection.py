@@ -81,6 +81,7 @@ def select(scored: list, mode: Union[str, SelectionMode] = SelectionMode.Best,
     if resolved is SelectionMode.Mean: return _nearest_(ranked, fmean(score for _, score in ranked))
     if resolved is SelectionMode.Median: return _nearest_(ranked, median(score for _, score in ranked))
     if adjacency is None: return max(ranked, key=lambda entry: entry[1])
+    # A plateau score averages a candidate with its neighbors, so a lone peak loses to a broad one
     company = adjacency([item for item, _ in ranked])
     lookup = {getattr(item, "index", index): score for index, (item, score) in enumerate(ranked)}
     best, summit = None, None

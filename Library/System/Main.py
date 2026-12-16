@@ -301,6 +301,7 @@ class SystemCommandAPI(CommandAPI):
         Returns:
             Each ticker once, in that order and so with the chart first; a repeated ticker keeps the spelling of the later list.
         """
+        # The chart comes first and each ticker appears once, whichever way it was spelled
         spelled = {TickerAPI.normalize(name): name for name in [*reversed(defaults), *reversed([chart, *given])]}
         return [spelled[key] for key in dict.fromkeys(TickerAPI.normalize(name) for name in [chart, *defaults, *given])]
 
@@ -503,6 +504,7 @@ class SystemCommandAPI(CommandAPI):
         args.run = str(folder)
         log.file.set_path(folder)
         log.file.set_name("Run")
+        # A bare --profile writes into the run's output folder
         if args.profile is True: args.profile = str(folder / SystemAPI.OUTPUT)
         @timer
         @log.guard
@@ -540,6 +542,7 @@ class SystemCommandAPI(CommandAPI):
                     with system:
                         system.run()
             except Exception:
+                # A live run that failed before binding the channel tells the cBot, which would otherwise wait for it
                 if not bound and getattr(args, "iid", None): RealtimeAPI.refuse(args.iid, log)
                 raise
         if args.profile: profiler(execute, args.profile)()

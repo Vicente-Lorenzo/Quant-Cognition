@@ -218,7 +218,7 @@ class RealtimeAPI(SystemAPI):
         """Tells the cBot to shut down before the run starts.
 
         It reads until the cBot's first `Complete`, takes its process id for the watchdog and answers with `Shutdown`; a cBot that
-        no longer answers is left alone.
+        does not answer is left alone.
 
         Args:
             transport: The bound transport.
@@ -327,6 +327,7 @@ class RealtimeAPI(SystemAPI):
             update_id, self._detached_ = self._uids_.popleft()
             self._replaying_ = True
             return update_id
+        # Replayed updates are done: the actions wanted while down are decided now, before the first live update
         if self._restored_:
             self._restored_ = False
             self._pending_ = self._resume_() + self._pending_
@@ -558,6 +559,7 @@ class RealtimeAPI(SystemAPI):
         """
         if self._replaying_: return self._args_.popleft(), self._args_.popleft()
         pos = self.receive_update_position(offset)
+        # The trade follows the position in the same message: its fixed 102 bytes, the label's length prefix and the label
         trade_offset = offset + 102 + 2 + (len(pos.Label.encode('utf-8')) if pos.Label else 0)
         trade = self.receive_update_trade(trade_offset)
         return pos, trade
@@ -737,6 +739,7 @@ class RealtimeAPI(SystemAPI):
         if len(database) < state.Window:
             self._log_.debug(lambda: f"Phase Warmup: Database Insufficient · {len(database)} of {state.Window} Bars{self._lane_note_()}")
             return False
+        # A gap longer than a bar plus a market closure means missing history, so the stored bars cannot be joined to the stream
         horizon = self._warmup_horizon_()
         sequence = [*database, state.Bars[0].Timestamp.DateTime]
         for earlier, later in zip(sequence, sequence[1:]):
@@ -783,6 +786,7 @@ class RealtimeAPI(SystemAPI):
         self._latest_ = self._db_.first(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task:', order='"Sequence" DESC', parameters={"task": self._deployment_})
         self._sequence_ = self._latest_["Sequence"] if self._latest_ is not None else 0
         self._saved_ = json.loads(self._latest_["State"]) if self._latest_ is not None else None
+        # Old snapshots are pruned at load, always keeping the latest one
         if self._latest_ is not None: self._db_.remove(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task: AND "Sequence" < :sequence: AND "CreatedAt" < :horizon:', parameters={"task": self._deployment_, "sequence": self._sequence_, "horizon": utc_now() - timedelta(days=PruneAPI.DAYS)})
         self._guard_ = GuardAPI(DeploymentAPI.limits(self._settings_))
         self._notification_ = NotificationAPI(database=self._database_)
@@ -981,7 +985,9 @@ class RealtimeAPI(SystemAPI):
         if reconcile.Problems: self._halt_(" · ".join(reconcile.Problems))
         crossed = self._crossed_(created, utc_now())
         bars = sorted(self._missed_, key=lambda item: (item[0], item[1]))
+        # The account's balance already includes the trades closed while down, which replay as updates, so they are taken out to avoid counting them twice
         if self.account is not None: self.account.Balance -= sum(event["Trade"]["NetPnL"] for event in events if event["Trade"] is not None)
+        # Denials are replayed first; the other events and the missed bars are then merged in time order, bars before events at the same instant
         denials = [event for event in events if event["Update"] == "Denied"]
         for event in denials: self._replayed_(event)
         queue = [(event["Time"], 1, event) for event in events + crossed if event["Update"] != "Denied"] + [(moment, 0, (moment, index, name, bar)) for moment, index, name, bar in bars]
@@ -1100,10 +1106,13 @@ class RealtimeAPI(SystemAPI):
         for action in actions:
             if action.ActionID.name.startswith("Open") and getattr(action, "Reference", MISSING) is None: action.Reference = uuid.uuid4().hex[:16]
             if action.ActionID.name.endswith("Target"): self._targets_.setdefault(action.Security or self.lanes[0].Ticker, {})[action.ActionID.name] = action.record()
+        # The snapshot is written before the actions go out, so a restart knows what was sent
         state = json.dumps({**self.capture(), "Targets": self._targets_, "Guard": self._guard_.memory()}, default=self._jsonable_, separators=(",", ":"))
         outbox = [action.record() for action in actions if self._trading_(action)]
+        # An unchanged state with nothing to send needs no new snapshot
         if state == self._written_ and not outbox: return True
         try:
+            # The layout is fixed once the machines exist, so it is computed once
             if self._layout_ is None: self._layout_ = self.layout()
             SnapshotAPI(Task=self._deployment_, Sequence=self._sequence_ + 1, Run=self._run_.name if self._run_ is not None else self._iid_, CreatedAt=utc_now(), Layout=self._layout_, State=state, Actions=json.dumps(outbox, default=self._jsonable_, separators=(",", ":")) if outbox else None, db=self._db_).save(by="Deployment")
         except Exception as error:
@@ -1113,6 +1122,7 @@ class RealtimeAPI(SystemAPI):
             return False
         self._sequence_ += 1
         self._written_ = state
+        # New positions stay refused while the snapshot cannot be written, so none exists that a restart could not recover
         if self._unsaved_: self._notify_(Severity.Info, "Snapshot saved again · new positions allowed")
         self._unsaved_ = False
         return True
@@ -1178,6 +1188,7 @@ class RealtimeAPI(SystemAPI):
             """
             state, security = self._warmups_[self._lane_], self.security
             timeframe = self._timeframes_.get(update.Market.Name)
+            # Bars of coarser markets that stream during warmup are buffered and spliced onto the stored history afterwards
             if timeframe is not None and timeframe.UID != self._timeframe_.UID:
                 state.Buffers.setdefault(update.Market.Name, []).append(update.Bar)
                 return

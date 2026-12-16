@@ -67,6 +67,7 @@ class GuardAPI:
             The day's opening balance.
         """
         day = now.replace(tzinfo=ZoneInfo("UTC")).astimezone(self._zone_).date()
+        # The day changes at midnight of the guard's zone, and the balance at that moment is the day's opening
         if day != self._day_: self._day_, self._opening_ = day, balance
         return self._opening_
 
