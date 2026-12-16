@@ -5,9 +5,11 @@ a missing or broken standard error fallback, unbalanced contexts, and unusual me
 None, non-string).
 """
 import sys
+import threading
 
 import pytest
 
+from Library.Utility.Service import ServiceAPI
 from Library.Logging import LoggerAPI, LoggingAPI, VerboseLevel, VolumeAPI
 
 def test_raising_lambda_never_propagates(recorder):
@@ -287,3 +289,20 @@ def test_non_string_message_is_rendered(recorder):
     recorder.set_level(VerboseLevel.Debug)
     LoggingAPI("Number").info(lambda: 42)
     assert "42" in recorder.written[0]
+
+def test_a_service_collected_while_the_file_is_locked_never_waits_for_it():
+    """Collecting a service on one thread ends although another thread holds the file sink's lock, as it does while it starts the upload thread."""
+    class IdleServiceAPI(ServiceAPI):
+        """A service that never connected."""
+
+        def disconnected(self) -> bool:
+            """Returns True."""
+            return True
+
+    LoggingAPI.file.set_level(VerboseLevel.Debug)
+    service = IdleServiceAPI()
+    collector = threading.Thread(target=service.__del__, daemon=True)
+    with LoggingAPI.file._lock_:
+        collector.start()
+        collector.join(5)
+        assert not collector.is_alive()

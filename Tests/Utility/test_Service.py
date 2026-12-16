@@ -84,3 +84,13 @@ def test_collecting_a_child_leaves_the_shared_connection_open():
     gc.collect()
     assert parent.connected()
     parent.disconnect()
+
+def test_collecting_an_open_parent_closes_it_without_a_log_line(records):
+    """The finalizer closes a connection left open and writes nothing, since it may run while a sink is locked."""
+    closed = []
+    service = DummyServiceAPI()
+    service.Open = True
+    service._disconnect_ = lambda: closed.append(True)
+    records.clear()
+    service.__del__()
+    assert closed == [True] and len(records) == 0
