@@ -1,3 +1,4 @@
+"""Tests of the book API: accounts, account details, positions, orders, trades, PnL and cash flow, including trade paging."""
 import pytest
 from datetime import datetime, timezone
 
@@ -15,6 +16,7 @@ from Library.Spotware.Messages import (
 )
 
 def test_accounts_parses_response(spotware):
+    """The accounts frame holds one row per account of the access token, and the request carries that token."""
     res = ProtoOAGetAccountListByAccessTokenRes()
     res.accessToken = "tok"
     a = res.ctidTraderAccount.add(); a.ctidTraderAccountId = 1001; a.isLive = False; a.traderLogin = 9001
@@ -27,6 +29,7 @@ def test_accounts_parses_response(spotware):
     assert type(spotware._sent_[0]).__name__ == "ProtoOAGetAccountListByAccessTokenReq"
     assert spotware._sent_[0].accessToken == "test_token"
 def test_account_scales_balance_by_money_digits(spotware):
+    """The account detail scales the balance and leverage and decodes the account type and margin mode."""
     res = ProtoOATraderRes()
     res.ctidTraderAccountId = 123
     t = res.trader
@@ -60,6 +63,7 @@ def test_account_scales_balance_by_money_digits(spotware):
     assert df["Leverage"][0] == pytest.approx(100.0)
     assert df["MoneyDigits"][0] == 2
 def test_position_filters_by_id(spotware):
+    """Requesting one position by ID returns only that position, with its symbol and direction."""
     res = ProtoOAReconcileRes()
     res.ctidTraderAccountId = 123
     p1 = res.position.add()
@@ -104,6 +108,7 @@ def test_position_filters_by_id(spotware):
     assert df["Direction"][0] == "Sell"
     assert type(spotware._sent_[0]).__name__ == "ProtoOAReconcileReq"
 def test_positions_parses_reconcile(spotware):
+    """Positions decode from the reconcile response, with volume, price, commission and margin scaled."""
     res = ProtoOAReconcileRes()
     res.ctidTraderAccountId = 123
     p = res.position.add()
@@ -136,6 +141,7 @@ def test_positions_parses_reconcile(spotware):
     assert df["CommissionPnL"][0] == pytest.approx(-2.0)
     assert df["UsedMargin"][0] == pytest.approx(500.0)
 def test_order_fetches_single_by_id(spotware):
+    """Requesting one order by ID sends an order-details request and returns one row."""
     res = ProtoOAOrderDetailsRes()
     res.ctidTraderAccountId = 123
     o = res.order
@@ -162,6 +168,7 @@ def test_order_fetches_single_by_id(spotware):
     assert type(sent).__name__ == "ProtoOAOrderDetailsReq"
     assert sent.orderId == 42
 def test_orders_pending_via_reconcile(spotware):
+    """Pending orders come from a reconcile request."""
     res = ProtoOAReconcileRes()
     res.ctidTraderAccountId = 123
     o = res.order.add()
@@ -186,6 +193,7 @@ def test_orders_pending_via_reconcile(spotware):
     assert df["Direction"][0] == "Sell"
     assert type(spotware._sent_[0]).__name__ == "ProtoOAReconcileReq"
 def test_orders_historical_with_range(spotware):
+    """Orders over a time range come from an order-list request that carries the start time."""
     res = ProtoOAOrderListRes()
     res.ctidTraderAccountId = 123
     o = res.order.add()
@@ -214,6 +222,7 @@ def test_orders_historical_with_range(spotware):
     assert type(spotware._sent_[0]).__name__ == "ProtoOAOrderListReq"
     assert spotware._sent_[0].fromTimestamp == 1577836800000
 def test_trade_filters_single_closing_deal_by_id(spotware):
+    """Requesting one trade by ID returns only that closing deal, with the direction of its position."""
     res = ProtoOADealListRes()
     res.ctidTraderAccountId = 123
     other = res.deal.add()
@@ -273,6 +282,7 @@ def test_trade_filters_single_closing_deal_by_id(spotware):
     sent = spotware._sent_[0]
     assert type(sent).__name__ == "ProtoOADealListReq"
 def test_trades_filters_to_closing_deals(spotware):
+    """Trades keep only the closing deals and derive entry and exit prices, PnL components and exit balance in money units."""
     res = ProtoOADealListRes()
     res.ctidTraderAccountId = 123
     opening = res.deal.add()
@@ -338,6 +348,7 @@ def test_trades_filters_to_closing_deals(spotware):
     assert sent.maxRows == 1000
     assert sent.fromTimestamp == 1577836800000
 def test_pnl_scales_by_money_digits(spotware):
+    """Unrealized PnL values are scaled by the money digits."""
     res = ProtoOAGetPositionUnrealizedPnLRes()
     res.ctidTraderAccountId = 123
     res.moneyDigits = 2
@@ -352,6 +363,7 @@ def test_pnl_scales_by_money_digits(spotware):
     assert df["GrossPnL"][0] == pytest.approx(125.0)
     assert df["NetPnL"][0] == pytest.approx(123.0)
 def test_cashflow_parses_entries(spotware):
+    """Cash flow entries decode balance and delta in money units and the operation type by name."""
     res = ProtoOACashFlowHistoryListRes()
     res.ctidTraderAccountId = 123
     h = res.depositWithdraw.add()
@@ -372,6 +384,13 @@ def test_cashflow_parses_entries(spotware):
     assert df["OperationType"][0] == "Withdraw"
     assert type(spotware._sent_[0]).__name__ == "ProtoOACashFlowHistoryListReq"
 def _closing_(res, deal_id, stamp):
+    """Adds a closing deal of position 555 to a deal-list response.
+
+    Args:
+        res: The deal-list response to extend.
+        deal_id: The deal ID, also used as the order ID.
+        stamp: The create, execution and last-update timestamp.
+    """
     d = res.deal.add()
     d.dealId, d.orderId, d.positionId, d.volume, d.filledVolume, d.symbolId = deal_id, deal_id, 555, 1000, 1000, 1
     d.createTimestamp = d.executionTimestamp = d.utcLastUpdateTimestamp = stamp
@@ -380,35 +399,50 @@ def _closing_(res, deal_id, stamp):
     close.entryPrice, close.grossProfit, close.swap, close.commission, close.balance = 1.04, 100, 0, 0, 1000000
     close.quoteToDepositConversionRate, close.closedVolume, close.balanceVersion = 1.0, 1000, 2
 def _page_(stamps, more):
+    """Builds a deal-list page of closing deals.
+
+    Args:
+        stamps: The timestamps, one closing deal each, also used as their IDs.
+        more: Whether the page reports more data.
+
+    Returns:
+        The response message.
+    """
     res = ProtoOADealListRes()
     res.ctidTraderAccountId = 123
     for stamp in stamps: _closing_(res, stamp, stamp)
     res.hasMore = more
     return res
 def test_trades_follow_has_more_backwards_through_a_newest_first_listing(spotware):
+    """While a page reports more data, trades request the next page ending at the oldest stamp, and a deal listed twice is kept once."""
     spotware._responses_.extend([_page_([1577923203000, 1577923202000], True), _page_([1577923202000, 1577923201000], False)])
     df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=2)
     assert sorted(df["TradeID"].to_list()) == [1577923201000, 1577923202000, 1577923203000]
     assert spotware._sent_[1].toTimestamp == 1577923202000 and spotware._sent_[1].fromTimestamp == spotware._sent_[0].fromTimestamp
 def test_trades_step_past_a_page_the_inclusive_bound_serves_again(spotware):
+    """When the inclusive end bound returns the same page again, the next request moves the bound back by one millisecond."""
     spotware._responses_.extend([_page_([1577923203000], True), _page_([1577923203000], True), _page_([1577923202000], True), _page_([1577923202000], True), _page_([1577923201000], False)])
     df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert sorted(df["TradeID"].to_list()) == [1577923201000, 1577923202000, 1577923203000]
     assert [sent.toTimestamp for sent in spotware._sent_[1:4]] == [1577923203000, 1577923202999, 1577923202000]
 def test_trades_lower_the_bound_even_when_a_page_ignores_it(spotware):
+    """The end bound keeps moving back one millisecond at a time even when the server keeps returning the same page."""
     spotware._responses_.extend([_page_([1577923203000], True), _page_([1577923203000], True), _page_([1577923203000], True), _page_([], True)])
     df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert df["TradeID"].to_list() == [1577923203000]
     assert [sent.toTimestamp for sent in spotware._sent_[1:]] == [1577923203000, 1577923202999, 1577923202998]
 def test_trades_stop_on_an_empty_page(spotware):
+    """Paging stops at an empty page."""
     spotware._responses_.extend([_page_([1577923201000], True), _page_([], True)])
     df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert df["TradeID"].to_list() == [1577923201000] and len(spotware._sent_) == 2
 def test_trades_stop_once_the_bound_passes_the_start(spotware):
+    """Paging stops once the end bound reaches the start time."""
     spotware._responses_.extend([_page_([1577836800000], True), _page_([1577836800000], True)])
     df = spotware.book.trades(start=datetime(2020, 1, 1), stop=datetime(2020, 1, 3), rows=1)
     assert df["TradeID"].to_list() == [1577836800000] and len(spotware._sent_) == 2
 def test_trade_net_pnl_is_summed_in_money_units_before_it_is_decoded(spotware):
+    """Net PnL is summed as integers in money units and then scaled, so it carries no float rounding error."""
     res = _page_([1577923201000], False)
     res.deal[0].closePositionDetail.grossProfit, res.deal[0].closePositionDetail.commission = -2, -10
     spotware._responses_.append(res)

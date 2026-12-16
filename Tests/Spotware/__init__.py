@@ -1,0 +1,1 @@
+"""Tests of the Spotware package: the client, token, universe, market, book, execution and streaming APIs against a fake connection."""

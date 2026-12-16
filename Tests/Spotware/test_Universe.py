@@ -1,3 +1,4 @@
+"""Tests of the universe API: tickers, ticker details, assets, classes, categories and the catalog."""
 import pytest
 
 import Library.Market
@@ -11,6 +12,17 @@ from Library.Spotware.Messages import (
 )
 
 def _add_symbol(response, symbol_id, name, asset_base=10, asset_quote=20, category=5, archived=False):
+    """Adds a symbol to a symbols-list response, either a light symbol or an archived one.
+
+    Args:
+        response: The symbols-list response to extend.
+        symbol_id: The symbol ID.
+        name: The symbol name.
+        asset_base: The base asset ID, for a light symbol.
+        asset_quote: The quote asset ID, for a light symbol.
+        category: The symbol category ID, for a light symbol.
+        archived: True to add an archived symbol instead.
+    """
     if archived:
         s = response.archivedSymbol.add()
         s.symbolId = symbol_id
@@ -26,6 +38,7 @@ def _add_symbol(response, symbol_id, name, asset_base=10, asset_quote=20, catego
         s.symbolCategoryId = category
         s.description = f"{name} desc"
 def test_tickers_parses_light_symbols(spotware):
+    """The tickers frame holds one row per light symbol and the request excludes archived symbols."""
     res = ProtoOASymbolsListRes()
     res.ctidTraderAccountId = 123
     _add_symbol(res, 1, "EURUSD")
@@ -40,6 +53,7 @@ def test_tickers_parses_light_symbols(spotware):
     assert sent.ctidTraderAccountId == 123
     assert sent.includeArchivedSymbols is False
 def test_tickers_includes_archived_when_flag_set(spotware):
+    """With the archived flag the tickers include archived symbols and the request asks for them."""
     res = ProtoOASymbolsListRes()
     res.ctidTraderAccountId = 123
     _add_symbol(res, 1, "ACTIVE")
@@ -50,10 +64,12 @@ def test_tickers_includes_archived_when_flag_set(spotware):
     assert set(df["Symbol"].to_list()) == {1, 99}
     assert spotware._sent_[0].includeArchivedSymbols is True
 def test_tickers_empty_response(spotware):
+    """An empty response gives an empty frame."""
     spotware._responses_.append(ProtoOASymbolsListRes())
     df = spotware.universe.tickers()
     assert len(df) == 0
 def test_ticker_detail_fetch(spotware):
+    """A ticker detail decodes digits, pip position, volumes and commission type into a one-row frame."""
     res = ProtoOASymbolByIdRes()
     s = res.symbol.add()
     s.symbolId = 1
@@ -79,6 +95,7 @@ def test_ticker_detail_fetch(spotware):
     sent = spotware._sent_[0]
     assert list(sent.symbolId) == [1]
 def test_ticker_detail_multiple_ids(spotware):
+    """A detail request with several IDs sends them all and returns one row each."""
     res = ProtoOASymbolByIdRes()
     a = res.symbol.add()
     a.symbolId = 1; a.digits = 5; a.pipPosition = 4
@@ -89,6 +106,7 @@ def test_ticker_detail_multiple_ids(spotware):
     assert len(df) == 2
     assert list(spotware._sent_[0].symbolId) == [1, 2]
 def test_assets(spotware):
+    """The assets frame holds the ID and the name of each asset."""
     res = ProtoOAAssetListRes()
     a = res.asset.add(); a.assetId = 1; a.name = "USD"; a.displayName = "US Dollar"; a.digits = 2
     b = res.asset.add(); b.assetId = 2; b.name = "EUR"; b.displayName = "Euro"; b.digits = 2
@@ -98,6 +116,7 @@ def test_assets(spotware):
     assert df["Name"].to_list() == ["USD", "EUR"]
     assert df["AssetId"].to_list() == [1, 2]
 def test_asset_classes(spotware):
+    """The classes frame holds the ID and the name of each asset class."""
     res = ProtoOAAssetClassListRes()
     c = res.assetClass.add(); c.id = 1; c.name = "Forex"
     d = res.assetClass.add(); d.id = 2; d.name = "Metals"
@@ -107,6 +126,7 @@ def test_asset_classes(spotware):
     assert df["AssetClassId"].to_list() == [1, 2]
     assert df["Name"].to_list() == ["Forex", "Metals"]
 def test_categories(spotware):
+    """The categories frame holds the ID, the asset class ID and the name of each category."""
     res = ProtoOASymbolCategoryListRes()
     c = res.symbolCategory.add(); c.id = 10; c.assetClassId = 1; c.name = "Major"
     d = res.symbolCategory.add(); d.id = 11; d.assetClassId = 1; d.name = "Minor"
@@ -117,6 +137,7 @@ def test_categories(spotware):
     assert df["AssetClassId"].to_list() == [1, 1]
     assert df["Name"].to_list() == ["Major", "Minor"]
 def test_catalog_decodes_percentage_and_minimum_commission(spotware):
+    """The catalog decodes the commission mode and rate, the minimum commission and its asset of a currency pair and an index."""
     symbols = ProtoOASymbolsListRes()
     _add_symbol(symbols, 1, "EURUSD", asset_base=10, asset_quote=20, category=5)
     _add_symbol(symbols, 2, "US 500", asset_base=30, asset_quote=20, category=6)
