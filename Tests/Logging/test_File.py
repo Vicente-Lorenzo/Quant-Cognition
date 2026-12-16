@@ -231,15 +231,21 @@ def test_retention_ignores_foreign_extensions(tmp_path):
     assert other.exists()
 
 def test_lock_blocks_destination_changes(tmp_path):
-    """A locked sink ignores its setters, so its folder does not move."""
-    LoggingAPI.file.set_path(tmp_path)
-    LoggingAPI.file.lock()
-    LoggingAPI.file.set_path(tmp_path / "elsewhere")
-    LoggingAPI.file.set_name("Other")
-    LoggingAPI.file.set_rotation(size=1)
-    LoggingAPI.file.set_retention(days=1)
-    assert LoggingAPI.file.Directory == tmp_path
-    LoggingAPI.file.unlock()
+    """A locked sink ignores every destination setter: its volume, folder, name, extension, rotation and retention stay put."""
+    sink = LoggingAPI.file
+    sink.set_path(tmp_path)
+    before = (sink.Volume, sink.Directory, sink.Filename, sink.Extension, sink.Distinct, sink.Rotation, sink.Retention)
+    sink.lock()
+    try:
+        sink.set_volume(VolumeAPI(tmp_path / "volume"))
+        sink.set_path(tmp_path / "elsewhere")
+        sink.set_name("Other")
+        sink.set_extension("txt")
+        sink.set_distinct(not before[4])
+        sink.set_rotation(size=1, count=1)
+        sink.set_retention(days=1)
+        assert (sink.Volume, sink.Directory, sink.Filename, sink.Extension, sink.Distinct, sink.Rotation, sink.Retention) == before
+    finally: sink.unlock()
 
 def test_changing_path_reopens_on_the_new_target(tmp_path, lines):
     """Changing the path of an open sink sends the next record to the new folder."""

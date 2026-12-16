@@ -273,13 +273,16 @@ def test_interval_has_a_floor(storage):
     assert storage.Interval >= 0.1
 
 def test_lock_blocks_the_setters(storage):
-    """A locked sink ignores `set_interval`."""
+    """A locked sink ignores `set_interval` and `set_limit`."""
     storage.set_interval(1.0)
+    storage.set_limit(4096)
     storage.lock()
-    storage.set_interval(9.0)
-    storage.set_limit(1)
-    assert storage.Interval == 1.0
-    storage.unlock()
+    try:
+        storage.set_interval(9.0)
+        storage.set_limit(1)
+        assert storage.Interval == 1.0
+        assert storage.Limit == 4096
+    finally: storage.unlock()
 
 def test_identifier_tracks_the_record(storage):
     """`Identifier` is None while detached and the row's UID once attached."""
@@ -471,6 +474,21 @@ def test_flush_writes_what_is_queued(storage):
     storage.flush()
     assert "Queued" in record.Content
     assert record.StoppedAt is None
+
+def test_flush_is_bounded_while_the_writer_hangs(storage, diagnostics):
+    """`flush`, which terminate() and leaving the context call before detach(), gives up on a writer stuck on the row."""
+    storage.set_level(VerboseLevel.Warning)
+    _attach_(storage, interval=10.0)
+    storage.open()
+    # The held lock stands for a writer whose database write never returns
+    storage._lock_.acquire()
+    try:
+        flusher = threading.Thread(target=storage.flush, daemon=True)
+        flusher.start()
+        flusher.join(timeout=15.0)
+        assert not flusher.is_alive()
+    finally: storage._lock_.release()
+    assert len(diagnostics.matching("Storage Flush: Failed · Timeout")) == 1
 
 def test_the_limit_counts_characters(storage):
     """The content limit counts characters rather than bytes, and records past it are still counted."""

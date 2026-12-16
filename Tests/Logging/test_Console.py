@@ -31,9 +31,12 @@ def test_every_level_has_a_distinct_color(level, color):
     assert getattr(LoggingAPI.console, color) in line
 
 def test_colors_are_distinct_across_levels():
-    """No two levels share a rendered name in the palette."""
-    palette = {LoggingAPI.console._palette_[level] for level in LoggingAPI.console._palette_}
-    assert len(palette) == len(LoggingAPI.console._palette_)
+    """No two levels share a color: each palette entry's escape sequence, its level name and reset removed, is unique."""
+    palette = LoggingAPI.console._palette_
+    # The name alone would make every entry unique, so only the color part before it is compared
+    colors = {palette[level].split(level.name)[0] for level in palette}
+    assert all(color.startswith("\033[") for color in colors)
+    assert len(colors) == len(palette)
 
 def test_color_is_disabled_when_not_a_tty(monkeypatch):
     """A redirected output, which is not a terminal, gets no color."""

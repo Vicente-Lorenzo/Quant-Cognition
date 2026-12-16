@@ -146,6 +146,18 @@ def test_standard_raise_exceptions_is_disabled():
     LoggingAPI.install(hooks=False, stdlib=True)
     assert logging.raiseExceptions is False
 
+def test_isolation_restores_the_error_switch_and_the_console_color(tmp_path):
+    """The `isolate` fixture puts back `logging.raiseExceptions`, which install() turns off, and the console's color."""
+    from Tests.Logging.conftest import isolate
+    before = (logging.raiseExceptions, LoggingAPI.console._color_)
+    # A nested run of the fixture: its teardown must undo what the body changed
+    run = isolate.__wrapped__(tmp_path)
+    next(run)
+    LoggingAPI.install(hooks=False, stdlib=True)
+    LoggingAPI.console.set_color(not before[1])
+    next(run, None)
+    assert (logging.raiseExceptions, LoggingAPI.console._color_) == before
+
 class ShellAPI:
     """A stand-in for the running IPython shell that keeps the installed cell handler and what it was asked to show."""
 

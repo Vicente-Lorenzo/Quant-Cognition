@@ -303,15 +303,19 @@ def test_mirror_rotation_never_resends_a_part_already_sent(handle, tmp_path, eve
     assert "Second Record" in handle.text(volume.Key)
 
 def test_mirror_keys_are_distinct_per_host_process_and_start(handle, monkeypatch):
-    """Two hosts whose processes share an id, as containers do, still get different keys."""
-    monkeypatch.setattr(os, "getpid", lambda: 1)
+    """Changing only the host, only the process id or only the start time gives a new key: none of the three may be dropped."""
+    # A baseline, then one variant per component, each differing from the baseline in that component alone
+    starts = {"early": 1767225600.0, "late": 1767225601.0}
     keys = set()
-    for host in ("pod-a", "pod-b"):
+    for host, pid, start in (("pod-a", 1, "early"), ("pod-b", 1, "early"), ("pod-a", 2, "early"), ("pod-a", 1, "late")):
         monkeypatch.setattr("Library.Logging.Volume.find_host", lambda host=host: host)
+        monkeypatch.setattr(os, "getpid", lambda pid=pid: pid)
+        monkeypatch.setattr("Library.Logging.Volume.time", lambda start=start: starts[start])
         volume = MirrorAPI(lambda: handle, "Logs")
         volume._name_ = "Test.log"
+        assert f".{host}.{pid}.{volume._moment_(starts[start])}." in volume.Key
         keys.add(volume.Key)
-    assert len(keys) == 2 and all(".1." in key for key in keys)
+    assert len(keys) == 4
 
 def test_mirror_reports_an_outage_once_and_recovers(handle, tmp_path, diagnostics, eventually):
     """A store that fails for a while is reported once, and its recovery once."""

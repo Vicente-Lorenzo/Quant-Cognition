@@ -232,12 +232,25 @@ class StorageAPI(LoggerAPI):
         """Detaches, so closing the sink always stamps StoppedAt."""
         self.detach()
 
-    def _flush_(self) -> None:
-        """Writes what is queued now, on the caller's thread; StoppedAt stays unset."""
+    def _flush_(self, timeout: float = 5.0) -> None:
+        """
+        Writes what is queued now, on the caller's thread; StoppedAt stays unset.
+
+        The lock waits at most `timeout`, as in detach(): terminate() and leaving the outermost
+        context flush before they close, so a writer stuck on a hung database would otherwise hold
+        up an exiting process before detach()'s own bound applies; a lock timeout is reported.
+
+        Args:
+            timeout: Seconds to wait for the writer to release the row.
+        """
         if self._record_ is None or self._db_ is None: return
-        with self._lock_:
+        if not self._lock_.acquire(timeout=timeout):
+            self._notify_(f"Storage Flush: Failed · Timeout · {timeout}s")
+            return
+        try:
             self._collect_()
             if self._dirty_: self._save_()
+        finally: self._lock_.release()
 
     def _pace_(self) -> None:
         """Never flushes on the hot path: a record must never make its caller write the database."""
