@@ -1,3 +1,4 @@
+"""Tests of `StrategyAPI`: its state machine, update routing to the book and indicators, and subscription defaults."""
 from Library.Utility.Parameter import Parameter
 from Library.Book.Account import AccountAPI
 from Library.Book.Book import BookAPI
@@ -6,17 +7,22 @@ from Library.Strategy.Rule.NNFX import NNFXStrategyAPI
 from Library.Strategy.Strategy import StrategyAPI, StrategyType
 
 class _Stub_(StrategyAPI):
+    """A concrete `StrategyAPI` whose risk and signal management do nothing."""
 
     def risk_management(self) -> None:
+        """Returns no risk management."""
         return None
 
     def signal_management(self) -> None:
+        """Returns no signal management."""
         return None
 
 def test_strategy_type_enum():
+    """`StrategyType` lists its members with their fixed values."""
     assert [(entry.name, entry.value) for entry in StrategyType] == [("NNFX", 2), ("DDPG", 3), ("Trend", 4), ("Test", 5), ("Context", 6), ("Script", 7)]
 
 def test_strategy_builds():
+    """A strategy builds from empty parameters and returns its strategy machine."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     assert strat.risk_management() is None
@@ -24,12 +30,14 @@ def test_strategy_builds():
     assert strat.strategy_management() is not None
 
 def test_strategy_machine_initial_state():
+    """The strategy machine starts in the Initialization state."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     eng = strat.strategy_management()
     assert eng.At.Name == "Initialization"
 
 def test_account_update_sets_book_account():
+    """An account update stores the account on the book."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     eng = strat.strategy_management()
@@ -40,6 +48,7 @@ def test_account_update_sets_book_account():
     assert book.Account is account
 
 def test_security_update_sets_book_security_in_initialization():
+    """A security update in Initialization stores its security on the book."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     eng = strat.strategy_management()
@@ -49,6 +58,7 @@ def test_security_update_sets_book_security_in_initialization():
     assert book.Security is None
 
 def test_execution_transitions_initialization_to_execution():
+    """An execution update moves the machine from Initialization to Execution without initializing the indicators."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     eng = strat.strategy_management()
@@ -64,6 +74,7 @@ def test_execution_transitions_initialization_to_execution():
     sentimental.init_data.assert_not_called()
 
 def test_shutdown_transitions_to_termination_from_initialization():
+    """A shutdown update in Initialization ends the machine in the terminal Termination state."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     eng = strat.strategy_management()
@@ -75,6 +86,7 @@ def test_shutdown_transitions_to_termination_from_initialization():
     assert eng.At.End is True
 
 def test_bar_closed_propagates_to_indicators_and_book():
+    """A closed bar updates the technical, fundamental and sentimental data with the market and the book with the bar."""
     p = Parameter({}, "test.yml")
     strat = _Stub_(p, p, p, p, p, p, p)
     eng = strat.strategy_management()
@@ -92,25 +104,30 @@ def test_bar_closed_propagates_to_indicators_and_book():
     book_mock.update_data.assert_called_with("bar_obj")
 
 def test_strategy_subscription_defaults():
+    """A strategy subscribes to every stream by default."""
     from Library.Protocol.Action import Stream
     assert StrategyAPI.Subscription == Stream.All
     assert _Stub_.Subscription == Stream.All
 
 def test_a_strategy_prices_its_market_at_the_bid_unless_it_declares_otherwise():
+    """A strategy prices its market at the bid by default."""
     from Library.Market.Price import PriceMode
     assert StrategyAPI.Pricing == _Stub_.Pricing == PriceMode.Bid and [mode.value for mode in PriceMode] == [0, 1, 2]
 
 def test_subscribe_action_serializes_actionid_and_bitmask():
+    """A subscribe action serializes to its action ID followed by the stream bitmask."""
     from Library.Protocol.Action import SubscribeActionAPI, ActionID, Stream
     payload = SubscribeActionAPI(Streams=int(Stream.Tick | Stream.BarClosed)).serialize()
     assert payload[0] == ActionID.Subscribe.value
     assert payload[1] == int(Stream.Tick | Stream.BarClosed)
 
 def test_nnfx_strategy_imports():
+    """The NNFX strategy is importable and is a `StrategyAPI`."""
     assert NNFXStrategyAPI is not None
     assert issubclass(NNFXStrategyAPI, StrategyAPI)
 
 def test_opened_stop_order_propagates_to_book():
+    """An opened stop order update opens the order on the book."""
     from unittest.mock import MagicMock
     from Library.Protocol.Update import OpenedBuyStopOrderUpdateAPI, CompleteUpdateAPI
     p = Parameter({}, "test.yml")
@@ -134,6 +151,7 @@ def test_opened_stop_order_propagates_to_book():
     book.open_order.assert_called_once_with(order)
 
 def test_filled_stop_order_transitions_order_to_position():
+    """A filled stop order update closes the order on the book and marks it Filled."""
     from unittest.mock import MagicMock
     from Library.Book.Order import OrderStatus
     from Library.Protocol.Update import FilledBuyStopOrderUpdateAPI, CompleteUpdateAPI
@@ -159,6 +177,7 @@ def test_filled_stop_order_transitions_order_to_position():
     assert order.OrderStatus == OrderStatus.Filled
 
 def test_expired_limit_order_removes_order():
+    """An expired limit order update closes the order on the book and marks it Expired."""
     from unittest.mock import MagicMock
     from Library.Book.Order import OrderStatus
     from Library.Protocol.Update import ExpiredBuyLimitOrderUpdateAPI, CompleteUpdateAPI
