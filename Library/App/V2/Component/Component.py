@@ -162,10 +162,6 @@ class ComponentAPI(ABC):
         component = self.builder(elements, **self.arguments()) if elements else self.builder(**self.arguments())
         return self.serialize([component], hidden)
 
-    def __repr__(self) -> str:
-        """Returns the representation of the built components."""
-        return repr(self.build())
-
 @dataclass(kw_only=True)
 class IconAPI(ComponentAPI):
     """An icon: the icon class goes on as a style class."""
@@ -365,7 +361,8 @@ class ButtonAPI(ComponentAPI):
     def arguments(self) -> dict:
         """Collects the keyword arguments, adding the new-tab target of an external link."""
         kwargs = super().arguments()
-        if self.external is not MISSING: kwargs.update(external_link=self.external, target="_blank")
+        if self.external is not MISSING: kwargs.update(external_link=self.external)
+        if self.external: kwargs.update(target="_blank")
         return kwargs
 
     def build(self) -> list[Component]:
@@ -420,10 +417,10 @@ class ContainerAPI(ComponentAPI):
     invert: bool = MISSING
 
     def __post_init__(self):
-        """Normalizes the elements into a list, reversed when `invert` is set."""
-        if isinstance(self.elements, ComponentAPI): self.elements = [self.elements]
-        elif not isinstance(self.elements, list): self.elements = []
-        if self.invert is not MISSING and self.invert: self.elements = list(reversed(self.elements))
+        """Normalizes the elements, a list, a tuple, one component or none, into a list, reversed when `invert` is set."""
+        if self.elements is MISSING or self.elements is None: self.elements = []
+        elif not isinstance(self.elements, (list, tuple)): self.elements = [self.elements]
+        self.elements = list(reversed(self.elements)) if self.invert else list(self.elements)
         super().__post_init__()
 
     def build(self) -> list[Component]:
