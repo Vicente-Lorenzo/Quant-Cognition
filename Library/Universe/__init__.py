@@ -1,3 +1,4 @@
+"""The Universe: the reference data of what can be traded and where, in tables of categories, providers, tickers, timeframes, securities and their contract terms."""
 from Library.Universe.Universe import UniverseAPI
 from Library.Universe.Category import CategoryAPI
 from Library.Universe.Provider import (

@@ -1,8 +1,10 @@
+"""Tests of `TimeframeAPI`: code normalization, inference and ordering."""
 import pytest
 
 from Library.Universe.Timeframe import Timeframe, TimeframeAPI
 
 def test_timeframe_normalize_exact_matches():
+    """Timeframe normalize exact matches."""
     assert TimeframeAPI.normalize("DAILY") == "D1"
     assert TimeframeAPI.normalize("D") == "D1"
     assert TimeframeAPI.normalize("DAY") == "D1"
@@ -34,12 +36,14 @@ def test_timeframe_normalize_exact_matches():
     assert TimeframeAPI.normalize("1Y") == "Y1"
 
 def test_timeframe_normalize_regex():
+    """Timeframe normalize regex."""
     assert TimeframeAPI.normalize("M15") == "M15"
     assert TimeframeAPI.normalize("15M") == "M15"
     assert TimeframeAPI.normalize("H4") == "H4"
     assert TimeframeAPI.normalize("4H") == "H4"
 
 def test_timeframe_initialization(db):
+    """Timeframe initialization."""
     tf = TimeframeAPI(UID="60", db=db)
     assert tf.UID == "H1"
     assert tf.Unit == "H"
@@ -48,6 +52,7 @@ def test_timeframe_initialization(db):
     assert tf.Name == "Hour"
 
 def test_timeframe_normalize_ticks():
+    """Timeframe normalize ticks."""
     assert TimeframeAPI.normalize("TICK") == "T1"
     assert TimeframeAPI.normalize("TICKS") == "T1"
     assert TimeframeAPI.normalize("T") == "T1"
@@ -57,6 +62,7 @@ def test_timeframe_normalize_ticks():
     assert TimeframeAPI.normalize("50T") == "T50"
 
 def test_timeframe_tick_inference():
+    """Timeframe tick inference."""
     tf = TimeframeAPI(UID="T50")
     assert tf.UID == "T50"
     assert tf.Unit == "T"
@@ -66,6 +72,7 @@ def test_timeframe_tick_inference():
     assert tf.Seconds is None
 
 def test_timeframe_comparison():
+    """Timeframe comparison."""
     tick, tick50, m1, h1, d1 = (TimeframeAPI(UID=u) for u in ("T1", "T50", "M1", "H1", "D1"))
     assert tick < d1
     assert tick <= d1
@@ -94,10 +101,12 @@ FAMILIES = {
 
 @pytest.mark.parametrize("canonical, variants", sorted(FAMILIES.items()))
 def test_every_spelling_of_a_timeframe_collapses_to_one_uid(canonical, variants):
+    """Every spelling of a timeframe collapses to one uid."""
     assert {TimeframeAPI.normalize(variant) for variant in variants} == {canonical}
 
 @pytest.mark.parametrize("canonical", sorted(FAMILIES))
 def test_normalize_is_idempotent(canonical):
+    """Normalize is idempotent."""
     assert TimeframeAPI.normalize(TimeframeAPI.normalize(canonical)) == canonical
 
 @pytest.mark.parametrize("prefixed, suffixed, canonical", [
@@ -105,17 +114,21 @@ def test_normalize_is_idempotent(canonical):
     ("2W", "W2", "W2"), ("3MN", "MN3", "MN3"), ("12H", "H12", "H12"),
 ])
 def test_a_multiple_reads_the_same_either_way_round(prefixed, suffixed, canonical):
+    """A multiple reads the same either way round."""
     assert TimeframeAPI.normalize(prefixed) == canonical
     assert TimeframeAPI.normalize(suffixed) == canonical
 
 def test_whitespace_and_case_never_change_the_answer():
+    """Whitespace and case never change the answer."""
     assert TimeframeAPI.normalize("  daily  ") == "D1"
     assert TimeframeAPI.normalize("HoUr") == "H1"
 
 def test_distinct_timeframes_stay_distinct():
+    """Distinct timeframes stay distinct."""
     assert len({TimeframeAPI.normalize(uid) for uid in ("H1", "H4", "M1", "M15", "D1", "D3", "W1", "MN1")}) == 8
 
 def test_nothing_normalizes_to_nothing():
+    """Nothing normalizes to nothing."""
     assert TimeframeAPI.normalize(None) == ""
     assert TimeframeAPI.normalize("") == ""
 
@@ -123,21 +136,26 @@ CTRADER = ("T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T15", "
            "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M15", "M20", "M30", "M45", "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "D2", "D3", "W1", "MN1")
 
 def test_the_enumeration_is_ctraders_own_list_in_its_order():
+    """The enumeration is cTrader's own list in its order."""
     assert Timeframe.names() == list(CTRADER)
 
 @pytest.mark.parametrize("spelling, member", [("Daily", Timeframe.D1), ("Hour", Timeframe.H1), ("h4", Timeframe.H4), ("Weekly", Timeframe.W1), ("Monthly", Timeframe.MN1), ("Tick", Timeframe.T1), ("T10", Timeframe.T10), ("1M", Timeframe.M1)])
 def test_normalize_returns_the_member(spelling, member):
+    """Normalize returns the member."""
     assert TimeframeAPI.normalize(spelling) is member
 
 def test_a_member_normalizes_to_itself_and_reads_as_its_name():
+    """A member normalizes to itself and reads as its name."""
     assert TimeframeAPI.normalize(Timeframe.D1) is Timeframe.D1
     assert Timeframe.D1 == "D1" and f"{Timeframe.D1}" == "D1" and str(Timeframe.D1) == "D1" and type(str(Timeframe.D1)) is str
 
 @pytest.mark.parametrize("spelling, uid", [("T12", "T12"), ("H5", "H5"), ("S1", "S1")])
 def test_a_timeframe_cTrader_lacks_still_normalizes_to_its_uid(spelling, uid):
+    """A timeframe cTrader lacks still normalizes to its uid."""
     found = TimeframeAPI.normalize(spelling)
     assert found == uid and not isinstance(found, Timeframe)
 
 def test_a_timeframe_built_from_a_member_stores_a_plain_uid():
+    """A timeframe built from a member stores a plain uid."""
     timeframe = TimeframeAPI(UID=Timeframe.H4)
     assert timeframe.UID == "H4" and type(timeframe.UID) is str and timeframe.Minutes == 240

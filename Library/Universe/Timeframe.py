@@ -1,3 +1,4 @@
+"""The timeframes: the enumeration of the supported bar sizes and the record that parses, normalizes and orders them."""
 from __future__ import annotations
 
 import re
@@ -12,6 +13,7 @@ from Library.Utility.Enumeration import EnumerationAPI
 if TYPE_CHECKING: from Library.Database import DatabaseAPI
 
 class Timeframe(str, EnumerationAPI):
+    """The supported bar sizes: ticks (`T`), minutes (`M`), hours (`H`), days (`D`), weeks (`W`) and months (`MN`), each with its count."""
 
     __str__ = str.__str__
     __format__ = str.__format__
@@ -72,6 +74,14 @@ class Timeframe(str, EnumerationAPI):
 
 @dataclass
 class TimeframeAPI(UniverseAPI):
+    """A timeframe row: a unit and a count, such as `H4`, comparable by length.
+
+    Args:
+        UID: The code; spelled in its canonical form.
+        Name: The name, such as `Hour4`; inferred from the code.
+        Unit: The unit code; inferred from the code.
+        Value: The count; inferred from the code.
+    """
 
     _UNIT_MAP_ = {"T": "Tick", "S": "Second", "M": "Minute", "H": "Hour", "D": "Day", "W": "Week", "MN": "Month", "Y": "Year"}
     _MINUTES_MAP_ = {"S": 1 / 60, "M": 1, "H": 60, "D": 1440, "W": 10080, "MN": 43200, "Y": 525600}
@@ -88,6 +98,7 @@ class TimeframeAPI(UniverseAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Name: pl.String(),
@@ -98,6 +109,13 @@ class TimeframeAPI(UniverseAPI):
 
     @staticmethod
     def _spell_(uid: Union[str, None]) -> str:
+        """Spells a timeframe in its canonical `<unit><count>` form.
+
+        Accepts the long names (`Daily`), the bare units (`H`), counts before or after the unit (`4H`, `H4`) and `60` or `60M` for an hour.
+
+        Returns:
+            The canonical code, or the text upper-cased when it is not recognized; empty for nothing.
+        """
         if not uid: return ""
         uid = str(uid).strip().upper()
         if uid in ["DAILY", "D", "DAY", "1D"]: return "D1"
@@ -125,6 +143,11 @@ class TimeframeAPI(UniverseAPI):
 
     @classmethod
     def normalize(cls, uid: Union[str, None]) -> str:
+        """Normalizes a timeframe code.
+
+        Returns:
+            The `Timeframe` member when the canonical code is one, otherwise the canonical text.
+        """
         spelled = cls._spell_(uid)
         return Timeframe.__members__.get(spelled, spelled)
 
@@ -134,11 +157,13 @@ class TimeframeAPI(UniverseAPI):
                       autoload: bool,
                       autooverload: bool,
                       autosave: bool) -> None:
+        """Normalizes the UID, binds the database, then infers the unit, count and name when no unit is known."""
         if self.UID: self.UID = str(self.normalize(self.UID))
         super().__post_init__(db=db, migrate=migrate, autoload=autoload, autooverload=autooverload, autosave=autosave)
         if not self.Unit: self._infer_()
 
     def _infer_(self) -> None:
+        """Fills the unit, the count and the name from the UID, when it has the `<unit><count>` form."""
         if not self.UID: return
         match = TimeframeAPI._UID_PATTERN_.match(self.UID)
         if not match: return
@@ -149,6 +174,17 @@ class TimeframeAPI(UniverseAPI):
         self.Name = name if v == 1 else f"{name}{v}"
 
     def _pull_(self, overload: bool) -> Union[dict, None]:
+        """Fills the record from the row its UID selects, or, with no UID, from the row with its name.
+
+        Args:
+            overload: If True, stored values replace the record's; otherwise they only fill empty ones.
+
+        Returns:
+            The stored row.
+
+        Raises:
+            ValueError: When nothing is stored and the UID is not a valid code.
+        """
         condition, parameters = None, None
         if not self.UID and self.Name:
             condition, parameters = '"Name" = :value:', {"value": self.Name}
@@ -159,43 +195,53 @@ class TimeframeAPI(UniverseAPI):
 
     @property
     def Hours(self) -> Union[float, None]:
+        """The length in hours, None for ticks."""
         minutes = self.Minutes
         return minutes / 60 if minutes is not None else None
 
     @property
     def Minutes(self) -> Union[float, None]:
+        """The length in minutes, None for ticks or an unknown unit."""
         if self.Value is None or self.Unit is None or self.Unit == "T": return None
         return self.Value * TimeframeAPI._MINUTES_MAP_.get(self.Unit, 1)
 
     @property
     def Seconds(self) -> Union[float, None]:
+        """The length in seconds, None for ticks."""
         minutes = self.Minutes
         return minutes * 60 if minutes is not None else None
 
     @property
     def IsTick(self) -> bool:
+        """True when the unit is the tick."""
         return self.Unit == "T"
 
     def _rank_(self) -> tuple[int, float]:
+        """Returns the sort key: ticks first by count, then the other units by length in seconds."""
         if self.IsTick: return 0, float(self.Value or 1)
         return 1, float(self.Seconds or 0.0)
 
     def __eq__(self, other: object) -> bool:
+        """Compares by length; ticks come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() == other._rank_()
 
     def __lt__(self, other: object) -> bool:
+        """Compares by length; ticks come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() < other._rank_()
 
     def __le__(self, other: object) -> bool:
+        """Compares by length; ticks come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() <= other._rank_()
 
     def __gt__(self, other: object) -> bool:
+        """Compares by length; ticks come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() > other._rank_()
 
     def __ge__(self, other: object) -> bool:
+        """Compares by length; ticks come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() >= other._rank_()

@@ -1,3 +1,4 @@
+"""The data providers: trading platforms and brokers, identified by abbreviation and platform."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from Library.Utility.Enumeration import EnumerationAPI
 if TYPE_CHECKING: from Library.Database.Database import DatabaseAPI
 
 class Platform(EnumerationAPI):
+    """The trading platform a provider runs on."""
 
     cTrader = 0
     MetaTrader4 = 1
@@ -22,6 +24,14 @@ class Platform(EnumerationAPI):
 
 @dataclass
 class ProviderAPI(DatapointAPI):
+    """A provider row, identified by `Abbreviation(Platform)`.
+
+    Args:
+        UID: The identifier; built from the abbreviation and the platform when missing.
+        Name: The provider's name.
+        Abbreviation: The short name.
+        Platform: The trading platform.
+    """
 
     Schema: ClassVar[str] = UniverseAPI.Schema
     Table: ClassVar[str] = "Provider"
@@ -33,6 +43,7 @@ class ProviderAPI(DatapointAPI):
 
     @property
     def Structure(self) -> dict:
+        """Returns the table's columns and types."""
         return {
             self.ID.UID: PrimaryKey(pl.String),
             self.ID.Name: pl.String(),
@@ -43,6 +54,7 @@ class ProviderAPI(DatapointAPI):
 
     @staticmethod
     def normalize(name: str) -> str:
+        """Turns a provider name into its compact form: hyphens read as spaces, a trailing Demo or Live dropped and the spaces removed."""
         name = name.replace("-", " ")
         for suffix in (" Demo", " Live"):
             if name.endswith(suffix):
@@ -55,12 +67,24 @@ class ProviderAPI(DatapointAPI):
                       autoload: bool,
                       autooverload: bool,
                       autosave: bool) -> None:
+        """Reads the platform, builds the UID from the abbreviation and the platform when it is missing, then binds the database."""
         self.Platform = Platform.parse(self.Platform)
         if self.Abbreviation and self.Platform and not self.UID:
             self.UID = f"{self.Abbreviation}({self.Platform.name})"
         super().__post_init__(db=db, migrate=migrate, autoload=autoload, autooverload=autooverload, autosave=autosave)
 
     def _pull_(self, overload: bool) -> Union[dict, None]:
+        """Fills the record from the row whose UID, abbreviation or name matches any of its identifying fields, or whose abbreviation starts the UID.
+
+        Args:
+            overload: If True, stored values replace the record's; otherwise they only fill empty ones.
+
+        Returns:
+            The stored row, or None when no field identifies one.
+
+        Raises:
+            ValueError: When nothing is stored and the platform or the abbreviation is missing.
+        """
         clauses, params = [], {}
         if self.UID:
             clauses.append('"UID" = :uid: OR "Abbreviation" = :uid: OR "Name" = :uid: OR POSITION("Abbreviation" IN :uid:) = 1')

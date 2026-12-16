@@ -1,3 +1,4 @@
+"""Tests of the Universe tables as a whole: constants, bulk population and ticker detection."""
 from datetime import datetime
 
 import pytest
@@ -13,14 +14,17 @@ from Library.Universe.Contract import ContractAPI
 
 @pytest.fixture(autouse=True)
 def setup_universe(db):
+    """Creates the Universe tables for each test and empties them afterwards."""
     for kind in (CategoryAPI, ProviderAPI, TickerAPI, SecurityAPI, ContractAPI): db.migrate(schema=UniverseAPI.Schema, table=kind.Table, structure=kind(db=db).Structure)
     yield db
     for kind in (ContractAPI, SecurityAPI, TickerAPI, ProviderAPI, CategoryAPI): db.executeone(QueryAPI(f'TRUNCATE TABLE "{UniverseAPI.Schema}"."{kind.Table}" CASCADE')).commit()
 
 def test_universe_constants():
+    """Universe constants."""
     assert UniverseAPI.Schema == "Universe"
 
 def test_bulk_population_integrity(db):
+    """Bulk population integrity."""
     UniverseAPI.push_categories(db, pl.DataFrame([{"UID": "Cat1", "Primary": "P", "Secondary": "S", "Alternative": "A"}]))
     UniverseAPI.push_providers(db, pl.DataFrame([{"UID": "Prov1", "Platform": "cTrader", "Name": "N", "Abbreviation": "A"}]))
     UniverseAPI.push_tickers(db, pl.DataFrame([{"UID": "T1", "Category": "Cat1", "BaseAsset": "B", "QuoteAsset": "Q"}]))
@@ -32,6 +36,7 @@ def test_bulk_population_integrity(db):
     assert security.Ticker.UID == "T1" and security.Provider.UID == "Prov1" and security.Category.UID == "Cat1" and security.Contract.PipSize == 0.0001
 
 def test_ticker_detection_logic():
+    """Ticker detection logic."""
     assert TickerAPI.detect("EURUSD") == ContractType.Spot
     assert TickerAPI.detect("AAPL.US") == ContractType.Spot
     assert TickerAPI.detect("ESH4") == ContractType.Future
@@ -39,11 +44,13 @@ def test_ticker_detection_logic():
     assert TickerAPI.detect("CLF25") == ContractType.Future
 
 def test_an_index_name_ending_like_a_month_code_is_not_a_future():
+    """An index name ending like a month code is not a future."""
     assert TickerAPI.normalize("SPAIN 35") == "SPAIN35" and TickerAPI.detect("SPAIN35") == ContractType.Spot
     assert TickerAPI.normalize("HONG KONG 50") == "HONGKONG50"
     assert TickerAPI.normalize("ESZ4") == "ES" and TickerAPI.normalize("6EZ4") == "6E"
 
 def test_referential_integrity_cascade(db):
+    """Referential integrity cascade."""
     CategoryAPI(UID="Forex", Primary="Forex", Secondary="Major", Alternative="Currency", db=db).save()
     TickerAPI(UID="DELETEME", Category="Forex", BaseAsset="DEL", QuoteAsset="USD", db=db).save()
     ProviderAPI(UID="TestProv", Platform=Platform.API, Name="Test", Abbreviation="T", db=db).save()
@@ -75,8 +82,10 @@ def test_referential_integrity_cascade(db):
     ("ETF", "Stock1450", "USD", "United States", "ETF(United States)"),
     ("Bond", "X", "USD", None, "Bond")])
 def test_a_new_ticker_is_classified_by_the_rules(primary, base, quote, country, expected):
+    """A new ticker is classified by the rules."""
     assert CategoryAPI.classify(primary, base=base, quote=quote, country=country).UID == expected
 
 def test_a_classification_fills_every_column():
+    """A classification fills every column."""
     category = CategoryAPI.classify("Forex", base="EUR", quote="USD")
     assert (category.Primary, category.Secondary, category.Alternative) == ("Forex", "Major", "Currency")
