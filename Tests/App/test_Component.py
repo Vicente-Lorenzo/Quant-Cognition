@@ -1,7 +1,9 @@
-"""Tests for V2 components: a button's link target, the shapes a container takes its elements in, and the snapshot import script."""
+"""Tests for V2 components: a button's link target, the shapes a container takes its elements in, and the snapshot import and zip scripts."""
+import io
 import json
 import base64
 import shutil
+import zipfile
 import subprocess
 
 import pytest
@@ -41,3 +43,13 @@ def test_import_keeps_accented_text():
     program = f"const props = []; global.window = {{dash_clientside: {{set_props: (id, values) => props.push([id, values])}}}};\nconst script = {source};\nscript({json.dumps(contents)}, 'snapshot.json'); console.log(JSON.stringify(props));"
     result = subprocess.run(["node", "-"], input=program, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert result.returncode == 0 and json.loads(result.stdout) == [["name", {"value": "Conceição €"}]], result.stderr
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+def test_a_zip_keeps_accented_names():
+    """The zip the browser builds is read back with its accented entry name and its content."""
+    source = (inspect_module(V2.__file__) / "Assets" / "Scripts" / "Archive.js").read_text(encoding="utf-8")
+    program = f"global.window = {{}};\n{source}\nwindow.Quant.archive([{{name: 'Posições.csv', body: 'Preço'}}]).arrayBuffer().then(data => console.log(Buffer.from(data).toString('base64')));"
+    result = subprocess.run(["node", "-"], input=program, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert result.returncode == 0, result.stderr
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(result.stdout))) as archive:
+        assert archive.namelist() == ["Posições.csv"] and archive.read("Posições.csv").decode("utf-8") == "Preço"

@@ -79,7 +79,8 @@
         var offsets = [];
         entries.forEach(function (entry) {
             offsets.push(out.at());
-            out.long(0x04034B50); out.short(20); out.short(0); out.short(0);
+            // The flag 0x0800, in both headers, says the names are UTF-8; without it a reader takes them for its own code page
+            out.long(0x04034B50); out.short(20); out.short(0x0800); out.short(0);
             out.short(moment.time); out.short(moment.date);
             out.long(entry.crc); out.long(entry.body.length); out.long(entry.body.length);
             out.short(entry.name.length); out.short(0);
@@ -87,7 +88,7 @@
         });
         var directory = out.at();
         entries.forEach(function (entry, index) {
-            out.long(0x02014B50); out.short(20); out.short(20); out.short(0); out.short(0);
+            out.long(0x02014B50); out.short(20); out.short(20); out.short(0x0800); out.short(0);
             out.short(moment.time); out.short(moment.date);
             out.long(entry.crc); out.long(entry.body.length); out.long(entry.body.length);
             out.short(entry.name.length); out.short(0); out.short(0); out.short(0); out.short(0);
