@@ -16,7 +16,7 @@ from Library.Logging import LoggingAPI, LoggerAPI, VerboseLevel
 @pytest.fixture(autouse=True)
 def isolate(tmp_path):
     """
-    Runs every test on clean logging state: snapshots it, silences the console and file sinks on a fresh folder, then restores it.
+    Runs every test on clean logging state: snapshots it, silences every sink, the file one on a fresh folder, then restores it.
 
     Args:
         tmp_path: The per-test folder the file sink writes into.
@@ -37,8 +37,8 @@ def isolate(tmp_path):
     LoggingAPI.file.close()
     LoggingAPI.file.set_path(tmp_path)
     LoggingAPI.file.set_name("Test")
-    LoggingAPI.console.set_level(VerboseLevel.Silent)
-    LoggingAPI.file.set_level(VerboseLevel.Silent)
+    # Every sink, since a run earlier in the session leaves the storage sink at the level it was given
+    for sink in registry: sink.set_level(VerboseLevel.Silent)
     LoggingAPI.clear_shared_tags()
     LoggingAPI._depth_ = 0
     yield
