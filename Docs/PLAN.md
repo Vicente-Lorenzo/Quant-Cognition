@@ -14,7 +14,6 @@ Phases run in number order; "Can start" says only what their gates allow.
 
 | Phase | Scope | Gate | Can start |
 |---|---|---|---|
-| **0** | One codebase, two environments — what the first changelist left, the rest of the documentation pass, the defects found while documenting | none | **now, first** |
 | **1** | Live trading — built 2026-10-21; what remains: notifications live, a pinned deployment, the internet drop, the downtime laboratory, demo before live, the Open API transport; other brokers alongside (1.7) | none | **now** |
 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | 2.3: the fills of Phase 1 | 2.1 and 2.2 now, 2.3 after 1 |
 | **3** | The framework hard pass — speed and simplicity in every module, Logging first | none | now |
@@ -27,7 +26,7 @@ Phases run in number order; "Can start" says only what their gates allow.
 | **10** | Free-threaded Python — investigate | none | any time |
 | **11** | Remaining — small items, each taken on its own | none | any time |
 
-**Resumed 2026-12-11 with Phase 0** (on hold 2026-10-26 for the thesis; nothing was left half-built: Phase 1 is built and drilled on demo, 1.1-1.7 remain, and 2.1 was measured and its reference decided). After Phase 0: 2.1's demo recording, and 1.1 once the notification credentials are stored.
+**Next:** 2.1's demo recording, and 1.1 once the notification credentials are stored. Phase 1 is built and drilled on demo (1.1-1.7 remain); 2.1 is measured and its reference decided.
 
 **Five rules bind the order.**
 
@@ -36,30 +35,6 @@ Phases run in number order; "Can start" says only what their gates allow.
 3. **Trained weights follow the engine.** Every engine change invalidates them, so a model is trained only when needed, after the engine work that would move it.
 4. **No secret lives anywhere but the credential store, and it travels by reference** (`ARCHITECTURE.md`, "Secrets"; nor in git or a repository file). The store is a plain database table, so discipline protects it. Every phase talking to an external API — live trading and its notifications (1), the live panel (6), Interactive Brokers (8) — starts from the store, never retrofits it.
 5. **One tape, one writer at a time.** The London-local tape was converted once into `Market.Tick`, in UTC — proven identical to what the Open API serves — and the old tables are gone (2026-09-25). The Market service is its only writer: market data is dropped and refilled from `HORIZON` through it. Two writers on one table would move every engine number without an error.
-
----
-
-## Phase 0 — One codebase, two environments (opened 2026-12-11)
-
-Master (`cAlgo`, `Library`) and Office (`Workarea/tooling`, `Tooling`) share `Utility`, `Database`, `Logging`, `Bloomberg` and `App/V1` (`CLAUDE.md` "ENVIRONMENTS & SYNC", `/sync`). Aim: work the same way in either place and never think about syncing. The Office's first changelist, `Office-To-Master.md` (1815 lines, 2026-12-11; outside the repo in `Downloads`), holds every Office improvement the Master lacks; every Feature, Fix, Problem and Seam is implemented unless its **Decided** bullet says otherwise.
-
-### 0.3 Left from the first changelist
-- **The Scheduler, not shared yet (G3 part 3).** Decide with the user whether the Office wants it. Share what it needs, do not hook it: `Owner` and `Auditor` are foreign keys to `Auth.User` in four live tables, so a neutral default would change their structure, while `Auth` (`Role`, `Access`, `Team`, `Office`, `User`), `Engine` and `Notification.Severity` already hold nothing of an environment. Before sharing: the `"Quant"` defaults of `Auth/Auth.py` and `Notification`, and the `"Library.Scheduler.Runner"` literal in `Executor.py` (the rename covers it). It runs on Postgres only (`LISTEN`/`NOTIFY`, `DISTINCT ON`), so the Office needs a Postgres database for it.
-
-### 0.4 The documentation pass
-`CLAUDE.md` rule 2, module by module. **Done 2026-12-13:** the shared modules and their tests. **Left:** the rest of `Library` (`App/V2`, `System`, `Web`, `Book`, `Strategy`, `Protocol`, `Indicator`, `Scheduler`, `Market`, `Statistic`, `Spotware`, `Model`, `Universe`, then the small ones), `Script`, `Tests` and the C# `Sources` (XML doc comments), about 6,800 docstrings. Documentation only: compare each file's syntax tree without docstrings against its committed version, and run the suite after each module. **Closes when** every file complies.
-
-### 0.6 Defects found while documenting the shared modules
-Found 2026-12-13 by reading, confirmed by running where marked ✓; none fixed. Each fix goes in with its own test.
-- **Wrong result ✓:** `PathAPI` without `module` anchors on the working folder · `PruneAPI.stale` calls a just-created empty folder stale · `Parameter["path"] = x` (also `data`, `parent`, `parent_key`, `_cache_`) sets the node's attribute, not the data · `EnumerationAPI.parse` returns a member's string value unparsed · `join_arguments` loses a double quote, or a tab without a space · `htmlize(html.Br())` renders `<br></br>`, two breaks in HTML5 · V1 `Import.js` garbles accented text (`atob` without a UTF-8 decode).
-- **Database, misdirected writes ✓:** Postgres `copy()` (and `merge()`) ignores `database` and writes to the handle's own · `execute()` with parameters and another target returns the wrong cursor.
-- **Database, wrong result ✓:** Postgres `size()` finds nothing outside the administrative database · `list()` of the handle's own database returns one empty row · a DATE, TIME or INTERVAL column outside the structure raises · `flatten()` drops 0 and "" · an overridden `@overridefield` property is exported twice · copying or pickling `DatametaAPI` recurses · an aware `Datetime` other than microseconds UTC raises.
-- **Database, by reading:** `kill()` and `sessions()` match names with LIKE, so `_` is a wildcard · `reorder()` drops a column left out · Postgres `realign()` misses lowercase names, `merge()` fails on a generated identity · SQL Server `Sessions.sql` reads a column that does not exist, and a one-column `insert(returning=)` can pass 1,000 rows · Oracle: templates end in `;`, the identity clause is out of order, the catalog checks look for upper-case names. Check the SQL Server ones at the Office, which has a server.
-- **Hangs and lifetimes:** `StorageAPI` exit and `terminate()` call `flush()`, which waits with no limit, before `detach()`'s timeout applies · `Runtime.terminate` calls `children()` outside its `try` · `RemoteAPI._broadcast_` publishes before its `try` · `PipeAPI.start()` after `stop()` never serves · `BlockAPI` on POSIX may drop the parent's registration · `ServiceAPI.__del__` of a child disconnects the shared parent · the Web tray's Restart never relaunches.
-- **V1 app:** a parent page linked after its child is merged but never indexed · `email=True` always outputs `no_update` · back and forward give a reenter event · trigger stores start non-empty, so the `not trigger` guards never block · `on_clean_*` counters are shared by every browser · a page without navigation keeps the previous page's · `ButtonAPI` opens a new tab even when internal · `ContainerAPI` drops a tuple or a single component · session `StorageAPI.progress` divides by a `total` of 0 · the login strips spaces from passwords · the tooltip icon and the identity-card rows probably render wrong (not seen rendered).
-- **Dead or misleading:** `match_env_vars` needs the keyword in both name and value, no callers · `inspect_module` takes a dotted folder name for a file · `ComponentAPI.__repr__` never applies · `.seaborn` unused.
-- **Tests weaker than their names:** `test_colors_are_distinct_across_levels`, `test_mirror_keys_are_distinct_per_host_process_and_start`, `test_lock_blocks_destination_changes`, storage `test_lock_blocks_the_setters` · `Tests/Logging`'s `isolate` does not restore `_color_` or `logging.raiseExceptions`.
-- **The suite runs twice at once:** the tests share one `Tests` database, so a run during `Python.Upgrade`'s breaks both (2026-12-13: 37 false failures, `Quant.next` marked `Failed`). The suite should hold a machine-wide lock of its own.
 
 ---
 
@@ -192,13 +167,13 @@ The Market, Book and calendar services, the Scheduler daemon and the web app run
 
 ### 3.4 Dead surface
 
-Zero callers outside the package `__init__`. Delete, or keep deliberately as a library offering (shared modules: 0.3 first).
+Zero callers outside the package `__init__`. Delete, or keep deliberately as a library offering (a shared module's only with the Office's agreement).
 
-- `Utility/Path.py` 28 of the 36 `traceback_*` and `inspect_*` grid, about 120 lines; `Utility/Datetime.py` `datetime_to_iso` and `iso_to_datetime`; `Utility/Runtime.py` `is_python`, `is_ipython`, `is_terminal`, `is_console`, `match_env_vars`; `Utility/IO.py` `is_readable`, `smartlink`, `symlink`, `hardlink`; `Utility/Typing.py` `findvariable` and `getvariable`. **Shared modules (Phase 0):** zero Master callers is not zero callers, so these go only with the Office's agreement. **Not dead, despite an earlier listing:** `string_to_datetime` (`Web/Core/Artifact.py` parses run stamps), `find_user` (`StorageAPI.attach`), `is_writable` (the U29 root probe) and `Utility/HTML.py` (`htmlize`, `diffize`, used at the Office).
+- `Utility/Path.py` 28 of the 36 `traceback_*` and `inspect_*` grid, about 120 lines; `Utility/Datetime.py` `datetime_to_iso` and `iso_to_datetime`; `Utility/Runtime.py` `is_python`, `is_ipython`, `is_terminal`, `is_console`, `match_env_vars`; `Utility/IO.py` `is_readable`, `smartlink`, `symlink`, `hardlink`; `Utility/Typing.py` `findvariable` and `getvariable`. **Shared modules:** zero Master callers is not zero callers. **Not dead, despite an earlier listing:** `string_to_datetime` (`Web/Core/Artifact.py` parses run stamps), `find_user` (`StorageAPI.attach`), `is_writable` (the U29 root probe) and `Utility/HTML.py` (`htmlize`, `diffize`, used at the Office).
 - Called only by their own tests (rechecked 2026-09-17 across `.py`, `.js`, `.sql`, `.yml`, `.cs`): `Typing` `hasmember`, `hasmethod`, `getmethod`, `hasproperty`, `getproperty`; `Runtime` `find_caller_module`, `find_caller_class`, `find_caller_package`; `DataclassAPI.tuple` and `list`. `DataclassAPI.fields` and `json` have no caller — deleting those four also settles 3.5's seven forwarded keyword arguments.
 - `Book.py`: the five statics left of the original 16 (`pull_accounts` and `push_accounts`, `push_orders`, `push_positions`, `push_trades`) plus `calculate_statistics`, `BuyOrders` and `SellOrders`; `Book/Statistic.py` `generate_realized_report` and `generate_unrealized_report`; `Market.py` `load_ticks`, `save_ticks`, `count_ticks`, `load_bars`, `save_bars`; `Universe.py` all 12 `save_` and `load_` plus `pull_timeframes`.
 - Convenience properties never read and not emitted by `dict()`: `Account` IsDemo, IsHedged, IsNetted, UnrealizedReturn, MarginRatio, FreeMarginRatio, CreditRatio; `Order` IsAccepted, IsFilled, IsRejected, IsExpired, IsCancelled, ExecutionRatio, UnfilledVolume; `PnL.LogPnL`; `Position.MarginUtilization`; `Trade` DurationDays and IsClosed; `Bar.RangeTick`; `Price.LogPrice`; `Tick.InvertedMid`; `Timestamp` Sin, Cos, Epoch, Yearday, Millisecond; `Contract` IsSpot, IsDerivative, IsLinear, IsNonLinear; `Ticker` Dashed, Slashed, Underscored; `Timeframe.Hours`. Plus about 25 `@overridefield` Position columns computed by every `dict()` and dropped by `reporting_view`.
-- `IndicatorAPI.init_data` and `update_data` (the one instance is read only for its three members); `App/V2/Assets/Scripts/Paginate.js`, which targets the retired `.dash-table-container` yet keeps a `MutationObserver` on the whole body of every page; the 11 `app.css` rules still styling `.dash-table-container`, `.dash-spreadsheet` and `.cell-markdown`.
+- `IndicatorAPI.init_data` and `update_data` (the one instance is read only for its three members); `App/V2/Assets/Scripts/Navigate.js`, whose `table-nav` and `table-fill` classes nothing sets; `.grid-value` and `.grid-slot` declared twice in `app.css`, and `.lw-glyph`, set nowhere; `App/V2/Assets/Scripts/Paginate.js`, which targets the retired `.dash-table-container` yet keeps a `MutationObserver` on the whole body of every page; the 11 `app.css` rules still styling `.dash-table-container`, `.dash-spreadsheet` and `.cell-markdown`.
 - `Database.structured`, `ManagerAPI.delete_run`, `ManagerAPI.retained`, `OptimizationAPI.trials`, `BrownianNoiseAPI`, `GeometricBrownianNoiseAPI` (no factory; DDPG hardcodes OU), the empty `Sources/Plugins/Plugin`. `Sources/Indicators/Connector/Connector.cs` is still the cTrader hello-world template: Phase 7 makes it real or it goes.
 - `Script/Python/Conda.py` builds no environment since 2026-12-02, yet `Script/Python/System.py` and `UV.py` still point users at it.
 - **Kept:** `Library/Formulas/` and its `xlwings` pin (Appendix B).
@@ -215,7 +190,8 @@ Behaviour-preserving, provable by AST body hash plus the suite and the goldens.
 - `Market.py`: `init_data`, `update_data` and `update_offset` list the same series three times; `Series.py` `last()` and `tail()` share a 500-character row-to-`TickAPI` expression, and `over`, `under`, `crossover` and `crossunder` a five-line prelude; `Tick.py` has seven same-shape setters; `Universe.py` 11 live `pull_` and `push_` of one shape; `Timeframe.py` five comparison dunders that are `total_ordering`.
 - `Database.py`: the seven-line target-validation block is copied into `exists`, `diff`, `create`, `delete` and `migrate`; `executeone` and `executemany` share a 12-line prelude; `search` repeats an empty-catalog literal three times; `executemany` logs a failure via `.error` then `.exception`, the same double-log as `Service` and `Remote`. `Dataclass.py` `tuple`, `list`, `dict` and `json` forward seven kwargs explicitly. In `Auth`, Cloudflare `_verify_` and OIDC `authenticate` share the JWKS and `jwt.decode` block: a `_claims_()`.
 - `Runner.load` and `SchedulerAPI._task_` both build a detached `TaskAPI`: a `TaskAPI.fetch(db, uid)`. `Logging.File.FileAPI` and `Utility.File.FileAPI` share a name; consider renaming the sink `FileSinkAPI`.
-- Tests: `Tests/Strategy/test_Strategy.py` imports `MagicMock` inside six tests, `test_Workspace.py` `json` inside three; the `test_Sizing.py` derivations could move into the assertions; `Tests/Benchmark/IPC.py` is a benchmark script under `Tests/`.
+- `System`: registries held as class attributes (rule 15) in `Optimization.py`, `Learning.py`, `Backtesting.py` and `Realtime.py`; module-level functions in `Selection.py` (rule 14); `_walk_forward_` raises `ValueError` inside the handler that catches it.
+- Tests: `test_Strategy.py`'s filled-order test builds a `position` it never uses; `Tests/Strategy/test_Strategy.py` imports `MagicMock` inside six tests, `test_Workspace.py` `json` inside three; the `test_Sizing.py` derivations could move into the assertions; `Tests/Benchmark/IPC.py` is a benchmark script under `Tests/`.
 
 ### 3.6 Measured but not taken — the hard passes of 2026-09-17 and 2026-09-28
 
@@ -576,9 +552,12 @@ Decided 2026-10-21 (Appendix B): this machine hosts everything for good, so its 
 - **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation.
 - **Windows Update:** restarts only in a set window outside market hours, announced to `Operations`.
 - **Internet:** the broker-side stops protect during a cut; a second line (a mobile router) shortens it.
-- **Maintenance (registered 2026-12-15):** check the first night's Backup, Disk, Startup and Health runs.
 - **OneDrive:** a pinned deployment runs from its own code copy (1.2), so editing or syncing the repository never touches a running strategy.
 - **Done when:** pulling the plug with a deployment running brings everything back, recovered, with no hand on the keyboard.
+
+### 11.12 SQL Server and Oracle fixes to run on a server
+
+Written 2026-12-15 from the code alone, since this machine has only Postgres. At the Office, which has a SQL Server: `sessions()` and `kill()`, a one-column `insert(returning=)` above 1,000 rows, `reorder()`, `size()`. Oracle, when a server is at hand: the catalog checks, the identity clause and every template.
 
 ---
 
@@ -597,6 +576,7 @@ A finished phase keeps one row here; its details are gone. "Was" is its number b
 | 2026-09-29 | 6 | **Backtesting engine accuracy** — fills, costs, swap, sizing and conversions as cTrader's, the `Test` strategy, the goldens re-based | `ARCHITECTURE.md`, `Tests/Golden/RESIDUALS.md` |
 | 2026-10-04 | — | **The DRL thesis** — one DDPG model per major, delivered with the thesis and its summary | `Papers/2026-IST-MEIC-Thesis`, `inspect_persistent("Archive")/Campaign DDPG 2026-09.zip` |
 | 2026-10-15 | 18 | **Several markets** — several timeframes and securities on one account, margin and stop-out, the portfolio strategies, the position modes, the golden matrix, cTrader's command line | `ARCHITECTURE.md`, `Tests/Golden/RESIDUALS.md`, `Tests/Golden/Matrix.yml` |
+| 2026-12-16 | — | **One codebase, two environments** — the Office's first changelist, the sharing boundary (`Auth`, `Engine`, `Notification` and `Scheduler` included), every file documented, the defects that pass found fixed, one test session per machine | `ARCHITECTURE.md`, `/sync` |
 
 ---
 
@@ -646,7 +626,7 @@ In `ARCHITECTURE.md`, not repeated here: logging cost ("Logging performance"; 12
 | Bars are labelled by their own open, in UTC, every timeframe on the 17:00 New York clock | the platform's convention, verified against its trendbars at the switch (2026-09-25); the old tape's one-bar-early London label went with it |
 | The Spotware allowance is found by measurement, not by asking | 2026-09-24: spaced sends, per-connection limits, a stop at the first refusal on demo (`ARCHITECTURE.md`, "`Library/Spotware`") |
 | `Library/Formulas` stays, with its `xlwings` pin | the xlwings Excel UDF surface (zero callers) is to be renovated, not deleted |
-| Paper-mapping docstrings keep their content | `Library/Model/Method/DDPG`, `SAC`, `TD3`, `Model/Core/Noise`, `Strategy/Model`, `Strategy/Hybrid/DDPG.py` and the reward-clipping comment in `Strategy/Model/Reward.py` map the code to its paper; the 0.4 documentation pass extends them, never replaces them |
+| Paper-mapping docstrings keep their content | `Library/Model/Method/DDPG`, `SAC`, `TD3`, `Model/Core/Noise`, `Strategy/Model`, `Strategy/Hybrid/DDPG.py` and the reward-clipping comment in `Strategy/Model/Reward.py` map the code to its paper; documentation extends them, never replaces them |
 | The search space lives in a sibling `Optimization.yml` | not in `Backtesting.yml`, whose list arity is **structural** — `RiskPercentage: [1.0]` unpacks with `self._risk_percentage_, = ...` |
 | One leverage tier, the first, capped by the account's leverage | 2026-10-14: the accounts in use are 1:100 and 1:30 and the strategies stay well inside a symbol's first tier; volumes past its first boundary are not modelled |
 | The stop-out mode is the run's choice (`Fair` by default, `Smart`, `Loss`, `All`) | 2026-10-14: the Open API does not say which rule an account has and brokers differ, so every rule is modelled and the run names one; a broker's own rule becomes its default once known (1.7) |
