@@ -1,3 +1,4 @@
+"""Tests for `Script.Setup.Rename`: the Portfolio to Book migration of the schema and of two tasks with their runs and edges, against the `Tests` database."""
 import pytest
 
 import Script.Setup.Rename as Rename
@@ -15,6 +16,12 @@ SCHEMAS = ("Rename Old", "Rename New")
 TASKS = ("Setup.Universe", "Setup.Portfolio", "Setup.Book", "Setup.Indicator", "Data.Market", "Data.Portfolio", "Data.Book")
 
 def _clear_(db, created: list) -> None:
+    """Removes the test tasks with their runs and edges, the workflows the fixture created and the test schemas.
+
+    Args:
+        db: The open database.
+        created: The UIDs of the workflows to delete.
+    """
     for uid in TASKS:
         db.remove(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :uid:', parameters={"uid": uid})
         db.remove(schema=DependencyAPI.Schema, table=DependencyAPI.Table, condition='"Predecessor" = :uid: OR "Successor" = :uid:', parameters={"uid": uid})
@@ -24,6 +31,11 @@ def _clear_(db, created: list) -> None:
 
 @pytest.fixture
 def layout(monkeypatch):
+    """Builds the old layout: Setup and Data workflows with the Portfolio tasks, their edges, a run, and a schema with a row; yields, then removes everything.
+
+    Args:
+        monkeypatch: The pytest patcher; points the module at two test schemas.
+    """
     monkeypatch.setattr(Rename, "SCHEMA", SCHEMAS)
     created = []
     with PostgresDatabaseAPI(database=DATABASE) as db:
@@ -46,6 +58,7 @@ def layout(monkeypatch):
     with PostgresDatabaseAPI(database=DATABASE) as db: _clear_(db, created)
 
 def test_the_rename_moves_the_schema_and_both_tasks_with_their_runs_and_edges(layout):
+    """The schema keeps its rows under the new name, both tasks move with their declared path and name, their disabled state, runs and edges, and the plan is empty afterwards."""
     with PostgresDatabaseAPI(database=DATABASE) as db: schema, tasks = Rename._plan_(db)
     assert schema and [(old, new, runs) for old, new, runs in tasks] == [("Setup.Portfolio", "Setup.Book", 0), ("Data.Portfolio", "Data.Book", 1)]
     Rename._apply_(DATABASE, schema, tasks)
@@ -60,5 +73,6 @@ def test_the_rename_moves_the_schema_and_both_tasks_with_their_runs_and_edges(la
         assert Rename._plan_(db) == (False, [])
 
 def test_a_rename_already_applied_plans_nothing(layout):
+    """Applying twice leaves nothing to plan."""
     with PostgresDatabaseAPI(database=DATABASE) as db: Rename._apply_(DATABASE, *Rename._plan_(db))
     with PostgresDatabaseAPI(database=DATABASE) as db: assert Rename._plan_(db) == (False, [])

@@ -1,3 +1,4 @@
+"""Tests for `Script.Setup.Workflows`: renaming the old workflows and tasks to the declared layout with their runs and cycles, and the registration that follows, against the `Tests` database."""
 import pytest
 
 import Script.Setup.Workflows as Workflows
@@ -13,6 +14,11 @@ DATABASE = "Tests"
 LAYOUT = ("Environment", "Web", "Database", "Python", "Machine", "App", "Setup")
 
 def _clear_(db) -> None:
+    """Removes the tasks, runs, edges, cycles and workflows that the tests create, under both the old and the new names.
+
+    Args:
+        db: The open database.
+    """
     tasks = db.select(schema=TaskAPI.Schema, table=TaskAPI.Table, columns=["UID"], condition=f'"WID" IN ({", ".join(repr(uid) for uid in LAYOUT)})', legacy=False)["UID"].to_list()
     for uid in tasks + list(Workflows.RENAMES) + list(Workflows.RENAMES.values()):
         db.remove(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :uid:', parameters={"uid": uid})
@@ -24,6 +30,7 @@ def _clear_(db) -> None:
 
 @pytest.fixture
 def layout():
+    """Builds the old layout of the Environment, Web and Setup workflows with their tasks, edges, a cycle and runs, with the tunnel disabled; yields, then removes everything."""
     with PostgresDatabaseAPI(database=DATABASE) as db:
         setup_auth(db)
         setup_scheduler(db)
@@ -41,6 +48,7 @@ def layout():
     with PostgresDatabaseAPI(database=DATABASE) as db: _clear_(db)
 
 def test_the_rename_moves_every_task_with_its_runs_and_retires_the_old_workflows(layout):
+    """Every task moves under its new name and workflow with its run, the cycle follows, the old workflows are retired and nothing is left to plan."""
     with PostgresDatabaseAPI(database=DATABASE) as db: plan = Workflows._plan_(db)
     assert [(old, new) for old, new, _ in plan] == list(Workflows.RENAMES.items())
     Workflows._apply_(DATABASE, plan)
@@ -54,6 +62,7 @@ def test_the_rename_moves_every_task_with_its_runs_and_retires_the_old_workflows
     with PostgresDatabaseAPI(database=DATABASE) as db: assert Workflows._plan_(db) == []
 
 def test_registration_after_the_rename_leaves_exactly_the_declared_layout(layout):
+    """After the rename, registering leaves the declared edges and the order between the maintenance workflows."""
     with PostgresDatabaseAPI(database=DATABASE) as db: Workflows._apply_(DATABASE, Workflows._plan_(db))
     manager = ManagerAPI(database=DATABASE)
     register(manager)
@@ -62,6 +71,7 @@ def test_registration_after_the_rename_leaves_exactly_the_declared_layout(layout
     assert {uid: manager.workflow(uid)["After"] for uid in ("Machine", "Database", "Python", "App", "Data")} == {"Machine": None, "Database": "Machine", "Python": "Database", "App": None, "Data": None}
 
 def test_registration_keeps_off_what_was_switched_off(layout):
+    """Registering never re-enables a task or a workflow someone disabled."""
     with PostgresDatabaseAPI(database=DATABASE) as db: Workflows._apply_(DATABASE, Workflows._plan_(db))
     manager = ManagerAPI(database=DATABASE)
     register(manager)
