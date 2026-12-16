@@ -1,0 +1,1 @@
+"""Tests of crash recovery: restoring a strategy from its snapshot and reconciling it with the broker."""

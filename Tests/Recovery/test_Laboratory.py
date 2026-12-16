@@ -1,3 +1,4 @@
+"""End to end test that a backtest revived from its snapshots after a crash produces the same exports as an uninterrupted one."""
 import sys
 import filecmp
 import subprocess
@@ -17,6 +18,12 @@ RUNS = [
 ]
 
 def _run_(folder, strategy: str, tickers: str, timeframe: str, start: str, stop: str, parameters, revive: int) -> int:
+    """Run a backtest in a subprocess and return its exit code.
+
+    Args:
+        folder: Run folder receiving the exports.
+        revive: Number of crashes to simulate and revive from; 0 runs without interruption.
+    """
     arguments = ["Backtesting", "--strategy", strategy, "--ticker", tickers, "--timeframe", timeframe, "--start", start, "--stop", stop, "--account-asset", "EUR", "--console", "Warning", "--file", "Warning", "--export", "--run", str(folder)]
     if parameters: arguments += ["--parameters", parameters]
     if revive: arguments += ["--revive", str(revive)]
@@ -24,6 +31,7 @@ def _run_(folder, strategy: str, tickers: str, timeframe: str, start: str, stop:
 
 @pytest.mark.parametrize("label, strategy, tickers, timeframe, start, stop, parameters, revive", RUNS, ids=[run[0] for run in RUNS])
 def test_a_strategy_crashed_and_restored_from_its_snapshot_trades_as_if_it_never_stopped(tmp_path, label, strategy, tickers, timeframe, start, stop, parameters, revive):
+    """A revived backtest exports files identical to those of an uninterrupted run, for each scenario in RUNS."""
     assert _run_(tmp_path / "Plain", strategy, tickers, timeframe, start, stop, parameters, 0) == 0
     assert _run_(tmp_path / "Revived", strategy, tickers, timeframe, start, stop, parameters, revive) == 0
     plain, revived = tmp_path / "Plain" / "Output" / "Export", tmp_path / "Revived" / "Output" / "Export"
