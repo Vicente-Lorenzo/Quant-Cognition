@@ -1,3 +1,4 @@
+"""Persistent secret that signs web sessions, kept in the vault."""
 import secrets
 from typing import Union
 
@@ -8,9 +9,20 @@ from Library.Database import PostgresDatabaseAPI
 from Library.Logging import LoggingAPI
 
 class SessionAPI:
+    """Provides the web session signing secret."""
 
     @staticmethod
     def secret(*, database: str = "Quant") -> Union[str, None]:
+        """Return the web session secret, creating it on first use.
+
+        The secret is stored in the vault as the Framework credential "Web Session", owned by the first Administrator.
+
+        Args:
+            database: Database holding the vault.
+
+        Returns:
+            The secret, or None when the credential table does not exist yet, no Administrator exists or the lookup fails (a warning is logged).
+        """
         vault, key = VaultAPI(database=database), LayoutAPI.secret(CredentialType.Token)
         try:
             with PostgresDatabaseAPI.attach(database=database) as db:

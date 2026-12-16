@@ -1,3 +1,4 @@
+"""Credential vault package: credential types, secret masking, the credential datapoint, the vault and the web session secret."""
 from Library.Credential.Type import CredentialType, LayoutAPI
 from Library.Credential.Secret import SecretAPI
 from Library.Credential.Credential import Validity, CredentialAPI

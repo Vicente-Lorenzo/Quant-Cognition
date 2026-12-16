@@ -1,3 +1,4 @@
+"""Fixtures for the credential tests: a vault on the Tests database with the Auth and Credential schemas and one user per role."""
 import pytest
 
 from Library.Auth import AuthAPI, RoleAPI
@@ -9,6 +10,7 @@ from Script.Setup.Credential import setup_credential
 
 @pytest.fixture(scope="module")
 def vault():
+    """Recreate the Credential schema in the Tests database, ensure the test users exist and yield a VaultAPI bound to it."""
     admin = PostgresDatabaseAPI(admin=True)
     try:
         admin.connect()

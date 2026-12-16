@@ -1,3 +1,4 @@
+"""Command line interface of the credential vault: list, show, store, update, delete, transfer, reveal and due."""
 import sys
 import getpass
 from pathlib import Path
@@ -14,12 +15,15 @@ from Library.Utility.Datetime import INSTANT, instant_to_string
 from Library.Utility.Typing import MISSING
 
 class CredentialCommandAPI(CommandAPI):
+    """Command that manages credentials in the vault on behalf of a user."""
 
     def __init__(self) -> None:
+        """Create the command named Credential."""
         super().__init__(name="Credential")
 
     @staticmethod
     def _shown_(row: dict, vault: VaultAPI) -> dict:
+        """Build the display row of a credential: flattened identifier and masked secret, access labels, validity and formatted dates."""
         return {
             "Service": row.get("Service"),
             "Name": row.get("Name"),
@@ -37,6 +41,11 @@ class CredentialCommandAPI(CommandAPI):
 
     @staticmethod
     def _prompt_(kind) -> str:
+        """Ask for each secret field of a kind without echo and return the packed value.
+
+        Raises:
+            ValueError: If no value is entered.
+        """
         values = {name: getpass.getpass(f"{name} (empty skips): ") for name in LayoutAPI.secrets(kind)}
         values = {name: value for name, value in values.items() if value}
         if not values: raise ValueError("Credential Secret: Failed · No value entered")
@@ -45,6 +54,10 @@ class CredentialCommandAPI(CommandAPI):
 
     @classmethod
     def _fields_(cls, args: Namespace, kind) -> dict:
+        """Translate the parsed arguments into credential columns.
+
+        Only the options present on the namespace are included; the secret is prompted for when requested.
+        """
         names = {"service": "Service", "name": "Name", "kind": "Kind", "expires": "ExpiresAt", "parent": "Parent", "owner": "Owner", "view_role": "ViewRole", "edit_role": "EditRole"}
         values = {column: getattr(args, name) for name, column in names.items() if hasattr(args, name)}
         if hasattr(args, "identifier"): values["Identifier"] = CredentialAPI.entry(args.identifier, "Identifier")
@@ -54,6 +67,12 @@ class CredentialCommandAPI(CommandAPI):
 
     @staticmethod
     def _locate_(vault: VaultAPI, args: Namespace, by: str) -> str:
+        """Return the UID of the targeted credential, given by --uid or by --service and --name among those the user may view.
+
+        Raises:
+            ValueError: If neither form of target is given.
+            LookupError: If no credential has the given service and name.
+        """
         if args.uid: return args.uid
         if not args.service or not args.name: raise ValueError("Credential Target: Failed · Name the credential by --uid or by --service and --name")
         rows = [row for row in vault.credentials(by=by, service=args.service) if row["Name"] == args.name]
@@ -62,6 +81,7 @@ class CredentialCommandAPI(CommandAPI):
 
     @staticmethod
     def _targeted_(parser: ArgumentParser) -> ArgumentParser:
+        """Add the options that name a credential (--uid, --service, --name)."""
         parser.add_argument("--uid", default=None)
         parser.add_argument("--service", default=None)
         parser.add_argument("--name", default=None)
@@ -69,6 +89,7 @@ class CredentialCommandAPI(CommandAPI):
 
     @staticmethod
     def _described_(parser: ArgumentParser, default) -> None:
+        """Add the options that describe a credential; default is the value of an option left out."""
         parser.add_argument("--kind", default=default, choices=CredentialType.names())
         parser.add_argument("--identifier", default=default)
         parser.add_argument("--secret", action="store_true")
@@ -80,6 +101,7 @@ class CredentialCommandAPI(CommandAPI):
         parser.add_argument("--edit-role", default=default, choices=AccessAPI.choices())
 
     def arguments(self, parser: ArgumentParser) -> None:
+        """Declare the database and user options and one sub-command per action."""
         parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
         parser.add_argument("--user", default=MISSING)
         action = parser.add_subparsers(dest="action", required=True)
@@ -97,11 +119,21 @@ class CredentialCommandAPI(CommandAPI):
         transfer.add_argument("--to", required=True)
 
     def run(self, args: Namespace) -> int:
+        """Run the chosen action inside the vault scope as the given user, or as the first Administrator when none is given.
+
+        Returns:
+            The exit code, 0.
+        """
         vault = VaultAPI(database=args.database)
         with vault.scope(): self._act_(vault, args, args.user or vault.administrator())
         return 0
 
     def _act_(self, vault: VaultAPI, args: Namespace, by: str) -> None:
+        """Execute one action and print its result.
+
+        Raises:
+            PermissionError: If the user may not view, edit, delete, transfer or reveal the targeted credential.
+        """
         match args.action:
             case "list": self.table([self._shown_(row, vault) for row in vault.credentials(by=by, service=args.service or MISSING)])
             case "due":
