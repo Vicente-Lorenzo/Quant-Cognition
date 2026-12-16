@@ -71,6 +71,7 @@ RESPONSE = json.dumps({"ActionID": 1}).encode()
 # ── ZMQ TCP PAIR ─────────────────────────────────────────────────────────────
 
 def _zmq_consumer_(n, port, warmup):
+    """Echo process of the ZMQ benchmark: bind a PAIR socket and answer every message with the response."""
     import zmq
     ctx = zmq.Context()
     sock = ctx.socket(zmq.PAIR)
@@ -82,6 +83,11 @@ def _zmq_consumer_(n, port, warmup):
     ctx.term()
 
 def bench_zmq(n, payload, port=15555, warmup=2000):
+    """Time round trips of a payload over a ZMQ TCP pair socket, after a warmup.
+
+    Returns:
+        The elapsed seconds for n round trips.
+    """
     import zmq
     proc = multiprocessing.Process(target=_zmq_consumer_, args=(n, port, warmup))
     proc.start()
@@ -106,6 +112,7 @@ def bench_zmq(n, payload, port=15555, warmup=2000):
 # ── Named Pipes (Windows native) ────────────────────────────────────────────
 
 def _pipe_consumer_(n, address, warmup):
+    """Echo process of the pipe benchmark: accept one connection and answer every message with the response."""
     from multiprocessing.connection import Listener
     listener = Listener(address)
     conn = listener.accept()
@@ -116,6 +123,11 @@ def _pipe_consumer_(n, address, warmup):
     listener.close()
 
 def bench_pipe(n, payload, warmup=2000):
+    """Time round trips of a payload over a named pipe, after a warmup.
+
+    Returns:
+        The elapsed seconds for n round trips.
+    """
     address = r"\\.\pipe\ipc_bench_pipe"
     proc = multiprocessing.Process(target=_pipe_consumer_, args=(n, address, warmup))
     proc.start()
@@ -139,16 +151,19 @@ def bench_pipe(n, payload, warmup=2000):
 BUF = 16384
 
 def _shm_write_(shm, data):
+    """Write the length and the data at the start of a shared memory block."""
     shm.seek(0)
     shm.write(struct.pack("I", len(data)))
     shm.write(data)
 
 def _shm_read_(shm):
+    """Read the length prefixed data from the start of a shared memory block."""
     shm.seek(0)
     size = struct.unpack("I", shm.read(4))[0]
     return shm.read(size)
 
 def _shm_consumer_(n, warmup):
+    """Echo process of the shared memory benchmark: wait for the update event, read it, write the response and signal the answer event."""
     u_shm = mmap.mmap(-1, BUF, "ipc_bench_u")
     a_shm = mmap.mmap(-1, BUF, "ipc_bench_a")
     u_evt = K32.CreateEventW(None, False, False, "ipc_bench_ue")
@@ -164,6 +179,11 @@ def _shm_consumer_(n, warmup):
     a_shm.close()
 
 def bench_shm(n, payload, warmup=2000):
+    """Time round trips of a payload over shared memory blocks signaled by named events, after a warmup.
+
+    Returns:
+        The elapsed seconds for n round trips.
+    """
     u_shm = mmap.mmap(-1, BUF, "ipc_bench_u")
     a_shm = mmap.mmap(-1, BUF, "ipc_bench_a")
     u_evt = K32.CreateEventW(None, False, False, "ipc_bench_ue")
@@ -199,6 +219,7 @@ TRANSPORTS = [
 ]
 
 def header(n):
+    """Print the report header with the iteration count and the payload sizes."""
     print(f"\n{'=' * 95}")
     print(f"  IPC Benchmark  |  {n:,} round-trips per test  |  2 messages per round-trip")
     print(f"  Payload sizes: Tick = {len(TICK)} B, Bar = {len(BAR)} B, Response = {len(RESPONSE)} B")
@@ -209,6 +230,7 @@ def header(n):
           f"  {'-' * 9}  {'-' * 14}  {'-' * 14}  {'-' * 10}")
 
 def row(name, payload_name, n, elapsed, payload_size):
+    """Print one result row: time, round trips and messages per second, and latency per round trip."""
     rps = n / elapsed
     mps = rps * 2
     lat = elapsed / n * 1_000_000
@@ -216,11 +238,13 @@ def row(name, payload_name, n, elapsed, payload_size):
           f"  {elapsed:>8.3f} s  {rps:>13,.0f} /s  {mps:>13,.0f} /s  {lat:>8.2f} us")
 
 def separator():
+    """Print a dotted separator line."""
     print(f"  {'.' * 87}")
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
+    """Parse the options, run every transport on each selected payload and print the report."""
     parser = argparse.ArgumentParser(description="IPC transport benchmark")
     parser.add_argument("-n", "--iterations", type=int, default=100_000)
     parser.add_argument("--tick-only", action="store_true")

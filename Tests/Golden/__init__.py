@@ -1,0 +1,1 @@
+"""Tests of recorded (golden) backtest results and of the simulation modes."""

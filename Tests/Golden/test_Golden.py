@@ -1,3 +1,4 @@
+"""Tests that recorded goldens replay byte for byte and that the optimization, learning and conversion paths agree with plain backtests."""
 import sys
 import json
 import filecmp
@@ -28,6 +29,7 @@ EXPORTS = ("Trades", "Positions", "Orders", "Deals")
 MAJORS = ("EUR", "USD", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD")
 
 def _command_(golden) -> list:
+    """Return the backtest arguments recorded in a golden's manifest, completed with its parameters, contract and account options when absent."""
     manifest = json.loads((golden / "Run.json").read_text(encoding="utf-8"))
     arguments = split_arguments(manifest["Command"].split(" --run ", 1)[0])
     if "--parameters" not in arguments: arguments += ["--parameters", (golden / "Parameters.yml").relative_to(ROOT).as_posix()]
@@ -37,13 +39,16 @@ def _command_(golden) -> list:
     return arguments
 
 def _lanes_(golden) -> list:
+    """Return the lane names of a golden, from its Parameters folder (empty for a single security golden)."""
     return sorted(path.stem for path in (golden / "Parameters").glob("*.yml"))
 
 def _exports_(golden, names: tuple = EXPORTS) -> list:
+    """Return the export files a golden holds, one set per lane when it has lanes."""
     lanes = _lanes_(golden)
     return [f"{lane}/{name}.csv" for lane in lanes for name in names] if lanes else [f"{name}.csv" for name in names]
 
 def test_every_golden_folder_is_complete():
+    """Every golden folder holds its manifest, its inputs and its exports."""
     assert GOLDENS
     for golden in GOLDENS:
         lanes = _lanes_(golden)
@@ -51,10 +56,12 @@ def test_every_golden_folder_is_complete():
         assert all((golden / name).is_file() for name in ("Run.json", *inputs, *_exports_(golden))), golden
 
 def test_a_golden_of_several_securities_is_gated():
+    """At least one golden covers several securities."""
     assert any(len(_lanes_(golden)) > 1 for golden in GOLDENS)
 
 @pytest.mark.parametrize("golden", GOLDENS, ids=lambda golden: f"{golden.parent.name}/{golden.name}")
 def test_a_golden_replays_byte_identically(golden, tmp_path):
+    """Running a golden's recorded command reproduces its exports byte for byte and its account settings."""
     arguments = _command_(golden)
     process = subprocess.run([sys.executable, "-m", "Library.System.Main", *arguments, "--run", str(tmp_path)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert process.returncode == 0, process.stderr[-2000:]
@@ -65,6 +72,7 @@ def test_a_golden_replays_byte_identically(golden, tmp_path):
     assert (manifest["Currency"], manifest["AccountType"], manifest["AssetDigits"]) == (arguments[arguments.index("--account-asset") + 1] if "--account-asset" in arguments else "EUR", arguments[arguments.index("--account-type") + 1], int(arguments[arguments.index("--account-digits") + 1]))
 
 def test_backtests_in_one_process_equal_their_standalone_runs(tmp_path):
+    """Backtests run one after another in a single process export the same files as standalone runs."""
     offline = [golden for golden in GOLDENS if golden.parent.name == "Offline"][:3]
     for golden in offline:
         assert subprocess.run([sys.executable, "-m", "Library.System.Main", *_command_(golden), "--run", str(tmp_path / "Alone" / golden.name)], cwd=ROOT, capture_output=True).returncode == 0
@@ -74,6 +82,7 @@ def test_backtests_in_one_process_equal_their_standalone_runs(tmp_path):
             assert filecmp.cmp(tmp_path / "Alone" / golden.name / "Output" / "Export" / export, tmp_path / "Together" / golden.name / "Output" / "Export" / export, shallow=False), f"{golden.name} {export}"
 
 def test_an_optimization_delivers_what_a_backtest_of_its_parameters_produces(tmp_path):
+    """The exports of an optimization equal those of a backtest run with the parameters it delivers."""
     search = ["Optimization", "--strategy", "Trend", "--ticker", "EURUSD", "--timeframe", "Daily", "--start", "2023-01-01", "--stop", "2024-01-01", "--validation", "3", "--testing", "3", "--workers", "4", "--console", "Warning", "--file", "Warning", "--export", "--run", str(tmp_path / "Search")]
     assert subprocess.run([sys.executable, "-m", "Library.System.Main", *search], cwd=ROOT, capture_output=True).returncode == 0
     replay = ["Backtesting", "--strategy", "Trend", "--ticker", "EURUSD", "--timeframe", "Daily", "--start", "2023-01-01", "--stop", "2024-01-01", "--console", "Warning", "--file", "Warning", "--export", "--parameters", str(tmp_path / "Search" / "Output" / "Parameters.yml"), "--contract", str(tmp_path / "Search" / "Input" / "Contract.yml"), "--run", str(tmp_path / "Replay")]
@@ -82,6 +91,7 @@ def test_an_optimization_delivers_what_a_backtest_of_its_parameters_produces(tmp
         assert filecmp.cmp(tmp_path / "Search" / "Output" / "Export" / f"{export}.csv", tmp_path / "Replay" / "Output" / "Export" / f"{export}.csv", shallow=False), export
 
 def test_a_multi_market_optimization_delivers_what_a_backtest_of_its_parameters_produces(tmp_path):
+    """The same equality holds for a Context strategy optimization over minute bars."""
     common = ["--strategy", "Context", "--ticker", "EURUSD", "--timeframe", "M1", "--start", "2024-01-01", "--stop", "2024-03-01", "--account-asset", "USD", "--console", "Warning", "--file", "Warning", "--export"]
     assert subprocess.run([sys.executable, "-m", "Library.System.Main", "Optimization", *common, "--workers", "2", "--run", str(tmp_path / "Search")], cwd=ROOT, capture_output=True).returncode == 0
     replay = [*common, "--parameters", str(tmp_path / "Search" / "Output" / "Parameters.yml"), "--contract", str(tmp_path / "Search" / "Input" / "Contract.yml"), "--run", str(tmp_path / "Replay")]
@@ -90,6 +100,7 @@ def test_a_multi_market_optimization_delivers_what_a_backtest_of_its_parameters_
         assert filecmp.cmp(tmp_path / "Search" / "Output" / "Export" / f"{export}.csv", tmp_path / "Replay" / "Output" / "Export" / f"{export}.csv", shallow=False), export
 
 def test_a_learning_pass_on_cached_indicators_equals_a_fresh_one():
+    """A learning pass that reuses cached indicator results gives the same result and trades as the first pass."""
     golden = ROOT / "Tests" / "Golden" / "Consistency" / "DDPG"
     data = read_yaml(golden / "Parameters.yml")
     data["SignalManagement"]["Weights"] = [str(golden / "Weights")]
@@ -101,6 +112,7 @@ def test_a_learning_pass_on_cached_indicators_equals_a_fresh_one():
     assert learner._dataset_.IndicatorResults is not None and fresh[1] > 0 and cached == fresh
 
 def test_a_mirrored_learning_pass_on_cached_indicators_equals_a_fresh_one():
+    """The same holds for a mirrored pass, which differs from the plain pass."""
     golden = ROOT / "Tests" / "Golden" / "Consistency" / "DDPG"
     data = read_yaml(golden / "Parameters.yml")
     data["SignalManagement"]["Weights"] = [str(golden / "Weights")]
@@ -113,11 +125,13 @@ def test_a_mirrored_learning_pass_on_cached_indicators_equals_a_fresh_one():
     assert learner._dataset_.IndicatorResults is not None and fresh[1] > 0 and cached == fresh and fresh != plain
 
 def test_every_account_currency_converts_and_sizes_every_pair_through_its_direct_pairs():
+    """For each of the 28 major pairs and each major account currency, the quote conversion rate matches the rate derived through USD and the fixed fractional volume risks 1 percent within one volume step."""
     start, stop = datetime(2024, 3, 5, 12), datetime(2024, 3, 5, 13)
     with PostgresDatabaseAPI(database="Quant") as db:
         pairs = {base + quote: SecurityAPI(Provider="Spotware(cTrader)", Ticker=base + quote, db=db, autoload=True) for base in MAJORS for quote in MAJORS if base != quote and db.first(schema="Universe", table="Ticker", condition='"UID" = :uid:', parameters={"uid": base + quote})}
         tapes = {ticker: TapeAPI.read(db, security.UID, start, stop) for ticker, security in pairs.items()}
         def dollars(asset, stamp):
+            """Return the dollar value of one unit of an asset at a timestamp, from the mid price of its direct USD pair."""
             if asset == "USD": return 1.0
             tape, inverse = (tapes[asset + "USD"], False) if asset + "USD" in tapes else (tapes["USD" + asset], True)
             index = int(np.searchsorted(tape.Stamps, stamp, "right")) - 1
