@@ -1,9 +1,11 @@
 """Tests of `DataclassAPI`: construction, column metadata and export to plain data."""
+import copy
+import pickle
 import pytest
 from typing import Union
 from dataclasses import dataclass, InitVar
 from enum import Enum
-from Library.Database.Dataclass import DataclassAPI
+from Library.Database.Dataclass import DataclassAPI, overridefield
 
 class TestEnum(Enum):
     """An enumeration to export by member name."""
@@ -168,3 +170,37 @@ def test_nested_metadata_falls_back_to_the_exact_name_of_a_local_class():
         foot: "FootNoteAPI" = None
 
     assert PageAPI.ID.foot._cls_ is FootNoteAPI and PageAPI.OID.foot.page == "foot.page"
+
+def test_an_overridden_override_field_exports_once():
+    """A subclass that redefines an `overridefield` property exports it once, with the subclass's value."""
+    @dataclass(kw_only=True)
+    class BaseAPI(DataclassAPI):
+        """A record exporting a derived value."""
+
+        value: int = 1
+
+        @property
+        @overridefield
+        def derived(self) -> int:
+            """Returns the base's value."""
+            return 1
+
+    @dataclass(kw_only=True)
+    class DerivedAPI(BaseAPI):
+        """A record redefining the derived value."""
+
+        @property
+        @overridefield
+        def derived(self) -> int:
+            """Returns the subclass's value."""
+            return 2
+
+    assert DerivedAPI().data() == [("value", 1), ("derived", 2)]
+    assert BaseAPI().data() == [("value", 1), ("derived", 1)]
+
+def test_column_metadata_survives_copy_and_pickle():
+    """`ID` metadata, at the root and nested, copies and pickles to an equal object that still resolves names."""
+    for meta in (ParentClass.ID, ParentClass.ID.nested):
+        for restored in (copy.copy(meta), copy.deepcopy(meta), pickle.loads(pickle.dumps(meta))):
+            assert restored == meta and str(restored) == str(meta)
+    assert pickle.loads(pickle.dumps(ParentClass.OID.nested)).name == "nested.name"

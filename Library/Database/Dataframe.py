@@ -70,7 +70,8 @@ class DataframeAPI:
 
         Returns:
             A frame's rows and a record as dictionaries, a series as its values, and a collection of rows (tuples, lists or
-            sets) as it is. Any other collection is flattened recursively, which drops its empty items: None, 0, "" and {}.
+            sets) as it is. Any other collection is flattened recursively, which drops None and an empty record; a 0, an
+            empty string and False are kept as values.
         """
         if isinstance(data, pd.DataFrame):
             return data.to_dict(orient="records")  # type: ignore
@@ -83,7 +84,7 @@ class DataframeAPI:
         if isinstance(data, DataclassAPI):
             return [data.dict()]
         if not isinstance(data, (tuple, list, set)):
-            return [data] if data else []
+            return [] if data is None or (isinstance(data, dict) and not data) else [data]
         if all(isinstance(item, (list, tuple, set)) for item in data):
             return list(data)
         flat = []

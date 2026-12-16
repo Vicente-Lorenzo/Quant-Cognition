@@ -169,7 +169,14 @@ class DatametaAPI:
         return annotation if isinstance(annotation, type) and issubclass(annotation, DataclassAPI) else None
 
     def __getattr__(self, item: str) -> Any:
-        """Resolves an attribute of the dataclass; see `_resolve_`."""
+        """
+        Resolves an attribute of the dataclass; see `_resolve_`.
+
+        Raises:
+            AttributeError: For a special name: copy and pickle probe one on an instance whose own attributes are not set
+                yet, where resolving it would look `_cls_` up through this method again, without end.
+        """
+        if item.startswith("__") and item.endswith("__"): raise AttributeError(item)
         return self._resolve_(self._cls_, self._name_, self._full_, item)
 
     def __str__(self) -> str:
@@ -283,7 +290,8 @@ class DataclassAPI:
 
         Returns:
             A (name, is an InitVar, is shown in repr) triple per field, and a (name, is an override field) pair per property,
-            base classes first. Cached per class.
+            base classes first; a property a subclass redefines keeps its first place and takes the subclass's flag. Cached
+            per class.
         """
         classvar = getattr(dataclasses, "_FIELD_CLASSVAR", None)
         initvar = getattr(dataclasses, "_FIELD_INITVAR", None)
@@ -294,14 +302,15 @@ class DataclassAPI:
             if kind == classvar:
                 continue
             fields.append((f_name, kind == initvar, f.repr))
-        properties = []
+        # Keyed by name, so a property redefined down the MRO is exported once
+        properties = {}
         for base in reversed(cls.mro()):
             if base is object:
                 continue
             for attr_name, attr in base.__dict__.items():
                 if isinstance(attr, property):
-                    properties.append((attr_name, getattr(attr.fget, "_overridefield_", False)))
-        return tuple(fields), tuple(properties)
+                    properties[attr_name] = getattr(attr.fget, "_overridefield_", False)
+        return tuple(fields), tuple(properties.items())
 
     @staticmethod
     @functools.cache
