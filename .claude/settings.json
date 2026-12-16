@@ -1,30 +1,7 @@
 {
-  "respectGitignore": false,
-  "skillOverrides": {
-    "anthropic-skills:built-in-browser": "off",
-    "anthropic-skills:chrome-browser": "off",
-    "anthropic-skills:computer-use": "off",
-    "anthropic-skills:docs": "off",
-    "anthropic-skills:docx": "off",
-    "anthropic-skills:google-workspace": "off",
-    "anthropic-skills:import-memory": "off",
-    "anthropic-skills:morning": "off",
-    "anthropic-skills:pdf": "off",
-    "anthropic-skills:pptx": "off",
-    "anthropic-skills:skill-creator": "off",
-    "anthropic-skills:xlsx": "off"
-  },
-  "alwaysThinkingEnabled": true,
-  "modelSettings": {
-    "claude-opus-5-5": {
-      "autoCompactWindow": "auto"
-    }
-  },
-  "autoCompactEnabled": true,
-  "autoUpdatesChannel": "latest",
-  "tui": "fullscreen",
-  "showThinkingSummaries": true,
-  "editorMode": "normal",
-  "remoteControlAtStartup": true,
-  "agentPushNotifEnabled": true
+  "disableRemoteControl": true,
+  "disableClaudeAiConnectors": true,
+  "enableArtifact": false,
+  "agentPushNotifEnabled": false,
+  "autoCompactEnabled": true
 }
