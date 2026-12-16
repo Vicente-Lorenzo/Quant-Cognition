@@ -10,51 +10,87 @@ using cAlgo.API.Internals;
 
 namespace Connector;
 
+/// <summary>Bridge between a cBot and the Python trading system: it launches Python, streams ticks, bars, orders, positions and trades to it as updates, and runs the actions Python answers with.</summary>
 public class RobotAPI : IDisposable
 {
+    /// <summary>Last volume and protections reported for a position, used to tell which attribute a modification changed.</summary>
     private class LastPositionData
     {
+        /// <summary>Last reported volume in units.</summary>
         public double LastVolume { get; set; }
+        /// <summary>Last reported stop loss price.</summary>
         public double? LastStopLoss { get; set; }
+        /// <summary>Last reported take profit price.</summary>
         public double? LastTakeProfit { get; set; }
     }
 
+    /// <summary>Last values reported for a pending order, used to tell which attribute a modification changed.</summary>
     private class LastOrderData
     {
+        /// <summary>Last reported volume in units.</summary>
         public double LastVolume { get; set; }
+        /// <summary>Last reported target price.</summary>
         public double LastTargetPrice { get; set; }
+        /// <summary>Last reported stop-limit range in pips.</summary>
         public double? LastRange { get; set; }
+        /// <summary>Last reported expiration time.</summary>
         public DateTime? LastExpiry { get; set; }
+        /// <summary>Last reported stop loss price.</summary>
         public double? LastStopLoss { get; set; }
+        /// <summary>Last reported take profit price.</summary>
         public double? LastTakeProfit { get; set; }
     }
 
+    /// <summary>Snapshot of the market at one instant: prices, the conversion rates to the account currency and the volume.</summary>
     public class xTick
     {
+        /// <summary>Server time of the snapshot.</summary>
         public DateTime Timestamp { get; init; }
+        /// <summary>Ask price.</summary>
         public double Ask { get; init; }
+        /// <summary>Bid price.</summary>
         public double Bid { get; init; }
+        /// <summary>Ask rate that converts the base asset to the account currency.</summary>
         public double AskBaseConversion { get; init; }
+        /// <summary>Bid rate that converts the base asset to the account currency.</summary>
         public double BidBaseConversion { get; init; }
+        /// <summary>Ask rate that converts the quote asset to the account currency.</summary>
         public double AskQuoteConversion { get; init; }
+        /// <summary>Bid rate that converts the quote asset to the account currency.</summary>
         public double BidQuoteConversion { get; init; }
+        /// <summary>Number of sides, ask and bid, that changed since the previous tick of the lane.</summary>
         public double Volume { get; init; }
     }
 
+    /// <summary>Bar built from ticks: the gap, open and close ticks and the ticks at the highest and lowest ask, bid and mid prices.</summary>
     public class xBar
     {
+        /// <summary>Open time of the bar.</summary>
         public DateTime Timestamp { get; set; }
+        /// <summary>Close tick of the previous bar, from which the bar gaps.</summary>
         public xTick GapTick { get; set; }
+        /// <summary>First tick of the bar.</summary>
         public xTick OpenTick { get; set; }
+        /// <summary>Tick with the highest ask.</summary>
         public xTick HighAskTick { get; set; }
+        /// <summary>Tick with the highest bid.</summary>
         public xTick HighBidTick { get; set; }
+        /// <summary>Tick with the highest mid price.</summary>
         public xTick HighMidTick { get; set; }
+        /// <summary>Tick with the lowest ask.</summary>
         public xTick LowAskTick { get; set; }
+        /// <summary>Tick with the lowest bid.</summary>
         public xTick LowBidTick { get; set; }
+        /// <summary>Tick with the lowest mid price.</summary>
         public xTick LowMidTick { get; set; }
+        /// <summary>Last tick of the bar.</summary>
         public xTick CloseTick { get; set; }
+        /// <summary>Tick volume of the bar, set when the bar closes.</summary>
         public double Volume { get; set; }
 
+        /// <summary>Starts a new bar: every extreme and the close take the first tick and the volume resets.</summary>
+        /// <param name="timestamp">The open time of the bar.</param>
+        /// <param name="tick">The first tick of the bar.</param>
         public void Open(DateTime timestamp, xTick tick)
         {
             Timestamp = timestamp;
@@ -63,89 +99,184 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Context timeframe of a lane: the bars of a timeframe other than the chart's and the bar being built from ticks.</summary>
     private class Feed
     {
+        /// <summary>Index of the market, the timeframe, in the strategy's market list.</summary>
         public byte Index { get; init; }
+        /// <summary>Bars of the timeframe.</summary>
         public Bars Bars { get; init; }
+        /// <summary>Bar under construction.</summary>
         public xBar Bar { get; init; }
     }
 
+    /// <summary>One traded symbol with its chart bars, context feeds, price targets, conversion rates and the records waiting to be sent.</summary>
     private class Lane
     {
+        /// <summary>Position of the lane, which identifies the symbol on the wire.</summary>
         public byte Index { get; set; }
+        /// <summary>Traded symbol.</summary>
         public Symbol Symbol { get; init; }
+        /// <summary>Bars of the chart timeframe.</summary>
         public Bars Bars { get; init; }
+        /// <summary>Chart bar under construction.</summary>
         public xBar Bar { get; set; }
+        /// <summary>Reads the ask rate from the base asset to the account currency.</summary>
         public Func<double> AskBaseConversion { get; init; }
+        /// <summary>Reads the bid rate from the base asset to the account currency.</summary>
         public Func<double> BidBaseConversion { get; init; }
+        /// <summary>Reads the ask rate from the quote asset to the account currency.</summary>
         public Func<double> AskQuoteConversion { get; init; }
+        /// <summary>Reads the bid rate from the quote asset to the account currency.</summary>
         public Func<double> BidQuoteConversion { get; init; }
+        /// <summary>Price at or above which the ask raises an update, or null when not armed.</summary>
         public double? AskAboveTarget { get; set; }
+        /// <summary>Price at or below which the ask raises an update, or null when not armed.</summary>
         public double? AskBelowTarget { get; set; }
+        /// <summary>Price at or above which the bid raises an update, or null when not armed.</summary>
         public double? BidAboveTarget { get; set; }
+        /// <summary>Price at or below which the bid raises an update, or null when not armed.</summary>
         public double? BidBelowTarget { get; set; }
+        /// <summary>Ask of the previous tick, used to compute the tick volume.</summary>
         public double LastAsk { get; set; } = double.NaN;
+        /// <summary>Bid of the previous tick, used to compute the tick volume.</summary>
         public double LastBid { get; set; } = double.NaN;
+        /// <summary>Indexes of the markets that are the chart timeframe.</summary>
         public List<byte> Chart { get; } = new List<byte> { 0 };
+        /// <summary>Context feeds of the other timeframes.</summary>
         public List<Feed> Feeds { get; } = new List<Feed>();
+        /// <summary>Context bar records waiting for the next chart bar batch.</summary>
         public List<byte[]> Pending { get; } = new List<byte[]>();
+        /// <summary>Records of a closed chart bar held back until the next tick, so that late context bars can join them.</summary>
         public List<byte[]> Held { get; } = new List<byte[]>();
+        /// <summary>Whether a batch is being held.</summary>
         public bool Holding { get; set; }
+        /// <summary>Whether the held batch was released and no tick has arrived since.</summary>
         public bool Released { get; set; }
+        /// <summary>Whether the first bar close, which only seeds the gap tick, has passed.</summary>
         public bool Primed { get; set; }
+        /// <summary>Whether the lane has started emitting bars.</summary>
         public bool Emitting { get; set; }
     }
 
+    /// <summary>The cBot.</summary>
     private readonly Robot _robot_;
+    /// <summary>Logger of the bridge.</summary>
     private readonly Logging _log_;
+    /// <summary>Encoder and channel to Python.</summary>
     private readonly SystemAPI _system_;
+    /// <summary>Unique identifier of the shared memory channel to Python.</summary>
     private readonly string _channel_;
 
+    /// <summary>Console verbosity passed to Python.</summary>
     private readonly VerboseLevel _console_;
+    /// <summary>File verbosity passed to Python.</summary>
     private readonly VerboseLevel _file_;
+    /// <summary>Strategy Python runs.</summary>
     private readonly StrategyType _strategy_;
 
+    /// <summary>Conda environment Python runs in.</summary>
     private readonly EnvironmentType _environment_;
+    /// <summary>Streams Python is subscribed to; all of them until it changes them.</summary>
     private Stream _streams_ = Stream.Tick | Stream.BarOpened | Stream.BarClosed | Stream.Order | Stream.Position | Stream.Trade;
+    /// <summary>Label of the orders and positions of this run; it is the channel until Python sends the run's own.</summary>
     private string _label_;
+    /// <summary>Whether the run is reported against benchmarks.</summary>
     private readonly bool _benchmark_;
+    /// <summary>Resolved benchmark symbol names.</summary>
     private readonly List<string> _benchmarks_ = new List<string>();
+    /// <summary>Whether Python prints the report.</summary>
     private readonly bool _report_;
+    /// <summary>Whether Python exports the report.</summary>
     private readonly bool _export_;
+    /// <summary>Whether Python plots the results.</summary>
     private readonly bool _plot_;
+    /// <summary>Whether Python profiles the run.</summary>
     private readonly bool _profile_;
+    /// <summary>Whether Python runs in a visible terminal.</summary>
     private readonly bool _terminal_;
+    /// <summary>Free-text description of the run.</summary>
     private readonly string _description_;
+    /// <summary>Parameters file or folder handed to Python.</summary>
     private readonly string _parameters_;
+    /// <summary>Deployment the run belongs to.</summary>
     private readonly string _deployment_;
+    /// <summary>Folder Python runs from.</summary>
     private readonly string _root_;
+    /// <summary>Seconds of silence after which either side stops, in live mode.</summary>
     private readonly int _timeout_;
+    /// <summary>Seconds Python has to answer the start.</summary>
     private readonly int _handshake_;
+    /// <summary>Margin call thresholds in percent, highest first.</summary>
     private readonly List<double> _margin_calls_ = new();
+    /// <summary>Margin call thresholds that have not triggered yet.</summary>
     private readonly List<double> _armed_ = new();
+    /// <summary>Mode of the Python system that matches the cBot running mode.</summary>
     private readonly SystemMode _system_mode_;
 
+    /// <summary>Last reported state of the positions of this run, by position identifier.</summary>
     private readonly Dictionary<int, LastPositionData> _positions_;
+    /// <summary>Last reported state of the pending orders of this run, by order identifier.</summary>
     private readonly Dictionary<int, LastOrderData> _orders_;
 
+    /// <summary>Lanes in wire order; the first is the chart symbol.</summary>
     private readonly List<Lane> _lanes_ = new List<Lane>();
+    /// <summary>Lanes by symbol name.</summary>
     private readonly Dictionary<string, Lane> _symbols_ = new Dictionary<string, Lane>();
+    /// <summary>Symbols requested besides the chart symbol.</summary>
     private readonly List<string> _requested_ = new List<string>();
+    /// <summary>Denial records waiting to be sent when the current batch completes.</summary>
     private readonly List<byte[]> _denied_ = new List<byte[]>();
+    /// <summary>Batches raised during an exchange, sent after it.</summary>
     private readonly Queue<List<byte[]>> _deferred_ = new Queue<List<byte[]>>();
+    /// <summary>Whether an exchange with Python is in progress.</summary>
     private bool _exchanging_;
+    /// <summary>Whether Python answered the handshake.</summary>
     private bool _handshaken_;
+    /// <summary>Whether the robot is shutting down.</summary>
     private bool _stopping_;
 
+    /// <summary>Whether Python has been launched and events are being relayed.</summary>
     private bool _active_;
 
+    /// <summary>Number of ticks sent.</summary>
     private long _ticks_sent_;
+    /// <summary>Number of bars sent.</summary>
     private long _bars_sent_;
+    /// <summary>Number of order updates sent.</summary>
     private long _orders_sent_;
+    /// <summary>Number of position updates sent.</summary>
     private long _positions_sent_;
+    /// <summary>Number of trade updates sent.</summary>
     private long _trades_sent_;
+    /// <summary>Number of actions received.</summary>
     private long _actions_received_;
 
+    /// <summary>Resolves the symbols and settings, subscribes to the platform events and starts Python, at once in live mode or at the first full bar otherwise.</summary>
+    /// <param name="algo">The cBot.</param>
+    /// <param name="console">The console verbosity.</param>
+    /// <param name="file">The file verbosity passed to Python.</param>
+    /// <param name="strategy">The strategy Python runs.</param>
+    /// <param name="environment">The conda environment Python runs in.</param>
+    /// <param name="tickers">The extra symbols or watchlists as text.</param>
+    /// <param name="picked">The extra symbols chosen from the list.</param>
+    /// <param name="timeframes">The extra timeframes as text.</param>
+    /// <param name="timeframes_picked">The extra timeframes chosen from the list.</param>
+    /// <param name="benchmark">Whether to report against benchmarks.</param>
+    /// <param name="benchmarks">The benchmark symbols or watchlists as text.</param>
+    /// <param name="benchmarks_picked">The benchmark symbols chosen from the list.</param>
+    /// <param name="report">Whether Python prints the report.</param>
+    /// <param name="export">Whether Python exports the report.</param>
+    /// <param name="plot">Whether Python plots the results.</param>
+    /// <param name="profile">Whether Python profiles the run.</param>
+    /// <param name="terminal">Whether Python runs in a visible terminal.</param>
+    /// <param name="description">The free-text description of the run.</param>
+    /// <param name="parameters">The parameters file or folder.</param>
+    /// <param name="margin_calls">The margin call levels as text.</param>
+    /// <param name="deployment">The deployment of the run.</param>
+    /// <param name="root">The folder Python runs from.</param>
+    /// <param name="timeout">The seconds of silence after which either side stops, in live mode.</param>
+    /// <param name="handshake">The seconds Python has to answer the start.</param>
     public RobotAPI(Robot algo, VerboseLevel console, VerboseLevel file, StrategyType strategy, EnvironmentType environment, string tickers, Symbol[] picked,
                     string timeframes, TimeFrame[] timeframes_picked, bool benchmark, string benchmarks, Symbol[] benchmarks_picked,
                     bool report, bool export, bool plot, bool profile, bool terminal, string description, string parameters, string margin_calls,
@@ -217,6 +348,10 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Builds the lane of a symbol, with its conversion rates and the first bar, and subscribes to its bar and tick events.</summary>
+    /// <param name="symbol">The symbol.</param>
+    /// <param name="bars">The bars of the chart timeframe for the symbol.</param>
+    /// <returns>The lane, not yet added to the lane list.</returns>
     private Lane CreateLane(Symbol symbol, Bars bars)
     {
         var base_conversions = FindConversions(symbol, symbol.BaseAsset, _robot_.Account.Asset);
@@ -239,16 +374,25 @@ public class RobotAPI : IDisposable
         return lane;
     }
 
+    /// <summary>Splits a text at commas and semicolons into trimmed, non-empty tokens.</summary>
+    /// <param name="text">The text, or null.</param>
+    /// <returns>The tokens.</returns>
     private static IEnumerable<string> Split(string text)
     {
         return (text ?? "").Split(',', ';').Select(token => token.Trim()).Where(token => token.Length > 0);
     }
 
+    /// <summary>Finds a symbol of the account by name, preferring an exact match over a case-insensitive one.</summary>
+    /// <param name="name">The name.</param>
+    /// <returns>The symbol name, or null when there is none.</returns>
     private string FindSymbol(string name)
     {
         return _robot_.Symbols.FirstOrDefault(each => each == name) ?? _robot_.Symbols.FirstOrDefault(each => string.Equals(each, name, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>Finds a watchlist by name, ignoring case and surrounding spaces.</summary>
+    /// <param name="name">The name.</param>
+    /// <returns>The watchlist, or null when there is none or the watchlists are unavailable.</returns>
     private Watchlist FindWatchlist(string name)
     {
         try { return _robot_.Watchlists.FirstOrDefault(each => string.Equals(each.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)); }
@@ -259,6 +403,11 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Turns a text of symbols and watchlists, plus the picked symbols, into distinct symbol names.</summary>
+    /// <param name="text">The symbol and watchlist names.</param>
+    /// <param name="picked">The symbols chosen from the list.</param>
+    /// <param name="unknown">Receives the tokens that are neither a symbol nor a watchlist; they are also kept in the result.</param>
+    /// <returns>The distinct symbol names.</returns>
     private List<string> Resolve(string text, Symbol[] picked, List<string> unknown)
     {
         var names = new List<string>();
@@ -284,6 +433,10 @@ public class RobotAPI : IDisposable
         return names.Distinct().ToList();
     }
 
+    /// <summary>Resolves the extra symbols and checks that all of them exist on the account.</summary>
+    /// <param name="tickers">The symbols or watchlists as text.</param>
+    /// <param name="picked">The symbols chosen from the list.</param>
+    /// <returns>True when all of them can be traded, false after logging the refusal.</returns>
     private bool RequestTickers(string tickers, Symbol[] picked)
     {
         var unknown = new List<string>();
@@ -299,6 +452,10 @@ public class RobotAPI : IDisposable
         return false;
     }
 
+    /// <summary>Checks the requested timeframes, which may be no more than the chart's.</summary>
+    /// <param name="timeframes">The timeframes as text.</param>
+    /// <param name="picked">The timeframes chosen from the list.</param>
+    /// <returns>True when no timeframe other than the chart's is requested, false after logging the refusal.</returns>
     private bool RequestTimeframes(string timeframes, TimeFrame[] picked)
     {
         var chart = _robot_.TimeFrame;
@@ -311,6 +468,8 @@ public class RobotAPI : IDisposable
         return false;
     }
 
+    /// <summary>Appends a lane, giving it the next index.</summary>
+    /// <param name="lane">The lane.</param>
     private void AddLane(Lane lane)
     {
         lane.Index = (byte)_lanes_.Count;
@@ -318,6 +477,9 @@ public class RobotAPI : IDisposable
         _symbols_[lane.Symbol.Name] = lane;
     }
 
+    /// <summary>Rebuilds the lane list in the order Python declared, creating the lanes Python added.</summary>
+    /// <param name="tickers">The symbol names Python wants, joined by bars; empty keeps the current lanes.</param>
+    /// <returns>True when configured; false, with the robot stopped, when Python names an unknown symbol or drops a requested lane.</returns>
     private bool ConfigureLanes(string tickers)
     {
         if (string.IsNullOrEmpty(tickers)) return true;
@@ -352,23 +514,34 @@ public class RobotAPI : IDisposable
         return true;
     }
 
+    /// <summary>Releases the channel to Python.</summary>
     public void Dispose()
     {
         _system_?.Dispose();
     }
 
+    /// <summary>Whether Python is subscribed to ticks.</summary>
     private bool EmitTick => (_streams_ & Stream.Tick) != 0;
 
+    /// <summary>Whether Python is subscribed to bar opens.</summary>
     private bool EmitBarOpened => (_streams_ & Stream.BarOpened) != 0;
 
+    /// <summary>Whether Python is subscribed to bar closes.</summary>
     private bool EmitBarClosed => (_streams_ & Stream.BarClosed) != 0;
 
+    /// <summary>Whether Python is subscribed to order updates.</summary>
     private bool EmitOrder => (_streams_ & Stream.Order) != 0;
 
+    /// <summary>Whether Python is subscribed to position updates.</summary>
     private bool EmitPosition => (_streams_ & Stream.Position) != 0;
 
+    /// <summary>Whether Python is subscribed to trade updates.</summary>
     private bool EmitTrade => (_streams_ & Stream.Trade) != 0;
 
+    /// <summary>Maps the cBot running mode to the Python system mode.</summary>
+    /// <param name="mode">The cBot running mode.</param>
+    /// <returns>Live for real time, Simulation for both backtests and Testing for optimization.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The running mode is not supported.</exception>
     private static SystemMode ResolveSystemMode(RunningMode mode)
     {
         switch (mode)
@@ -381,8 +554,10 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Launches Python with the run's settings and performs the handshake: init, account and complete, then the symbols after Python accepts.</summary>
     private void Activate()
     {
+        // The handshake deadline only covers Python's first answer and is cleared right after it.
         var base_directory = string.IsNullOrWhiteSpace(_root_) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "cAlgo") : _root_.Trim();
         var benchmarks = string.Join(",", _benchmarks_);
         var benchmark_arg = !_benchmark_ ? "" : benchmarks.Length == 0 ? " --benchmark" : $" --benchmark \"{benchmarks}\"";
@@ -431,6 +606,8 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Sends a batch of records followed by complete and processes the actions Python answers with.</summary>
+    /// <param name="records">The records.</param>
     private void Transact(List<byte[]> records)
     {
         foreach (var record in records) _system_.SendRecord(record);
@@ -438,8 +615,11 @@ public class RobotAPI : IDisposable
         ReceiveAndProcessActions();
     }
 
+    /// <summary>Runs an exchange with Python, then sends the batches that were raised meanwhile; a vanished peer stops the robot.</summary>
+    /// <param name="exchange">The exchange.</param>
     private void Exchange(Action exchange)
     {
+        // Events raised during an exchange are queued and sent once it ends, so records are never interleaved.
         _exchanging_ = true;
         try
         {
@@ -450,6 +630,8 @@ public class RobotAPI : IDisposable
         finally { _exchanging_ = false; }
     }
 
+    /// <summary>Sends a batch of records, or queues it when an exchange is in progress.</summary>
+    /// <param name="records">The records, which must not be empty.</param>
     private void EmitBatch(List<byte[]> records)
     {
         if (_exchanging_)
@@ -461,6 +643,8 @@ public class RobotAPI : IDisposable
         Exchange(() => Transact(records));
     }
 
+    /// <summary>Sends the context bar records that arrived after their chart bar was sent, which is logged as late.</summary>
+    /// <param name="lane">The lane.</param>
     private void Flush(Lane lane)
     {
         if (lane.Pending.Count == 0) return;
@@ -470,8 +654,11 @@ public class RobotAPI : IDisposable
         EmitBatch(records);
     }
 
+    /// <summary>Sends the held batch of a lane, bar closes first.</summary>
+    /// <param name="lane">The lane.</param>
     private void Release(Lane lane)
     {
+        // Bar closes go first, ahead of the bar opens held with them.
         lane.Holding = false;
         lane.Released = true;
         var records = lane.Held.Where(record => record[0] == (byte)UpdateID.BarClosed).Concat(lane.Held.Where(record => record[0] != (byte)UpdateID.BarClosed)).ToList();
@@ -479,6 +666,10 @@ public class RobotAPI : IDisposable
         EmitBatch(records);
     }
 
+    /// <summary>Maps a timeframe name such as M5, H1, D1, W1 or MN1 to the platform's timeframe.</summary>
+    /// <param name="name">The timeframe name.</param>
+    /// <returns>The timeframe.</returns>
+    /// <exception cref="ArgumentException">The name is not a known timeframe.</exception>
     private static TimeFrame ParseTimeFrame(string name)
     {
         string field;
@@ -500,6 +691,8 @@ public class RobotAPI : IDisposable
         return member as TimeFrame ?? throw new ArgumentException($"Unknown timeframe {name}");
     }
 
+    /// <summary>Builds the context feeds of every lane from the timeframes Python declared, marking the chart's own timeframe.</summary>
+    /// <param name="markets">The timeframe names, joined by bars; empty keeps the chart only.</param>
     private void ConfigureMarkets(string markets)
     {
         if (string.IsNullOrEmpty(markets)) return;
@@ -528,11 +721,16 @@ public class RobotAPI : IDisposable
         _log_.Info($"Market Configuration: Completed · {markets} · Chart {_robot_.TimeFrame}");
     }
 
+    /// <summary>Sends a single record as a batch.</summary>
+    /// <param name="record">The record.</param>
     private void Emit(byte[] record)
     {
         EmitBatch(new List<byte[]> { record });
     }
 
+    /// <summary>Starts the Python command without a window.</summary>
+    /// <param name="inner_cmd">The command line.</param>
+    /// <returns>The started process, which the watchdog follows.</returns>
     private static Process SpawnWindowless(string inner_cmd)
     {
         return Process.Start(new ProcessStartInfo
@@ -544,6 +742,8 @@ public class RobotAPI : IDisposable
         });
     }
 
+    /// <summary>Starts the Python command in a Windows Terminal tab, or in a plain console when it is not available.</summary>
+    /// <param name="inner_cmd">The command line.</param>
     private void SpawnTerminal(string inner_cmd)
     {
         var escaped_cmd = inner_cmd.Replace("\"", "\\\"");
@@ -569,6 +769,11 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Finds an intermediate asset that links two assets through two symbols.</summary>
+    /// <param name="names">The symbol names of the account.</param>
+    /// <param name="from_asset">The asset to convert from.</param>
+    /// <param name="to_asset">The asset to convert to.</param>
+    /// <returns>The intermediate asset, or null.</returns>
     private Asset FindBridge(HashSet<string> names, Asset from_asset, Asset to_asset)
     {
         var candidates = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -592,6 +797,11 @@ public class RobotAPI : IDisposable
         return null;
     }
 
+    /// <summary>Finds how to convert an asset to the account currency: directly, inversely, through a bridge asset or through the symbol's own quote.</summary>
+    /// <param name="primary">The symbol being traded.</param>
+    /// <param name="from_asset">The asset to convert from.</param>
+    /// <param name="to_asset">The asset to convert to.</param>
+    /// <returns>Readers of the ask and bid rates, which are 1.0 when no conversion is found.</returns>
     private (Func<double> Ask, Func<double> Bid) FindConversions(Symbol primary, Asset from_asset, Asset to_asset)
     {
         if (from_asset == to_asset) return (Ask: () => 1.0, Bid: () => 1.0);
@@ -628,6 +838,9 @@ public class RobotAPI : IDisposable
         return (Ask: () => 1.0, Bid: () => 1.0);
     }
 
+    /// <summary>Reads the current prices and conversion rates of a lane at the server time.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <returns>The tick.</returns>
     private xTick CurrentTick(Lane lane)
     {
         var ask = lane.Symbol.Ask;
@@ -645,16 +858,23 @@ public class RobotAPI : IDisposable
         };
     }
 
+    /// <summary>Finds the lane of a symbol.</summary>
+    /// <param name="symbol_name">The symbol name, or null.</param>
+    /// <returns>The lane, or null when the symbol is not traded.</returns>
     private Lane LaneOf(string symbol_name)
     {
         return symbol_name != null && _symbols_.TryGetValue(symbol_name, out var lane) ? lane : null;
     }
 
+    /// <summary>Whether the position carries this run's label.</summary>
+    /// <param name="position">The position.</param>
+    /// <returns>True when it belongs to this run.</returns>
     private bool IsPositionFromRobot(Position position)
     {
         return string.Equals(position.Label, _label_);
     }
 
+    /// <summary>Takes over the positions and pending orders that already carry this run's label, so that a restart continues them.</summary>
     private void Adopt()
     {
         foreach (var position in FindPositions())
@@ -664,36 +884,57 @@ public class RobotAPI : IDisposable
         if (_positions_.Count + _orders_.Count > 0) _log_.Info($"Handshake Operation: Adopted · {_positions_.Count} Positions · {_orders_.Count} Orders");
     }
 
+    /// <summary>Finds the open positions of this run.</summary>
+    /// <returns>The positions.</returns>
     private Position[] FindPositions()
     {
         return _robot_.Positions.FindAll(_label_);
     }
 
+    /// <summary>Finds an open position of this run.</summary>
+    /// <param name="position_id">The position identifier.</param>
+    /// <returns>The position, or null.</returns>
     private Position FindPosition(int position_id)
     {
         return FindPositions().FirstOrDefault(p => p.Id == position_id);
     }
 
+    /// <summary>Finds the historical trades of this run.</summary>
+    /// <returns>The trades.</returns>
     private HistoricalTrade[] FindTrades()
     {
         return _robot_.History.FindAll(_label_);
     }
 
+    /// <summary>Finds the latest historical trade of a position.</summary>
+    /// <param name="position_id">The position identifier.</param>
+    /// <returns>The trade with the latest closing time, or null.</returns>
     private HistoricalTrade FindTrade(int position_id)
     {
         return FindTrades().Where(t => t.PositionId == position_id).OrderByDescending(t => t.ClosingTime).FirstOrDefault();
     }
 
+    /// <summary>Whether the pending order carries this run's label.</summary>
+    /// <param name="order">The pending order.</param>
+    /// <returns>True when it belongs to this run.</returns>
     private bool IsOrderFromRobot(PendingOrder order)
     {
         return string.Equals(order.Label, _label_);
     }
 
+    /// <summary>Finds a pending order by identifier.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <returns>The pending order, or null.</returns>
     private PendingOrder FindOrder(int order_id)
     {
         return _robot_.PendingOrders.FirstOrDefault(o => o.Id == order_id);
     }
 
+    /// <summary>Maps a pending order and the change that happened to it to its update identifier.</summary>
+    /// <param name="order">The pending order.</param>
+    /// <param name="action">The change: Opened, ModifiedVolume, ModifiedTargetPrice, ModifiedLimitPrice, ModifiedExpiry, ModifiedStopLoss, ModifiedTakeProfit, Closed, Filled or Expired.</param>
+    /// <returns>The update identifier.</returns>
+    /// <exception cref="ArgumentException">The change is unknown for the order type.</exception>
     private UpdateID ResolveOrderUpdateID(PendingOrder order, string action)
     {
         bool isBuy = order.TradeType == TradeType.Buy;
@@ -737,6 +978,10 @@ public class RobotAPI : IDisposable
         throw new ArgumentException($"Unknown action {action} for {order.OrderType}");
     }
 
+    /// <summary>Maps the reason a position closed to its update identifier.</summary>
+    /// <param name="position">The position.</param>
+    /// <param name="reason">The close reason.</param>
+    /// <returns>The stop loss, take profit or stop out update, or the plain close update for any other reason.</returns>
     private static UpdateID ResolvePositionCloseUpdateID(Position position, PositionCloseReason reason)
     {
         bool isBuy = position.TradeType == TradeType.Buy;
@@ -749,6 +994,8 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Relays a new pending order of this run to Python.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnOrderCreated(PendingOrderCreatedEventArgs args)
     {
         if (!IsOrderFromRobot(args.PendingOrder)) return;
@@ -762,8 +1009,11 @@ public class RobotAPI : IDisposable
         Emit(_system_.BuildUpdateOrder(ResolveOrderUpdateID(args.PendingOrder, "Opened"), lane.Index, lane.Bar, args.PendingOrder));
     }
 
+    /// <summary>Relays the first changed attribute of a pending order, in the order volume, target price, range, expiry, stop loss and take profit.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnOrderModified(PendingOrderModifiedEventArgs args)
     {
+        // One modification event can change several attributes; only one update is sent for volume, price, range or expiry, while stop loss and take profit are checked after it.
         if (!IsOrderFromRobot(args.PendingOrder)) return;
         if (!_active_) return;
         var lane = LaneOf(args.PendingOrder.SymbolName);
@@ -819,6 +1069,8 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Relays the cancellation or expiration of a pending order to Python.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnOrderCancelled(PendingOrderCancelledEventArgs args)
     {
         if (!IsOrderFromRobot(args.PendingOrder)) return;
@@ -831,6 +1083,8 @@ public class RobotAPI : IDisposable
         Emit(_system_.BuildUpdateOrder(ResolveOrderUpdateID(args.PendingOrder, args.Reason == PendingOrderCancellationReason.Expired ? "Expired" : "Closed"), lane.Index, lane.Bar, args.PendingOrder));
     }
 
+    /// <summary>Relays the fill of a pending order to Python.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnOrderFilled(PendingOrderFilledEventArgs args)
     {
         if (!IsOrderFromRobot(args.PendingOrder)) return;
@@ -843,17 +1097,29 @@ public class RobotAPI : IDisposable
         Emit(_system_.BuildUpdateOrder(ResolveOrderUpdateID(args.PendingOrder, "Filled"), lane.Index, lane.Bar, args.PendingOrder));
     }
 
+    /// <summary>Converts the distance between a limit and a stop price into the stop-limit range in pips.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="limit_price">The limit price.</param>
+    /// <param name="stop_price">The stop price.</param>
+    /// <returns>The range in pips.</returns>
     private static double RangePips(Lane lane, double limit_price, double stop_price)
     {
         return Math.Round(Math.Abs(limit_price - stop_price) / lane.Symbol.TickSize) / Math.Round(lane.Symbol.PipSize / lane.Symbol.TickSize);
     }
 
+    /// <summary>Whether a protection price changed by more than half a tick, or was set or cleared.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="last">The last reported price.</param>
+    /// <param name="current">The current price.</param>
+    /// <returns>True when it moved.</returns>
     private static bool Moved(Lane lane, double? last, double? current)
     {
         if (last == null || current == null) return last != current;
         return Math.Abs((double)current - (double)last) > lane.Symbol.TickSize / 2;
     }
 
+    /// <summary>Relays a new position of this run to Python.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnPositionOpened(PositionOpenedEventArgs args)
     {
         if (!IsPositionFromRobot(args.Position)) return;
@@ -868,6 +1134,8 @@ public class RobotAPI : IDisposable
         Emit(_system_.BuildUpdatePosition(update_id, lane.Index, lane.Bar, args.Position, _robot_.Account.Margin));
     }
 
+    /// <summary>Relays a position change to Python: a volume increase, a volume decrease with its trade, or a moved stop loss or take profit.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnPositionModified(PositionModifiedEventArgs args)
     {
         if (!IsPositionFromRobot(args.Position)) return;
@@ -916,6 +1184,8 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Relays the close of a position, with its trade, to Python.</summary>
+    /// <param name="args">The event arguments.</param>
     private void OnPositionClosed(PositionClosedEventArgs args)
     {
         if (!IsPositionFromRobot(args.Position)) return;
@@ -930,6 +1200,9 @@ public class RobotAPI : IDisposable
         Emit(_system_.BuildUpdatePositionTrade(update_id, lane.Index, lane.Bar, args.Position, trade, _robot_.Account.Margin));
     }
 
+    /// <summary>Updates a bar with a tick: the extremes and the close.</summary>
+    /// <param name="bar">The bar.</param>
+    /// <param name="tick">The tick.</param>
     private static void Extend(xBar bar, xTick tick)
     {
         if (tick.Ask > bar.HighAskTick.Ask) bar.HighAskTick = tick;
@@ -941,8 +1214,11 @@ public class RobotAPI : IDisposable
         bar.CloseTick = tick;
     }
 
+    /// <summary>Extends the bars of the lane, releases or flushes what was held, and sends the tick, the price target hits and the margin calls.</summary>
+    /// <param name="lane">The lane.</param>
     private void OnTick(Lane lane)
     {
+        // Bars are extended even before activation so that the first bar sent is complete.
         var tick = CurrentTick(lane);
         lane.LastAsk = tick.Ask;
         lane.LastBid = tick.Bid;
@@ -980,6 +1256,8 @@ public class RobotAPI : IDisposable
         if (_armed_.Count > 0) CallMargin(lane);
     }
 
+    /// <summary>Raises a margin call for every armed threshold the margin level has fallen to, each one once.</summary>
+    /// <param name="lane">The lane that was ticking.</param>
     private void CallMargin(Lane lane)
     {
         var level = _robot_.Account.MarginLevel;
@@ -992,6 +1270,7 @@ public class RobotAPI : IDisposable
         }
     }
 
+    /// <summary>Arms again the thresholds the margin level has risen above.</summary>
     private void RearmMargin()
     {
         if (_armed_.Count == _margin_calls_.Count) return;
@@ -1000,6 +1279,8 @@ public class RobotAPI : IDisposable
         _armed_.Sort((first, second) => second.CompareTo(first));
     }
 
+    /// <summary>Starts a new chart bar and sends its open, or holds it while a batch is held.</summary>
+    /// <param name="lane">The lane.</param>
     private void OnBarOpened(Lane lane)
     {
         lane.Bar.Open(lane.Bars.LastBar.OpenTime, CurrentTick(lane));
@@ -1011,6 +1292,9 @@ public class RobotAPI : IDisposable
         else EmitBatch(records);
     }
 
+    /// <summary>Starts a new context bar and sends its open, or queues it until the chart bar batch.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="feed">The context feed.</param>
     private void OnContextOpened(Lane lane, Feed feed)
     {
         feed.Bar.Open(feed.Bars.LastBar.OpenTime, CurrentTick(lane));
@@ -1022,6 +1306,9 @@ public class RobotAPI : IDisposable
         else lane.Pending.Add(record);
     }
 
+    /// <summary>Finishes a context bar and queues its close for the chart bar batch.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="feed">The context feed.</param>
     private void OnContextClosed(Lane lane, Feed feed)
     {
         var last_bar = feed.Bars.LastBar;
@@ -1038,8 +1325,11 @@ public class RobotAPI : IDisposable
         feed.Bar.GapTick = feed.Bar.CloseTick;
     }
 
+    /// <summary>Finishes a chart bar: the first one only seeds the gap, a later one starts Python when still inactive and then sends the bar close with the waiting context closes.</summary>
+    /// <param name="lane">The lane.</param>
     private void OnBarClosed(Lane lane)
     {
+        // Python starts on the first bar close after the seed bar, and only the chart lane triggers it.
         var last_bar = lane.Bars.LastBar;
         lane.Bar.Volume = last_bar.TickVolume;
         lane.Bar.Timestamp = last_bar.OpenTime;
@@ -1078,13 +1368,18 @@ public class RobotAPI : IDisposable
         lane.Bar.GapTick = lane.Bar.CloseTick;
     }
 
+    /// <summary>Writes the heartbeat to Python.</summary>
     public void Beat() => _system_?.Beat();
 
+    /// <summary>Logs a platform error.</summary>
+    /// <param name="error">The error.</param>
     public void OnError(Error error)
     {
         _log_.Error($"Execution Operation: Failed · Unexpected Error · {error.TradeResult}");
     }
 
+    /// <summary>Logs an unhandled exception and stops the robot.</summary>
+    /// <param name="exception">The exception.</param>
     public void OnException(Exception exception)
     {
         _log_.Exception($"Execution Operation: Failed · {exception.Message}");
@@ -1092,6 +1387,7 @@ public class RobotAPI : IDisposable
         _robot_.Stop();
     }
 
+    /// <summary>Logs the summary, releases the held batches and tells Python to shut down.</summary>
     public void OnShutdown()
     {
         _stopping_ = true;
@@ -1110,27 +1406,46 @@ public class RobotAPI : IDisposable
         catch (Exception e) { _log_.Warning($"Shutdown Operation: Failed · {e.Message}"); }
     }
 
+    /// <summary>Maps NaN, which is how the wire format marks an absent value, to null.</summary>
+    /// <param name="value">The value.</param>
+    /// <returns>The value, or null when it is NaN.</returns>
     private static double? NullIfNan(double value)
     {
         return double.IsNaN(value) ? null : value;
     }
 
+    /// <summary>Reads a little-endian 32-bit integer.</summary>
+    /// <param name="data">The record.</param>
+    /// <param name="offset">The position of the value.</param>
+    /// <returns>The value.</returns>
     private static int ReadInt32(byte[] data, int offset)
     {
         return BitConverter.ToInt32(data, offset);
     }
 
+    /// <summary>Reads a little-endian 64-bit float.</summary>
+    /// <param name="data">The record.</param>
+    /// <param name="offset">The position of the value.</param>
+    /// <returns>The value.</returns>
     private static double ReadDouble(byte[] data, int offset)
     {
         return BitConverter.ToDouble(data, offset);
     }
 
+    /// <summary>Reads an expiration time sent as Unix milliseconds.</summary>
+    /// <param name="data">The record.</param>
+    /// <param name="offset">The position of the value.</param>
+    /// <returns>The UTC time, or null when the value is zero or negative.</returns>
     private static DateTime? ReadExpiry(byte[] data, int offset)
     {
         long milliseconds = BitConverter.ToInt64(data, offset);
         return milliseconds > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).UtcDateTime : null;
     }
 
+    /// <summary>Reads a string written as a two-byte length and UTF-8 bytes, and advances the offset past it.</summary>
+    /// <param name="data">The record.</param>
+    /// <param name="offset">The position of the string; it is moved to the end of the string.</param>
+    /// <returns>The string, or null when its length is zero.</returns>
     private static string ReadString(byte[] data, ref int offset)
     {
         ushort len = BitConverter.ToUInt16(data, offset);
@@ -1141,6 +1456,10 @@ public class RobotAPI : IDisposable
         return s;
     }
 
+    /// <summary>Queues a denial record for Python when the broker refused an action.</summary>
+    /// <param name="lane">The lane of the action.</param>
+    /// <param name="action_id">The action.</param>
+    /// <param name="result">The result of the trade operation, or null.</param>
     private void Deny(Lane lane, ActionID action_id, TradeResult result)
     {
         if (result == null || result.IsSuccessful) return;
@@ -1148,13 +1467,32 @@ public class RobotAPI : IDisposable
         _denied_.Add(_system_.BuildUpdateDenied(lane.Index, action_id, result.Error.ToString()));
     }
 
+    /// <summary>Reads the optional string at the end of an action, which is the reference.</summary>
+    /// <param name="data">The record.</param>
+    /// <param name="offset">The position where the string would start.</param>
+    /// <returns>The string, or null when the record ends first or the string is empty.</returns>
     private static string Trailer(byte[] data, int offset) => offset < data.Length ? ReadString(data, ref offset) : null;
 
+    /// <summary>Opens a market position carrying the run's label.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="trade_type">The side.</param>
+    /// <param name="pos_type">The position type name, kept in the comment.</param>
+    /// <param name="volume">The volume in units.</param>
+    /// <param name="sl_pips">The stop loss in pips, or null.</param>
+    /// <param name="tp_pips">The take profit in pips, or null.</param>
+    /// <param name="trailing">Whether the stop loss trails.</param>
+    /// <param name="reference">An optional reference appended to the comment after the type.</param>
+    /// <returns>The trade result.</returns>
     private TradeResult ProcessActionOpenPosition(Lane lane, TradeType trade_type, string pos_type, double volume, double? sl_pips, double? tp_pips, bool trailing, string reference)
     {
         return _robot_.ExecuteMarketOrder(trade_type, lane.Symbol.Name, volume, _label_, sl_pips, tp_pips, reference == null ? pos_type : $"{pos_type}|{reference}", trailing, StopTriggerMethod.Trade);
     }
 
+    /// <summary>Sets the volume of a position to the target, closing it when the target is zero.</summary>
+    /// <param name="position_id">The position identifier.</param>
+    /// <param name="volume">The target volume in units.</param>
+    /// <param name="intent">Positive to increase, negative to decrease and zero to set; a target on the wrong side is refused.</param>
+    /// <returns>The trade result, or null when nothing was done.</returns>
     private TradeResult ProcessActionModifyVolume(int position_id, double volume, int intent)
     {
         var operation = intent > 0 ? "Increase Volume" : intent < 0 ? "Decrease Volume" : "Modify Volume";
@@ -1168,6 +1506,10 @@ public class RobotAPI : IDisposable
         return position.ModifyVolume(volume);
     }
 
+    /// <summary>Moves the stop loss of a position.</summary>
+    /// <param name="position_id">The position identifier.</param>
+    /// <param name="sl_price">The new stop loss price, or null to remove it.</param>
+    /// <returns>The trade result, or null when the position is not found.</returns>
     private TradeResult ProcessActionModifyStopLoss(int position_id, double? sl_price)
     {
         var position = FindPosition(position_id);
@@ -1175,6 +1517,10 @@ public class RobotAPI : IDisposable
         return position.ModifyStopLossPrice(sl_price);
     }
 
+    /// <summary>Moves the take profit of a position.</summary>
+    /// <param name="position_id">The position identifier.</param>
+    /// <param name="tp_price">The new take profit price, or null to remove it.</param>
+    /// <returns>The trade result, or null when the position is not found.</returns>
     private TradeResult ProcessActionModifyTakeProfit(int position_id, double? tp_price)
     {
         var position = FindPosition(position_id);
@@ -1182,6 +1528,9 @@ public class RobotAPI : IDisposable
         return position.ModifyTakeProfitPrice(tp_price);
     }
 
+    /// <summary>Closes a position.</summary>
+    /// <param name="position_id">The position identifier.</param>
+    /// <returns>The trade result, or null when the position is not found.</returns>
     private TradeResult ProcessActionClosePosition(int position_id)
     {
         var position = FindPosition(position_id);
@@ -1189,22 +1538,57 @@ public class RobotAPI : IDisposable
         return _robot_.ClosePosition(position);
     }
 
+    /// <summary>Places a stop order carrying the run's label.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="trade_type">The side.</param>
+    /// <param name="volume">The volume in units.</param>
+    /// <param name="target_price">The stop price.</param>
+    /// <param name="sl_price">The stop loss price, or null.</param>
+    /// <param name="tp_price">The take profit price, or null.</param>
+    /// <param name="expiry">The expiration time, or null.</param>
+    /// <param name="reference">An optional reference, kept in the comment.</param>
+    /// <returns>The trade result.</returns>
     private TradeResult ProcessActionOpenStopOrder(Lane lane, TradeType trade_type, double volume, double target_price, double? sl_price, double? tp_price, DateTime? expiry, string reference)
     {
         return _robot_.PlaceStopOrder(trade_type, lane.Symbol.Name, volume, target_price, _label_, stopLoss: sl_price, takeProfit: tp_price, protectionType: ProtectionType.Absolute, expiration: expiry, comment: reference);
     }
 
+    /// <summary>Places a limit order carrying the run's label.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="trade_type">The side.</param>
+    /// <param name="volume">The volume in units.</param>
+    /// <param name="target_price">The limit price.</param>
+    /// <param name="sl_price">The stop loss price, or null.</param>
+    /// <param name="tp_price">The take profit price, or null.</param>
+    /// <param name="expiry">The expiration time, or null.</param>
+    /// <param name="reference">An optional reference, kept in the comment.</param>
+    /// <returns>The trade result.</returns>
     private TradeResult ProcessActionOpenLimitOrder(Lane lane, TradeType trade_type, double volume, double target_price, double? sl_price, double? tp_price, DateTime? expiry, string reference)
     {
         return _robot_.PlaceLimitOrder(trade_type, lane.Symbol.Name, volume, target_price, _label_, stopLoss: sl_price, takeProfit: tp_price, protectionType: ProtectionType.Absolute, expiration: expiry, comment: reference);
     }
 
+    /// <summary>Places a stop-limit order carrying the run's label, converting the limit price into the platform's range in pips.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="trade_type">The side.</param>
+    /// <param name="volume">The volume in units.</param>
+    /// <param name="stop_price">The stop price.</param>
+    /// <param name="limit_price">The limit price.</param>
+    /// <param name="sl_price">The stop loss price, or null.</param>
+    /// <param name="tp_price">The take profit price, or null.</param>
+    /// <param name="expiry">The expiration time, or null.</param>
+    /// <param name="reference">An optional reference, kept in the comment.</param>
+    /// <returns>The trade result.</returns>
     private TradeResult ProcessActionOpenStopLimitOrder(Lane lane, TradeType trade_type, double volume, double stop_price, double limit_price, double? sl_price, double? tp_price, DateTime? expiry, string reference)
     {
         double range_pips = RangePips(lane, limit_price, stop_price);
         return _robot_.PlaceStopLimitOrder(trade_type, lane.Symbol.Name, volume, stop_price, range_pips, _label_, stopLoss: sl_price, takeProfit: tp_price, protectionType: ProtectionType.Absolute, expiration: expiry, comment: reference);
     }
 
+    /// <summary>Changes the volume of a pending order.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <param name="volume">The new volume in units.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionModifyOrderVolume(int order_id, double volume)
     {
         var order = FindOrder(order_id);
@@ -1212,6 +1596,10 @@ public class RobotAPI : IDisposable
         return order.ModifyVolume(volume);
     }
 
+    /// <summary>Changes the target price of a pending order.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <param name="price">The new target price.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionModifyOrderPrice(int order_id, double price)
     {
         var order = FindOrder(order_id);
@@ -1219,6 +1607,11 @@ public class RobotAPI : IDisposable
         return order.ModifyTargetPrice(price);
     }
 
+    /// <summary>Changes the limit price of a stop-limit order by changing its range.</summary>
+    /// <param name="lane">The lane.</param>
+    /// <param name="order_id">The order identifier.</param>
+    /// <param name="limit_price">The new limit price.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionModifyOrderLimitPrice(Lane lane, int order_id, double limit_price)
     {
         var order = FindOrder(order_id);
@@ -1227,6 +1620,10 @@ public class RobotAPI : IDisposable
         return order.ModifyStopLimitRange(range_pips);
     }
 
+    /// <summary>Changes the expiration time of a pending order.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <param name="expiry">The new expiration time, or null to remove it.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionModifyOrderExpiry(int order_id, DateTime? expiry)
     {
         var order = FindOrder(order_id);
@@ -1234,6 +1631,10 @@ public class RobotAPI : IDisposable
         return order.ModifyExpirationTime(expiry);
     }
 
+    /// <summary>Moves the stop loss of a pending order.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <param name="sl_price">The new stop loss price, or null to remove it.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionModifyOrderStopLoss(int order_id, double? sl_price)
     {
         var order = FindOrder(order_id);
@@ -1241,6 +1642,10 @@ public class RobotAPI : IDisposable
         return order.ModifyStopLossPrice(sl_price);
     }
 
+    /// <summary>Moves the take profit of a pending order.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <param name="tp_price">The new take profit price, or null to remove it.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionModifyOrderTakeProfit(int order_id, double? tp_price)
     {
         var order = FindOrder(order_id);
@@ -1248,6 +1653,9 @@ public class RobotAPI : IDisposable
         return order.ModifyTakeProfitPrice(tp_price);
     }
 
+    /// <summary>Cancels a pending order.</summary>
+    /// <param name="order_id">The order identifier.</param>
+    /// <returns>The trade result, or null when the order is not found.</returns>
     private TradeResult ProcessActionCloseOrder(int order_id)
     {
         var order = FindOrder(order_id);
@@ -1255,6 +1663,8 @@ public class RobotAPI : IDisposable
         return _robot_.CancelPendingOrder(order);
     }
 
+    /// <summary>Reads and runs the actions Python sends until it completes or shuts down, then sends the denials, and, if Python asked for execution, enables trading and waits for its actions again.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">An action names a lane that does not exist or an action identifier that is not valid.</exception>
     private void ReceiveAndProcessActions()
     {
         ActionID action_id;
@@ -1286,9 +1696,11 @@ public class RobotAPI : IDisposable
             {
                 case ActionID.Complete: break;
                 case ActionID.Shutdown: if (!_stopping_) _robot_.Stop(); break;
+                // The execution action means Python has warmed up; trading is enabled once its batch completes.
                 case ActionID.Execution: go_live = true; break;
                 case ActionID.Subscribe: _streams_ |= (Stream)data[2]; break;
                 case ActionID.Unsubscribe: _streams_ &= ~(Stream)data[2]; break;
+                // The init action carries Python's process id, the run label, the declared timeframes and the lanes, each optional after the pid.
                 case ActionID.Init:
                     int python_pid = ReadInt32(data, 2);
                     _handshaken_ = true;

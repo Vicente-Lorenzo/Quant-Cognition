@@ -8,33 +8,56 @@ using cAlgo.API.Internals;
 
 namespace Connector;
 
+/// <summary>Encodes the updates the robot sends to Python in the little-endian binary wire format and sends them through the transport.</summary>
 public class SystemAPI : IDisposable
 {
+    /// <summary>Channel to the Python process.</summary>
     private readonly TransportAPI _transport_;
 
+    /// <summary>Creates the system and its transport.</summary>
+    /// <param name="robot">The robot that owns the transport.</param>
+    /// <param name="console">The verbosity of the transport log.</param>
+    /// <param name="iid">The instance identifier shared with Python.</param>
     public SystemAPI(Robot robot, VerboseLevel console, string iid)
     {
         _transport_ = new TransportAPI(robot, console, iid);
     }
 
+    /// <summary>Whether the Python peer has exited or gone silent.</summary>
     public bool PeerDead => _transport_.PeerDead;
 
+    /// <summary>Tells the transport that the robot is stopping.</summary>
     public void Stopping() => _transport_.Stopping();
 
+    /// <summary>Starts watching the Python process, stopping the robot if it exits.</summary>
+    /// <param name="peer">The Python process to watch.</param>
     public void Watchdog(System.Diagnostics.Process peer) => _transport_.Watchdog(peer);
 
+    /// <summary>Writes the robot's heartbeat.</summary>
     public void Beat() => _transport_.Beat();
 
+    /// <summary>Sets the peer silence limit.</summary>
+    /// <param name="milliseconds">The silence after which the peer is declared dead; zero disables the check.</param>
     public void Timeout(long milliseconds) => _transport_.Timeout(milliseconds);
 
+    /// <summary>Sets the deadline for the peer to answer the handshake.</summary>
+    /// <param name="milliseconds">The time allowed from now; zero or less clears the deadline.</param>
     public void Deadline(long milliseconds) => _transport_.Deadline(milliseconds);
 
+    /// <summary>Sends one record and waits until Python has consumed it.</summary>
+    /// <param name="data">The record.</param>
     private void Send(byte[] data) => _transport_.Send(data);
 
+    /// <summary>Blocks until Python sends an action and returns it.</summary>
+    /// <returns>The action bytes.</returns>
     public byte[] Receive() => _transport_.Receive();
 
+    /// <summary>Releases the transport.</summary>
     public void Dispose() => _transport_.Dispose();
 
+    /// <summary>Writes a string as a two-byte length followed by its UTF-8 bytes; a null string is written as length zero.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="value">The string, or null.</param>
     private static void WriteString(MemoryStream ms, string value)
     {
         if (value == null)
@@ -47,11 +70,17 @@ public class SystemAPI : IDisposable
         ms.Write(encoded, 0, encoded.Length);
     }
 
+    /// <summary>Maps a missing value to NaN, which is how the wire format marks an absent price.</summary>
+    /// <param name="value">The value, or null.</param>
+    /// <returns>The value, or NaN when it is null.</returns>
     private static double NanIfNull(double? value)
     {
         return value ?? double.NaN;
     }
 
+    /// <summary>Reads the position type from the part of a comment before the first bar.</summary>
+    /// <param name="comment">The position or trade comment, or null.</param>
+    /// <returns>The parsed type, or Normal when the comment is missing or unknown.</returns>
     private static PositionTypeID ParsePositionType(string comment)
     {
         if (comment == null) return PositionTypeID.Normal;
@@ -59,8 +88,13 @@ public class SystemAPI : IDisposable
         return PositionTypeID.Normal;
     }
 
+    /// <summary>Writes the account fields: number, environment, hedging type, asset, balance, equity, credit, leverage, margin figures, stop-out level and margin calculation type.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="account">The account.</param>
+    /// <param name="type">The account type to report.</param>
     private static void WriteAccount(MemoryStream ms, IAccount account, AccountType type)
     {
+        // A missing margin level is sent as zero.
         WriteString(ms, account.Number.ToString());
         WriteString(ms, account.IsLive ? "Live" : "Demo");
         ms.WriteByte((byte)type);
@@ -77,8 +111,12 @@ public class SystemAPI : IDisposable
         ms.WriteByte((byte)account.TotalMarginCalculationType);
     }
 
+    /// <summary>Writes the symbol's identifier, assets, trading rules, commission and swap terms, trading mode and dynamic leverage tiers.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="symbol">The symbol.</param>
     private static void WriteSymbol(MemoryStream ms, Symbol symbol)
     {
+        // The dynamic leverage tiers travel as one string of volume:leverage pairs joined by bars.
         ms.Write(BitConverter.GetBytes(symbol.Id), 0, 8);
         WriteString(ms, symbol.BaseAsset.Name);
         WriteString(ms, symbol.QuoteAsset.Name);
@@ -100,6 +138,9 @@ public class SystemAPI : IDisposable
         WriteString(ms, string.Join("|", symbol.DynamicLeverage.Select(tier => $"{tier.Volume.ToString(CultureInfo.InvariantCulture)}:{tier.Leverage.ToString(CultureInfo.InvariantCulture)}")));
     }
 
+    /// <summary>Writes a tick as its time in Unix milliseconds followed by ask, bid, the four conversion rates and volume.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="tick">The tick.</param>
     private static void WriteTick(MemoryStream ms, RobotAPI.xTick tick)
     {
         ms.Write(BitConverter.GetBytes(((DateTimeOffset)tick.Timestamp).ToUnixTimeMilliseconds()), 0, 8);
@@ -112,6 +153,9 @@ public class SystemAPI : IDisposable
         ms.Write(BitConverter.GetBytes(tick.Volume), 0, 8);
     }
 
+    /// <summary>Writes a bar as its time, the gap, open, high, low and close ticks, and its volume.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="bar">The bar.</param>
     private static void WriteBar(MemoryStream ms, RobotAPI.xBar bar)
     {
         ms.Write(BitConverter.GetBytes(((DateTimeOffset)bar.Timestamp).ToUnixTimeMilliseconds()), 0, 8);
@@ -127,8 +171,12 @@ public class SystemAPI : IDisposable
         ms.Write(BitConverter.GetBytes(bar.Volume), 0, 8);
     }
 
+    /// <summary>Writes a pending order: identifier, types, volume, target price, protections, stop-limit range, expiration and label.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="order">The pending order.</param>
     private static void WriteOrder(MemoryStream ms, PendingOrder order)
     {
+        // Missing protections and range are sent as NaN and a missing expiration as zero.
         ms.Write(BitConverter.GetBytes(order.Id), 0, 4);
         ms.WriteByte((byte)order.OrderType);
         ms.WriteByte((byte)order.TradeType);
@@ -142,6 +190,10 @@ public class SystemAPI : IDisposable
         WriteString(ms, order.Label);
     }
 
+    /// <summary>Writes a position: identifier, type, side, entry, volume, profit figures, margins, protections and label.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="position">The position.</param>
+    /// <param name="margin">The used margin of the account, written after the position's own margin.</param>
     private static void WritePosition(MemoryStream ms, Position position, double margin)
     {
         ms.Write(BitConverter.GetBytes(position.Id), 0, 4);
@@ -162,6 +214,9 @@ public class SystemAPI : IDisposable
         WriteString(ms, position.Label);
     }
 
+    /// <summary>Writes a historical trade: closing deal and position identifiers, type, side, entry and closing times and prices, volume, profit figures and label.</summary>
+    /// <param name="ms">The stream to write to.</param>
+    /// <param name="trade">The historical trade.</param>
     private static void WriteTrade(MemoryStream ms, HistoricalTrade trade)
     {
         ms.Write(BitConverter.GetBytes(trade.ClosingDealId), 0, 4);
@@ -181,6 +236,10 @@ public class SystemAPI : IDisposable
         WriteString(ms, trade.Label);
     }
 
+    /// <summary>Starts a record with its update identifier and lane.</summary>
+    /// <param name="update_id">The kind of update.</param>
+    /// <param name="lane">The index of the symbol the update belongs to.</param>
+    /// <returns>A stream positioned after the two header bytes.</returns>
     private static MemoryStream Header(UpdateID update_id, byte lane)
     {
         var ms = new MemoryStream();
@@ -189,6 +248,8 @@ public class SystemAPI : IDisposable
         return ms;
     }
 
+    /// <summary>Sends the init update that carries the process identifier of the cBot.</summary>
+    /// <param name="pid">The process identifier.</param>
     public void SendUpdateInit(int pid)
     {
         using var ms = Header(UpdateID.Init, 0);
@@ -196,21 +257,27 @@ public class SystemAPI : IDisposable
         Send(ms.ToArray());
     }
 
+    /// <summary>Sends the complete update, which closes a batch of records.</summary>
     public void SendUpdateComplete()
     {
         Send(new[] { (byte)UpdateID.Complete, (byte)0 });
     }
 
+    /// <summary>Sends the execution update, which tells Python that trading is enabled.</summary>
     public void SendUpdateExecution()
     {
         Send(new[] { (byte)UpdateID.Execution, (byte)0 });
     }
 
+    /// <summary>Sends the shutdown update.</summary>
     public void SendUpdateShutdown()
     {
         Send(new[] { (byte)UpdateID.Shutdown, (byte)0 });
     }
 
+    /// <summary>Sends the account update.</summary>
+    /// <param name="account">The account.</param>
+    /// <param name="type">The account type to report.</param>
     public void SendUpdateAccount(IAccount account, AccountType type)
     {
         using var ms = Header(UpdateID.Account, 0);
@@ -218,6 +285,9 @@ public class SystemAPI : IDisposable
         Send(ms.ToArray());
     }
 
+    /// <summary>Sends the security update of a lane.</summary>
+    /// <param name="lane">The index of the lane.</param>
+    /// <param name="symbol">The symbol of the lane.</param>
     public void SendUpdateSymbol(byte lane, Symbol symbol)
     {
         using var ms = Header(UpdateID.Security, lane);
@@ -225,6 +295,11 @@ public class SystemAPI : IDisposable
         Send(ms.ToArray());
     }
 
+    /// <summary>Builds a tick update without sending it.</summary>
+    /// <param name="update_id">The kind of tick update.</param>
+    /// <param name="lane">The index of the lane.</param>
+    /// <param name="tick">The tick.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdateTick(UpdateID update_id, byte lane, RobotAPI.xTick tick)
     {
         using var ms = Header(update_id, lane);
@@ -232,6 +307,12 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds a bar update without sending it.</summary>
+    /// <param name="update_id">The kind of bar update.</param>
+    /// <param name="lane">The index of the lane.</param>
+    /// <param name="market">The index of the market, the timeframe, the bar belongs to.</param>
+    /// <param name="bar">The bar.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdateBar(UpdateID update_id, byte lane, byte market, RobotAPI.xBar bar)
     {
         using var ms = Header(update_id, lane);
@@ -240,6 +321,12 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds an order update, carrying the lane's bar, without sending it.</summary>
+    /// <param name="update_id">The kind of order update.</param>
+    /// <param name="lane">The index of the lane.</param>
+    /// <param name="bar">The current bar of the lane.</param>
+    /// <param name="order">The pending order.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdateOrder(UpdateID update_id, byte lane, RobotAPI.xBar bar, PendingOrder order)
     {
         using var ms = Header(update_id, lane);
@@ -248,6 +335,13 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds a position update, carrying the lane's bar, without sending it.</summary>
+    /// <param name="update_id">The kind of position update.</param>
+    /// <param name="lane">The index of the lane.</param>
+    /// <param name="bar">The current bar of the lane.</param>
+    /// <param name="position">The position.</param>
+    /// <param name="margin">The used margin of the account.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdatePosition(UpdateID update_id, byte lane, RobotAPI.xBar bar, Position position, double margin)
     {
         using var ms = Header(update_id, lane);
@@ -256,6 +350,14 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds an update that carries a position and the trade it produced, without sending it.</summary>
+    /// <param name="update_id">The kind of update.</param>
+    /// <param name="lane">The index of the lane.</param>
+    /// <param name="bar">The current bar of the lane.</param>
+    /// <param name="position">The position.</param>
+    /// <param name="trade">The historical trade.</param>
+    /// <param name="margin">The used margin of the account.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdatePositionTrade(UpdateID update_id, byte lane, RobotAPI.xBar bar, Position position, HistoricalTrade trade, double margin)
     {
         using var ms = Header(update_id, lane);
@@ -265,6 +367,11 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds a margin call update without sending it.</summary>
+    /// <param name="lane">The index of the lane that was ticking.</param>
+    /// <param name="level">The margin level of the account in percent.</param>
+    /// <param name="threshold">The margin call threshold that was reached.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdateMarginCall(byte lane, double level, double threshold)
     {
         using var ms = Header(UpdateID.MarginCallTrigger, lane);
@@ -273,6 +380,11 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds an update that reports an action the broker refused, without sending it.</summary>
+    /// <param name="lane">The index of the lane of the action.</param>
+    /// <param name="action_id">The action that was denied.</param>
+    /// <param name="reason">The reason of the refusal.</param>
+    /// <returns>The record.</returns>
     public byte[] BuildUpdateDenied(byte lane, ActionID action_id, string reason)
     {
         using var ms = Header(UpdateID.Denied, lane);
@@ -281,6 +393,8 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Sends a record built earlier.</summary>
+    /// <param name="record">The record.</param>
     public void SendRecord(byte[] record)
     {
         Send(record);
