@@ -3,7 +3,7 @@
 `InjectionAPI` is the base: the dependencies to add, a Python and a JavaScript guard that run before the callback, and
 the Dash running and cancel entries. `OnClickInjectionAPI` guards a click, the `OnClean*` family listens to the footer's
 cleaning buttons, the `OnSync` family (enter, reenter, route, leave) listens to the page lifecycle, the `Loading*`
-family shows the overlays and `EmailInjectionAPI` adds the email store. `InjectorAPI` holds one of each and matches them
+family shows the overlays and `EmailInjectionAPI` adds the email store the callback writes. `InjectorAPI` holds one of each and matches them
 to a callback by its flags.
 """
 import threading
@@ -15,7 +15,7 @@ from Library.App.V1.Session import TriggerAPI
 from Library.App.V1.Callback import Input, Output, State, InjectionType
 
 class InjectionAPI(ABC):
-    """One lifecycle flag: what it adds to a callback, and a thread-safe count of its uses and of its completed runs."""
+    """One lifecycle flag: what it adds to a callback, and a thread-safe count of its uses and of each browser's completed runs."""
 
     def __init__(self, flag: str, default: InjectionType):
         """
@@ -27,7 +27,8 @@ class InjectionAPI(ABC):
         self.default = default
         self.mapping: dict[str, int] = {}
         self.counter: int = 0
-        self.index: int = 0
+        # Completed runs of each browser being awaited, from its `reset` to the end of its `wait`
+        self.index: dict[str | None, int] = {}
         # A condition, so that `wait` sleeps until a run completes
         self.lock: threading.Condition = threading.Condition()
 
@@ -63,6 +64,11 @@ class InjectionAPI(ABC):
         return None
 
     @staticmethod
+    def owned() -> bool:
+        """Returns whether the callback itself returns the added outputs' values; the base's guards return them."""
+        return False
+
+    @staticmethod
     def running() -> list[tuple]:
         """Returns the Dash `running` entries: an output with its value during and after the callback; the base has none."""
         return []
@@ -92,29 +98,34 @@ class InjectionAPI(ABC):
             key = page or "global"
             self.mapping[key] = self.mapping.get(key, 0) + 1
 
-    def increment(self) -> None:
-        """Counts one completed run."""
+    def increment(self, client: str | None = None) -> None:
+        """Counts one completed run of a browser, ignored unless that browser is awaited (see `reset`)."""
         with self.lock:
-            self.index += 1
+            if client not in self.index: return
+            self.index[client] += 1
             self.lock.notify_all()
 
-    def reset(self) -> None:
-        """Clears the count of completed runs."""
+    def reset(self, client: str | None = None) -> None:
+        """Starts counting a browser's completed runs from zero, until its `wait` ends."""
         with self.lock:
-            self.index = 0
+            self.index[client] = 0
 
-    def wait(self, target: int, timeout: float) -> bool:
+    def wait(self, target: int, timeout: float, client: str | None = None) -> bool:
         """
-        Waits until a number of runs have completed since the last reset.
+        Waits until a number of a browser's runs have completed since its last reset, then stops counting them.
 
         Args:
             target: The number of runs to wait for.
             timeout: The longest wait in seconds.
+            client: The browser, as `NotifierAPI.client` names it.
 
         Returns:
             Whether they completed in time.
         """
-        with self.lock: return self.lock.wait_for(lambda: self.index >= target, max(timeout, 0))
+        with self.lock:
+            completed = self.lock.wait_for(lambda: self.index.get(client, 0) >= target, max(timeout, 0))
+            self.index.pop(client, None)
+            return completed
 
     def count(self, app: bool = True, page: bool | str = False) -> int:
         """
@@ -370,11 +381,21 @@ class LoadingSidebarInjectionAPI(InjectionAPI):
         return [(Output(AppAPI.GLOBAL_SIDEBAR_LOADING_ID, "style"), {"display": "flex"}, {"display": "none"})]
 
 class EmailInjectionAPI(InjectionAPI):
-    """Adds the global email store to the callback's outputs; with no guard of its own, the store is left unchanged."""
+    """
+    Adds the global email store to the callback's own outputs, so the callback returns the draft to open.
+
+    The draft (`EmailAPI(...).trigger().dict()`) is the callback's last returned value, or its first with `Prepend`;
+    `no_update` opens none.
+    """
 
     def __init__(self):
         """Binds the injection to the `email` flag, appended after the callback's own outputs."""
         super().__init__(flag="email", default=InjectionType.Append)
+
+    @staticmethod
+    def owned() -> bool:
+        """Returns True: the draft is the callback's to write."""
+        return True
 
     def args(self, is_page: bool) -> list:
         """Returns the global email store as output."""
@@ -403,7 +424,9 @@ class InjectorAPI:
         self.loading_content = LoadingContentInjectionAPI()
         self.loading_sidebar = LoadingSidebarInjectionAPI()
         self.email = EmailInjectionAPI()
+        # The email store comes first: it extends the callback's own outputs, which the injections after it wrap
         self.injections = [
+            self.email,
             self.on_click,
             self.on_clean_memory,
             self.on_clean_session,
@@ -415,8 +438,7 @@ class InjectorAPI:
             self.on_leave,
             self.loading,
             self.loading_content,
-            self.loading_sidebar,
-            self.email
+            self.loading_sidebar
         ]
 
     def match(self, func) -> list[InjectionAPI]:

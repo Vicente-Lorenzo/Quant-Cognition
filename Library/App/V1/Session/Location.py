@@ -5,9 +5,14 @@ from Library.App.V1.Session.Storage import StorageAPI
 
 @dataclass(kw_only=True)
 class LocationAPI(StorageAPI):
-    """A tab's visited endpoints, oldest first; `index` points at the current one, with the forward pages after it."""
+    """
+    A tab's visited endpoints, oldest first; `index` points at the current one, with the forward pages after it.
+
+    `moved` is set while a back or forward step is already in the history but the browser has not arrived yet.
+    """
 
     history: list[str] = field(default_factory=list, init=True, repr=True)
+    moved: bool = field(default=False, init=True, repr=True)
 
     def current(self) -> str | None:
         """Returns the current endpoint, or None while the history is empty."""

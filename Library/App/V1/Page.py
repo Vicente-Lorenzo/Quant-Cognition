@@ -238,7 +238,7 @@ class PageAPI(Generic[AppType]):
         """Counts an emptied page memory store for the clean-and-reset sync, logging only the store's keys, at Debug."""
         # The store may hold credentials or form state: its values never reach a log
         self._log_.debug(lambda: f"Page Memory Storage: {StorageAPI.describe(data)}")
-        if not data: self.app._injector_.on_clean_memory.increment()
+        if not data: self.app._injector_.on_clean_memory.increment(self.app.notify.client())
 
     @serverside_callback(
         Input(PAGE_SESSION_STORAGE_ID, "data")
@@ -247,7 +247,7 @@ class PageAPI(Generic[AppType]):
         """Counts an emptied page session store for the clean-and-reset sync, logging only the store's keys, at Debug."""
         # The store may hold credentials or form state: its values never reach a log
         self._log_.debug(lambda: f"Page Session Storage: {StorageAPI.describe(data)}")
-        if not data: self.app._injector_.on_clean_session.increment()
+        if not data: self.app._injector_.on_clean_session.increment(self.app.notify.client())
 
     @serverside_callback(
         Input(PAGE_LOCAL_STORAGE_ID, "data")
@@ -256,7 +256,7 @@ class PageAPI(Generic[AppType]):
         """Counts an emptied page local store for the clean-and-reset sync, logging only the store's keys, at Debug."""
         # The store may hold credentials or form state: its values never reach a log
         self._log_.debug(lambda: f"Page Local Storage: {StorageAPI.describe(data)}")
-        if not data: self.app._injector_.on_clean_local.increment()
+        if not data: self.app._injector_.on_clean_local.increment(self.app.notify.client())
 
     def __init_ids__(self) -> None:
         """Registers the page's component ids over their class placeholders, then the subclass's own through `ids()`."""

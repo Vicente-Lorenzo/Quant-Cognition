@@ -5,9 +5,9 @@
  * over Bootstrap's and leaves its own tooltips elsewhere alone.
  */
 .content .tooltip-wrap { position: relative; display: inline-flex; align-items: center; }
-/* The round icon */
+/* The round icon; Bootstrap's own .tooltip is transparent until its script shows it, so the opacity is set back */
 .content .tooltip {
-    position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    position: static; opacity: 1; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
     width: 16px; height: 16px; border: 1px solid #94a3b8; border-radius: 50%;
     font-size: 11px; line-height: 1; color: #64748b; background: #f8fafc; cursor: help; user-select: none;
 }

@@ -469,7 +469,7 @@ def clientside_callback(
     Marks a method as a client-side callback: the method returns the JavaScript function source to run in the browser.
 
     Each lifecycle flag (`on_*`, `loading*`, `email`) takes `True` or an `InjectionType`; extra keyword arguments reach
-    `dash.clientside_callback`.
+    `dash.clientside_callback`. With `email` the callback returns one more value, the draft (see `EmailInjectionAPI`).
 
     Returns:
         The decorator.
@@ -528,7 +528,8 @@ def serverside_callback(
     Marks a method as a server-side callback, run in Python on each trigger.
 
     Each lifecycle flag (`on_*`, `loading*`, `email`) takes `True` or an `InjectionType`; `background`, `memoize`,
-    `manager` and extra keyword arguments travel in the declaration's keyword arguments to registration.
+    `manager` and extra keyword arguments travel in the declaration's keyword arguments to registration. With `email` the
+    callback returns one more value, the draft (see `EmailInjectionAPI`).
 
     Returns:
         The decorator.

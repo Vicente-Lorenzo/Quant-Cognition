@@ -272,8 +272,9 @@ class LoginAPI(PageAPI[AppType]):
         slow directory call cannot be sent twice.
         """
         if not (clicks or user_submits or password_submits): raise PreventUpdate
-        user, password = (user or "").strip(), (password or "").strip()
-        if not user or not password:
+        # The password is sent exactly as typed, since a space may be part of it
+        user, password = (user or "").strip(), password or ""
+        if not user or not password.strip():
             self.app.notify.warning("Login Failed: Missing user or password")
             raise PreventUpdate
         profile = self._authenticate_(user, password)

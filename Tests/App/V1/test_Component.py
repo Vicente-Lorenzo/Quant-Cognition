@@ -1,8 +1,9 @@
-"""Tests for V1 components: tooltips, the flex default of rows and columns, button tones and store descriptions."""
+"""Tests for V1 components: tooltips, the flex default of rows and columns, button tones and links, container elements and store descriptions."""
+import pytest
 from dash import dcc, html
 
 import Library.App.V1 as V1
-from Library.App.V1 import TooltipAPI, RowContainerAPI, ColContainerAPI, ButtonAPI, StorageAPI, Tone
+from Library.App.V1 import TooltipAPI, TextAPI, ContainerAPI, RowContainerAPI, ColContainerAPI, ButtonAPI, StorageAPI, Tone
 
 class TestTooltip:
     """A CSS-only help icon with a markdown card."""
@@ -90,3 +91,30 @@ class TestDescribe:
     def test_empty_values(self):
         """No data and an empty dict are both `Empty`."""
         assert StorageAPI.describe(None) == "Empty" and StorageAPI.describe({}) == "Empty"
+
+class TestButton:
+    """A button's link target and its trigger stores."""
+
+    def test_only_an_external_link_opens_a_new_tab(self):
+        """An internal link names no target, so it opens in place; an external one opens a new tab."""
+        internal = ButtonAPI(href="/page", external=False).build()[0]
+        external = ButtonAPI(href="/page", external=True).build()[0]
+        assert not hasattr(internal, "target") and internal.external_link is False
+        assert external.target == "_blank" and external.external_link is True
+
+    def test_a_trigger_store_starts_empty(self):
+        """A store made from an id holds nothing until the first trigger, which is what the guards test."""
+        stores = ButtonAPI(asyncer={"name": "asyncer"}, syncer={"name": "syncer"}).build()[1:]
+        assert [store.data for store in stores] == [{}, {}]
+
+class TestContainer:
+    """The shapes a container takes its elements in."""
+
+    @pytest.mark.parametrize("elements", [[html.B("one")], (html.B("one"),), html.B("one"), TextAPI(text="one")])
+    def test_every_shape_keeps_its_components(self, elements):
+        """A list, a tuple, one Dash component and one wrapper all end inside the container."""
+        assert len(ContainerAPI(elements=elements).build()[0].children) == 1
+
+    def test_none_is_an_empty_container(self):
+        """No elements build an empty container."""
+        assert ContainerAPI(elements=None).build()[0].children == []

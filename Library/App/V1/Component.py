@@ -13,7 +13,6 @@ from dash import html, dcc
 import dash_bootstrap_components as dbc
 from dash.development.base_component import Component
 
-from Library.App.V1.Session import TriggerAPI
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Typing import MISSING, Missing
 
@@ -200,10 +199,6 @@ class ComponentAPI(Component, ABC):
         component = self.builder(elements, **self.arguments()) if elements else self.builder(**self.arguments())
         return self.serialize(elements=[component], hidden=hidden)
 
-    def __repr__(self) -> str:
-        """Returns the representation of the built components."""
-        return repr(self.build())
-
 @dataclass(kw_only=True)
 class IconAPI(ComponentAPI):
     """A Bootstrap icon, named by its CSS classes (`bi bi-upload`)."""
@@ -384,7 +379,7 @@ class Tone(EnumerationAPI):
 @dataclass(kw_only=True)
 class ButtonAPI(ComponentAPI):
     """
-    A button, or a link with `href`, optionally with the hidden components its callbacks need.
+    A button, or a link with `href`, optionally with the hidden components its callbacks need; an `external` link opens a new tab.
 
     `asyncer` and `syncer` add trigger stores other callbacks write to fire the button's action without a click, `download`
     adds a download and `upload` wraps the button in an upload area. Each takes an id for a default component, or a
@@ -425,7 +420,8 @@ class ButtonAPI(ComponentAPI):
         if self.active is not None: kwargs.update(active=self.active)
         if self.disabled is not None: kwargs.update(disabled=self.disabled)
         if self.href is not None: kwargs.update(href=self.href)
-        if self.external is not None: kwargs.update(external_link=self.external, target="_blank")
+        if self.external is not None: kwargs.update(external_link=self.external)
+        if self.external: kwargs.update(target="_blank")
         if self.background is not None: kwargs.update(color=self.background)
         if self.size is not None: kwargs.update(size=self.size)
         return kwargs
@@ -439,16 +435,17 @@ class ButtonAPI(ComponentAPI):
         """
         label = self.flatten(element=self.label)
         button = dbc.Button(label, **self.arguments())
-        # Each add-on given as a dict is an id, for which a default component is created
+        # Each add-on given as a dict is an id, for which a default component is created; a trigger store starts empty, which
+        # is how a guard tells that it never fired
         addons = []
         if self.asyncer:
             if isinstance(self.asyncer, dict):
-                addons.append(StorageAPI(id=self.asyncer, data=TriggerAPI().dict()))
+                addons.append(StorageAPI(id=self.asyncer))
             else:
                 addons.append(self.asyncer)
         if self.syncer:
             if isinstance(self.syncer, dict):
-                addons.append(StorageAPI(id=self.syncer, data=TriggerAPI().dict()))
+                addons.append(StorageAPI(id=self.syncer))
             else:
                 addons.append(self.syncer)
         if self.download:
@@ -515,11 +512,10 @@ class ContainerAPI(ComponentAPI):
     invert: bool = field(default=None)
 
     def __post_init__(self):
-        """Normalizes the elements, a list or one wrapper, reverses them with `invert`, then fills the children's unset style."""
-        if isinstance(self.elements, list): self.elements = self.elements
-        elif isinstance(self.elements, ComponentAPI): self.elements = [self.elements]
-        else: self.elements = []
-        self.elements = self.elements if not self.invert else list(reversed(self.elements))
+        """Normalizes the elements, a list, a tuple, one component or None, reverses them with `invert`, then fills the children's unset style."""
+        if self.elements is None: self.elements = []
+        elif not isinstance(self.elements, (list, tuple)): self.elements = [self.elements]
+        self.elements = list(reversed(self.elements)) if self.invert else list(self.elements)
         # The colors default to transparent, not to the container's: the group draws the frame and a child only keeps its room
         for element in (e for e in self.elements if isinstance(e, ComponentAPI)):
             if element.border_color is None: element.border_color = "transparent"

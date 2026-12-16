@@ -301,3 +301,14 @@ class TestGate:
         """Linking the login page indexes it at `/login` and registers its gate."""
         app, page = build()
         assert isinstance(page, LoginAPI) and page.anchor == "/login" and any("Gate" in script or "Auth Token" in script for script in self._scripts_(app))
+
+class TestPassword:
+    """What reaches the directory."""
+
+    def test_the_password_is_sent_exactly_as_typed(self):
+        """Spaces around a password are part of it, while the user name is trimmed."""
+        sent = []
+        _, page = build()
+        page._authenticate_ = lambda user, password: sent.append((user, password))
+        page._login_callback_(1, 0, 0, " jdoe ", " pw ", {}, {})
+        assert sent == [("jdoe", " pw ")]

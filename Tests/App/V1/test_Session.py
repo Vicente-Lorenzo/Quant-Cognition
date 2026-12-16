@@ -28,3 +28,8 @@ class TestStorage:
         """A redirect read back from a stored dict keeps its address and steps the index."""
         routing = RoutingAPI(**RoutingAPI().dict()).redirect(href="/next/", external=False)
         assert routing.dict()["href"] == "/next/" and routing.index == 1
+
+    def test_progress_without_a_total_is_zero(self):
+        """The progress is the counted share of the total, and 0 while no total is set."""
+        assert StorageAPI().increment().progress() == 0.0
+        assert StorageAPI(counter=1, total=4).progress() == 0.25

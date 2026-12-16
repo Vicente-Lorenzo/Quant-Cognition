@@ -2,16 +2,19 @@
 import json
 import time
 import base64
+import shutil
 import warnings
+import subprocess
 
 import dash
 import pytest
+from dash import html
 from dash.exceptions import PreventUpdate
 from starlette.routing import Match
 from starlette.middleware.wsgi import build_environ
 
 import Library.App.V1 as V1
-from Library.App.V1 import AppAPI, HostingAPI, HubAPI, StorageAPI
+from Library.App.V1 import AppAPI, EmailAPI, HostingAPI, HubAPI, PageAPI, StorageAPI
 from Library.App.V1.Callback import ComponentID, Output, Input, serverside_callback
 from Library.Utility.Path import inspect_module
 from Tests.App.V1.Harness import RecorderAPI, EchoAppAPI, EchoPageAPI, output_key
@@ -178,12 +181,12 @@ class TestStorageLogging:
         assert StorageAPI.describe(["a", "b"]) == "Updated (list · 2)" and StorageAPI.describe({}) == "Empty"
 
     def test_empty_store_counts_a_clean(self):
-        """An emptied global store steps its clean counter and logs `Empty` at Debug."""
+        """An emptied global store steps its browser's clean counter and logs `Empty` at Debug."""
         app = EchoAppAPI()
         app._log_ = RecorderAPI()
-        before = app._injector_.on_clean_memory.index
+        app._injector_.on_clean_memory.reset()
         app._global_async_update_memory_callback_({})
-        assert app._injector_.on_clean_memory.index == before + 1 and app._log_.records == [("Debug", "Global Memory Storage: Empty")]
+        assert app._injector_.on_clean_memory.index == {None: 1} and app._log_.records == [("Debug", "Global Memory Storage: Empty")]
 
     def test_dispatched_store_update_stays_out_of_info(self):
         """A store update sent through a real Dash request is logged by key only, at Debug."""
@@ -437,3 +440,124 @@ class TestAssets:
         """Toast text can be selected and wraps, and the reload notice has its style."""
         css = (LIBRARY_ASSETS / "Styles" / "notification.css").read_text(encoding="utf-8")
         assert "user-select: text;" in css and "overflow-wrap: anywhere;" in css and ".version-notice" in css
+
+class TestStyles:
+    """The library rules that undo Bootstrap's own for the class names both use."""
+
+    def test_the_tooltip_icon_is_visible(self):
+        """The icon sets its opacity back, since Bootstrap's `.tooltip` is transparent."""
+        assert "opacity: 1" in (LIBRARY_ASSETS / "Styles" / "tooltip.css").read_text(encoding="utf-8").split(".content .tooltip {")[1].split("}")[0]
+
+    def test_an_identity_row_stays_on_one_line(self):
+        """The row never wraps and its children keep their own width, unlike in Bootstrap's `.row`."""
+        css = (LIBRARY_ASSETS / "Styles" / "login.css").read_text(encoding="utf-8")
+        assert "flex-wrap: nowrap" in css.split(".identity .row {")[1].split("}")[0]
+        assert "width: auto" in css.split(".identity .row > * {")[1].split("}")[0]
+
+class FamilyAppAPI(EchoAppAPI):
+    """An app whose child page is linked before its parent, which carries a callback of its own, and one page alone."""
+
+    def pages(self) -> None:
+        """Links the child first, so its missing parent starts as a placeholder."""
+        self.link(PageAPI(app=self, path="/family/child", button="Child", content=html.Div("child")))
+        self.link(EchoPageAPI(app=self, path="/family", button="Family"))
+        self.link(PageAPI(app=self, path="/alone", button="Alone", content=html.Div("alone")))
+
+class TestPages:
+    """The page index, and what moving between pages shows and fires."""
+
+    def _move_(self, app: AppAPI, path: str, location: dict) -> dict:
+        """Runs the location callback and returns its outputs by name."""
+        names = ("anchor", "location", "description", "navigation", "sidebar", "content", "enter", "reenter", "route", "leave")
+        return dict(zip(names, app._global_async_update_location_callback_(path, location, {}, {}, {}, {})))
+
+    def _fired_(self, moved: dict) -> set:
+        """Returns the names of the lifecycle events a move fired."""
+        return {name for name in ("enter", "reenter", "route", "leave") if moved[name] is not dash.no_update}
+
+    def test_a_parent_linked_after_its_child_replaces_the_placeholder(self):
+        """The late parent is the indexed page, keeps the child, and its callbacks are registered."""
+        app = FamilyAppAPI()
+        family = app._pages_["/family/"]
+        assert isinstance(family, EchoPageAPI) and [child.endpoint for child in family.children] == ["/family/child/"]
+        assert any("/family/" in key and '"echo"' in key for key in app.app.callback_map)
+
+    def test_a_page_without_navigation_clears_the_previous_one(self):
+        """Moving to a page that has no navigation empties the header's instead of leaving the old one."""
+        app = FamilyAppAPI()
+        family = self._move_(app, "/family/", {})
+        assert family["navigation"]
+        assert self._move_(app, "/alone/", family["location"])["navigation"] == []
+
+    def test_a_reload_reenters_and_every_move_enters(self):
+        """The same page again fires reenter; a new page, the back button and the forward button fire enter and leave."""
+        app = FamilyAppAPI()
+        first = self._move_(app, "/family/", {})
+        assert self._fired_(first) == {"enter", "route", "leave"}
+        assert self._fired_(self._move_(app, "/family/", first["location"])) == {"reenter", "route"}
+        second = self._move_(app, "/alone/", first["location"])
+        path, location = app._global_async_backward_location_callback_(1, second["location"])
+        back = self._move_(app, path, location)
+        assert path == "/family/" and self._fired_(back) == {"enter", "route", "leave"}
+        path, location = app._global_async_forward_location_callback_(1, back["location"])
+        forth = self._move_(app, path, location)
+        assert path == "/alone/" and self._fired_(forth) == {"enter", "route", "leave"}
+        assert self._fired_(self._move_(app, path, forth["location"])) == {"reenter", "route"}
+
+class MailAppAPI(EchoAppAPI):
+    """An app with one callback that writes a store and an email draft."""
+
+    @serverside_callback(
+        Output(EchoAppAPI.ECHO_ID, "clear_data"),
+        Input(EchoAppAPI.ECHO_ID, "data"),
+        email=True,
+        loading=True
+    )
+    def _mail_callback_(self, data):
+        """Returns its own output, then the draft."""
+        return False, EmailAPI(to="desk@echo.test").trigger().dict()
+
+class TestEmail:
+    """The `email` flag."""
+
+    def test_the_callback_writes_the_draft_it_returns_last(self):
+        """The last returned value reaches the email store, beside the callback's own output."""
+        app = MailAppAPI()
+        key = next(key for key in app.app.callback_map if "clear_data" in key and '"email"' in key)
+        spec = app.app.callback_map[key]
+        outputs = [{"id": json.loads(part.rsplit(".", 1)[0]), "property": part.rsplit(".", 1)[1]} for part in key.strip(".").split("...")]
+        payload = {
+            "output": key,
+            "outputs": outputs,
+            "inputs": [{"id": json.loads(spec["inputs"][0]["id"]), "property": "data", "value": {"any": 1}}],
+            "changedPropIds": [f"{spec['inputs'][0]['id']}.data"],
+            "state": []
+        }
+        response = app.app.server.test_client().post("/_dash-update-component", json=payload)
+        assert response.status_code == 200
+        values = [value for props in response.get_json()["response"].values() for value in props.values()]
+        assert False in values and any(isinstance(value, dict) and value.get("to") == "desk@echo.test" for value in values)
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+class TestScripts:
+    """The client-side callbacks that run without a browser, under Node."""
+
+    def _run_(self, name: str, call: str) -> object:
+        """Evaluates a callback script bound to `script`, with a stand-in Dash client, and returns the JSON `call` prints."""
+        source = (LIBRARY_ASSETS / "Callbacks" / name).read_text(encoding="utf-8")
+        program = f"const props = []; let reloads = 0; global.window = {{dash_clientside: {{no_update: 'no_update', set_props: (id, values) => props.push([id, values])}}, location: {{reload: () => reloads++}}}};\nconst script = {source.strip()};\nconsole.log(JSON.stringify({call}));"
+        result = subprocess.run(["node", "-"], input=program, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    def test_import_keeps_accented_text(self):
+        """A snapshot is read as UTF-8, so accented and non-Latin text comes back as it was saved."""
+        snapshot = json.dumps({"components": [{"id": "name", "prop": "value", "value": "Conceição €"}]}, ensure_ascii=False)
+        contents = "data:application/json;base64," + base64.b64encode(snapshot.encode("utf-8")).decode("ascii")
+        assert self._run_("Import.js", f"(script({json.dumps(contents)}, 'snapshot.json'), props)") == [["name", {"value": "Conceição €"}]]
+
+    def test_a_trigger_that_never_fired_blocks_the_guards(self):
+        """The clean guard and the refresh stop on an empty trigger store, and run on a click or on a fired trigger."""
+        guard = lambda inputs: self._run_("Clean.js", f"script({{injected_inputs: {json.dumps(inputs)}}}) ?? null")
+        assert guard([None, {}]) == "no_update" and guard([1, {}]) is None and guard([None, {"index": 1}]) is None
+        assert self._run_("Refresh.js", "(script(null, {}), script(null, {index: 1}), reloads)") == 1

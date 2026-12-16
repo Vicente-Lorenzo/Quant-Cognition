@@ -125,9 +125,10 @@
     letter-spacing: 0.08em;
 }
 
-/* The zero margin undoes the negative side margins Bootstrap gives its own .row; the zero min-width lets a long value ellipsize */
+/* Bootstrap's own .row has negative side margins and wraps its children, each padded and as wide as the row: all of it is undone */
 .identity .row {
     display: flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 8px;
     margin: 0;
@@ -135,8 +136,15 @@
     min-width: 0;
 }
 
-.identity .row .icon {
+.identity .row > * {
     flex: 0 0 auto;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+}
+
+.identity .row .icon {
     width: 14px;
     color: var(--bs-primary);
 }
@@ -145,7 +153,10 @@
     font-weight: 600;
 }
 
+/* The value takes the room left and ellipsizes when it is longer; the zero min-width lets it shrink below its text */
 .identity .row .value {
+    flex: 1 1 0;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

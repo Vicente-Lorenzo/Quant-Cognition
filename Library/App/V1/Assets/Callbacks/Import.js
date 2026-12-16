@@ -11,7 +11,8 @@
     try {
         const parts = contents.split(',', 2);
         const b64 = parts.length > 1 ? parts[1] : parts[0];
-        const json = atob(b64);
+        // atob yields one character per byte, so the bytes are decoded as the UTF-8 text they are
+        const json = new TextDecoder().decode(Uint8Array.from(atob(b64), character => character.charCodeAt(0)));
         const payload = JSON.parse(json);
         const components = payload.components || [];
         components.forEach(item => {

@@ -49,6 +49,7 @@ from Library.App.V1 import (
     Input,
     State,
     InjectionType,
+    inject_callback_args,
     inject_clientside_callback,
     inject_serverside_callback,
     clientside_callback,
@@ -829,6 +830,9 @@ class AppAPI:
                 cancel_extras.extend(injection.cancel())
                 py, js = injection(app=self, is_page=is_page)
                 extras = injection.args(is_page)
+                if injection.owned():
+                    args, _ = inject_callback_args(mode, extras, args)
+                    continue
                 inject_func = js if is_client else py
                 if is_client:
                     target, args = inject_clientside_callback(
@@ -994,6 +998,10 @@ class AppAPI:
             return cid
         raise RuntimeError(f"Duplicate Dash ID detected: {cid}")
 
+    def release(self, *, page: str) -> None:
+        """Frees every id reserved under a page, so the page that replaces it can register its own."""
+        self._ids_ = {key for key in self._ids_ if ("page", page) not in key}
+
     def resolve(self, *, path: str | PurePath, relative: bool, footer: bool = None) -> str:
         """
         Normalizes a path into an absolute URL path.
@@ -1124,6 +1132,9 @@ class AppAPI:
         _, existing = self.locate(endpoint=relative_endpoint)
         if existing:
             page.merge(existing)
+            # The replaced page had its ids registered, and the same names come back with the new one
+            self.release(page=page.endpoint)
+            self.index(endpoint=page.endpoint, page=page)
             self._log_.debug(lambda: f"Page Linking: Merged Relative Page = {relative_endpoint}")
         else:
             self.index(endpoint=page.endpoint, page=page)
@@ -1161,8 +1172,8 @@ class AppAPI:
         """
         Shows the page at a new browser path, records it in the history and fires the lifecycle stores.
 
-        Staying on the current page fires reenter; a move to the previous, the next or a new page fires enter and leave;
-        route fires in every case.
+        Staying on the current page fires reenter; a move to the previous, the next or a new page fires enter and leave,
+        whether the browser or the app's own back and forward buttons made it; route fires in every case.
 
         Args:
             path: The browser pathname.
@@ -1186,12 +1197,20 @@ class AppAPI:
         reenter = TriggerAPI(**reenter)
         route = TriggerAPI(**route)
         leave = TriggerAPI(**leave)
-        if location.current() == endpoint:
+        # The back and forward buttons step the history before the browser moves, so the page is current but just arrived at
+        moved, location.moved = location.moved, False
+        if location.current() == endpoint and not moved:
             self._log_.debug(lambda: "Update Location Callback: Current Page Detected")
             enter = dash.no_update
             reenter = reenter.trigger().dict()
             route = route.trigger().dict()
             leave = dash.no_update
+        elif location.current() == endpoint:
+            self._log_.debug(lambda: "Update Location Callback: Stepped Page Detected")
+            enter = enter.trigger().dict()
+            reenter = dash.no_update
+            route = route.trigger().dict()
+            leave = leave.trigger().dict()
         elif location.backward(step=False) == endpoint:
             self._log_.debug(lambda: "Update Location Callback: Backward Page Detected")
             location.backward(step=True)
@@ -1218,9 +1237,11 @@ class AppAPI:
         anchor = self.anchorize(path=redirect, relative=False) or "/"
         self._log_.debug(lambda: "Update Location Callback: Normalized Anchor")
         if page:
-            description = dash.no_update if (self._description_ or not page.description) else page.description
+            # An app description covers every page; without one each page shows its own, or none
+            description = dash.no_update if self._description_ else page.description
             self._log_.debug(lambda: "Update Location Callback: Updated Description")
-            navigation = page._navigation_ if page._navigation_ else dash.no_update
+            # Written even when empty, or a page without navigation would keep the previous page's
+            navigation = page._navigation_
             self._log_.debug(lambda: "Update Location Callback: Updated Navigation")
             sidebar = page._sidebar_
             self._log_.debug(lambda: "Update Location Callback: Updated Sidebar")
@@ -1251,6 +1272,7 @@ class AppAPI:
         if not path:
             self._log_.debug(lambda: "Backward Location Callback: No Backward Path Available")
             raise PreventUpdate
+        location.moved = True
         self._log_.debug(lambda: f"Backward Location Callback: Navigating to {path}")
         return path, location.dict()
 
@@ -1276,6 +1298,7 @@ class AppAPI:
         if not path:
             self._log_.debug(lambda: "Forward Location Callback: No Forward Path Available")
             raise PreventUpdate
+        location.moved = True
         self._log_.debug(lambda: f"Forward Location Callback: Navigating to {path}")
         return path, location.dict()
 
@@ -1391,16 +1414,18 @@ class AppAPI:
         Returns:
             The fired refresh trigger.
         """
-        self._injector_.on_clean_memory.reset()
-        self._injector_.on_clean_session.reset()
-        self._injector_.on_clean_local.reset()
+        # Counted per browser, so another one emptying its stores neither ends nor restarts this wait
+        client = self.notify.client()
+        self._injector_.on_clean_memory.reset(client)
+        self._injector_.on_clean_session.reset(client)
+        self._injector_.on_clean_local.reset(client)
         self._log_.debug(lambda: "Clean Reset Sync: Waiting")
         endpoint = self.endpointize(path=pathname, relative=False)
         # A reload before the stores are empty would bring their old values back; the three waits share ten seconds
         deadline = time.monotonic() + 10
-        self._injector_.on_clean_memory.wait(self._injector_.on_clean_memory.count(page=endpoint), deadline - time.monotonic())
-        self._injector_.on_clean_session.wait(self._injector_.on_clean_session.count(page=endpoint), deadline - time.monotonic())
-        self._injector_.on_clean_local.wait(self._injector_.on_clean_local.count(page=endpoint), deadline - time.monotonic())
+        self._injector_.on_clean_memory.wait(self._injector_.on_clean_memory.count(page=endpoint), deadline - time.monotonic(), client)
+        self._injector_.on_clean_session.wait(self._injector_.on_clean_session.count(page=endpoint), deadline - time.monotonic(), client)
+        self._injector_.on_clean_local.wait(self._injector_.on_clean_local.count(page=endpoint), deadline - time.monotonic(), client)
         self._log_.debug(lambda: "Clean Reset Sync: Refreshing")
         refresh = TriggerAPI(**refresh)
         return refresh.trigger().dict()
@@ -1412,7 +1437,7 @@ class AppAPI:
         """Counts an emptied global memory store for the clean-and-reset sync, logging only the store's keys, at Debug."""
         # The store may hold credentials: its values never reach a log
         self._log_.debug(lambda: f"Global Memory Storage: {StorageAPI.describe(data)}")
-        if not data: self._injector_.on_clean_memory.increment()
+        if not data: self._injector_.on_clean_memory.increment(self.notify.client())
 
     @serverside_callback(
         Input(GLOBAL_SESSION_STORAGE_ID, "data")
@@ -1421,7 +1446,7 @@ class AppAPI:
         """Counts an emptied global session store for the clean-and-reset sync, logging only the store's keys, at Debug."""
         # The store may hold credentials: its values never reach a log
         self._log_.debug(lambda: f"Global Session Storage: {StorageAPI.describe(data)}")
-        if not data: self._injector_.on_clean_session.increment()
+        if not data: self._injector_.on_clean_session.increment(self.notify.client())
 
     @serverside_callback(
         Input(GLOBAL_LOCAL_STORAGE_ID, "data")
@@ -1430,7 +1455,7 @@ class AppAPI:
         """Counts an emptied global local store for the clean-and-reset sync, logging only the store's keys, at Debug."""
         # The store may hold credentials: its values never reach a log
         self._log_.debug(lambda: f"Global Local Storage: {StorageAPI.describe(data)}")
-        if not data: self._injector_.on_clean_local.increment()
+        if not data: self._injector_.on_clean_local.increment(self.notify.client())
 
     @staticmethod
     def _global_async_stream_callback_(logs: list[Component], elements: list[Component], limit: int):

@@ -30,13 +30,8 @@ class StorageAPI(DataclassAPI):
         return self
 
     def progress(self) -> float:
-        """
-        Returns the counter as a fraction of the total.
-
-        Raises:
-            ZeroDivisionError: The total is 0, its default.
-        """
-        return self.counter / self.total
+        """Returns the counter as a fraction of the total, 0 while no total is set."""
+        return self.counter / self.total if self.total else 0.0
 
     def reset(self) -> Self:
         """Sets the counter back to zero."""

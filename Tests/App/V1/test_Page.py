@@ -11,14 +11,14 @@ class CounterAPI:
         """Starts the count at zero."""
         self.index = 0
 
-    def increment(self) -> None:
-        """Counts one emptied store."""
+    def increment(self, client: str = None) -> None:
+        """Counts one emptied store, whichever browser emptied it."""
         self.index += 1
 
 def stub() -> SimpleNamespace:
     """A page-like object with a recording logger and the injector counters."""
     injector = SimpleNamespace(on_clean_memory=CounterAPI(), on_clean_session=CounterAPI(), on_clean_local=CounterAPI())
-    return SimpleNamespace(_log_=RecorderAPI(), app=SimpleNamespace(_injector_=injector))
+    return SimpleNamespace(_log_=RecorderAPI(), app=SimpleNamespace(_injector_=injector, notify=SimpleNamespace(client=lambda: None)))
 
 class TestStorageLogging:
     """Page stores log keys only, at Debug."""
