@@ -89,7 +89,7 @@ def test_ddl_builds_a_table_without_a_connection(driver):
 @pytest.mark.parametrize("driver, expected", (
     (PostgresDatabaseAPI, 'CREATE TABLE "Probe"."Probe" (\n    "UID" VARCHAR,\n    "Content" TEXT,\n    "Note" TEXT,\n    "Count" BIGINT,\n    PRIMARY KEY ("UID")\n);'),
     (MicrosoftDatabaseAPI, 'CREATE TABLE [Probe].[Probe] (\n    [UID] NVARCHAR(450),\n    [Content] NVARCHAR(MAX),\n    [Note] NVARCHAR(MAX),\n    [Count] BIGINT,\n    PRIMARY KEY ([UID])\n);'),
-    (OracleDatabaseAPI, 'CREATE TABLE "Probe"."Probe" (\n    "UID" VARCHAR2(4000),\n    "Content" CLOB,\n    "Note" CLOB,\n    "Count" NUMBER(19),\n    PRIMARY KEY ("UID")\n);')
+    (OracleDatabaseAPI, 'CREATE TABLE "Probe"."Probe" (\n    "UID" VARCHAR2(4000),\n    "Content" CLOB,\n    "Note" CLOB,\n    "Count" NUMBER(19),\n    PRIMARY KEY ("UID")\n)')
 ))
 def test_ddl_renders_each_dialect_exactly(driver, expected):
     """Each dialect's statement in full: its quoting, its type names, `Text` as its unbounded type and the key clause."""
@@ -263,3 +263,53 @@ def test_the_package_imports_and_builds_every_dialect_without_any_driver():
     result = subprocess.run([sys.executable, "-c", script], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split().count("missing") == 3
+
+@pytest.mark.parametrize("driver", _DRIVERS_)
+@pytest.mark.parametrize("dtype", (pl.Datetime("ms", "UTC"), pl.Datetime("ns", "UTC"), pl.Datetime("us", "Europe/London")))
+def test_any_aware_datetime_maps_to_the_aware_type(driver, dtype):
+    """An aware Datetime of any unit or zone declares and checks as the dialect's aware type, bare or as a key."""
+    aware = pl.Datetime(time_zone="UTC")
+    for mapping in (driver._CREATE_DATATYPE_MAPPING_, driver._CHECK_DATATYPE_MAPPING_):
+        assert driver._mapped_(mapping, dtype) == mapping[aware]
+        assert driver._mapped_(mapping, PrimaryKey(dtype)) == mapping[aware]
+
+@pytest.mark.parametrize("driver", _DRIVERS_)
+def test_the_identity_clause_follows_the_type(driver):
+    """The identity clause comes right after the type, before any constraint, the only order Oracle accepts."""
+    instance = driver(database="Tests")
+    for dtype in (IdentityKey(pl.Int64), IdentityKey(pl.Int64, primary=True)):
+        for inline in (False, True):
+            assert instance._declare_(dtype, inline=inline).startswith(instance._datatype_(dtype, indexed=True) + instance._identity_())
+    assert instance._declare_(IdentityKey(pl.Int64)).endswith(" UNIQUE")
+    assert instance._declare_(IdentityKey(pl.Int64, primary=True), inline=True).endswith(" PRIMARY KEY")
+
+def test_oracle_templates_end_without_a_semicolon_outside_a_block():
+    """oracledb runs one statement without a terminator, so only a PL/SQL block ends in a semicolon: the `END;` it needs."""
+    templates = {name: str(query).strip() for name, query in vars(OracleDatabaseAPI).items() if isinstance(query, QueryAPI)}
+    assert templates
+    for name, text in templates.items():
+        block = text.upper().startswith(("BEGIN", "DECLARE"))
+        assert text.endswith("END;") if block else not text.endswith(";"), name
+
+def test_oracle_catalog_checks_match_names_exactly():
+    """Oracle keeps the case of a quoted name, so its checks compare a mixed-case schema and table as written."""
+    db = OracleDatabaseAPI(database="Tests")
+    for query in (db._CHECK_SCHEMA_QUERY_, db._CHECK_TABLE_QUERY_, db._CHECK_STRUCTURE_QUERY_):
+        sql, _ = query.compile(db._PARAMETER_TOKEN_, schema="Probe", table="Probe", definitions=db._check_({"UID": pl.Int64}))
+        assert "'Probe'" in sql and "UPPER('Probe')" not in sql
+
+@pytest.mark.parametrize("driver", _DRIVERS_)
+def test_sessions_match_a_database_name_exactly(driver):
+    """A session's database is compared by equality, so an underscore in a name is never a wildcard."""
+    sql = str(driver._LIST_SESSIONS_QUERY_)
+    assert " LIKE " not in sql.upper() and "= :database:" in sql
+
+def test_microsoft_sessions_read_the_statement_text_through_its_handle():
+    """`sys.dm_exec_requests` has no text column: the statement comes from `sys.dm_exec_sql_text` over its handle."""
+    sql = str(MicrosoftDatabaseAPI._LIST_SESSIONS_QUERY_)
+    assert "dm_exec_requests.text" not in sql and "sys.dm_exec_sql_text(" in sql
+
+def test_microsoft_chunks_stay_within_a_thousand_rows():
+    """SQL Server takes at most 1,000 rows in one VALUES list, however few columns each row binds."""
+    chunks = MicrosoftDatabaseAPI(database="Tests")._chunks_([{"UID": index} for index in range(2500)], ["UID"])
+    assert max(len(chunk) for chunk in chunks) <= 1000 and sum(len(chunk) for chunk in chunks) == 2500

@@ -1,1 +1,1 @@
-DROP TABLE "::schema::"."::table::" CASCADE CONSTRAINTS;
+DROP TABLE "::schema::"."::table::" CASCADE CONSTRAINTS

@@ -344,6 +344,22 @@ class MicrosoftDatabaseAPI(DatabaseAPI):
         if records and records[0].get("token") is not None: return str(records[0]["token"])
         return None
 
+    def _chunks_(self, records: list, columns: Sequence[str]) -> list:
+        """
+        Splits records into the multi-row statements one execution can bind, at most 1,000 rows each.
+
+        SQL Server refuses a VALUES list of more than 1,000 rows whatever the parameter count, so a statement binding few
+        columns is capped by rows as well.
+
+        Args:
+            records: The rows, as dictionaries.
+            columns: The columns each row binds.
+
+        Returns:
+            The chunks.
+        """
+        return [chunk[start:start + 1000] for chunk in super()._chunks_(records, columns) for start in range(0, len(chunk), 1000)]
+
     def _returning_(self, target: str, columns: Sequence[str], returning: Sequence[str], rows: int = 1) -> str:
         """
         Builds a multi-row insert that returns columns of the inserted rows through `OUTPUT INSERTED`.

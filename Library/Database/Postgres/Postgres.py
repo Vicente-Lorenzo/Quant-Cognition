@@ -144,9 +144,18 @@ class PostgresDatabaseAPI(DatabaseAPI):
         )
 
     def _described_(self) -> tuple:
-        """Returns the psycopg type codes mapped to polars types."""
+        """
+        Returns the psycopg type codes mapped to polars types.
+
+        psycopg's DATETIME code also matches a date, a time and an interval, so their own type identifiers come first.
+        """
         import psycopg
+        from psycopg.postgres import types
         return (
+            (types.get("date").oid, pl.Date),
+            (types.get("time").oid, pl.Time),
+            (types.get("timetz").oid, pl.Time),
+            (types.get("interval").oid, pl.Duration),
             (psycopg.DATETIME, pl.Datetime),
             (psycopg.STRING, pl.String),
             (psycopg.BINARY, pl.Binary)
@@ -248,6 +257,24 @@ class PostgresDatabaseAPI(DatabaseAPI):
         """Returns a cursor on the binary protocol, which hands a `bytea` over as raw bytes."""
         return self._connection_.cursor(binary=True)
 
+    def _owner_(self, database: Any, schema: Any, table: Any) -> Self:
+        """
+        Returns the connected handle a bulk load streams through: this one, or the clone that owns the target.
+
+        COPY runs on a connection directly rather than through `executeone`, so it must find the clone `executeone` would.
+
+        Args:
+            database: Target database.
+            schema: Target schema.
+            table: Target table.
+
+        Returns:
+            The handle, connected to the target's database.
+        """
+        owner = self.clone(database=database, schema=schema, table=table, admin=False)
+        owner.connect()
+        return owner
+
     def _copy_(self, target: str, frame: pl.DataFrame) -> None:
         """
         Streams a frame into a table through COPY, as CSV built in memory.
@@ -271,11 +298,10 @@ class PostgresDatabaseAPI(DatabaseAPI):
         """
         Appends rows through COPY, the fastest way to load many; a row whose key exists fails the whole batch.
 
-        The stream runs on this handle's own connection: the handle must be connected, and the rows go to its database
-        whatever `database` names.
+        The stream runs on this handle's connection, or on the clone's that owns another database.
 
         Args:
-            database: Target database, checked but not switched to.
+            database: Target database.
             schema: Target schema.
             table: Target table.
             data: The rows, as a Polars frame or anything one is built from.
@@ -293,8 +319,9 @@ class PostgresDatabaseAPI(DatabaseAPI):
         self._require_(database, schema, table, "copy rows")
         frame = self._csvframe_(data, columns)
         if frame.is_empty(): return self
-        self._copy_(self._target_(schema, table), frame)
-        self._transaction_ = True
+        owner = self._owner_(database, schema, table)
+        owner._copy_(self._target_(schema, table), frame)
+        owner._transaction_ = True
         self._log_.alert(lambda: f"Copy Operation: Streamed {frame.height} rows in {table} Table")
         return self
 
@@ -308,11 +335,11 @@ class PostgresDatabaseAPI(DatabaseAPI):
         """
         Upserts a large batch: copies it into a temporary table, then inserts from there with the conflict rule of `upsert`.
 
-        Like `copy` it runs on this handle's own connection, whatever `database` names. A key may appear only once in the
-        batch, since Postgres refuses to update the same row twice in one statement.
+        Like `copy` it runs on the connection of the handle that owns the target. A key may appear only once in the batch,
+        since Postgres refuses to update the same row twice in one statement.
 
         Args:
-            database: Target database, checked but not switched to.
+            database: Target database.
             schema: Target schema.
             table: Target table.
             data: The rows, as a Polars frame or anything one is built from.
@@ -339,11 +366,14 @@ class PostgresDatabaseAPI(DatabaseAPI):
         keys = [key] if isinstance(key, str) else list(key)
         cols = self._quoted_(*columns)
         stage = self._quoted_(f"_merge_{table}")
+        owner = self._owner_(database, schema, table)
         # One transaction, so the batch lands whole or not at all and the staging table goes at its end
-        with self._connection_.transaction():
-            self._cursor_.execute(f"CREATE TEMP TABLE {stage} (LIKE {target} INCLUDING DEFAULTS) ON COMMIT DROP")
-            self._copy_(stage, frame)
-            self._cursor_.execute(f"INSERT INTO {target} ({cols}) SELECT {cols} FROM {stage} {self._conflict_(columns, keys, exclude or ())}")
+        with owner._connection_.transaction():
+            # The stage holds the batch's columns with their types alone: a constraint copied from the target, such as the
+            # NOT NULL of a generated identity the batch leaves out, would refuse the rows
+            owner._cursor_.execute(f"CREATE TEMP TABLE {stage} ON COMMIT DROP AS SELECT {cols} FROM {target} WITH NO DATA")
+            owner._copy_(stage, frame)
+            owner._cursor_.execute(f"INSERT INTO {target} ({cols}) SELECT {cols} FROM {stage} {self._conflict_(columns, keys, exclude or ())}")
         self._log_.alert(lambda: f"Merge Operation: Merged {frame.height} rows in {table} Table")
         return self
 
@@ -405,18 +435,21 @@ class PostgresDatabaseAPI(DatabaseAPI):
             Self reference.
         """
         if not source or not table: return self
-        # CAST in full, because a chained `::regclass::text` would read as a `::name::` placeholder
+        # CAST in full, because a chained `::regclass::text` would read as a `::name::` placeholder; the copy is found by its
+        # identifier, so no other table whose name contains the copy's is taken for it
         frame = self.select(
             database=database,
             schema="pg_catalog",
             table="pg_constraint",
-            columns='conname AS name, CAST(CAST(conrelid AS regclass) AS text) AS owner, pg_get_constraintdef(oid) AS definition',
-            condition="contype = 'f' AND CAST(CAST(confrelid AS regclass) AS text) LIKE :realign_source:",
-            parameters={"realign_source": f"%{source}%"}
+            columns='conname AS name, CAST(CAST(conrelid AS regclass) AS text) AS owner, CAST(CAST(confrelid AS regclass) AS text) AS referenced, pg_get_constraintdef(oid) AS definition',
+            condition="contype = 'f' AND confrelid = to_regclass(:realign_source:)",
+            parameters={"realign_source": self._target_(schema, source)}
         )
+        target = self._target_(schema, table)
         for row in self._records_(frame):
-            # Postgres prints a name in quotes when it needs them, as one with capitals does, and only that form is replaced
-            self._repoint_(row["owner"], row["name"], row["definition"].replace(self._quoted_(source), self._quoted_(table)), database, table)
+            # The definition names the copy as the catalog prints it, quoted and qualified only where needed, so that form is replaced
+            clause = row["definition"].replace(f"REFERENCES {row['referenced']}(", f"REFERENCES {target}(")
+            self._repoint_(row["owner"], row["name"], clause, database, table)
         return self
 
     def _carry_(self, *,

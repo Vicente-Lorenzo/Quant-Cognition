@@ -870,3 +870,121 @@ def test_binary_asks_each_driver_for_its_own_raw_cursor():
     assert cursor.outputtypehandler(cursor, _Metadata_(oracledb.DB_TYPE_BLOB)) == (oracledb.DB_TYPE_LONG_RAW, 100)
     assert cursor.outputtypehandler(cursor, _Metadata_(oracledb.DB_TYPE_VARCHAR)) is None
     assert MicrosoftDatabaseAPI._raw_ is DatabaseAPI._raw_ and microsoft._raw_().binary is False
+
+def test_copy_and_merge_write_to_the_database_they_name(db):
+    """`copy` and `merge` given another database write there, never to the handle's own."""
+    admin = db(admin=True)
+    structure = {"id": PrimaryKey(pl.Int64), "name": pl.String}
+    for name in ("test_db_1", "test_db_2"): admin.create(database=name)
+    own = db(database="test_db_1", schema="test_schema", table="test_table")
+    other = db(database="test_db_2", schema="test_schema", table="test_table")
+    own.create(structure=structure)
+    other.create(structure=structure)
+    own.copy(database="test_db_2", data=[{"id": 1, "name": "A"}])
+    own.merge(database="test_db_2", data=[{"id": 1, "name": "B"}, {"id": 2, "name": "C"}], key="id")
+    assert own.select().is_empty()
+    assert other.select(order="id")["name"].to_list() == ["B", "C"]
+    own.disconnect()
+    other.disconnect()
+    admin.disconnect()
+
+def test_merge_leaves_a_generated_identity_to_the_database(db):
+    """`merge` of rows without the generated identity inserts them with new identities and updates the ones whose key exists."""
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    api.create(structure={"UID": IdentityKey(pl.Int64), "name": PrimaryKey(pl.String), "value": pl.Float64})
+    api.merge(data=[{"name": "A", "value": 1.0}, {"name": "B", "value": 2.0}], key="name")
+    api.merge(data=[{"name": "B", "value": 3.0}], key="name")
+    df = api.select(order="name")
+    assert df["UID"].to_list() == [1, 2] and df["value"].to_list() == [1.0, 3.0]
+    api.disconnect()
+    admin.disconnect()
+
+def test_execute_with_parameters_returns_the_handle_that_ran(db):
+    """`execute` with a row and another database returns the clone that ran it, whose cursor holds the result."""
+    admin = db(admin=True)
+    for name in ("test_db_1", "test_db_2"): admin.create(database=name)
+    api = db(database="test_db_1")
+    ran = api.execute(QueryAPI("SELECT current_database() AS name, :value: AS value"), {"value": 7}, database="test_db_2")
+    assert ran.fetchall(legacy=False).to_dicts() == [{"name": "test_db_2", "value": 7}]
+    api.disconnect()
+    admin.disconnect()
+
+def test_size_reports_the_tables_of_another_database(db):
+    """`size` from the administrative handle finds a table of another database, under that database's name."""
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    api.create(structure={"id": PrimaryKey(pl.Int64)})
+    df = admin.size(database="test_database")
+    assert df.filter(pl.col("Table") == "test_table")["Database"].to_list() == ["test_database"]
+    api.disconnect()
+    admin.disconnect()
+
+def test_list_of_the_handle_database_shows_its_tables(db):
+    """`list` on a handle of a database shows that database's tables, not one row without any."""
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    api.create(structure={"id": PrimaryKey(pl.Int64)})
+    own = db(database="test_database")
+    df = own.list()
+    assert df.filter(pl.col("Table") == "test_table")["Schema"].to_list() == ["test_schema"]
+    own.disconnect()
+    api.disconnect()
+    admin.disconnect()
+
+def test_a_date_time_or_interval_column_outside_the_structure_reads_as_its_type(db):
+    """A column the structure does not declare reads as its own temporal type, not as a datetime."""
+    admin = db(admin=True)
+    sql = ("SELECT CAST('2026-01-02' AS DATE) AS day, CAST('01:02:03' AS TIME) AS moment, CAST('01:02:03+00' AS TIMETZ) AS zoned, "
+           "CAST('1 day' AS INTERVAL) AS span, CAST('2026-01-02 01:02:03' AS TIMESTAMP) AS stamp")
+    frame = admin.executeone(QueryAPI(sql)).fetchall(legacy=False)
+    assert dict(frame.schema) == {"day": pl.Date, "moment": pl.Time, "zoned": pl.Time, "span": pl.Duration("us"), "stamp": pl.Datetime("us")}
+    admin.disconnect()
+
+def test_sessions_and_kill_match_a_database_name_exactly(db):
+    """An underscore in a database name is a character, not a wildcard: neither call reaches a database it does not name."""
+    admin = db(admin=True)
+    admin.create(database="test_db_1")
+    held = db(database="test_db_1")
+    held.connect()
+    assert not admin.sessions(database="test_db_1").is_empty()
+    assert admin.sessions(database="_est_db_1").is_empty()
+    admin.kill(database="_est_db_1")
+    assert held.executeone(QueryAPI("SELECT 1 AS one")).fetchall(legacy=False).item() == 1
+    held.disconnect()
+    admin.disconnect()
+
+def test_reorder_keeps_a_column_left_out_after_the_named_ones(db):
+    """`reorder` moves the named columns first and keeps every other one after them, with its values."""
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    api = db(database="test_database", schema="test_schema", table="test_table")
+    structure = {"id": PrimaryKey(pl.Int64), "name": pl.String, "value": pl.Float64}
+    api.create(structure=structure)
+    api.insert(data={"id": 1, "name": "A", "value": 2.5})
+    api.reorder(columns=["value", "id"], structure=structure)
+    assert api._ordinals_(schema="test_schema", table="test_table") == ["value", "id", "name"]
+    assert api.select().to_dicts() == [{"value": 2.5, "id": 1, "name": "A"}]
+    api.disconnect()
+    admin.disconnect()
+
+def test_a_rebuild_repoints_a_foreign_key_between_lowercase_tables(db):
+    """A rebuild re-points an inbound key whose names the catalog prints without quotes, and keeps the rows."""
+    admin = db(admin=True)
+    admin.create(database="test_database")
+    parent = db(database="test_database", schema="test_schema", table="parent")
+    child = db(database="test_database", schema="test_schema", table="child")
+    parent.create(structure={"id": PrimaryKey(pl.Int64)})
+    child.create(structure={"id": PrimaryKey(pl.Int64), "parent": ForeignKey(pl.Int64, reference="test_schema.parent(id)")})
+    parent.insert(data={"id": 1})
+    child.insert(data={"id": 1, "parent": 1})
+    parent.migrate(structure={"id": PrimaryKey(pl.Int64), "name": pl.String})
+    keys = child.executeone(QueryAPI("SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE contype = 'f' AND conrelid = to_regclass('test_schema.child')")).fetchall(legacy=False)
+    assert keys["definition"].to_list() == ["FOREIGN KEY (parent) REFERENCES test_schema.parent(id)"]
+    assert parent.select()["id"].to_list() == [1]
+    child.disconnect()
+    parent.disconnect()
+    admin.disconnect()

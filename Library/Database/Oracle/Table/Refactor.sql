@@ -1,1 +1,1 @@
-ALTER TABLE "::schema::"."::table::" RENAME TO "::name::";
+ALTER TABLE "::schema::"."::table::" RENAME TO "::name::"

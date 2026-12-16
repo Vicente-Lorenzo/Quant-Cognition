@@ -389,17 +389,17 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             dtype: A structure dtype, key wrapper or plain type.
 
         Returns:
-            The dialect's type name.
+            The dialect's type name; an aware Datetime of any unit and zone takes the aware entry, since every engine stores
+            one instant whatever zone it was written in.
 
         Raises:
-            KeyError: If the table lacks the type: of the aware datetimes it holds `pl.Datetime(time_zone="UTC")` alone, in
-                microseconds.
+            KeyError: If the table lacks the type.
             TypeError: If the dtype is not a type a structure accepts.
         """
         inner = dtype.dtype if isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)) else dtype
         # Text and an aware Datetime have their own entries; normalizing first would fold them into String and naive Datetime.
         if cls._unbounded_(inner): return mapping[Text]
-        return mapping[inner] if isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
+        return mapping[pl.Datetime(time_zone="UTC")] if isinstance(inner, pl.Datetime) and inner.time_zone else mapping[cls._normalize_(dtype)]
 
     def _target_(self, schema: str, table: str) -> str:
         """Returns the quoted `schema.table` name every statement is written against."""
@@ -646,9 +646,11 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             The declaration that follows the column name.
         """
         datatype = self._datatype_(dtype, indexed=isinstance(dtype, (IdentityKey, PrimaryKey, ForeignKey)))
+        # The identity clause follows the type directly: Oracle accepts no constraint between the two
+        if isinstance(dtype, IdentityKey): datatype += self._identity_()
         if inline and self.primary(dtype): datatype += " PRIMARY KEY"
-        if isinstance(dtype, IdentityKey): return f"{datatype}{'' if dtype.primary else ' UNIQUE'}{self._identity_()}"
-        if isinstance(dtype, ForeignKey): return f"{datatype} REFERENCES {dtype.reference}"
+        if isinstance(dtype, IdentityKey) and not dtype.primary: datatype += " UNIQUE"
+        if isinstance(dtype, ForeignKey): datatype += f" REFERENCES {dtype.reference}"
         return datatype
 
     def _create_(self, structure: Union[dict, None] = None) -> str:
@@ -790,22 +792,19 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         if forwarded is not None: return forwarded, kwargs
         return None, {**kwargs, **{key: value for key, value in {"database": database, "schema": schema, "table": table}.items() if value is not MISSING}}
 
-    def _expand_(self, query: QueryAPI, frame: pl.DataFrame, database: Any, **kwargs) -> pl.DataFrame:
+    def _expand_(self, query: QueryAPI, frame: pl.DataFrame, **kwargs) -> pl.DataFrame:
         """
         Repeats a catalog query inside each database it listed, since a catalog shows the tables of the connected one only.
 
         Args:
             query: The catalog query.
             frame: Its result on the administrative connection.
-            database: The database pattern asked for; `%` means every one.
             **kwargs: The remaining values of the query.
 
         Returns:
-            The joined results, keeping the first result's rows for a database that returned none. The frame comes back
-            unchanged when a database was asked for and the only one listed is this handle's own.
+            The joined results, keeping the first result's rows for a database that returned none.
         """
         databases = frame["Database"].unique().to_list()
-        if database != "%" and all(d == self.database for d in databases): return frame
         frames = []
         for name in databases:
             expanded = self.executeone(query, database=name, admin=False, **kwargs).fetchall(legacy=False)
@@ -1240,8 +1239,8 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             **kwargs: Additional query parameters.
 
         Returns:
-            Without positional arguments, the handle the query ran on. With them, self reference: use `executeone` to fetch
-            from a target that is not this handle's own.
+            The handle the query ran on, a clone when the target is not this handle's own: fetch from it. Self reference when
+            there are no rows to run.
         """
         if not args:
             return self.executeone(query, database=database, schema=schema, table=table, admin=admin, **kwargs)
@@ -1249,12 +1248,10 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         columns, records, multiple = self.parse(data)
         if not records: return self
         if multiple:
-            self.executemany(query, records, database=database, schema=schema, table=table, admin=admin, **kwargs)
-        elif columns:
-            self.executeone(query, database=database, schema=schema, table=table, admin=admin, **{**kwargs, **records[0]})
-        else:
-            self.executeone(query, *records[0], database=database, schema=schema, table=table, admin=admin, **kwargs)
-        return self
+            return self.executemany(query, records, database=database, schema=schema, table=table, admin=admin, **kwargs)
+        if columns:
+            return self.executeone(query, database=database, schema=schema, table=table, admin=admin, **{**kwargs, **records[0]})
+        return self.executeone(query, *records[0], database=database, schema=schema, table=table, admin=admin, **kwargs)
 
     def binary(self, query: QueryAPI, **kwargs) -> Union[tuple, None]:
         """
@@ -1312,7 +1309,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         df = self.executeone(self._LIST_CATALOG_QUERY_, database=database, schema=schema, table=table, system=system, admin=True).fetchall(legacy=False)
         if df.is_empty() or "Database" not in df.columns:
             return self.frame(df, legacy=legacy)
-        return self.frame(self._expand_(self._LIST_CATALOG_QUERY_, df, database, schema=schema, table=table, system=system), legacy=legacy)
+        return self.frame(self._expand_(self._LIST_CATALOG_QUERY_, df, schema=schema, table=table, system=system), legacy=legacy)
 
     def search(self, *,
                database: Union[str, Sequence, None, Missing] = MISSING,
@@ -1512,7 +1509,8 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         Retrieves active database sessions, leaving out the administrative connection that reads them.
 
         Args:
-            database: Target database(s), each a LIKE pattern.
+            database: Target database(s), each compared by its exact name, so `kill` never reaches a database it does not
+                name; `%` or None lists every database's sessions.
             legacy: If True, returns Pandas DataFrames instead of Polars.
 
         Returns:
@@ -1532,10 +1530,11 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         """
         Retrieves the storage consumption of databases, schemas, and tables.
 
-        The catalog query runs on the administrative connection first, then inside each database that result lists.
+        The databases are listed on the administrative connection, then each is sized on a connection of its own: a size
+        catalog shows the connected database only.
 
         Args:
-            database: Target database(s).
+            database: Target database(s), each a LIKE pattern; the system databases are left out.
             schema: Target schema(s), each a LIKE pattern.
             table: Target table(s), each a LIKE pattern.
             legacy: If True, returns Pandas DataFrames instead of Polars.
@@ -1550,10 +1549,11 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         schema = schema or "%"
         table = table or "%"
         self._log_.debug(lambda: "Size Operation: Fetching storage usage catalog")
-        df = self.executeone(self._SIZE_CATALOG_QUERY_, database=database, schema=schema, table=table, admin=True).fetchall(legacy=False)
-        if df.is_empty() or "Database" not in df.columns:
-            return self.frame(df, legacy=legacy)
-        df = self._expand_(self._SIZE_CATALOG_QUERY_, df, database, schema=schema, table=table)
+        databases = self.executeone(self._LIST_CATALOG_QUERY_, database=database, schema="%", table="%", system=0, admin=True).fetchall(legacy=False)
+        if databases.is_empty() or "Database" not in databases.columns:
+            return self.frame(databases, legacy=legacy)
+        frames = [self.executeone(self._SIZE_CATALOG_QUERY_, database=name, schema=schema, table=table, admin=False).fetchall(legacy=False) for name in databases["Database"].unique().to_list()]
+        df = self._concat_([frame for frame in frames if not frame.is_empty()])
         if not df.is_empty() and "Size" in df.columns:
             df = df.with_columns(pl.col("Size").map_elements(memory_to_string, return_dtype=pl.String).alias("Formatted"))
         return self.frame(df, legacy=legacy)
@@ -2043,7 +2043,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
             database: Target database.
             schema: Target schema.
             table: Target table.
-            columns: The new order of column names. Name every column: the migration drops one that is left out.
+            columns: The columns to move first, in their new order; every other column follows in its current order.
             structure: The table structure definition, defaulting to the handle's; without either, the types are inferred
                 from one row, which carries no keys.
 
@@ -2063,7 +2063,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         self._require_(database, schema, table, "reorder a Table")
         source = structure or self._STRUCTURE_
         if source is None:
-            df = self.select(database=database, schema=schema, table=table, columns=columns, limit=1, legacy=False)
+            df = self.select(database=database, schema=schema, table=table, limit=1, legacy=False)
             if not isinstance(df, pl.DataFrame):
                 raise ValueError("Structure must be provided to reorder a Table without Polars DataFrames")
             source = {k: v for k, v in df.schema.items()}
@@ -2073,7 +2073,8 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
         missing = [c for c in columns if c not in source]
         if missing:
             raise ValueError(f"Columns {missing} not found in Structure")
-        new_structure = {c: source[c] for c in columns}
+        # The migration drops a column the new structure leaves out, so every column the source holds is kept
+        new_structure = {c: source[c] for c in [*columns, *(c for c in source if c not in columns)]}
         self.migrate(database=database, schema=schema, table=table, structure=new_structure)
         self._log_.alert(lambda: f"Reorder Operation: Reordered Columns in {table} Table")
         return self
@@ -2633,7 +2634,7 @@ class DatabaseAPI(ServiceAPI, DataframeAPI, ABC):
 
         Args:
             id: The session ID(s) to kill; every session `sessions()` lists when omitted, this handle's own among them.
-            database: Target database, the handle's when omitted; the handle's clones on it disconnect first.
+            database: Target database by exact name, the handle's when omitted; the handle's clones on it disconnect first.
 
         Returns:
             Self reference.
