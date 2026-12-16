@@ -1,3 +1,4 @@
+"""Tests of the account, position, trade and cash flow records and their database round trip."""
 import pytest
 from datetime import datetime
 
@@ -17,6 +18,11 @@ from Library.Universe.Universe import UniverseAPI
 
 @pytest.fixture
 def mirror(db):
+    """Migrates the universe and book tables, seeds one EURUSD security, and clears the book tables before and after the test.
+
+    Yields:
+        The database and the seeded security.
+    """
     for kind in (CategoryAPI, ProviderAPI, TickerAPI, SecurityAPI, ContractAPI): db.migrate(schema=UniverseAPI.Schema, table=kind.Table, structure=kind(db=db).Structure)
     for kind in (AccountAPI, OrderAPI, PositionAPI, TradeAPI, CashflowAPI): db.migrate(schema=kind.Schema, table=kind.Table, structure=kind(db=db).Structure)
     for kind in (CashflowAPI, TradeAPI, PositionAPI, OrderAPI, AccountAPI): db.executeone(QueryAPI(f'DELETE FROM "{kind.Schema}"."{kind.Table}"')).commit()
@@ -29,6 +35,7 @@ def mirror(db):
     for kind in (CashflowAPI, TradeAPI, PositionAPI, OrderAPI, AccountAPI): db.executeone(QueryAPI(f'DELETE FROM "{kind.Schema}"."{kind.Table}"')).commit()
 
 def test_an_account_is_keyed_by_the_broker_and_carries_its_tracking(mirror):
+    """An account saved under the broker's identifier reloads with its provider, environment, balance and tracking flag."""
     db, _ = mirror
     AccountAPI(UID=5804942, Provider="Spotware(cTrader)", Number=2024, Timestamp=datetime(2026, 9, 27), Environment=Environment.Demo, AccountType=AccountType.Hedged,
                MarginMode=MarginMode.Max, Asset="JPY", AssetDigits=0, Balance=10000.0, Leverage=30.0, Tracked=True, db=db).save()
@@ -37,6 +44,7 @@ def test_an_account_is_keyed_by_the_broker_and_carries_its_tracking(mirror):
     assert account.Balance == 10000.0 and account.Tracked is True and account.Asset == "JPY" and account.AssetDigits == 0
 
 def test_positions_trades_and_cash_flows_round_trip_by_broker_id(mirror):
+    """Positions, trades and cash flows reload by their broker identifier with their references and values intact."""
     db, security = mirror
     AccountAPI(UID=7, Provider="Spotware(cTrader)", Timestamp=datetime(2026, 9, 27), Balance=10000.0, Tracked=True, db=db).save()
     entry, exit = datetime(2026, 9, 25, 10), datetime(2026, 9, 25, 12)
@@ -52,6 +60,7 @@ def test_positions_trades_and_cash_flows_round_trip_by_broker_id(mirror):
     assert flow.Delta == 10000.0 and flow.Account == 7
 
 def test_a_trade_outlives_its_closed_position(mirror):
+    """A trade can still be loaded after its position row is removed."""
     db, security = mirror
     AccountAPI(UID=8, Provider="Spotware(cTrader)", Timestamp=datetime(2026, 9, 27), Tracked=True, db=db).save()
     PositionAPI(UID=1002, Account=8, Security=security.UID, Direction=Direction.Sell, Volume=1000, EntryTimestamp=datetime(2026, 9, 25), EntryPrice=1.1, db=db).save()
@@ -61,10 +70,12 @@ def test_a_trade_outlives_its_closed_position(mirror):
     assert TradeAPI(UID=2002, db=db, autoload=True).NetPnL.PnL == pytest.approx(10.0)
 
 def test_the_book_tables_carry_no_session():
+    """No book table has a `Session` column."""
     for kind in (AccountAPI, OrderAPI, PositionAPI, TradeAPI):
         assert "Session" not in [str(name) for name in kind(db=None).Structure]
 
 def test_margin_usage_is_used_margin_over_equity_in_percent_and_zero_when_flat():
+    """Margin usage is the used margin over equity in percent, zero when flat and `None` without equity."""
     from Library.Book.Account import AccountAPI
     assert AccountAPI(UID=1, Balance=10000.0, Equity=10000.0, MarginUsed=2500.0, MarginFree=7500.0, MarginLevel=400.0).MarginUsage == 25.0
     assert AccountAPI(UID=1, Balance=10000.0, Equity=10000.0, MarginUsed=0.0).MarginUsage == 0.0
