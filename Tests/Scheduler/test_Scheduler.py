@@ -1,3 +1,4 @@
+"""Tests of the scheduler: run state machine, executor, coordinator, daemon ticks, reaping, retries, workflows and cycles, services, upstream workflows, time zones and the manager API."""
 import sys
 import time
 import threading
@@ -20,15 +21,18 @@ from Library.Scheduler.Tray import TrayAPI
 DATABASE = "Tests"
 
 def persist(obj):
+    """Save a datapoint to the Tests database as the test user."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         obj._db_ = conn
         obj.save(by="Test")
     obj._db_ = None
 
 def opened(uid, wid, status="Running", kind="Scheduled", started=None):
+    """Save a workflow cycle with the given status and start time (now by default)."""
     persist(CycleAPI(UID=uid, WID=wid, Kind=kind, Status=status, StartedAt=started or utc_now()))
 
 def runs_of(*tids):
+    """Return the runs of the given tasks as {task UID: row}."""
     tokens = ", ".join(f":t{index}:" for index in range(len(tids)))
     parameters = {f"t{index}": tid for index, tid in enumerate(tids)}
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -36,8 +40,10 @@ def runs_of(*tids):
     return {row["TID"]: row for row in frame.to_dicts()}
 
 class SyncSchedulerAPI(SchedulerAPI):
+    """Scheduler that runs each spawned task to completion in the calling process instead of starting a process."""
 
     def _spawn_(self, tid, cycle=None, retry=0):
+        """Load the task and run it with an executor, returning no process handle."""
         with PostgresDatabaseAPI(database=self._database_) as conn:
             task = TaskAPI(UID=tid, db=conn, autoload=True)
             task._db_ = None
@@ -45,21 +51,26 @@ class SyncSchedulerAPI(SchedulerAPI):
         return None
 
 class RecordingSchedulerAPI(SchedulerAPI):
+    """Scheduler that records the tasks it would start and the cycle each belongs to."""
 
     def __init__(self, **kwargs):
+        """Create the scheduler with an empty list of spawned tasks."""
         super().__init__(**kwargs)
         self.spawned = []
 
     @staticmethod
     def _terminate_(pid):
+        """Do nothing instead of terminating a process."""
         return None
 
     def _spawn_(self, tid, cycle=None, retry=0):
+        """Record the task and its cycle instead of starting a process."""
         self.spawned.append((tid, cycle))
         return None
 
 @pytest.fixture(scope="module")
 def scheduler(server):
+    """Recreate the Scheduler and Auth schemas in the Tests database with one Administrator and return the database name."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         conn.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Scheduler" CASCADE'))
         conn.executeone(QueryAPI('DROP SCHEMA IF EXISTS "Auth" CASCADE'))
@@ -69,6 +80,7 @@ def scheduler(server):
     return DATABASE
 
 def test_run_machine():
+    """The run machine reaches Success, Failure, Approving then Failure on rejection, and Reviewing then Success on acceptance."""
     approve = RunAPI.machine()
     approve.perform(RunEvent.Start, None)
     approve.perform(RunEvent.Complete, None)
@@ -90,6 +102,7 @@ def test_run_machine():
     assert review.At.Name == RunStatus.Success.name
 
 def test_auth_columns(scheduler):
+    """The Auth tables of users, teams and postal addresses carry their descriptive columns."""
     with PostgresDatabaseAPI(database=DATABASE) as db:
         user = db.select(schema="Auth", table="User", limit=0, legacy=False)
         team = db.select(schema="Auth", table="Team", limit=0, legacy=False)
@@ -99,6 +112,7 @@ def test_auth_columns(scheduler):
     assert {"UID", "Name", "Address", "ZipCode", "City", "Country", "Region"}.issubset(set(office.columns))
 
 def test_scheduler_tables(scheduler):
+    """Migration creates the workflow, task, dependency, cycle and run tables with their main columns."""
     with PostgresDatabaseAPI(database=DATABASE) as db:
         workflow = db.select(schema="Scheduler", table="Workflow", limit=0, legacy=False)
         task = db.select(schema="Scheduler", table="Task", limit=0, legacy=False)
@@ -112,12 +126,14 @@ def test_scheduler_tables(scheduler):
     assert {"UID", "CID", "TID", "Kind", "Status", "ExitCode", "Retry", "Duration", "Memory", "PID", "Auditor", "Log", "StartedAt", "StoppedAt", "Heartbeat"}.issubset(set(run.columns))
 
 def test_administrator_survives(scheduler):
+    """The Administrator user created for the tests is stored with its role."""
     with PostgresDatabaseAPI(database=DATABASE) as db:
         rows = db.select(schema="Auth", table="User", condition='"UID" = :uid:', parameters={"uid": "owner"}, legacy=False)
     assert rows.height == 1
     assert rows.row(0, named=True)["Role"] == "Administrator"
 
 def test_execute_success(scheduler, tmp_path):
+    """A script that exits with 0 is recorded as a success with its process id, duration and memory."""
     script = tmp_path / "ok.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = TaskAPI(UID="task-ok", Name="Ok", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
@@ -133,6 +149,7 @@ def test_execute_success(scheduler, tmp_path):
     assert rows.height == 1 and rows.row(0, named=True)["Status"] == RunStatus.Success.name
 
 def test_execute_failure(scheduler, tmp_path):
+    """A script that exits with a non zero code is recorded as a failure with that exit code."""
     script = tmp_path / "bad.py"
     script.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
     task = TaskAPI(UID="task-bad", Name="Bad", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
@@ -142,6 +159,7 @@ def test_execute_failure(scheduler, tmp_path):
     assert run.ExitCode == 3
 
 def test_a_finished_run_still_shows_its_log(scheduler, tmp_path):
+    """After a run ends its console file is gone and its output is read from the stored log, and an unknown run has no log."""
     script = tmp_path / "chatty.py"
     script.write_text("print('Chatty Output Line')\n", encoding="utf-8")
     task = TaskAPI(UID="task-chatty", Name="Chatty", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
@@ -152,6 +170,7 @@ def test_a_finished_run_still_shows_its_log(scheduler, tmp_path):
     assert ManagerAPI(database=DATABASE).log("missing-run") is None
 
 def test_runner_load_roundtrip(scheduler, tmp_path):
+    """A task loaded by the runner command can be executed and its type is a plain string."""
     script = tmp_path / "loaded.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = TaskAPI(UID="task-loaded", Name="Loaded", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
@@ -162,6 +181,7 @@ def test_runner_load_roundtrip(scheduler, tmp_path):
     assert run.Status == RunStatus.Success.name and run.ExitCode == 0
 
 def test_execute_approval_gate(scheduler, tmp_path):
+    """A task that requires approval ends its run as Approving with the script's exit code."""
     script = tmp_path / "gate.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     task = TaskAPI(UID="task-gate", Name="Gate", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=True, RequiresReview=False)
@@ -171,6 +191,7 @@ def test_execute_approval_gate(scheduler, tmp_path):
     assert run.ExitCode == 0
 
 def test_coordinator_logic():
+    """The coordinator detects cycles and lists the tasks whose predecessors allow them to start."""
     nodes = ["A", "B", "C", "D"]
     edges = [("A", "B"), ("A", "C"), ("B", "D"), ("C", "D")]
     assert CoordinatorAPI.acyclic(nodes, edges)
@@ -184,6 +205,7 @@ def test_coordinator_logic():
     assert CoordinatorAPI.eligible(nodes, edges, {"A": "Success", "B": "Success", "C": "Success"}) == ["D"]
 
 def test_eligible_flag_matrix():
+    """Eligibility depends on the predecessor status together with the task's waits and tolerates flags."""
     nodes, edges = ["a", "b"], [("a", "b")]
     assert CoordinatorAPI.eligible(nodes, edges, {"a": "Failure"}) == ["b"]
     assert CoordinatorAPI.eligible(nodes, edges, {"a": "Failure"}, tolerates={"b": False}) == []
@@ -195,6 +217,7 @@ def test_eligible_flag_matrix():
     assert CoordinatorAPI.eligible(nodes, edges, {}, waits={"b": False}) == ["a", "b"]
 
 def test_fits():
+    """Two cron schedules fit when the later one can fire after the earlier within the same period, and an absent schedule always fits."""
     assert CoordinatorAPI.fits("0 8 * * *", "0 10 * * *")
     assert CoordinatorAPI.fits("0 8 * * *", "*/30 * * * *")
     assert not CoordinatorAPI.fits("0 8 * * *", "0 10 * * 3")
@@ -203,20 +226,24 @@ def test_fits():
     assert CoordinatorAPI.fits("0 8 * * *", None)
 
 def test_fits_accepts_a_zone():
+    """Schedule fitting accepts a time zone."""
     assert CoordinatorAPI.fits("0 8 * * *", "0 10 * * *", zone="Asia/Tokyo")
     assert not CoordinatorAPI.fits("0 8 * * *", "0 10 * * 3", zone="Asia/Tokyo")
 
 def test_due_evaluates_the_cron_in_the_workflow_zone():
+    """A cron schedule is due according to the local time of the workflow zone."""
     last = datetime(2026, 7, 1, 13, 0, 1)
     assert not SchedulerAPI._due_("0 9 * * *", last, datetime(2026, 7, 2, 12, 59), "America/New_York")
     assert SchedulerAPI._due_("0 9 * * *", last, datetime(2026, 7, 2, 13, 0), "America/New_York")
 
 def test_timely_gates_member_tasks_in_the_workflow_zone():
+    """A member task becomes timely at its cron time in the workflow zone."""
     opened = datetime(2026, 1, 15, 14)
     assert not SchedulerAPI._timely_("30 9 * * *", opened, datetime(2026, 1, 15, 14, 29), "America/New_York")
     assert SchedulerAPI._timely_("30 9 * * *", opened, datetime(2026, 1, 15, 14, 30), "America/New_York")
 
 def test_reaping_waits_one_lease_after_the_daemon_was_suspended():
+    """After a long pause in the daemon, reaping is held back for one lease and then resumes."""
     sched = SchedulerAPI(database=DATABASE)
     slept = datetime(2026, 9, 16, 9, 53)
     assert not sched._suspended_(slept)
@@ -228,6 +255,7 @@ def test_reaping_waits_one_lease_after_the_daemon_was_suspended():
     assert not sched._suspended_(woke + timedelta(seconds=sched._lease_ + 1))
 
 def test_reaping_waits_one_lease_after_ticks_went_unobserved():
+    """After a gap of unobserved ticks, reaping is held back for one lease and then resumes."""
     sched = SchedulerAPI(database=DATABASE)
     tick = datetime(2026, 9, 27, 4, 30, 30)
     assert not sched._suspended_(tick)
@@ -238,23 +266,27 @@ def test_reaping_waits_one_lease_after_ticks_went_unobserved():
     assert not sched._suspended_(tick + timedelta(seconds=130 + sched._lease_ + 1))
 
 def test_a_long_polling_interval_is_not_mistaken_for_a_suspension():
+    """A daemon that polls at a long interval is not treated as suspended, while a gap beyond that interval and a lease is."""
     sched = SchedulerAPI(database=DATABASE, interval=90)
     tick = datetime(2026, 9, 16, 9, 53)
     assert not any(sched._suspended_(tick + timedelta(seconds=100 * step)) for step in range(10))
     assert sched._suspended_(tick + timedelta(seconds=900 + 90 + sched._lease_ + 1))
 
 def test_manager_rejects_an_unknown_zone():
+    """An unknown time zone is rejected, while an empty or valid one is accepted."""
     with pytest.raises(ValueError, match="Unknown time zone"):
         ManagerAPI._zoned_("Mars/Olympus")
     for zone in (None, "", "Europe/London"): ManagerAPI._zoned_(zone)
 
 def test_cli_carries_the_workflow_zone(monkeypatch):
+    """The command line passes the workflow zone only when it is given."""
     monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "wf-zone", "--zone", "Asia/Tokyo"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI) == {"UID": "wf-zone", "Zone": "Asia/Tokyo"}
     monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "create", "--uid", "wf-zone", "--name", "Zone", "--owner", "owner"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI)["Zone"] is None
 
 def test_cli_carries_the_workflow_upstream(monkeypatch):
+    """The command line passes the upstream workflow only when it is given, an empty value clearing it."""
     monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "Web", "--after", "Environment"])
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI) == {"UID": "Web", "After": "Environment"}
     monkeypatch.setattr(sys, "argv", ["Scheduler", "--database", DATABASE, "workflow", "update", "--uid", "Web", "--after", ""])
@@ -263,6 +295,7 @@ def test_cli_carries_the_workflow_upstream(monkeypatch):
     assert SchedulerCommandAPI._fields_(SchedulerCommandAPI().parse(), WorkflowAPI)["After"] is None
 
 def _repeated_(zone):
+    """Return the UTC moment at which the zone's clock goes back and the width of the repeated hour, or None when it does not within the scanned window."""
     for minute in range(15, 36 * 60, 15):
         moment = datetime(2026, 10, 24, 12, tzinfo=timezone.utc) + timedelta(minutes=minute)
         before, after = (moment - timedelta(minutes=15)).astimezone(zone).utcoffset(), moment.astimezone(zone).utcoffset()
@@ -270,6 +303,7 @@ def _repeated_(zone):
     return None
 
 def _fired_(schedule, zone, start, hours):
+    """Simulate the daemon every five minutes and return the previous schedule times at which the schedule fired."""
     last, fired = None, []
     for minute in range(0, hours * 60, 5):
         tick = start + timedelta(minutes=minute, seconds=5)
@@ -280,6 +314,7 @@ def _fired_(schedule, zone, start, hours):
 
 @pytest.mark.parametrize("zone", ["Europe/London", None])
 def test_due_does_not_refire_after_a_cycle_inside_a_repeated_hour(zone):
+    """A schedule that fired in a repeated hour does not fire again until the next day."""
     repeated = _repeated_(ZoneInfo(zone) if zone else None)
     if repeated is None: pytest.skip("Zone repeats no hour around 2026-10-25")
     transition, width = repeated
@@ -290,16 +325,19 @@ def test_due_does_not_refire_after_a_cycle_inside_a_repeated_hour(zone):
 
 @pytest.mark.parametrize("zone", ["Europe/London", None])
 def test_a_daily_schedule_fires_once_per_local_day_across_both_transitions(zone):
+    """A daily schedule fires once per local day across both daylight saving transitions."""
     for start in (datetime(2026, 10, 24, 12), datetime(2026, 3, 28, 12)):
         fired = _fired_("30 1 * * *", zone, start, 48)
         assert len(fired) == 3 and fired == sorted(set(fired))
         assert len({utc_to_local(moment, zone).date() for moment in fired}) == 3
 
 def test_a_daily_schedule_follows_london_across_both_transitions():
+    """A daily schedule in London fires at the expected UTC times across both daylight saving transitions."""
     assert _fired_("30 1 * * *", "Europe/London", datetime(2026, 10, 24, 12), 48) == [datetime(2026, 10, 24, 0, 30), datetime(2026, 10, 25, 0, 30), datetime(2026, 10, 26, 1, 30)]
     assert _fired_("30 1 * * *", "Europe/London", datetime(2026, 3, 28, 12), 48) == [datetime(2026, 3, 28, 1, 30), datetime(2026, 3, 29, 1, 30), datetime(2026, 3, 30, 0, 30)]
 
 def test_cycle_detection_on_link(scheduler):
+    """Linking tasks that would form a cycle is refused and the existing link is kept."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-cyc", Name="Cyc", Owner="owner", Enabled=True, db=conn).save(by="Test")
         for tid in ("cyc-a", "cyc-b"):
@@ -312,6 +350,7 @@ def test_cycle_detection_on_link(scheduler):
     assert edges == [("cyc-a", "cyc-b")]
 
 def test_gate_accept_reject(scheduler):
+    """Accepting an approving run makes it a success, rejecting a reviewing run makes it a failure, both recording the auditor, and a finished run cannot be accepted."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="gate-task", Name="Gate", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
         RunAPI(UID="gate-approve", TID="gate-task", Status="Approving", db=conn).save(by="Test")
@@ -330,6 +369,7 @@ def test_gate_accept_reject(scheduler):
     assert statuses["gate-done"][0] == "Success"
 
 def test_reaper_marks_terminal(scheduler):
+    """The reaper fails a stale run, sends a stale run of a task that requires review to Reviewing, and leaves a fresh run alone."""
     stale = utc_now() - timedelta(minutes=10)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="r-fail", Name="RFail", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, RequiresReview=False, db=conn).save(by="Test")
@@ -346,6 +386,7 @@ def test_reaper_marks_terminal(scheduler):
     assert statuses["orphan-fresh"] == RunStatus.Running.name
 
 def test_reaper_retries_before_terminal(scheduler):
+    """The reaper marks a stale run of a task with retries left as Retrying."""
     stale = utc_now() - timedelta(minutes=10)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="r-retry", Name="RRetry", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, MaxRetry=2, RetryDelay=600, db=conn).save(by="Test")
@@ -356,6 +397,7 @@ def test_reaper_retries_before_terminal(scheduler):
     assert row["Status"] == RunStatus.Retrying.name
 
 def test_retry_exhaustion(scheduler, tmp_path):
+    """A failing task is retried until its retry limit and its last attempt is a failure."""
     script = tmp_path / "crash.py"
     script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
     task = TaskAPI(UID="task-retry", Name="Retry", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresReview=False, MaxRetry=1, RetryDelay=0)
@@ -366,6 +408,7 @@ def test_retry_exhaustion(scheduler, tmp_path):
     assert second.Status == RunStatus.Failure.name and second.Retry == 1
 
 def test_retry_dispatch(scheduler, tmp_path):
+    """The daemon starts the next attempt of a run in Retrying status."""
     script = tmp_path / "crash2.py"
     script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
     task = TaskAPI(UID="task-redispatch", Name="Redispatch", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, MaxRetry=2, RetryDelay=0)
@@ -379,6 +422,7 @@ def test_retry_dispatch(scheduler, tmp_path):
     assert all(row["Status"] == RunStatus.Retrying.name for row in rows)
 
 def test_workflow_chain_executes(scheduler, tmp_path):
+    """A chain of three tasks runs in order within one cycle, which closes as a success."""
     script = tmp_path / "ok.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -397,6 +441,7 @@ def test_workflow_chain_executes(scheduler, tmp_path):
     assert len(cycles) == 1 and cycles[0]["Status"] == RunStatus.Success.name and cycles[0]["StoppedAt"] is not None
 
 def test_approval_blocks_downstream(scheduler, tmp_path):
+    """A task awaiting approval holds its successor back until it is approved."""
     script = tmp_path / "ok.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -419,6 +464,7 @@ def test_approval_blocks_downstream(scheduler, tmp_path):
     assert resolved["g-b"]["Status"] == RunStatus.Success.name
 
 def test_manual_cycle_advances(scheduler, tmp_path):
+    """A manual cycle started from its first task is carried through the rest of the chain by the daemon."""
     script = tmp_path / "ok.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -482,6 +528,7 @@ def test_two_runners_racing_for_one_task_start_it_once(scheduler, tmp_path):
     assert len(_cycle_runs_("wf-race-cycle", "race-a")) == 1
 
 def test_scheduleless_workflow_is_manual_only(scheduler):
+    """A workflow without a schedule starts none of its tasks on its own, whatever the schedule of its tasks."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-idle", Name="Idle", Owner="owner", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="idle-a", Name="A", Owner="owner", WID="wf-idle", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Schedule="* * * * *", Enabled=True, db=conn).save(by="Test")
@@ -493,6 +540,7 @@ def test_scheduleless_workflow_is_manual_only(scheduler):
     assert sched.spawned == []
 
 def test_manager_task_crud(scheduler, tmp_path):
+    """The manager creates, reads, updates, disables, enables, lists and deletes a task."""
     manager = ManagerAPI(database=DATABASE)
     script = tmp_path / "m.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
@@ -512,6 +560,7 @@ def test_manager_task_crud(scheduler, tmp_path):
     assert manager.delete_task("m-task") is False
 
 def test_manager_workflow_and_link(scheduler):
+    """The manager creates a workflow, links two tasks and refuses the reverse link, and deleting the workflow keeps its tasks without a workflow."""
     manager = ManagerAPI(database=DATABASE)
     manager.create_workflow(UID="m-wf", Name="MWF", Owner="owner", Schedule="0 0 1 1 *", Enabled=True)
     assert manager.workflow("m-wf")["Name"] == "MWF"
@@ -528,6 +577,7 @@ def test_manager_workflow_and_link(scheduler):
     manager.delete_task("m-b")
 
 def test_manager_fitness_validation(scheduler):
+    """A task schedule that does not fit its workflow schedule, and a workflow schedule that no longer fits its tasks, are rejected."""
     manager = ManagerAPI(database=DATABASE)
     manager.create_workflow(UID="wf-fit", Name="Fit", Owner="owner", Schedule="0 8 * * *", Enabled=True)
     manager.create_task(UID="fit-ok", Name="Ok", Owner="owner", WID="wf-fit", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Schedule="0 10 * * *", Enabled=True)
@@ -539,6 +589,7 @@ def test_manager_fitness_validation(scheduler):
     manager.delete_workflow("wf-fit")
 
 def test_manager_approve_reject(scheduler):
+    """Approving an approving run makes it a success, rejecting a reviewing run makes it a failure, and a finished run cannot be approved."""
     manager = ManagerAPI(database=DATABASE)
     manager.create_task(UID="m-gate", Name="MGate", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -551,6 +602,7 @@ def test_manager_approve_reject(scheduler):
     assert manager.approve("m-run-approve", by="owner") is False
 
 def test_manager_run_task_wait(scheduler, tmp_path):
+    """Running a task with wait returns its finished run, and an unknown task gives None."""
     manager = ManagerAPI(database=DATABASE)
     script = tmp_path / "w.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
@@ -560,6 +612,7 @@ def test_manager_run_task_wait(scheduler, tmp_path):
     assert manager.run_task("missing", wait=True) is None
 
 def test_manager_skip_and_cancel(scheduler):
+    """Skipping a task adds a manual run to the open cycle with the chosen outcome (gated tasks stop at Approving or Reviewing), cancelling a live run closes it, and a service task cannot be skipped or run."""
     manager = ManagerAPI(database=DATABASE)
     manager.create_workflow(UID="wf-skip", Name="Skip", Owner="owner", Schedule="0 0 1 1 *", Enabled=True)
     manager.create_task(UID="sk-a", Name="A", Owner="owner", WID="wf-skip", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True)
@@ -588,6 +641,7 @@ def test_manager_skip_and_cancel(scheduler):
     assert manager.run_task("sk-svc") is None
 
 def test_manager_early_run_joins_cycle(scheduler, tmp_path):
+    """A task run by hand before its time joins the workflow's open cycle as a manual run."""
     manager = ManagerAPI(database=DATABASE)
     script = tmp_path / "early.py"
     script.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
@@ -600,6 +654,7 @@ def test_manager_early_run_joins_cycle(scheduler, tmp_path):
     assert run.Kind == Kind.Manual.name
 
 def test_workflow_kind_validation(scheduler):
+    """Workflow and task kinds are validated: a scheduled workflow, a manual workflow with a schedule, a task of another kind in a service workflow, and a manual task with a schedule are all rejected."""
     manager = ManagerAPI(database=DATABASE)
     with pytest.raises(ValueError):
         manager.create_workflow(UID="wf-badkind", Name="Bad", Owner="owner", Kind=Kind.Scheduled, Enabled=True)
@@ -615,6 +670,7 @@ def test_workflow_kind_validation(scheduler):
     manager.delete_workflow("wf-pure")
 
 def test_service_workflow_resident_cycle(scheduler):
+    """A service workflow keeps one running cycle open and starts nothing itself."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-resident", Name="Resident", Owner="owner", Kind=Kind.Service, Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="res-server", Name="Server", Owner="owner", WID="wf-resident", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -632,6 +688,7 @@ def test_service_workflow_resident_cycle(scheduler):
     assert len(second) == 1
 
 def _chain_(uid: str) -> tuple:
+    """Create a workflow with scheduled tasks Version and Other and service tasks Tunnel and Server linked as Version, Tunnel, Server, open a cycle and return (scheduler, tasks by UID, kinds by UID)."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID=uid, Name=uid, Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID=f"{uid}-version", Name="Version", Owner="owner", WID=uid, Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -647,6 +704,7 @@ def _chain_(uid: str) -> tuple:
     return sched, {task["UID"]: task for task in members}, {task["UID"]: Kind.parse(task["Kind"]) for task in members}
 
 def test_a_service_awaits_only_its_own_ancestors_in_the_open_cycle(scheduler):
+    """A service waits only for its own ancestors in the open cycle, not for unrelated tasks, and stops waiting once they are approving or done."""
     sched, members, kinds = _chain_("wf-await")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         assert sched._awaited_(conn, members["wf-await-server"], kinds, {}) == "wf-await-version"
@@ -659,6 +717,7 @@ def test_a_service_awaits_only_its_own_ancestors_in_the_open_cycle(scheduler):
         assert sched._awaited_(conn, members["wf-await-server"], kinds, {}) is None
 
 def test_a_service_starts_only_once_its_ancestors_ran_in_the_open_cycle(scheduler):
+    """A service is started only after its ancestor has run in the open cycle."""
     sched, members, kinds = _chain_("wf-flap")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         sched._service_(conn, list(members.values()), utc_now())
@@ -668,13 +727,16 @@ def test_a_service_starts_only_once_its_ancestors_ran_in_the_open_cycle(schedule
         assert [tid for tid, _ in sched.spawned] == ["wf-flap-tunnel"]
 
 class _Resident_:
+    """Stand-in for the handle of a service process that is still running."""
 
     pid = 4242
 
     def poll(self):
+        """Return None, the process is still running."""
         return None
 
 def test_service_suspension_closes_the_run_as_success(scheduler):
+    """A service stopped to wait for an upstream task in the cycle has its run closed as a success."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-susp", Name="Susp", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="susp-update", Name="Update", Owner="owner", WID="wf-susp", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -695,6 +757,7 @@ def test_service_suspension_closes_the_run_as_success(scheduler):
     assert run.Duration is not None
 
 def test_service_crash_is_not_laundered_into_success(scheduler):
+    """A service whose run is live in the database but has no process is not closed as a success."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="susp-crash", Name="Crashed", Owner="owner", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, RetryDelay=0, db=conn).save(by="Test")
         RunAPI(UID="susp-crash-run", TID="susp-crash", Status="Running", Retry=0, StartedAt=utc_now(), Heartbeat=utc_now(), db=conn).save(by="Test")
@@ -707,6 +770,7 @@ def test_service_crash_is_not_laundered_into_success(scheduler):
     assert run.Status == RunStatus.Running.name
 
 def test_service_crash_cap(scheduler):
+    """A service is started again after a crash only up to its retry limit."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="svc-flaky", Name="Flaky", Owner="owner", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, MaxRetry=1, RetryDelay=0, db=conn).save(by="Test")
     sched = RecordingSchedulerAPI(database=DATABASE)
@@ -721,6 +785,7 @@ def test_service_crash_cap(scheduler):
     assert sched._crashes_["svc-flaky"] > 1
 
 def test_boot_launch_fires_once(scheduler):
+    """A workflow marked for launch at boot opens a new cycle and starts its first task once."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-boot", Name="Boot", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="boot-update", Name="Update", Owner="owner", WID="wf-boot", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -740,6 +805,7 @@ def test_boot_launch_fires_once(scheduler):
     assert sched._launch_ == set()
 
 def test_boot_launch_continues_an_open_cycle_instead_of_opening_a_second(scheduler):
+    """A workflow launched at boot with an open cycle continues that cycle and starts only the tasks still to run."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-resume", Name="Resume", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="resume-update", Name="Update", Owner="owner", WID="wf-resume", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -757,6 +823,7 @@ def test_boot_launch_continues_an_open_cycle_instead_of_opening_a_second(schedul
     assert sched._launch_ == set()
 
 def test_stopping_the_scheduler_suspends_its_services_instead_of_failing_them(scheduler, monkeypatch):
+    """Stopping the scheduler terminates its live services and closes their runs as successes marked Suspend."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="stop-svc", Name="Stopped", Owner="owner", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, RetryDelay=0, db=conn).save(by="Test")
         RunAPI(UID="stop-svc-run", TID="stop-svc", Status="Running", Retry=0, StartedAt=utc_now(), Heartbeat=utc_now(), db=conn).save(by="Test")
@@ -771,6 +838,7 @@ def test_stopping_the_scheduler_suspends_its_services_instead_of_failing_them(sc
     assert run.Status == RunStatus.Success.name and run.UpdatedBy == "Suspend"
 
 def test_the_tray_restarts_through_the_launcher_on_the_base_interpreter(monkeypatch, tmp_path):
+    """The tray relaunches a script with the windowed interpreter of the base installation, not of the running environment."""
     base = tmp_path / "conda"
     (base / "condabin").mkdir(parents=True)
     monkeypatch.setattr(sys, "executable", str(base / "envs" / "Main" / "pythonw.exe"))
@@ -778,6 +846,7 @@ def test_the_tray_restarts_through_the_launcher_on_the_base_interpreter(monkeypa
     assert TrayAPI.launcher(script) == [str(base / "pythonw.exe"), str(script)]
 
 def _upstream_(uid: str, after: str, *, running: bool) -> dict:
+    """Create a workflow and the workflow it runs after, with one task in the first and a cycle of the second that is running or finished, and return the first as a dictionary."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID=after, Name=after, Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         WorkflowAPI(UID=uid, Name=uid, Owner="owner", Schedule="0 0 1 1 *", After=after, Enabled=True, db=conn).save(by="Test")
@@ -786,6 +855,7 @@ def _upstream_(uid: str, after: str, *, running: bool) -> dict:
     return {"UID": uid, "Name": uid, "Schedule": "0 0 1 1 *", "After": after, "Kind": None, "Waits": None}
 
 def test_a_workflow_waits_for_its_upstream_then_runs(scheduler):
+    """A workflow whose upstream workflow is running opens its cycle in Waiting and starts its tasks only after the upstream cycle ends."""
     workflow = _upstream_("wf-after", "wf-before", running=True)
     sched = RecordingSchedulerAPI(database=DATABASE, concurrency=8)
     sched._launch_ = {"wf-after"}
@@ -803,6 +873,7 @@ def test_a_workflow_waits_for_its_upstream_then_runs(scheduler):
     assert sched.spawned == [("wf-after-task", waiting["UID"])]
 
 def test_a_manual_run_waits_for_the_upstream_too(scheduler):
+    """A manual run of a workflow is held in Waiting while its upstream workflow runs."""
     _upstream_("wf-manual-after", "wf-manual-before", running=True)
     manager = ManagerAPI(database=DATABASE)
     spawned = []
@@ -811,12 +882,14 @@ def test_a_manual_run_waits_for_the_upstream_too(scheduler):
     assert manager.cycle(cid)["Status"] == RunStatus.Waiting.name and spawned == []
 
 def test_a_disabled_upstream_holds_nothing(scheduler):
+    """A disabled upstream workflow does not hold its dependents."""
     workflow = _upstream_("wf-free", "wf-idle", running=True)
     ManagerAPI(database=DATABASE).disable_workflow("wf-idle")
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         assert CoordinatorAPI.held(conn, workflow) is None
 
 def test_after_refuses_itself_an_unknown_workflow_and_a_loop_and_clears_on_empty(scheduler):
+    """The upstream of a workflow cannot be itself, an unknown workflow or one that creates a loop, and an empty value clears it."""
     manager = ManagerAPI(database=DATABASE)
     manager.create_workflow(UID="wf-a", Name="A", Owner="owner", Kind="Manual")
     manager.create_workflow(UID="wf-b", Name="B", Owner="owner", Kind="Manual", After="wf-a")
@@ -827,6 +900,7 @@ def test_after_refuses_itself_an_unknown_workflow_and_a_loop_and_clears_on_empty
     assert manager.workflow("wf-b")["After"] is None
 
 def test_deleting_an_upstream_frees_its_dependents(scheduler):
+    """Deleting a workflow clears the upstream of the workflows that ran after it."""
     manager = ManagerAPI(database=DATABASE)
     manager.create_workflow(UID="wf-gone", Name="Gone", Owner="owner", Kind="Manual")
     manager.create_workflow(UID="wf-left", Name="Left", Owner="owner", Kind="Manual", After="wf-gone")
@@ -834,6 +908,7 @@ def test_deleting_an_upstream_frees_its_dependents(scheduler):
     assert manager.workflow("wf-left")["After"] is None
 
 def test_launch_brings_the_upstream_of_every_service_workflow(scheduler):
+    """The workflows launched at boot include a service workflow and its upstream workflow."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-launch-env", Name="Env", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         WorkflowAPI(UID="wf-launch-web", Name="Web", Owner="owner", Schedule="0 0 1 1 *", After="wf-launch-env", Enabled=True, db=conn).save(by="Test")
@@ -843,6 +918,7 @@ def test_launch_brings_the_upstream_of_every_service_workflow(scheduler):
         assert {"wf-launch-env", "wf-launch-web"} <= sched._launchable_(conn, sched._tasks_(conn))
 
 def test_a_service_does_not_start_while_its_upstream_runs(scheduler):
+    """A service of a workflow starts only after its upstream workflow has ended."""
     _upstream_("wf-held", "wf-holder", running=True)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="held-server", Name="Server", Owner="owner", WID="wf-held", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -856,6 +932,7 @@ def test_a_service_does_not_start_while_its_upstream_runs(scheduler):
     assert sched.spawned == [("held-server", None)]
 
 def test_a_predecessor_finished_in_the_workflows_latest_cycle_counts_after_a_restart(scheduler):
+    """A predecessor that finished in the latest cycle of the workflow lets its service start after a restart."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-restart", Name="Restart", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="restart-version", Name="Version", Owner="owner", WID="wf-restart", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -871,6 +948,7 @@ def test_a_predecessor_finished_in_the_workflows_latest_cycle_counts_after_a_res
     assert sched.spawned == [("restart-server", None)]
 
 def test_service_orders_after_maintenance(scheduler):
+    """A service starts only once its scheduled predecessor has a fresh run, and the next service starts once the previous one is Running and not while it is still Initializing."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-ord", Name="Ord", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -897,6 +975,7 @@ def test_service_orders_after_maintenance(scheduler):
     assert [tid for tid, _ in sched.spawned] == ["ord-tunnel", "ord-server"]
 
 def test_notify_wakes_listener(scheduler):
+    """A database notification wakes the scheduler wait within seconds."""
     sched = SchedulerAPI(database=DATABASE, interval=10)
     sched._listener_ = sched._listen_()
     assert sched._listener_ is not None
@@ -908,12 +987,15 @@ def test_notify_wakes_listener(scheduler):
     sched._listener_.disconnect()
 
 class FakeHandle:
+    """Stand-in for the handle of a process that is still running."""
 
     @staticmethod
     def poll():
+        """Return None, the process is still running."""
         return None
 
 def test_advance_time_gate(scheduler):
+    """A task with a schedule starts when its predecessor is done and its time has come, and one scheduled for a later time waits."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-gatetime", Name="GateTime", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -934,6 +1016,7 @@ def test_advance_time_gate(scheduler):
     assert sched.spawned == [("gt-b", "wr-gt")]
 
 def test_advance_waits_false_fires_at_time(scheduler):
+    """A task that does not wait for its predecessors starts at its time even while a predecessor is running."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-nowait", Name="NoWait", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -952,6 +1035,7 @@ def test_advance_waits_false_fires_at_time(scheduler):
     assert ("nw-b", "wr-nw") in sched.spawned
 
 def test_advance_tolerates_governs_after_failure(scheduler):
+    """After a predecessor fails, only the successors that tolerate failure start."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-anyres", Name="AnyRes", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -972,6 +1056,7 @@ def test_advance_tolerates_governs_after_failure(scheduler):
     assert sched.spawned == [("ar-b", "wr-ar")]
 
 def test_advance_latest_attempt_governs(scheduler):
+    """The latest attempt of a predecessor decides whether its successors start."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-attempt", Name="Attempt", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -991,6 +1076,7 @@ def test_advance_latest_attempt_governs(scheduler):
     assert sched.spawned == [("att-b", "wr-att")]
 
 def test_create_defaults(scheduler):
+    """A new task is enabled, scheduled, without approval or review or retries, and waits and tolerates failure, and a new workflow is manual or scheduled according to its schedule."""
     manager = ManagerAPI(database=DATABASE)
     task = manager.create_task(UID="def-task", Name="Defaults", Owner="owner", Type=TaskType.Python.name, Path="x")
     row = manager.task("def-task")
@@ -1013,6 +1099,7 @@ def test_create_defaults(scheduler):
     manager.delete_workflow("def-scheduled")
 
 def test_latest(scheduler):
+    """The latest status of a task is that of its most recently started run."""
     early = utc_now() - timedelta(minutes=5)
     manager = ManagerAPI(database=DATABASE)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -1023,6 +1110,7 @@ def test_latest(scheduler):
     assert latest["lat-a"] == "Success"
 
 def test_workflow_reset_on_overrun(scheduler):
+    """A workflow whose previous cycle is still running when its schedule fires again has that cycle and its live run failed, and a new cycle is opened."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-reset", Name="Reset", Owner="owner", Schedule="* * * * *", Waits=False, Enabled=True, db=conn).save(by="Test")
@@ -1041,6 +1129,7 @@ def test_workflow_reset_on_overrun(scheduler):
     assert len(sched.spawned) == 1 and sched.spawned[0][0] == "rs-a" and sched.spawned[0][1] != "wr-rs"
 
 def test_advance_skips_service_roots(scheduler):
+    """A service task with no predecessor is not started as part of a scheduled cycle, while a scheduled one is."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-svcroot", Name="SvcRoot", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="root-server", Name="Server", Owner="owner", WID="wf-svcroot", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -1054,6 +1143,7 @@ def test_advance_skips_service_roots(scheduler):
     assert "root-update" in tids and "root-server" not in tids
 
 def test_advance_skips_downstream_services(scheduler):
+    """A service task that follows a scheduled one is eligible but is not started by the cycle advance, since services are started separately."""
     early = utc_now() - timedelta(minutes=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-svc", Name="Svc", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -1073,6 +1163,7 @@ def test_advance_skips_downstream_services(scheduler):
     assert "svc-server" not in [tid for tid, _ in sched.spawned]
 
 def test_latest_ignores_runs_that_never_started(scheduler):
+    """Runs that never started are ignored when finding the latest run, so a live run is the one reported and suspended."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="unstarted", Name="Unstarted", Owner="owner", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
         RunAPI(UID="unstarted-live", TID="unstarted", Status="Running", Retry=0, StartedAt=utc_now(), Heartbeat=utc_now(), db=conn).save(by="Test")
@@ -1086,6 +1177,7 @@ def test_latest_ignores_runs_that_never_started(scheduler):
     assert manager.run("unstarted-live")["Status"] == RunStatus.Success.name
 
 def _fold_(uid, started):
+    """Create a workflow scheduled at 01:30 London time with one task and a finished cycle started at the given time, and return the workflow as a dictionary."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID=uid, Name="Fold", Owner="owner", Schedule="30 1 * * *", Zone="Europe/London", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID=f"{uid}-a", Name="A", Owner="owner", WID=uid, Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -1093,6 +1185,7 @@ def _fold_(uid, started):
     return {"UID": uid, "Name": "Fold", "Schedule": "30 1 * * *", "Zone": "Europe/London", "Kind": None, "Waits": None}
 
 def test_advance_opens_no_cycle_after_one_inside_a_repeated_hour(scheduler):
+    """After a cycle in the repeated hour of a clock change, no second cycle opens until the next day."""
     workflow = _fold_("wf-fold", datetime(2026, 10, 25, 1, 10))
     sched = RecordingSchedulerAPI(database=DATABASE, concurrency=8)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -1105,6 +1198,7 @@ def test_advance_opens_no_cycle_after_one_inside_a_repeated_hour(scheduler):
     assert sched.spawned == [("wf-fold-a", cycle["UID"])]
 
 def test_advance_never_opens_a_cycle_before_the_latest_one(scheduler):
+    """A cycle is never opened for a schedule time earlier than the start of the latest cycle."""
     workflow = _fold_("wf-wake", datetime(2026, 10, 24, 0, 30))
     sched = RecordingSchedulerAPI(database=DATABASE, concurrency=8)
     woke = datetime(2026, 10, 25, 1, 2)
@@ -1119,6 +1213,7 @@ def test_advance_never_opens_a_cycle_before_the_latest_one(scheduler):
     assert sched.spawned == [("wf-wake-a", cycle["UID"])]
 
 def test_a_run_reports_its_phases(scheduler, tmp_path):
+    """A run goes through Initializing, Running and Terminating, as its script reports, before it succeeds."""
     script = tmp_path / "phased.py"
     script.write_text("import time\nfrom Library.Utility.Progress import Phase, ProgressAPI\ntime.sleep(1.5)\nProgressAPI.phase(Phase.Running)\ntime.sleep(2.5)\nProgressAPI.phase(Phase.Terminating)\ntime.sleep(1.5)\n", encoding="utf-8")
     task = TaskAPI(UID="task-phased", Name="Phased", Owner="owner", Type=TaskType.Python, Kind=Kind.Scheduled, Path=str(script), Enabled=True, RequiresApproval=False, RequiresReview=False)
@@ -1136,6 +1231,7 @@ def test_a_run_reports_its_phases(scheduler, tmp_path):
     assert result["run"].Status == RunStatus.Success.name
 
 def test_a_phase_never_returns_to_initializing():
+    """The executor moves a run forward through phases, never back to Initializing, ignores unknown phases and leaves a finished run unchanged."""
     assert ExecutorAPI._advance_(RunStatus.Initializing.name, RunStatus.Running.name) == RunStatus.Running.name
     assert ExecutorAPI._advance_(RunStatus.Running.name, RunStatus.Terminating.name) == RunStatus.Terminating.name
     assert ExecutorAPI._advance_(RunStatus.Terminating.name, RunStatus.Running.name) == RunStatus.Running.name
@@ -1144,10 +1240,12 @@ def test_a_phase_never_returns_to_initializing():
     assert ExecutorAPI._advance_(RunStatus.Running.name, "Unknown") == RunStatus.Running.name
 
 def test_every_phase_counts_as_alive():
+    """Every phase belongs to the busy, live, active and open statuses."""
     for phase in RunAPI.Phases:
         assert phase in RunAPI.Busy and phase in RunAPI.Live and phase in RunAPI.Active and phase in RunAPI.Open
 
 def test_a_scheduled_successor_waits_for_a_useful_service(scheduler):
+    """A scheduled successor of a service is eligible only once the service is Running."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-useful", Name="Gate", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="gate-service", Name="Feed", Owner="owner", WID="wf-useful", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -1165,6 +1263,7 @@ def test_a_scheduled_successor_waits_for_a_useful_service(scheduler):
         assert "gate-report" in CoordinatorAPI.eligible(tids, edges, sched._gate_(conn, members, {}))
 
 def test_a_successor_that_does_not_wait_starts_at_once(scheduler):
+    """A service that does not wait for its predecessor is ready at once, and one that waits is not."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-nowait", Name="NoWait", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="nowait-first", Name="First", Owner="owner", WID="wf-nowait", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -1177,6 +1276,7 @@ def test_a_successor_that_does_not_wait_starts_at_once(scheduler):
         assert not sched._ready_(conn, {**tasks["nowait-second"], "Waits": True}, kinds, {})
 
 def test_a_run_in_a_status_the_daemon_does_not_know_keeps_its_cycle_open(scheduler, monkeypatch):
+    """A run in a status that the daemon's status sets do not list keeps its cycle open and unrestarted."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-skew", Name="Skew", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
         TaskAPI(UID="skew-task", Name="Task", Owner="owner", WID="wf-skew", Type=TaskType.Python, Kind=Kind.Scheduled, Path="x", Enabled=True, db=conn).save(by="Test")
@@ -1194,6 +1294,7 @@ def test_a_run_in_a_status_the_daemon_does_not_know_keeps_its_cycle_open(schedul
         assert sched._dedup_(conn, "skew-task")
 
 def test_a_crashing_service_waits_longer_before_each_start_up_to_the_backoff():
+    """The delay before restarting a service doubles with each crash from its retry delay up to the backoff limit, and a longer retry delay is kept."""
     sched = SchedulerAPI(database=DATABASE, backoff=300)
     task = {"UID": "svc", "RetryDelay": 15}
     waits = []
@@ -1204,6 +1305,7 @@ def test_a_crashing_service_waits_longer_before_each_start_up_to_the_backoff():
     assert sched._delay_({"UID": "svc", "RetryDelay": 0}) == 0 and sched._delay_({"UID": "svc", "RetryDelay": 600}) == 600
 
 def test_a_service_that_went_down_with_the_daemon_is_stopped_not_failed(scheduler):
+    """After a restart, a service run left silent is closed as a success at its last heartbeat and a scheduled one as a failure."""
     silent = utc_now() - timedelta(hours=5)
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         for uid, kind in (("down-service", Kind.Service), ("down-scheduled", Kind.Scheduled)):
@@ -1216,6 +1318,7 @@ def test_a_service_that_went_down_with_the_daemon_is_stopped_not_failed(schedule
     assert service.StoppedAt == scheduled.StoppedAt == silent and service.Duration == scheduled.Duration == 3600
 
 def test_a_service_silent_under_this_daemon_still_fails(scheduler):
+    """A service run that has been silent while this daemon was running is failed."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         TaskAPI(UID="mute-service", Name="Mute", Owner="owner", Type=TaskType.Python, Kind=Kind.Service, Path="x", Enabled=True, db=conn).save(by="Test")
         RunAPI(UID="mute-run", TID="mute-service", Kind=Kind.Service.name, Status="Running", Retry=0, StartedAt=utc_now() - timedelta(hours=1), Heartbeat=utc_now() - timedelta(minutes=10), db=conn).save(by="Test")
@@ -1225,10 +1328,12 @@ def test_a_service_silent_under_this_daemon_still_fails(scheduler):
         assert RunAPI(UID="mute-run", db=conn, autoload=True).Status == RunStatus.Failure.name
 
 def test_workflows_are_visited_after_the_one_they_run_after():
+    """Workflows are ordered so that each comes after the workflow it runs after, and otherwise by identifier, an upstream that is not listed being ignored."""
     rows = [{"UID": "Database", "After": "Machine"}, {"UID": "App", "After": None}, {"UID": "Machine", "After": None}, {"UID": "Python", "After": "Database"}, {"UID": "Orphan", "After": "Disabled"}]
     assert [row["UID"] for row in CoordinatorAPI.sequenced(rows)] == ["App", "Machine", "Database", "Orphan", "Python"]
 
 def test_workflows_due_at_the_same_moment_run_one_after_the_other(scheduler):
+    """Of two workflows due together, the second waits for the first, which starts its task."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         for uid, after in (("seq-z-first", None), ("seq-a-second", "seq-z-first")):
             WorkflowAPI(UID=uid, Name=uid, Owner="owner", Kind=Kind.Scheduled.name, Schedule="* * * * *", After=after, Enabled=True, Waits=True, db=conn).save(by="Test")
@@ -1262,6 +1367,7 @@ def test_a_scheduled_run_yields_the_processor_and_a_manual_one_does_not(schedule
     assert seen[True] == own
 
 def test_a_service_ended_by_a_closing_session_did_not_fail():
+    """A service whose process was ended by a closing session is not counted as a failure, and neither are other kinds or exit codes."""
     assert ExecutorAPI._swept_(Kind.Service.name, 1073807364)
     assert not ExecutorAPI._swept_(Kind.Scheduled.name, 1073807364) and not ExecutorAPI._swept_(Kind.Service.name, 1)
 
