@@ -2,6 +2,7 @@
 import threading
 from typing import Callable
 
+import psutil
 from waitress import create_server
 
 from Library.Logging import LoggingAPI
@@ -78,6 +79,16 @@ class TrayAPI(BaseTrayAPI):
             self._shutdown_()
             self._launch_()
         self._update_()
+
+    def _relaunch_(self) -> None:
+        """
+        Starts the replacement process on Restart, unless a Scheduler run owns this one.
+
+        The Scheduler starts a stopped service again by itself, and a second server would fight it over the port.
+        """
+        try: owned = any("Library.Scheduler.Runner" in parent.cmdline() for parent in psutil.Process().parents())
+        except psutil.Error: owned = False
+        if not owned: super()._relaunch_()
 
     def _start_(self) -> None:
         """Builds the app and serves it with waitress (8 threads) in a daemon thread, with Dash's dev tools on in Debug Mode."""
