@@ -1,6 +1,6 @@
 # Plan
 
-The single planning file, written 2026-09-10; renumbered 2026-10-21 (open phases 1-11 in the order they will be done, finished ones in the Done log, Appendix C maps old numbers).
+The single planning file, written 2026-09-10; renumbered 2026-10-21 (open phases 1-12, finished ones in the Done log, Appendix C maps old numbers).
 
 **Here:** work not yet done, in order, with its evidence and closing condition. **Not here:** generic conventions (`CLAUDE.md`), cAlgo facts — state, invariants, traps, architecture (`ARCHITECTURE.md`) — and what git history records. **A finished phase becomes one Done-log row** (what, when, where its facts live) and its details are deleted; **a finished item is deleted when it closes**, once any surviving fact has moved to `CLAUDE.md` or `ARCHITECTURE.md`.
 
@@ -10,23 +10,25 @@ No quick fixes to make a result look better: every phase is a structural change 
 
 ## Order of work
 
-Phases run in number order; "Can start" says only what their gates allow.
+Phases run in the order of this table, agreed 2026-12-17; their numbers only name them. "Waits for" says what must exist first.
 
-| Phase | Scope | Gate | Can start |
+| Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| **1** | Live trading — built 2026-10-21; what remains: notifications live, a pinned deployment, the internet drop, the downtime laboratory, demo before live, the Open API transport; other brokers alongside (1.7) | none | **now** |
-| **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | 2.3: the fills of Phase 1 | 2.1 and 2.2 now, 2.3 after 1 |
-| **3** | The framework hard pass — speed and simplicity in every module, Logging first | none | now |
-| **4** | Optimization and Learning methodology — the brainstorm (4.7) first, as it reshapes 4.6 and 4.8 | none | now |
-| **5** | Web app, opened by the Research schema (5.0) | none | any time |
-| **6** | Live trading panel at `/trading` | Phases 1 and 5 | after 1 and 5 |
-| **7** | Indicator connector — Python indicators on cTrader charts | none | any time |
-| **8** | Interactive Brokers provider | Phase 6 | after 6 |
-| **9** | Option strategy pricer and backtester | Phase 8 (chain data) | last |
-| **10** | Free-threaded Python — investigate | none | any time |
-| **11** | Remaining — small items, each taken on its own | none | any time |
+| 1 | **1** | Live trading — built 2026-10-21; what remains: the downtime laboratory (1.4), demo before live (1.5), notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
+| 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | — |
+| 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
+| 4 | **3** | The framework hard pass — speed and simplicity in every module, opened by the test gaps of 11.1 | — |
+| 5 | **5.0** | The Research schema, which the pages and Phase 4's results are stored in | — |
+| 6 | **4** | Optimization and Learning methodology — the brainstorm (4.7) first, as it reshapes 4.6 and 4.8 | 5.0 |
+| 7 | **5** | Web app, the rest | 5.0 |
+| 8 | **12** | The Open API transport | 1 |
+| 9 | **6** | Live trading panel at `/trading` | 1 and 5 |
+| 10 | **7** | Indicator connector — Python indicators on cTrader charts | — |
+| 11 | **8** | Interactive Brokers provider | 6 |
+| 12 | **9** | Option strategy pricer and backtester | 8 (chain data) |
+| between | **11** | Remaining — small items, each taken on its own | — |
 
-**Next:** 2.1's demo recording, and 1.1 once the notification credentials are stored. Phase 1 is built and drilled on demo (1.1-1.7 remain); 2.1 is measured and its reference decided.
+**Next:** 1.4, then 1.5, while 2.1's demo recording runs.
 
 **Five rules bind the order.**
 
@@ -50,10 +52,6 @@ The module and service run in the `Notification` workflow; the Scheduler's alert
 
 - **Done when:** a test message reaches every channel and audience; one written with the internet off arrives once it is back; stopping the Scheduler raises the outside alert within five minutes.
 
-### 1.2 A pinned deployment
-
-The drills ran unpinned (no `--commit`), from the repository. Deploy one pinned to a commit (needs a clean tree: the runner makes its git worktree, builds that copy's Connector and runs Python from it, `Root`), then check that editing the repository leaves it untouched.
-
 ### 1.3 The internet drop
 
 Not drilled: cutting the line also cuts the session driving the drill. Pull the network cable during a demo deployment with a position open and its stop hit while down. Also answers whether the cTrader command line re-reads its password to reconnect.
@@ -65,26 +63,6 @@ Not drilled: cutting the line also cuts the session driving the drill. Pull the 
 ### 1.5 Demo before live
 
 Nothing yet checks that an Administrator's live task had demo runs agreeing with their offline twins. Before a live task may start, require a set period on demo in which a backtest of the same parameters over the same span opened every position the deployment opened, as the goldens' twins do (the recording is 2.1's).
-
-### 1.6 The Open API transport
-
-Decided 2026-10-21 (Appendix B): the command line trades first; the Open API reads the broker for every recovery and the kill switch, an independent check on the cBot; then it learns to trade, and both run one strategy side by side on demo until their update streams agree event by event. Measured reliability then picks the main transport. A deployment never switches transport by itself: two transports that can both send orders is how a position gets doubled.
-
-**Requested 2026-09-24.** Everything the Connector cBot and `RealtimeAPI` do in `Live` must be doable through `Library/Spotware`: market data (ticks and bars, historical and live), every Protocol action (market, limit, stop and stop-limit orders; volume, price and SL/TP changes; closes; subscriptions) and every Protocol update. `Simulation` and `Testing` run inside cTrader's backtester, so parity is **`Live` only**. `RealtimeAPI` stays untouched: a second transport behind the shared-memory one's seam turns Protocol actions into Open API requests and Open API events into Protocol updates, so a strategy cannot tell which it runs on.
-
-Mapped 2026-09-24 (every `ActionID` and `UpdateID` against its Open API message): every action has a request and every update can be derived, but five pieces are missing, most important first.
-
-1. **A persistent event router.** A new order returns only its `ORDER_ACCEPTED` event and `_on_message_` feeds only blocking listeners, so fills, closes, SL/TP hits and amendments are dropped today. The router turns `ProtoOAExecutionEvent` (accepted · filled · partial fill · replaced · cancelled · expired · rejected) into Order, Position and Trade updates from a cache of the last state, close reason included (manual · stop loss · take profit · stop-out).
-2. **Reconcile after a reconnect.** On the done lifecycle (`ARCHITECTURE.md`, `Library/Spotware`), a live session replays `ProtoOAReconcileReq` plus the deals since the last one seen, so no fill is lost across a drop.
-3. **The market-data half of a cBot bar.** A cBot bar is five complete ticks (gap · open · high · low · close), each with ask, bid and four conversion rates; a trendbar is bid OHLC only. Build bars locally from the spot feed and emit BarOpened and BarClosed, fetch the conversion chain (`ProtoOASymbolsForConversionReq`), and evaluate ask and bid price targets on every tick as the cBot does.
-4. **The action translator.** Pips to a relative price; a target volume to the delta to open or close (an increase is a new order carrying `positionId`, unverified on a hedged account); a stop-limit's limit price to `slippageInPoints`; removing an SL or TP (how the Open API clears one is unverified); full-state SL/TP amends; `clientOrderId`, so a refusal becomes a `Denied` update tied to its action.
-5. **Account and contract updates.** Equity and margin computed (the Open API trader carries no equity, credit, margin or stop-out field); gross and net P&L per position; one Security builder joining the symbol, symbol-list and asset requests (tick and pip size derived, commission types mapped to `CommissionMode`); `ProtoOASymbolChangedEvent` re-snapshotting `Contract.yml`, making `ARCHITECTURE.md`'s contract-terms rule observable live.
-
-Excluded by design: the `Init`, `Execution`, `Complete` and `Batch` messages, the shared-memory framing, delay mode and the PID watchdog. What the Open API offers beyond the Protocol — real rejections for `Denied`, `Expired`, partial fills, mid-run balance events (the cBot sends Account once), margin-call warnings, native trailing and guaranteed stops — is each added to the Protocol deliberately, never slipped in.
-
-Several securities and the portfolio strategy run through it as through the cBot: every update and action carries its lane, held proposals are reviewed at the same boundary, a rejected action is never sent.
-
-- **Done when:** one strategy runs `Live` through the cBot and the Open API side by side, and the two update streams agree event by event — order, position, trade and bar — with every difference named.
 
 ### 1.7 Other brokers: terms, rules and tapes (alongside)
 
@@ -485,7 +463,7 @@ Small items with no phase of their own, each taken on its own.
 
 ### 11.1 Test coverage gaps
 
-`Statistic` 1 file for 1889 lines; `Scheduler` 1 for 1700; `Model` 2 for 1654; `Web` 3 for 3449; `Auth` 1 for 460; `Indicator` 4 files for 43 modules.
+Test files against lines of code, 2026-12-17: `Statistic` 4 for 3367 · `Scheduler` 3 for 3199 · `Model` 4 for 2288 · `Web` 8 for 6807 · `Auth` 2 for 769 · `Indicator` 4 for 2706.
 
 **A race in `Tests/Scheduler/test_Access.py::test_a_runner_whose_run_was_closed_elsewhere_stands_down`** — failed under full-suite load on 2026-09-28 and twice more by 2026-10-05, passed alone every time: the test closes the run once the child has written its marker, and under load the executor's own `Initializing` write can land after that close. Wait for the runner's first write, not the marker.
 
@@ -511,12 +489,6 @@ Measured 2026-10-04, after the campaign data (129 GB) and the old model stores w
 ### 11.4 Exercise the authorization-code sign-in once
 
 `Script/Setup/Spotware.py` signs a cTrader ID in through the browser and has never run end to end (the playground's tokens made it unnecessary; the refresh grant has kept the token alive since). It is the only way back if the refresh chain breaks. With the https redirect it runs in paste mode; a `/openapi/callback` page on the web app would make it one click.
-
-### 11.5 Replace the WSGI bridge before Starlette drops it
-
-Found 2026-09-26, the suite's one third-party warning: Starlette deprecated `starlette.middleware.wsgi`, which `fastapi.middleware.wsgi` re-exports and both `App/V1/App.py` and `App/V2/App.py` mount Dash through. Nothing is pinned, so the release removing it fails every web import — the updater's suite catches it on the candidate and keeps the live environment, but every later upgrade is blocked until the bridge moves to `a2wsgi`, the named replacement.
-
-**In progress, 2026-10-04:** `a2wsgi` is declared in `Quant.yml`, so the next `Python.Upgrade` builds and validates `Quant.next` with it. Once a logon has applied it, the two `App.py` imports switch to `from a2wsgi import WSGIMiddleware`; switching earlier breaks every web import on the live environment.
 
 ### 11.6 Data workflow follow-ups
 
@@ -552,12 +524,34 @@ Decided 2026-10-21 (Appendix B): this machine hosts everything for good, so its 
 - **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation.
 - **Windows Update:** restarts only in a set window outside market hours, announced to `Operations`.
 - **Internet:** the broker-side stops protect during a cut; a second line (a mobile router) shortens it.
-- **OneDrive:** a pinned deployment runs from its own code copy (1.2), so editing or syncing the repository never touches a running strategy.
+- **OneDrive:** a pinned deployment runs from its own code copy, so editing or syncing the repository never touches a running strategy.
 - **Done when:** pulling the plug with a deployment running brings everything back, recovered, with no hand on the keyboard.
 
 ### 11.12 SQL Server and Oracle fixes to run on a server
 
 Written 2026-12-15 from the code alone, since this machine has only Postgres. At the Office, which has a SQL Server: `sessions()` and `kill()`, a one-column `insert(returning=)` above 1,000 rows, `reorder()`, `size()`. Oracle, when a server is at hand: the catalog checks, the identity clause and every template.
+
+---
+
+## Phase 12 — The Open API transport
+
+Decided 2026-10-21 (Appendix B): the command line trades first; the Open API reads the broker for every recovery and the kill switch, an independent check on the cBot; then it learns to trade, and both run one strategy side by side on demo until their update streams agree event by event. Measured reliability then picks the main transport. A deployment never switches transport by itself: two transports that can both send orders is how a position gets doubled.
+
+**Requested 2026-09-24.** Everything the Connector cBot and `RealtimeAPI` do in `Live` must be doable through `Library/Spotware`: market data (ticks and bars, historical and live), every Protocol action (market, limit, stop and stop-limit orders; volume, price and SL/TP changes; closes; subscriptions) and every Protocol update. `Simulation` and `Testing` run inside cTrader's backtester, so parity is **`Live` only**. `RealtimeAPI` stays untouched: a second transport behind the shared-memory one's seam turns Protocol actions into Open API requests and Open API events into Protocol updates, so a strategy cannot tell which it runs on.
+
+Mapped 2026-09-24 (every `ActionID` and `UpdateID` against its Open API message): every action has a request and every update can be derived, but five pieces are missing, most important first.
+
+1. **A persistent event router.** A new order returns only its `ORDER_ACCEPTED` event and `_on_message_` feeds only blocking listeners, so fills, closes, SL/TP hits and amendments are dropped today. The router turns `ProtoOAExecutionEvent` (accepted · filled · partial fill · replaced · cancelled · expired · rejected) into Order, Position and Trade updates from a cache of the last state, close reason included (manual · stop loss · take profit · stop-out).
+2. **Reconcile after a reconnect.** On the done lifecycle (`ARCHITECTURE.md`, `Library/Spotware`), a live session replays `ProtoOAReconcileReq` plus the deals since the last one seen, so no fill is lost across a drop.
+3. **The market-data half of a cBot bar.** A cBot bar is five complete ticks (gap · open · high · low · close), each with ask, bid and four conversion rates; a trendbar is bid OHLC only. Build bars locally from the spot feed and emit BarOpened and BarClosed, fetch the conversion chain (`ProtoOASymbolsForConversionReq`), and evaluate ask and bid price targets on every tick as the cBot does.
+4. **The action translator.** Pips to a relative price; a target volume to the delta to open or close (an increase is a new order carrying `positionId`, unverified on a hedged account); a stop-limit's limit price to `slippageInPoints`; removing an SL or TP (how the Open API clears one is unverified); full-state SL/TP amends; `clientOrderId`, so a refusal becomes a `Denied` update tied to its action.
+5. **Account and contract updates.** Equity and margin computed (the Open API trader carries no equity, credit, margin or stop-out field); gross and net P&L per position; one Security builder joining the symbol, symbol-list and asset requests (tick and pip size derived, commission types mapped to `CommissionMode`); `ProtoOASymbolChangedEvent` re-snapshotting `Contract.yml`, making `ARCHITECTURE.md`'s contract-terms rule observable live.
+
+Excluded by design: the `Init`, `Execution`, `Complete` and `Batch` messages, the shared-memory framing, delay mode and the PID watchdog. What the Open API offers beyond the Protocol — real rejections for `Denied`, `Expired`, partial fills, mid-run balance events (the cBot sends Account once), margin-call warnings, native trailing and guaranteed stops — is each added to the Protocol deliberately, never slipped in.
+
+Several securities and the portfolio strategy run through it as through the cBot: every update and action carries its lane, held proposals are reviewed at the same boundary, a rejected action is never sent.
+
+- **Done when:** one strategy runs `Live` through the cBot and the Open API side by side, and the two update streams agree event by event — order, position, trade and bar — with every difference named.
 
 ---
 
@@ -642,7 +636,7 @@ In `ARCHITECTURE.md`, not repeated here: logging cost ("Logging performance"; 12
 | Spread `Markup` and swap `Lots` | 2026-10-20: a standard account quotes the raw spread plus a markup, and brokers quote swap money per lot; slippage waits for a measurement (2.3) |
 | This machine hosts everything, for good | 2026-10-21: the web app, the database, research and live trading; nothing assumes a rented server (11.11) |
 | Live accounts are in scope | 2026-10-21: every phase is built for live accounts; development and tests run on demo; a live account runs only from a task an `Administrator` owns and only Administrators may run and edit |
-| The cTrader command line trades first, the Open API reads from the start | 2026-10-21: the command line is built and validated by the goldens; the Open API gives recovery the broker's own state and trades once it matches the command line event for event; a deployment never switches between them by itself (1.6) |
+| The cTrader command line trades first, the Open API reads from the start | 2026-10-21: the command line is built and validated by the goldens; the Open API gives recovery the broker's own state and trades once it matches the command line event for event; a deployment never switches between them by itself (Phase 12) |
 | Notifications are their own module, by e-mail and Telegram | 2026-10-21: the web app stays the control center, for moderators and administrators only; a notification is an explicit call written to a table and sent by a service, never a log handler, so the logger keeps its speed |
 | A deployment is a Scheduler task; recovery is its own module | 2026-10-23: the Scheduler already starts, stops, restarts, logs and guards tasks, so a deployment is a service task whose arguments are its settings; what it lacked — alerts on run statuses, a `Halted` status, stopping a service turned off — was added generically; the snapshot, the broker comparison and the broker reader are `Library/Recovery` |
 | Notifications are generic | 2026-10-23: audiences are names, not an enumeration, and the Scheduler's alerts reach any workflow, task or every task, so nothing in the module knows about trading |
@@ -658,7 +652,7 @@ Open phases were numbered in the order they will be done, Phases 16 and 17 merge
 | Phases 0-6, 18 and the thesis | done — the Done log |
 | Phases 16 and 17, 9.2, 9.3 | Phase 1, built 2026-10-21; what remains is listed there |
 | 16.6 | 1.4, the part not built |
-| 17.2, 17.6, 11.0 | 1.6 |
+| 17.2, 17.6, 11.0 | Phase 12 (1.6 until 2026-12-17) |
 | 17.0 | 1.7 |
 | Phase 15 | Phase 2 |
 | 15.1, 15.3, 15.8 | 2.1, 2.2, 2.3 |
