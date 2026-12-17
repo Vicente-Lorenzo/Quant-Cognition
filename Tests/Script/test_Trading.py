@@ -1,5 +1,7 @@
 """Tests for the trading scripts: a deployment hands the Connector its settings and runs only through its Scheduler task, and the kill switch halts every deployment and closes only what each one opened."""
+import subprocess
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +9,8 @@ import pytest
 from Library.Database.Dataframe import pl
 from Library.Scheduler.Run import RunStatus
 from Library.System.Deployment import DeploymentAPI
-from Library.Utility.Path import traceback_root
+from Library.Utility.Path import inspect_application, traceback_root
+import Script.Trading.Deployment as Deployment
 import Script.Trading.Kill as Kill
 from Script.Trading.Deployment import DeploymentServiceAPI
 
@@ -106,6 +109,82 @@ def test_the_runner_runs_only_through_its_scheduler_task_and_stops_when_it_is_tu
     assert service._stopping_() is False
     service._manager_.Tasks["Trading.Drill"]["Enabled"] = False
     assert service._stopping_() is True
+
+@pytest.fixture
+def repository(tmp_path, monkeypatch):
+    """Points the runner at a throwaway repository of two commits and its own data folder, with the cBot's build replaced by a file naming the code it was built from."""
+    folder = tmp_path / "Repository"
+    folder.mkdir()
+    def git(*arguments: str) -> str:
+        """Runs git in the repository and returns its output."""
+        return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *arguments], cwd=folder, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    commits = []
+    for content in ("first", "second"):
+        (folder / "Code.txt").write_text(content, encoding="utf-8")
+        git("add", "Code.txt")
+        git("commit", "-q", "-m", content)
+        commits.append(git("rev-parse", "HEAD"))
+    def build(code) -> None:
+        """Writes the cBot of a copy."""
+        (code / "Sources" / "Robots").mkdir(parents=True)
+        (code / "Sources" / "Robots" / "Connector.algo").write_text((code / "Code.txt").read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(Deployment, "traceback_root", lambda: folder)
+    monkeypatch.setattr(Deployment, "inspect_persistent", lambda *folders: (tmp_path / "Data").joinpath(*folders))
+    monkeypatch.setattr(DeploymentServiceAPI, "_build_", staticmethod(build))
+    return SimpleNamespace(Folder=folder, Commits=commits)
+
+def pinned(commit: str):
+    """Returns the code folder of a deployment pinned to a commit."""
+    service = DeploymentServiceAPI(settings=DeploymentAPI.parse(f"{ARGUMENTS} --commit {commit}"))
+    service._uid_ = "Trading.Drill"
+    return service._root_()
+
+def test_a_pinned_copy_keeps_its_code_and_shares_the_data_folder_of_the_repository(repository):
+    """Editing the repository leaves the copy as it was, and the copy carries the application's name, which is what names the data folder."""
+    code = pinned(repository.Commits[0])
+    (repository.Folder / "Code.txt").write_text("edited", encoding="utf-8")
+    assert pinned(repository.Commits[0]) == code and code.name == inspect_application()
+    assert (code / "Code.txt").read_text(encoding="utf-8") == "first"
+
+def test_a_changed_commit_runs_the_new_code(repository):
+    """A deployment pinned to another commit runs that commit's code and cBot, never the copy made for the earlier one."""
+    earlier, later = pinned(repository.Commits[0]), pinned("HEAD")
+    assert earlier != later and pinned(repository.Commits[1][:8]) == later
+    assert [(code / "Sources" / "Robots" / "Connector.algo").read_text(encoding="utf-8") for code in (earlier, later)] == ["first", "second"]
+
+def test_an_unknown_commit_is_refused_by_name(repository):
+    """A commit the repository does not have is an error that names it."""
+    with pytest.raises(LookupError, match="nowhere"): pinned("nowhere")
+
+def test_a_pinned_cbot_is_built_without_publishing(tmp_path, monkeypatch):
+    """The build keeps the cBot in the copy, since publishing would replace the repository's, and a failed one reports the compiler's output."""
+    commands = []
+    def run(command, **options):
+        """Records the build and writes its cBot."""
+        commands.append([str(argument) for argument in command])
+        output = Path(command[command.index("--output") + 1])
+        output.mkdir(parents=True)
+        (output / "Connector.algo").write_bytes(b"algo")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    (tmp_path / "Sources" / "Robots").mkdir(parents=True)
+    monkeypatch.setattr(Deployment.subprocess, "run", run)
+    DeploymentServiceAPI._build_(tmp_path)
+    assert "-p:AlgoPublish=False" in commands[0] and (tmp_path / "Sources" / "Robots" / "Connector.algo").read_bytes() == b"algo"
+    monkeypatch.setattr(Deployment.subprocess, "run", lambda command, **options: SimpleNamespace(returncode=1, stdout="error CS1002", stderr=""))
+    with pytest.raises(RuntimeError, match="CS1002"): DeploymentServiceAPI._build_(tmp_path)
+
+def test_a_cbot_is_compared_with_the_enums_of_its_own_code(tmp_path):
+    """A pinned copy stays valid after the repository's enums change, and a cBot behind its own Python is still caught."""
+    assert DeploymentServiceAPI._matched_(traceback_root())
+    (tmp_path / "Script" / "Setup").mkdir(parents=True)
+    (tmp_path / "Script" / "Setup" / "Enum.py").write_text("def render_all(): return 'earlier · enums'", encoding="utf-8")
+    generated = tmp_path / "Sources" / "Robots" / "Connector" / "Connector" / "Enum.cs"
+    generated.parent.mkdir(parents=True)
+    generated.write_text("earlier · enums", encoding="utf-8")
+    assert DeploymentServiceAPI._matched_(tmp_path)
+    generated.write_text("stale", encoding="utf-8")
+    assert not DeploymentServiceAPI._matched_(tmp_path)
 
 def test_the_kill_switch_halts_every_deployment_and_closes_only_what_each_one_opened(monkeypatch):
     """The switch halts every deployment, closes the positions and orders carrying each task's label and nothing else, skips a task with unreadable arguments, and reports each kill to Operations."""

@@ -15,7 +15,7 @@ class GuardAPI:
         """Reads the limits and starts with no day recorded.
 
         Args:
-            limits: The deployment's limits (`DeploymentAPI.limits`): `Volume`, `Positions`, `DailyLoss`, `TotalLoss`, `StartBalance` and `Zone`, any of which may be absent; `Zone` is the time zone whose midnight starts a day (default `UTC`).
+            limits: The deployment's limits (`DeploymentAPI.limits`): `Volume` (units of the base asset, not lots), `Positions`, `DailyLoss`, `TotalLoss`, `StartBalance` and `Zone`, any of which may be absent; `Zone` is the time zone whose midnight starts a day (default `UTC`).
         """
         self._volume_: Union[float, None] = limits.get("Volume")
         self._positions_: Union[int, None] = limits.get("Positions")

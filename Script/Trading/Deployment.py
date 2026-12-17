@@ -21,12 +21,11 @@ from Library.System.Automate import AutomateAPI
 from Library.System.Deployment import DeploymentAPI
 from Library.System.System import SystemAPI
 from Library.Universe.Timeframe import TimeframeAPI
-from Library.Utility.IO import read_json, read_yaml
-from Library.Utility.Path import inspect_persistent, inspect_temporary, traceback_root
+from Library.Utility.IO import copy, read_json, read_yaml
+from Library.Utility.Path import inspect_application, inspect_persistent, inspect_temporary, traceback_root
 from Library.Utility.Runtime import windowless
 from Library.Utility.Typing import MISSING, Missing
 from Script.Data.Service import DataServiceAPI
-from Script.Setup.Enum import render_all
 
 class DeploymentServiceAPI(DataServiceAPI):
     """Supervises one deployment of a strategy on a broker account.
@@ -89,18 +88,53 @@ class DeploymentServiceAPI(DataServiceAPI):
         task = self._manager_.task(self._uid_)
         return task is None or task["Enabled"] is False
 
+    @staticmethod
+    def _build_(code: Path) -> None:
+        """Builds the cBot of a copy of the code, inside the copy.
+
+        The .NET SDK builds it: cTrader's command line always publishes to the platform's own folder, which would replace the repository's cBot.
+
+        Args:
+            code: The folder of the copy.
+
+        Raises:
+            RuntimeError: When the build fails.
+        """
+        robots = code / "Sources" / "Robots"
+        output = robots / "Connector" / "Connector" / "bin" / "Pinned"
+        process = subprocess.run(["dotnet", "build", robots / "Connector" / "Connector" / "Connector.csproj", "--configuration", "Release", "-p:AlgoPublish=False", "--output", output], cwd=code, capture_output=True, text=True, encoding="utf-8", errors="replace", **windowless())
+        if process.returncode: raise RuntimeError(f"Deployment Build: Failed · {(process.stdout + process.stderr).strip()[-400:]}")
+        copy(robots / "Connector.algo", output / "Connector.algo", safe=False)
+
     def _root_(self) -> Path:
         """Returns the folder of the code to run.
 
-        Without a commit that is the repository itself. With one, a detached worktree of that commit is created once under the persistent deployments folder and its cBot is built when missing, so the deployment keeps running that code while the repository moves on.
+        Without a commit that is the repository itself. With one, a detached worktree of that commit is created once under the persistent deployments folder and its cBot is built when missing, so the deployment keeps running that code while the repository moves on. Each commit has its own copy, and the copy's folder carries the application's name, so its runs land in the same data folder as the repository's.
+
+        Raises:
+            LookupError: When the repository has no such commit.
         """
         if not self._settings_.commit: return traceback_root()
-        code = inspect_persistent("Deployments", self._uid_, "Code")
+        resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{self._settings_.commit}^{{commit}}"], cwd=traceback_root(), capture_output=True, text=True, **windowless())
+        if resolved.returncode: raise LookupError(f"Deployment Lookup: Refused · No commit {self._settings_.commit}")
+        commit = resolved.stdout.strip()
+        code = inspect_persistent("Deployments", self._uid_, commit[:12], inspect_application())
         # The worktree is created once and reused by later runs of the deployment
-        if not (code / ".git").exists(): subprocess.run(["git", "worktree", "add", "--detach", str(code), self._settings_.commit], cwd=traceback_root(), check=True, capture_output=True, **windowless())
-        algo = code / "Sources" / "Robots" / "Connector.algo"
-        if not algo.is_file(): AutomateAPI(database=self._database_).build(code / "Sources" / "Robots" / "Connector" / "Connector.sln")
+        if not (code / ".git").exists(): subprocess.run(["git", "worktree", "add", "--detach", str(code), commit], cwd=traceback_root(), check=True, capture_output=True, **windowless())
+        if not (code / "Sources" / "Robots" / "Connector.algo").is_file(): self._build_(code)
         return code
+
+    @staticmethod
+    def _matched_(root: Path) -> bool:
+        """Tells whether the cBot's enums are the ones its own Python side renders.
+
+        The code of that folder renders them, so a pinned copy is never compared with a repository that has moved on.
+
+        Args:
+            root: The folder of the code to run.
+        """
+        process = subprocess.run([sys.executable, "-c", "import sys; from Script.Setup.Enum import render_all; sys.stdout.buffer.write(render_all().encode('utf-8'))"], cwd=root, check=True, capture_output=True, **windowless())
+        return process.stdout.decode("utf-8") == (root / "Sources" / "Robots" / "Connector" / "Connector" / "Enum.cs").read_text(encoding="utf-8")
 
     @staticmethod
     def _running_(db, task: str) -> bool:
@@ -186,7 +220,7 @@ class DeploymentServiceAPI(DataServiceAPI):
         if not Path(self._settings_.parameters).is_file(): problems.append(f"No parameters file at {self._settings_.parameters}")
         elif not self._tested_(): problems.append("No backtest of these parameters among the run folders")
         # A stale Connector build would speak different enum values than the Python side
-        if render_all() != (root / "Sources" / "Robots" / "Connector" / "Connector" / "Enum.cs").read_text(encoding="utf-8"): problems.append("The Connector's enums differ from Python's · run python -m Script.Setup.Enum and rebuild")
+        if not self._matched_(root): problems.append("The Connector's enums differ from Python's · run python -m Script.Setup.Enum and rebuild")
         with PostgresDatabaseAPI(database=self._database_) as db:
             for name in ("Data.Market", "Data.Book"):
                 if not self._running_(db, name): problems.append(f"{name} is not running · the tape or the account may be stale")
