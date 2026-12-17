@@ -20,7 +20,7 @@ from dash.exceptions import PreventUpdate
 
 import flask
 from fastapi import FastAPI
-from fastapi.middleware.wsgi import WSGIMiddleware
+from a2wsgi import WSGIMiddleware
 
 from Library.App.V1 import (
     LocationAPI,
@@ -1565,7 +1565,8 @@ class AppAPI:
         app = FastAPI()
         path: str = "/"
         self._log_.info(lambda: f"Mounting Server at {path}")
-        app.mount(path, WSGIMiddleware(self.app.server))
+        # Responses queue without a limit, so a client that stops reading never holds one of the threads
+        app.mount(path, WSGIMiddleware(self.app.server, workers=40, send_queue_size=0))
         return app
 
     def __repr__(self) -> str:

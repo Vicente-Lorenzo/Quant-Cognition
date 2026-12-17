@@ -15,7 +15,7 @@ import dash
 import flask
 import dash_bootstrap_components as dbc
 from fastapi import FastAPI
-from fastapi.middleware.wsgi import WSGIMiddleware
+from a2wsgi import WSGIMiddleware
 
 from Library.App.V2.Core.Callback import Output, Input, State, Trigger, InjectionType, serverside_callback, clientside_callback, inject_serverside, inject_clientside
 from Library.App.V2.Core.Identity import GlobalAPI
@@ -786,7 +786,8 @@ class AppAPI(ShellAPI, RouterAPI):
             The FastAPI server.
         """
         server = FastAPI(title=self._title_)
-        server.mount(path, WSGIMiddleware(self.app.server))
+        # Responses queue without a limit, so a client that stops reading never holds one of the threads
+        server.mount(path, WSGIMiddleware(self.app.server, workers=40, send_queue_size=0))
         self._log_.info(lambda: f"Mount Operation: Mounted ({path})")
         return server
 

@@ -3,15 +3,13 @@ import json
 import time
 import base64
 import shutil
-import warnings
+import asyncio
 import subprocess
 
 import dash
 import pytest
 from dash import html
 from dash.exceptions import PreventUpdate
-from starlette.routing import Match
-from starlette.middleware.wsgi import build_environ
 
 import Library.App.V1 as V1
 from Library.App.V1 import AppAPI, EmailAPI, HostingAPI, HubAPI, PageAPI, StorageAPI
@@ -35,21 +33,23 @@ def dispatch(app: AppAPI, key: str, value, *, headers: dict = None):
     }
     return app.app.server.test_client().post(f"{app.app.config.requests_pathname_prefix}_dash-update-component", json=payload, headers=headers or {})
 
-def serve(app: AppAPI, path: str) -> tuple[str, str, bytes]:
-    """Serves one GET through the real Starlette mount, returning the mount path, the status and the body."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        mount = next(route for route in app.mount().routes if type(route).__name__ == "Mount")
-    scope = {"type": "http", "method": "GET", "path": path, "root_path": "", "query_string": b"", "headers": [], "http_version": "1.1", "scheme": "http", "server": ("testserver", 80), "client": ("testclient", 1)}
-    match, child = mount.matches(scope)
-    assert match == Match.FULL
-    environ = build_environ({**scope, **child}, b"")
-    status = {}
-    def start(code, headers, exc_info=None):
-        """Keeps the status the WSGI app starts its response with."""
-        status["code"] = code
-    body = b"".join(app.app.server.wsgi_app(environ, start))
-    return mount.path, status["code"], body
+async def request(server, path: str, *, stalled: asyncio.Event = None) -> tuple[int, bytes]:
+    """Sends one GET through the mounted app and returns its status and body; a stalled client takes nothing until its event is set."""
+    scope = {"type": "http", "method": "GET", "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "headers": [], "http_version": "1.1", "scheme": "http", "server": ("testserver", 80), "client": ("testclient", 1)}
+    messages = []
+    async def receive() -> dict:
+        """Delivers the empty request body."""
+        return {"type": "http.request", "body": b"", "more_body": False}
+    async def send(message: dict) -> None:
+        """Keeps one message of the response."""
+        if stalled is not None: await stalled.wait()
+        messages.append(message)
+    await server(scope, receive, send)
+    return messages[0]["status"], b"".join(message.get("body", b"") for message in messages[1:])
+
+def serve(app: AppAPI, path: str) -> tuple[int, bytes]:
+    """Serves one GET through the mounted app, returning the status and the body."""
+    return asyncio.run(request(app.mount(), path))
 
 class TestTiming:
     """Server callbacks are timed, with slow and failed runs promoted."""
@@ -373,14 +373,31 @@ class TestPrefixes:
     def test_stripped_mount_serves_the_stripped_path(self):
         """The mounted app answers the path as a stripping proxy forwards it, without the anchor."""
         app = EchoAppAPI(anchor="/svc/app", hosting=HostingAPI(stripped=True))
-        path, status, body = serve(app, "/_version_")
-        assert path == "" and status == "200 OK" and body.decode() == app._version_["token"]
+        status, body = serve(app, "/_version_")
+        assert status == 200 and body.decode() == app._version_["token"]
 
     def test_full_mount_serves_the_full_path(self):
         """The mounted app answers under the anchor and nowhere else."""
         app = EchoAppAPI(anchor="/svc/app")
-        assert serve(app, "/svc/app/_version_")[:2] == ("", "200 OK")
-        assert serve(app, "/_version_")[1] == "404 NOT FOUND"
+        assert serve(app, "/svc/app/_version_")[0] == 200
+        assert serve(app, "/_version_")[0] == 404
+
+    def test_stalled_downloads_never_hold_the_other_requests(self):
+        """More clients than the app has threads stop reading a large file, and the next request is still answered."""
+        app = EchoAppAPI()
+        app.app.server.add_url_rule("/large", view_func=lambda: app.app.server.response_class(b"x" * 8192 for _ in range(64)))
+        async def scenario() -> tuple[int, list]:
+            """Stalls fifty downloads, asks for the version, then lets the downloads finish."""
+            server, stalled = app.mount(), asyncio.Event()
+            downloads = [asyncio.create_task(request(server, "/large", stalled=stalled)) for _ in range(50)]
+            try:
+                await asyncio.sleep(0.5)
+                return (await asyncio.wait_for(request(server, "/_version_"), timeout=20))[0], downloads
+            finally:
+                stalled.set()
+                await asyncio.gather(*downloads)
+        status, downloads = asyncio.run(scenario())
+        assert status == 200 and all(len(download.result()[1]) == 64 * 8192 for download in downloads)
 
 class TestOverride:
     """The extra asset folder sits between the application and the library."""
