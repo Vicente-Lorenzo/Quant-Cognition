@@ -1,14 +1,12 @@
 # Journal
 
-## How I think
+## What I know and what I miss
 
-- Pictures, diagrams and things I can move come first. Text alone does not stay.
-- I want the big picture: why something exists, where it came from and where it leads.
-- I know advanced pieces and miss some basic ones, so I build from the base up.
+Only what I said or showed in a session. Each line changes the course, as `Teaching.md` says.
 
-## Open questions
-
-- Quanto forward: what it is, and why the correlation changes its price. Its turn is in stage 7.
+| Idea | State | Shown by | What it changes |
+|---|---|---|---|
+| Quanto forward: what it is, and why the correlation changes its price | Missing | Said on 2026-12-16 | Its card waits for its turn in stage 7 |
 
 ## Sessions
 
