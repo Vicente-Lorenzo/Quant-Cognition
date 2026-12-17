@@ -735,7 +735,7 @@ class _Resident_:
         """Return None, the process is still running."""
         return None
 
-def test_service_suspension_closes_the_run_as_success(scheduler):
+def test_service_suspension_closes_the_run_as_success(scheduler, monkeypatch):
     """A service stopped to wait for an upstream task in the cycle has its run closed as a success."""
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         WorkflowAPI(UID="wf-susp", Name="Susp", Owner="owner", Schedule="0 0 1 1 *", Enabled=True, db=conn).save(by="Test")
@@ -745,6 +745,9 @@ def test_service_suspension_closes_the_run_as_success(scheduler):
         CoordinatorAPI.link(conn, "wf-susp", "susp-update", "susp-tunnel")
     opened("susp-cycle", "wf-susp")
     persist(RunAPI(UID="susp-update-run", TID="susp-update", CID="susp-cycle", Status="Running", StartedAt=utc_now()))
+    # The stand-in's process id may belong to a real process of this machine, which must never be ended
+    killed = []
+    monkeypatch.setattr("Library.Scheduler.Scheduler.terminate", lambda pid: killed.append(pid))
     sched = RecordingSchedulerAPI(database=DATABASE)
     sched._services_["susp-tunnel"] = _Resident_()
     with PostgresDatabaseAPI(database=DATABASE) as conn:
@@ -752,6 +755,7 @@ def test_service_suspension_closes_the_run_as_success(scheduler):
         sched._service_(conn, members, utc_now())
     with PostgresDatabaseAPI(database=DATABASE) as conn:
         run = RunAPI(UID="susp-run", db=conn, autoload=True)
+    assert killed == [4242]
     assert run.Status == RunStatus.Success.name
     assert run.StoppedAt is not None
     assert run.Duration is not None
