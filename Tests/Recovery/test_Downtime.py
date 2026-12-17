@@ -1,0 +1,607 @@
+"""End to end tests of a strategy that goes down for a while: the simulated broker lives on and the restarted strategy must catch up with it.
+
+`_BrokerAPI_` is the offline engine keeping the records a real broker answers with. `_DowntimeAPI_` runs a deployed strategy on it, crashes the strategy at one
+moment and restarts it at another through the real recovery. Between the two the crashed strategy stays connected with every action refused: it keeps the
+broker's ledger and shows where the recovered one must arrive.
+"""
+import copy
+import json
+import contextlib
+from itertools import count
+from dataclasses import replace
+from types import SimpleNamespace
+from datetime import datetime, timedelta
+from typing import Callable, Union
+
+import pytest
+
+from Library.Database import PostgresDatabaseAPI
+from Library.Market.Tape import TapeAPI
+from Library.Protocol.Action import CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI
+from Library.Protocol.Update import UpdateID
+from Library.Strategy import ScriptStrategyAPI, TrendStrategyAPI, Rule
+from Library.System import Realtime
+from Library.System.Backtesting import BacktestingAPI
+from Library.System.Guard import GuardAPI
+from Library.System.Realtime import RealtimeAPI
+from Library.System.System import SystemAPI, SystemType
+from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Security import SecurityAPI
+from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
+
+LABEL = "Laboratory"
+
+class _BrokerAPI_(BacktestingAPI):
+    """The offline engine as a broker: it numbers positions, orders and trades upward and keeps every deal and order it ever saw."""
+
+    def __init__(self, **kwargs) -> None:
+        """Builds the engine with empty records.
+
+        Args:
+            **kwargs: The arguments every engine takes; `_setup_` already holds the ones only the offline engine takes.
+        """
+        self.Deals, self.History = [], {}
+        self._volumes_, self._reference_, self._filling_, self._serials_ = {}, [None], [None], count(900001)
+        super().__init__(**kwargs, **self._setup_)
+
+    def _connect_(self) -> None:
+        """Connects the engine, then makes its identifiers grow as a broker's do and its lanes keep the same records."""
+        BacktestingAPI._connect_(self)
+        self._pids_, self._tids_, self._oids_ = count(101), count(1), count(501)
+        for executor in self._executors_:
+            executor.__class__ = _BrokerAPI_
+            executor._pids_, executor._tids_, executor._oids_ = self._pids_, self._tids_, self._oids_
+
+    def send_action(self, action) -> None:
+        """Executes an action, remembering the reference an opening one carries, which the broker keeps in the comment.
+
+        Args:
+            action: The action.
+        """
+        self._reference_[0] = getattr(action, "Reference", None)
+        super().send_action(action)
+
+    def _enqueue_(self, update_id, *args) -> None:
+        """Keeps the deal or the order behind an update, then queues it.
+
+        Args:
+            update_id: The update.
+            *args: Its arguments.
+        """
+        name = update_id.name
+        if name.endswith(("Position", "PositionVolume")):
+            if name.startswith(("Opened", "Increased")): self._open_(args[1])
+            elif not name.startswith("Modified"): self._close_(args[0], args[1], "StopLossTakeProfit" if name.startswith(("StopLoss", "TakeProfit")) else "Market", name.startswith("MarginCall"))
+        elif "Order" in name: self._ordered_(args[1], name)
+        super()._enqueue_(update_id, *args)
+
+    def _symbol_(self) -> int:
+        """Returns the broker's identifier of the traded security."""
+        return int(self._security_.Symbol)
+
+    def _open_(self, position) -> None:
+        """Keeps the deal and the order that opened a position or added to it.
+
+        A market order keeps its levels as distances only, as the broker's history does.
+
+        Args:
+            position: The position.
+        """
+        order, self._filling_[0] = self._filling_[0], None
+        opened = position.UID in self._volumes_
+        volume = position.Volume - self._volumes_.get(position.UID, 0.0)
+        self._volumes_[position.UID] = position.Volume
+        if not opened: position.Comment = f"{position.Type.name}|{self._reference_[0]}" if order is None else order["Comment"]
+        serial = order["OrderID"] if order is not None else next(self._serials_)
+        moment = self._tick_.Timestamp.DateTime
+        self.Deals.append({"DealID": next(self._tids_), "OrderID": serial, "PositionID": position.UID, "Symbol": self._symbol_(), "Direction": position.Direction.name, "Volume": volume, "Status": "Filled", "ExecutionPrice": self._lots_of_(position)[-1][1], "ExecutionTimestamp": moment, "Commission": self._lots_of_(position)[-1][3], "Closing": False, "EntryPrice": None, "ClosedVolume": None, "GrossPnL": None, "SwapPnL": None, "ClosingCommission": None})
+        self.History[serial] = {**(order or {"OrderID": serial, "Symbol": self._symbol_(), "Direction": position.Direction.name, "Volume": volume, "OrderType": "Market", "ClosingOrder": False, "IsStopOut": False, "LimitPrice": None, "StopPrice": None, "StopLossPrice": None, "TakeProfitPrice": None, "ExpirationTimestamp": None, "Label": LABEL, "Comment": position.Comment}), "PositionID": position.UID, "OrderStatus": "Filled", "LastUpdateTimestamp": moment}
+
+    def _close_(self, position, trade, kind: str, stopped: bool) -> None:
+        """Keeps the deal and the order that closed a position or part of it.
+
+        Args:
+            position: The position.
+            trade: The trade the close made.
+            kind: The closing order's type.
+            stopped: Whether it was a stop-out.
+        """
+        serial, moment = next(self._serials_), trade.ExitTimestamp.DateTime
+        self._volumes_[position.UID] = self._volumes_[position.UID] - trade.Volume
+        side = "Sell" if position.Direction.name == "Buy" else "Buy"
+        self.Deals.append({"DealID": trade.UID, "OrderID": serial, "PositionID": position.UID, "Symbol": self._symbol_(), "Direction": side, "Volume": trade.Volume, "Status": "Filled", "ExecutionPrice": trade.ExitPrice.Price, "ExecutionTimestamp": moment, "Closing": True, "EntryPrice": trade.EntryPrice.Price, "ClosedVolume": trade.Volume, "GrossPnL": trade.GrossPnL.PnL, "SwapPnL": trade.SwapPnL.PnL, "ClosingCommission": trade.CommissionPnL.PnL})
+        stop, target = (None if level is None else level.Price for level in (position.StopLossPrice, position.TakeProfitPrice))
+        held = {"LimitPrice": target, "StopPrice": stop}
+        order = {"OrderID": serial, "PositionID": position.UID, "Symbol": self._symbol_(), "Direction": side, "Volume": trade.Volume, "OrderType": kind, "OrderStatus": "Filled", "ClosingOrder": True, "IsStopOut": stopped, "LimitPrice": None, "StopPrice": None, "StopLossPrice": None, "TakeProfitPrice": None, "ExpirationTimestamp": None, "LastUpdateTimestamp": moment, "Label": LABEL, "Comment": position.Comment}
+        self.History[serial] = {**order, **held} if kind == "StopLossTakeProfit" else order
+        # A position closed in another way leaves its stop-loss and take-profit order canceled
+        if kind == "StopLossTakeProfit" or self._volumes_[position.UID] > 0.0 or held == {"LimitPrice": None, "StopPrice": None}: return
+        serial = next(self._serials_)
+        self.History[serial] = {**order, **held, "OrderID": serial, "OrderType": "StopLossTakeProfit", "OrderStatus": "Cancelled", "IsStopOut": False}
+
+    def _ordered_(self, order, name: str) -> None:
+        """Keeps a pending order as it stands, its final status included.
+
+        Args:
+            order: The order.
+            name: The update's name.
+        """
+        known = self.History.get(order.UID)
+        record = self._plain_record_(order, ("Direction", "OrderType", "OrderStatus", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp"))
+        record["ExpirationTimestamp"] = self._moment_(record["ExpirationTimestamp"])
+        self.History[order.UID] = {**record, "OrderID": order.UID, "PositionID": None, "Symbol": self._symbol_(), "ClosingOrder": False, "IsStopOut": False, "EntryTimestamp": order.EntryTimestamp.DateTime, "LastUpdateTimestamp": order.LastUpdateTimestamp.DateTime, "Label": LABEL, "Comment": known["Comment"] if known is not None else f"Normal|{self._reference_[0]}"}
+        if name.startswith("Filled"): self._filling_[0] = self.History[order.UID]
+
+    def picture(self) -> dict:
+        """Returns what the broker answers when asked: the open positions, the pending orders, the order history and the deals."""
+        executors, positions, orders = self._executors_ or [self], [], []
+        for executor in executors:
+            for position in executor._positions_.values():
+                record = self._plain_record_(position, ("Direction", "Volume", "EntryTimestamp", "EntryPrice", "StopLossPrice", "TakeProfitPrice", "SwapPnL", "CommissionPnL", "UsedMargin", "Comment"))
+                positions.append({**record, "EntryTimestamp": self._moment_(record["EntryTimestamp"]), "PositionID": position.UID, "Symbol": executor._symbol_(), "Label": LABEL})
+            orders += [self.History[uid] for uid in executor._orders_]
+        return {"Positions": positions, "Orders": orders, "History": list(self.History.values()), "Deals": list(self.Deals)}
+
+class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
+    """A deployed strategy on the simulated broker, down from one moment to another, once or several times.
+
+    For each downtime `Expected` holds the state of the strategy that stayed connected with its actions refused, taken at the restart, and `Recovered` the state
+    of the restarted one once it has caught up; `Wanted` and `Refused` hold the actions each of them wanted meanwhile. `Missed` lists what the broker told the
+    first, `Replayed` what the recovery told the second and `Sent` what it then sent.
+    """
+
+    def __init__(self, *, setup: dict, downs: tuple, policy: str = "Wait", lost: bool = False, hand: Union[Callable, None] = None, others: Union[dict, None] = None, **kwargs) -> None:
+        """Builds the deployment without a database of its own: its snapshots stay in memory.
+
+        Args:
+            setup: The arguments only the offline engine takes: the window, the account and the costs.
+            downs: When the strategy crashes, right after sending its actions, and when it is restarted, for each downtime.
+            policy: The catch-up policy.
+            lost: Whether the crashes hit after the snapshot and before the actions leave.
+            hand: Builds, from the open positions, the action someone takes by hand halfway through the first downtime.
+            others: The records of another deployment on the same account.
+            **kwargs: The arguments of both engines.
+        """
+        self._setup_: dict = setup
+        super().__init__(system=SystemType.Simulation, iid=LABEL, deployment=LABEL, report=False, export=False, **kwargs)
+        self._downs_, self._fallen_ = list(downs), None
+        self._lost_, self._hand_, self._others_, self._mute_, self._severed_ = lost, hand, others or {}, False, False
+        self._task_, self._settings_, self._checked_ = {"Name": LABEL}, SimpleNamespace(catch_up=policy, account=0, paused=False), float("inf")
+        self._guard_, self._notification_ = GuardAPI({}), SimpleNamespace(notify=lambda *args, **kwargs: None)
+        self.Snapshots, self.Missed, self.Replayed, self.Sent = [], [], [], []
+        self._known_: set = set()
+        self._told_: dict = {}
+        self.Expected, self.Recovered, self.Wanted, self.Refused = [], [], [], []
+
+    def now(self) -> datetime:
+        """Returns the simulated moment, the start of the window before the first tick."""
+        tick = getattr(self._executors_[self._running_] if self._executors_ else self, "_tick_", None)
+        return tick.Timestamp.DateTime if tick is not None else datetime.fromisoformat(self._setup_["start"])
+
+    def keep(self, **record) -> SimpleNamespace:
+        """Keeps a snapshot in memory in place of its table.
+
+        Args:
+            **record: The snapshot's fields.
+        """
+        return SimpleNamespace(save=lambda by: self.Snapshots.append(record))
+
+    @contextlib.contextmanager
+    def client(self, number: int):
+        """Gives the broker's client, which is this engine itself.
+
+        Args:
+            number: The account, unused.
+        """
+        yield self
+
+    def read(self, client, since: datetime) -> dict:
+        """Returns the broker's picture, with the records of the other deployment on the account.
+
+        Args:
+            client: The client, unused.
+            since: The start of the history and deals.
+        """
+        picture = self.Picture = self.picture()
+        merged = {name: rows + self._others_.get(name, []) for name, rows in picture.items()}
+        return {**merged, "History": [row for row in merged["History"] if row["LastUpdateTimestamp"] >= since], "Deals": [row for row in merged["Deals"] if row["ExecutionTimestamp"] >= since]}
+
+    def _connect_(self) -> None:
+        """Connects the simulated broker; there is no cBot to bind.
+
+        The markets take each bar they are handed, as in the live engine, not the rows the offline one reads ahead by position.
+        """
+        _BrokerAPI_._connect_(self)
+        for executor in self._executors_ or [self]:
+            contexts = {name: replace(context, Rows=None) for name, context in (executor._dataset_.Contexts or {}).items()}
+            executor._dataset_ = replace(executor._dataset_, ExecutionRows=None, Contexts=contexts)
+
+    def _disconnect_(self) -> None:
+        """Disconnects the simulated broker."""
+        _BrokerAPI_._disconnect_(self)
+
+    def system_management(self):
+        """Builds the offline system machine."""
+        return _BrokerAPI_.system_management(self)
+
+    def run(self) -> None:
+        """Runs the strategy over the whole window."""
+        self.deploy()
+
+    def _receive_(self) -> bytes:
+        """Reads the broker's next update in place of the cBot's message, whose first byte names it."""
+        update_id = _BrokerAPI_.receive_update_id(self)
+        # The recovery reads the tape after the tick the strategy went down on; a target that tick reached fires again on the next one
+        while self._mute_ and update_id.name.endswith("Target") and self.now() <= self._fallen_:
+            for _ in range(2 if self._several_ else 1): self._arg_queue_.popleft()
+            self._uid_queue_.popleft()
+            update_id = _BrokerAPI_.receive_update_id(self)
+        if self._mute_ and update_id not in (UpdateID.BarClosed, UpdateID.Complete): self.Missed.append(update_id.name)
+        # A target is told once while its answers are refused, until the strategy moves it
+        if self._mute_ and update_id.name.endswith("Target"):
+            executor, field = self._executors_[self._running_] if self._executors_ else self, self._watched_(update_id.name)
+            self._told_[(self._running_ if self._executors_ else 0, update_id.name)] = getattr(executor, field)
+            setattr(executor, field, None)
+            executor._arm_version_ += 1
+        return bytes((update_id.value,))
+
+    def _receive_update_lane_(self) -> int:
+        """Pops the update's lane from the replay or from the broker."""
+        return super()._receive_update_lane_() if self._replaying_ else _BrokerAPI_._receive_update_lane_(self)
+
+    def _receive_update_init_(self, offset: int = 1):
+        """Builds the update that starts the strategy."""
+        return _BrokerAPI_._receive_update_init_(self, offset)
+
+    def _receive_update_market_bar_(self) -> tuple:
+        """Pops a closed bar from the replay or from the broker."""
+        return super()._receive_update_market_bar_() if self._replaying_ else _BrokerAPI_._receive_update_market_bar_(self)
+
+    def receive_update_account(self, offset: int = 1):
+        """Pops the account from the broker."""
+        return _BrokerAPI_.receive_update_account(self, offset)
+
+    def receive_update_security(self, offset: int = 1):
+        """Pops the security from the broker."""
+        return _BrokerAPI_.receive_update_security(self, offset)
+
+    def receive_update_bar(self, offset: int = 1, timeframe=MISSING):
+        """Pops a bar from the replay or from the broker."""
+        return super().receive_update_bar(offset) if self._replaying_ else _BrokerAPI_.receive_update_bar(self, offset)
+
+    def receive_update_tick(self, offset: int = 1):
+        """Pops a tick from the replay or from the broker."""
+        return super().receive_update_tick(offset) if self._replaying_ else _BrokerAPI_.receive_update_tick(self, offset)
+
+    def receive_update_order(self, offset: int = 1):
+        """Pops an order from the replay or from the broker."""
+        return super().receive_update_order(offset) if self._replaying_ else _BrokerAPI_.receive_update_order(self, offset)
+
+    def receive_update_position(self, offset: int = 1):
+        """Pops a position from the replay or from the broker."""
+        return super().receive_update_position(offset) if self._replaying_ else _BrokerAPI_.receive_update_position(self, offset)
+
+    def receive_update_position_trade(self, offset: int = 1) -> tuple:
+        """Pops a position and its trade from the replay or from the broker."""
+        return super().receive_update_position_trade(offset) if self._replaying_ else _BrokerAPI_.receive_update_position_trade(self, offset)
+
+    def receive_update_trade(self, offset: int = 1):
+        """Pops a trade from the replay or from the broker."""
+        return super().receive_update_trade(offset) if self._replaying_ else _BrokerAPI_.receive_update_trade(self, offset)
+
+    def receive_update_denied(self, offset: int = 1) -> tuple:
+        """Pops a refusal from the replay or from the broker."""
+        return super().receive_update_denied(offset) if self._replaying_ else _BrokerAPI_.receive_update_denied(self, offset)
+
+    def receive_update_margin_call(self, offset: int = 1) -> tuple:
+        """Pops a margin call from the broker."""
+        return _BrokerAPI_.receive_update_margin_call(self, offset)
+
+    def send_action(self, action) -> None:
+        """Sends an action to the simulated broker, unless the crash came first.
+
+        Args:
+            action: The action.
+        """
+        if self._severed_ and self._trading_(action): return
+        _BrokerAPI_.send_action(self, action)
+
+    @staticmethod
+    def _watched_(name: str) -> str:
+        """Returns the attribute in which the broker side keeps a price target, such as `_bid_above_` for `BidAboveTarget`."""
+        return f"_{name[:3].lower()}_{name[3:].removesuffix('Target').lower()}_"
+
+    def _disarm_(self) -> None:
+        """Takes back every price target the broker side watches."""
+        for executor in self._executors_ or [self]:
+            executor._ask_above_ = executor._ask_below_ = executor._bid_above_ = executor._bid_below_ = None
+            executor._arm_version_ += 1
+
+    def _reaching_(self) -> bool:
+        """Tells whether the current tick has reached a price target the strategy is still to be told about, which it is after the bar the tick closed."""
+        executor = self._executors_[self._running_] if self._executors_ else self
+        ask, bid = executor._tick_.Ask.Price, executor._tick_.Bid.Price
+        above, below = ((ask, executor._ask_above_), (bid, executor._bid_above_)), ((ask, executor._ask_below_), (bid, executor._bid_below_))
+        return any(target is not None and price >= target for price, target in above) or any(target is not None and price <= target for price, target in below)
+
+    def _process_actions_(self, actions: list, terminated: bool = False) -> None:
+        """Sends a cycle's actions, then crashes or restarts the strategy when its moment has come.
+
+        Args:
+            actions: The actions.
+            terminated: Whether the strategy has terminated.
+        """
+        running = self._engine_.System.At.Name == "Execution" and not terminated
+        if not self._mute_:
+            crash = running and not self._replaying_ and bool(self._downs_) and self.now() >= self._downs_[0][0]
+            self._severed_ = crash and self._lost_
+            super()._process_actions_(actions, terminated)
+            if crash: self._crash_(actions)
+            return
+        for action in self._offset_(actions):
+            self._intercept_(action)
+            if not action.ActionID.name.endswith("Target"): continue
+            # The strategy that stays connected keeps moving its price targets, which trade nothing by themselves
+            key, price = (self._lane_at_(action.Security).Index if self._several_ else 0, action.ActionID.name), action.Ask if hasattr(action, "Ask") else action.Bid
+            if price is None: self._told_.pop(key, None)
+            if price is None or price != self._told_.get(key): _BrokerAPI_.send_action(self, action)
+        if self._uids_ or self._uid_queue_: return
+        down, up = self._downs_[0]
+        if self._hand_ is not None and self.now() >= down + (up - down) / 2:
+            book = self.book
+            hand, self._hand_ = self._hand_(sorted(book.BuyPositions + book.SellPositions, key=lambda position: position.UID)), None
+            _BrokerAPI_.send_action(self, hand)
+        elif self.now() >= up and not self._reaching_(): self._restart_()
+
+    def _crash_(self, actions: list) -> None:
+        """Freezes the last snapshot and leaves the strategy connected with its actions refused from here on.
+
+        Args:
+            actions: The actions of the cycle the crash interrupts; the ones that never left are answered as refused.
+        """
+        self._latest_ = self.Snapshots[-1]
+        self._saved_ = json.loads(self._latest_["State"])
+        self._known_ |= {trade.UID for lane in self.lanes for trade in lane.Book.BuyTrades + lane.Book.SellTrades}
+        self._mute_, self._intercepted_, self._fallen_, self._told_ = True, [], self.now(), {}
+        if self._severed_:
+            for action in actions:
+                if self._trading_(action): self._queue_(UpdateID.Denied, self._lane_at_(action.Security).Index if self._several_ else 0, (action.ActionID, "Recovery"), True)
+        self._severed_ = False
+
+    def _restart_(self) -> None:
+        """Replaces the strategy with a new one that recovers from the snapshot and the broker's records, as a relaunched process does."""
+        self._downs_.pop(0)
+        self.Expected.append(self._state_())
+        self.Wanted.append(self._wanted_())
+        frames = [{name: market.dataframe() for name, market in lane.Markets.items()} for lane in self.lanes]
+        system = self._engine_.System
+        self._mute_, self._intercepted_, self._targets_, self._missed_, self._last_bar_ = False, [], {}, [], {}
+        self._disarm_()
+        self._assemble_()
+        SystemAPI._connect_(self)
+        for lane, executor in zip(self.lanes, self._executors_ or [self]):
+            executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator, lane.Book
+            if executor is not self: executor.ledger = self.ledger
+            # The handshake of a restart brings the account and the security again
+            lane.Book.Account, lane.Book.Security = self.account, lane.Security
+            lane.Strategy.Recording, lane.Strategy.Signals, lane.Strategy._long_bars_, lane.Strategy._short_bars_ = False, [], 0, 0
+        self.ledger.Account = self.account
+        self._engine_ = self._lifecycle_(system)
+        for index in reversed(range(len(self.lanes))):
+            self._enter_(index)
+            self._initialize_(self._split_(index, frames[index]))
+        self._recover_()
+
+    def _replayed_(self, event: dict) -> None:
+        """Notes the name of a replayed event, then queues it.
+
+        Args:
+            event: The event.
+        """
+        self.Replayed.append(event["Update"])
+        super()._replayed_(event)
+
+    def _resume_(self) -> list:
+        """Takes the state the recovery arrived at, then chooses what is sent as the policy says."""
+        self.Recovered.append(self._state_())
+        self.Refused.append(self._wanted_())
+        actions = super()._resume_()
+        self.Sent += [action.ActionID.name for action in actions if self._trading_(action)]
+        return actions
+
+    def _wanted_(self) -> list[dict]:
+        """Returns the actions wanted while down, each security's in the order it wanted them; between two securities there is no order to keep."""
+        return self._plainly_(sorted((action.record() for action in self._intercepted_), key=lambda record: str(record.get("Security"))))
+
+    @classmethod
+    def _plainly_(cls, value):
+        """Rounds every number in a record to ten significant digits, under which two ways of summing the same figures agree.
+
+        Args:
+            value: The record, or any part of it.
+        """
+        if isinstance(value, dict): return {key: cls._plainly_(each) for key, each in value.items()}
+        if isinstance(value, (list, tuple)): return [cls._plainly_(each) for each in value]
+        return float(f"{value:.10g}") if isinstance(value, float) else value
+
+    def _state_(self) -> dict:
+        """Returns what must be the same in both strategies: machines, memory, positions, orders, last bars, the trades since the crash and the balance.
+
+        The running P&L of an open position is left out: the broker reports it again with the next change of the position.
+        """
+        state, floating = self._saved_state_(), ("GrossPnL", "SpreadPnL", "NetPnL", "SwapPnL", "CommissionPnL", "UsedMargin", "Comment", "Label")
+        for lane in state["Lanes"]:
+            lane["Positions"] = [{key: value for key, value in record.items() if key not in floating} for record in lane["Positions"]]
+            lane["Orders"] = [{key: value for key, value in record.items() if key not in floating} for record in lane["Orders"]]
+        # A broker's deal does not tell when the volume it closed was opened, so the entry time of a position opened in parts cannot be recovered
+        trades = [trade for lane in self.lanes for trade in lane.Book.BuyTrades + lane.Book.SellTrades if trade.UID not in self._known_]
+        state["Trades"] = [self._plain_record_(trade, ("UID", "Position", "Direction", "ExitTimestamp", "EntryPrice", "ExitPrice", "Volume", "NetPnL")) for trade in sorted(trades, key=lambda trade: trade.UID)]
+        state["Balance"] = self.account.Balance
+        return self._plainly_(state)
+
+def _run_(patch, strategy, parameters: dict, start: str, stop: str, *downs: tuple, ticker: str = "EURUSD", timeframe: str = "H1", account: tuple = ("EUR", 10000.0, 30.0, None), **kwargs) -> _DowntimeAPI_:
+    """Runs a strategy that goes down for a while and returns it at the end of the window.
+
+    Args:
+        patch: The fixture that puts the laboratory in place of the clock, the snapshots' table and the broker.
+        strategy: The strategy class.
+        parameters: Its parameters.
+        start: The first day.
+        stop: The last day.
+        *downs: When it crashes and when it is restarted, for each downtime.
+        ticker: The traded security, or several separated by commas.
+        timeframe: The chart's timeframe.
+        account: The account's currency, balance, leverage and bridge currency.
+        **kwargs: The other arguments of the downtime.
+    """
+    with PostgresDatabaseAPI(database="Quant") as db:
+        securities = [SecurityAPI(Provider="Spotware", Ticker=each, db=db, autoload=True) for each in ticker.split(",")]
+        chart = TimeframeAPI(UID=timeframe, db=db, autoload=True)
+    setup = dict(resolution=MISSING, start=start, stop=stop, account=account, spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING))
+    system = _DowntimeAPI_(setup=setup, strategy=strategy, security=securities if len(securities) > 1 else securities[0], timeframe=chart, parameters=Parameter(parameters, "Downtime.yml"), downs=downs, **kwargs)
+    patch.setattr(Realtime, "utc_now", system.now)
+    patch.setattr(Realtime, "SnapshotAPI", lambda db, **record: system.keep(**record))
+    patch.setattr(Realtime, "BrokerAPI", type("_ClientAPI_", (), {"__init__": lambda self, database: None, "client": system.client, "read": system.read}))
+    with system: system.run()
+    return system
+
+def _script_(*steps: str) -> dict:
+    """Returns the parameters of a scripted strategy that runs the given steps."""
+    return {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"]}}
+
+def _at_(day: int, hour: int) -> datetime:
+    """Returns an hour of January 2023, the month every scenario runs in."""
+    return datetime(2023, 1, day, hour)
+
+@pytest.fixture(scope="module", autouse=True)
+def tape() -> None:
+    """Skips the module when the database or the tape of its securities is unavailable."""
+    try:
+        with PostgresDatabaseAPI(database="Quant") as db:
+            missing = [ticker for ticker in ("EURUSD", "USDJPY") if TapeAPI.first(db, SecurityAPI(Provider="Spotware", Ticker=ticker, db=db, autoload=True).UID) is None]
+    except Exception as error: pytest.skip(f"Quant database unavailable · {error}")
+    if missing: pytest.skip(f"No tape · {' · '.join(missing)}")
+
+def _agree_(system: _DowntimeAPI_) -> None:
+    """Checks that the recovered strategy is where the one that stayed connected is and that nothing was lost or booked twice by the end of the run."""
+    assert system.Recovered and not system._downs_, "The strategy never went down or never came back"
+    # The broker itself may have refused an action, which the strategy that stayed connected was told; the recovery tells every refusal at once
+    assert [name for name in system.Replayed if name != "Denied"] == [name for name in system.Missed if name != "Denied"]
+    assert system.Replayed.count("Denied") >= system.Missed.count("Denied")
+    assert system.Refused == system.Wanted
+    assert system.Recovered == system.Expected
+    closed = [deal for deal in system.Deals if deal["Closing"]]
+    booked = {trade.UID for lane in system.lanes for trade in lane.Book.BuyTrades + lane.Book.SellTrades}
+    assert booked == {deal["DealID"] for deal in closed} - system._known_
+    net = sum(deal["GrossPnL"] + deal["ClosingCommission"] + deal["SwapPnL"] for deal in closed)
+    assert system.account.Balance == pytest.approx(system._setup_["account"][1] + net, abs=1e-6)
+
+# Each scenario: the script, when the strategy is down, what the broker does meanwhile and the other arguments of the downtime
+SCENARIOS = {
+    "nothing happened": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), [], {}),
+    "stop loss": (("2 Sell 10000 Stop 30 Target 400",), _at_(9, 5), _at_(10, 20), ["StopLossSellPosition"], {}),
+    "take profit": (("2 Buy 10000 Stop 200 Target 20",), _at_(9, 4), _at_(9, 20), ["TakeProfitBuyPosition"], {}),
+    "close by hand": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), ["ClosedBuyPosition"], {"hand": lambda positions: CloseBuyPositionActionAPI(PositionID=positions[0].UID)}),
+    "partial close by hand": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), ["DecreasedBuyPositionVolume"], {"hand": lambda positions: DecreaseBuyPositionVolumeActionAPI(PositionID=positions[0].UID, Volume=4000.0)}),
+    "stop moved by hand": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), ["ModifiedBuyPositionStopLoss"], {"hand": lambda positions: ModifyBuyPositionStopLossActionAPI(PositionID=positions[0].UID, StopLoss=round(positions[0].EntryPrice.Price - 0.005, 5))}),
+    "stop-out": (("2 Sell 900000",), _at_(9, 5), _at_(10, 20), ["MarginCallSellPosition"], {"account": ("EUR", 10000.0, 100.0, None)}),
+    "pending order filled": (("2 SellLimit 10000 30 Stop 200 Target 400",), _at_(9, 5), _at_(10, 20), ["FilledSellLimitOrder", "OpenedSellPosition"], {}),
+    "pending order expired": (("2 BuyLimit 10000 300 Expiry 300",), _at_(9, 4), _at_(9, 20), ["ExpiredBuyLimitOrder"], {}),
+    "open sent without its answer": (("2 Buy 10000 Stop 200",), _at_(9, 3), _at_(9, 15), ["OpenedBuyPosition"], {}),
+    "open sent without its answer, stopped since": (("2 Buy 10000 Stop 10",), _at_(9, 3), _at_(9, 15), ["OpenedBuyPosition", "StopLossBuyPosition"], {}),
+    "close sent without its answer": (("2 Buy 10000 Stop 200", "5 Close P1"), _at_(9, 6), _at_(9, 15), ["ClosedBuyPosition"], {}),
+    "increase by hand": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), ["IncreasedBuyPositionVolume"], {"hand": lambda positions: IncreaseBuyPositionVolumeActionAPI(PositionID=positions[0].UID, Volume=15000.0)}),
+    "increase sent without its answer, stopped since": (("2 Sell 10000 Stop 30 Target 400", "5 Increase P1 15000"), _at_(9, 6), _at_(10, 20), ["IncreasedSellPositionVolume", "StopLossSellPosition"], {}),
+    "decrease sent without its answer, stopped since": (("2 Sell 10000 Stop 30 Target 400", "5 Decrease P1 4000"), _at_(9, 6), _at_(10, 20), ["DecreasedSellPositionVolume", "StopLossSellPosition"], {}),
+    "stop moved without its answer": (("2 Sell 10000 Stop 60 Target 400", "5 StopLoss P1 200"), _at_(9, 6), _at_(9, 15), ["ModifiedSellPositionStopLoss"], {}),
+    "stop moved without its answer, stopped since": (("2 Sell 10000 Stop 200 Target 400", "5 StopLoss P1 25"), _at_(9, 6), _at_(10, 20), ["ModifiedSellPositionStopLoss", "StopLossSellPosition"], {}),
+    "target moved without its answer, closed by hand since": (("2 Buy 10000 Stop 200 Target 400", "5 TakeProfit P1 300"), _at_(9, 6), _at_(9, 15), ["ModifiedBuyPositionTakeProfit", "ClosedBuyPosition"], {"hand": lambda positions: CloseBuyPositionActionAPI(PositionID=positions[0].UID)}),
+    "stop move that never left, stopped since": (("2 Sell 10000 Stop 30 Target 400", "5 StopLoss P1 200"), _at_(9, 6), _at_(10, 20), ["StopLossSellPosition"], {"lost": True}),
+    "close that never left, stopped since": (("2 Sell 10000 Stop 30 Target 400", "5 Close P1"), _at_(9, 6), _at_(10, 20), ["StopLossSellPosition"], {"lost": True}),
+    "pending order moved without its answer, filled since": (("2 SellLimit 10000 300 Stop 200 Target 400", "5 Move O1 30"), _at_(9, 6), _at_(10, 20), ["ModifiedSellLimitOrderLimitPrice", "FilledSellLimitOrder", "OpenedSellPosition"], {}),
+    "order sent without its answer": (("2 BuyLimit 10000 300",), _at_(9, 3), _at_(9, 15), ["OpenedBuyLimitOrder"], {}),
+    "order sent without its answer, filled since": (("2 BuyLimit 10000 10 Stop 200 Target 400",), _at_(9, 3), _at_(9, 20), ["OpenedBuyLimitOrder", "FilledBuyLimitOrder", "OpenedBuyPosition"], {}),
+    "order sent without its answer, filled and stopped since": (("2 BuyLimit 10000 5 Stop 8 Target 400",), _at_(9, 3), _at_(9, 20), ["OpenedBuyLimitOrder", "FilledBuyLimitOrder", "OpenedBuyPosition", "StopLossBuyPosition"], {}),
+    "order sent without its answer, expired since": (("2 BuyLimit 10000 300 Expiry 300",), _at_(9, 3), _at_(9, 15), ["OpenedBuyLimitOrder", "ExpiredBuyLimitOrder"], {}),
+    "open that never left": (("2 Buy 10000 Stop 200",), _at_(9, 3), _at_(9, 15), [], {"lost": True}),
+    "close that never left": (("2 Buy 10000 Stop 200", "5 Close P1"), _at_(9, 6), _at_(9, 15), [], {"lost": True}),
+    "order that never left": (("2 BuyLimit 10000 300",), _at_(9, 3), _at_(9, 15), [], {"lost": True})
+}
+
+@pytest.mark.parametrize("label", SCENARIOS)
+def test_a_restarted_strategy_arrives_where_one_that_stayed_connected_is(monkeypatch, label):
+    """Whatever the broker did while the strategy was down, the recovery replays exactly that and the strategy ends in the same states, with the same memory, book and balance."""
+    steps, down, up, missed, extra = SCENARIOS[label]
+    system = _run_(monkeypatch, ScriptStrategyAPI, _script_(*steps), "2023-01-09", "2023-01-14", (down, up), **extra)
+    assert system.Missed == missed
+    assert system.Replayed.count("Denied") == (1 if extra.get("lost") else 0)
+    _agree_(system)
+
+@pytest.mark.parametrize("policy, entry, leave", [("Wait", [], ["CloseBuyPosition"]), ("Act", ["OpenBuyPosition"], ["CloseBuyPosition"]), ("Alert", [], [])])
+def test_the_policy_decides_which_signals_of_the_downtime_are_sent(monkeypatch, policy, entry, leave):
+    """An entry signal seen while down is sent only under `Act` and an exit signal under every policy but `Alert`."""
+    entered = _run_(monkeypatch, ScriptStrategyAPI, _script_("8 Buy 10000 Stop 100"), "2023-01-09", "2023-01-14", (_at_(9, 5), _at_(9, 15)), policy=policy)
+    left = _run_(monkeypatch, ScriptStrategyAPI, _script_("2 Buy 10000 Stop 200", "8 Close P1"), "2023-01-09", "2023-01-14", (_at_(9, 5), _at_(9, 15)), policy=policy)
+    for system in (entered, left): _agree_(system)
+    assert [action["ActionID"] for action in entered.Wanted[0]] == ["OpenBuyPosition"] and entered.Sent == entry
+    assert [action["ActionID"] for action in left.Wanted[0]] == ["CloseBuyPosition"] and left.Sent == leave
+
+@pytest.mark.parametrize("steps, sent", [(("6 Buy 10000 Stop 100", "9 Sell 20000 Stop 100"), "OpenSellPosition"), (("6 Buy 10000 Stop 100", "8 Sell 20000 Stop 100", "10 Buy 30000 Stop 100"), "OpenBuyPosition")])
+def test_only_the_last_entry_of_the_downtime_is_sent(monkeypatch, steps, sent):
+    """A strategy that wanted to buy and then to sell while down opens only what it wanted last, never both sides at once."""
+    system = _run_(monkeypatch, ScriptStrategyAPI, _script_(*steps), "2023-01-09", "2023-01-14", (_at_(9, 5), _at_(9, 15)), policy="Act")
+    _agree_(system)
+    assert len(system.Wanted[0]) == len(steps) and system.Sent == [sent]
+
+def test_an_entry_left_from_the_downtime_gives_way_to_the_one_of_the_first_bar_after_it(monkeypatch):
+    """When the first bar after the restart asks for another entry, only that one is sent, not both in the same cycle."""
+    system = _run_(monkeypatch, ScriptStrategyAPI, _script_("8 Buy 10000 Stop 100", "15 Sell 20000 Stop 100"), "2023-01-09", "2023-01-14", (_at_(9, 5), _at_(9, 15)), policy="Act")
+    _agree_(system)
+    assert system.Sent == ["OpenBuyPosition"]
+    assert [(deal["Direction"], deal["Volume"]) for deal in system.Deals if not deal["Closing"]] == [("Sell", 20000.0)]
+
+# Each case: the strategy, its securities, the chart, the window and when the strategy is down
+STRATEGIES = {
+    "a target crossed and a partial close wanted": (Rule.TestStrategyAPI, "EURUSD", "H1", "2023-01-09", "2023-01-14", _at_(11, 13), _at_(12, 13)),
+    "a position replaced, stopped and a target crossed": (Rule.TestStrategyAPI, "EURUSD", "H1", "2023-01-09", "2023-01-14", _at_(12, 9), _at_(13, 9)),
+    "a week of a trend strategy": (TrendStrategyAPI, "EURUSD", "H1", "2023-01-09", "2023-02-14", _at_(18, 9), _at_(25, 9)),
+    "two securities": (Rule.TestStrategyAPI, "EURUSD,USDJPY", "H1", "2023-01-09", "2023-01-14", _at_(10, 3), _at_(11, 3))
+}
+
+@pytest.mark.parametrize("label", STRATEGIES)
+def test_a_real_strategy_recovers_with_the_memory_it_would_have_had(monkeypatch, label):
+    """Strategies with indicators, price targets and several securities want the same actions and hold the same memory after a recovery."""
+    strategy, ticker, timeframe, start, stop, down, up = STRATEGIES[label]
+    _agree_(_run_(monkeypatch, strategy, copy.deepcopy(strategy.Defaults["Realtime"]), start, stop, (down, up), ticker=ticker, timeframe=timeframe))
+
+def test_a_second_crash_before_the_next_bar_forgets_nothing(monkeypatch):
+    """A strategy that crashes again before any bar closes since its recovery still replays, at the second restart, the bars it missed."""
+    downs = ((_at_(9, 5), datetime(2023, 1, 9, 5, 20)), (datetime(2023, 1, 9, 5, 25), _at_(9, 15)))
+    system = _run_(monkeypatch, ScriptStrategyAPI, _script_("2 Sell 10000 Stop 30 Target 400", "8 Buy 10000 Stop 100", "20 Sell 10000 Stop 100"), "2023-01-09", "2023-01-14", *downs)
+    assert len(system.Recovered) == 2 and system.Recovered[1]["Lanes"][0]["Memory"]["Count"] > system.Recovered[0]["Lanes"][0]["Memory"]["Count"] + 5
+    _agree_(system)
+
+def test_a_bar_closed_in_the_millisecond_of_the_crash_comes_before_the_stop_that_followed(monkeypatch):
+    """Two securities reopen the week in the same millisecond: the crash comes after the first one's bar, and the other's is still told before its stop loss."""
+    system = _run_(monkeypatch, TrendStrategyAPI, copy.deepcopy(TrendStrategyAPI.Defaults["Realtime"]), "2023-06-12", "2023-06-21", (datetime(2023, 6, 18), datetime(2023, 6, 18, 22)), ticker="GBPUSD,AUDUSD", policy="Act")
+    assert system.Missed == ["StopLossSellPosition"]
+    _agree_(system)
+
+def _theirs_(system: _DowntimeAPI_) -> dict:
+    """Returns the records of a run as another deployment's on the same account: under its own label and with identifiers of its own."""
+    shift = {"DealID", "OrderID", "PositionID"}
+    return {name: [{key: value + 10000000 if key in shift and value is not None else "Neighbor" if key == "Label" else value for key, value in row.items()} for row in rows] for name, rows in system.Picture.items()}
+
+def test_two_deployments_on_one_account_recover_without_touching_each_other(monkeypatch):
+    """Two deployments that were down together each find only their own positions, orders and trades in the account's records, and end as if they were alone on it."""
+    scripts = (("2 Sell 10000 Stop 30 Target 400", "3 BuyLimit 10000 300"), ("2 Buy 20000 Stop 200 Target 20", "4 SellLimit 20000 30 Stop 200"))
+    run = lambda steps, others=None: _run_(monkeypatch, ScriptStrategyAPI, _script_(*steps), "2023-01-09", "2023-01-14", (_at_(9, 5), _at_(10, 20)), others=others)
+    alone = [run(steps) for steps in scripts]
+    for system in alone: _agree_(system)
+    assert all(system.Missed and system.Picture["Orders"] + system.Picture["Positions"] for system in alone)
+    for steps, system, neighbor in zip(scripts, alone, reversed(alone)):
+        beside = run(steps, _theirs_(neighbor))
+        _agree_(beside)
+        assert beside.Replayed == system.Replayed and beside.Recovered == system.Recovered and beside.Deals == system.Deals

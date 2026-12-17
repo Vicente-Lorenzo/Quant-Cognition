@@ -1992,6 +1992,19 @@ class SystemAPI(ServiceAPI, ABC):
             Label=record["Label"]
         )
 
+    @staticmethod
+    def _last_bar_time_(market: MarketAPI) -> Union[str, None]:
+        """Returns the opening time of the last bar a market holds, as ISO text, or `None` for an empty market.
+
+        A market that closed no bar since it started holds its warmup, whose last bar is where a restart has to resume from.
+
+        Args:
+            market: The market.
+        """
+        if market.Bar is not None: return market.Bar.Timestamp.DateTime.isoformat()
+        frame, column = market.dataframe(), str(BarAPI.ID.Timestamp)
+        return frame[column][-1].isoformat() if frame.height and column in frame.columns else None
+
     def _lane_state_(self, lane: LaneAPI) -> dict:
         """Captures a lane's state: its machines' states, its strategy's memory, its open positions and orders and the last bar of each market.
 
@@ -2007,8 +2020,28 @@ class SystemAPI(ServiceAPI, ABC):
             "Memory": lane.Strategy.memory(),
             "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
             "Orders": [self._plain_record_(order, ("UID", "Direction", "OrderType", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp", "Label")) for order in orders],
-            "Bars": {name: market.Bar.Timestamp.DateTime.isoformat() if market.Bar is not None else None for name, market in lane.Markets.items()}
+            "Bars": {name: self._last_bar_time_(market) for name, market in lane.Markets.items()}
         }
+
+    def _lifecycle_(self, system: MachineAPI) -> LifecycleAPI:
+        """Builds the engine that runs the machines of every lane's strategy and of the portfolio.
+
+        Args:
+            system: The system machine, a new one or the one of the engine being replaced.
+
+        Returns:
+            The engine, its strategy machines at their first states.
+        """
+        first = self.lanes[0].Strategy
+        return LifecycleAPI(
+            system_machine=system,
+            strategy_machine=first.strategy_management(),
+            signal_machine=first.signal_management(),
+            risk_machine=first.risk_management(),
+            portfolio_machine=self.portfolio.portfolio_management() if self.portfolio is not None else None,
+            lanes=[(lane.Strategy.strategy_management(), lane.Strategy.signal_management(), lane.Strategy.risk_management()) for lane in self.lanes[1:]],
+            tags=[lane.Ticker for lane in self.lanes] if self._several_ else ()
+        )
 
     def capture(self) -> dict:
         """Captures the state of the run, from which `restore` can bring it back.
@@ -2082,17 +2115,7 @@ class SystemAPI(ServiceAPI, ABC):
             strategy.Recording, strategy.Signals = old.Recording, old.Signals
             lane.Strategy = strategy
         self.strategy = self.lanes[self._lane_].Strategy
-        portfolio = self.portfolio.portfolio_management() if self._engine_.Portfolio is not None else None
-        first = self.lanes[0].Strategy
-        engine = LifecycleAPI(
-            system_machine=self._engine_.System,
-            strategy_machine=first.strategy_management(),
-            signal_machine=first.signal_management(),
-            risk_machine=first.risk_management(),
-            portfolio_machine=portfolio,
-            lanes=[(lane.Strategy.strategy_management(), lane.Strategy.signal_management(), lane.Strategy.risk_management()) for lane in self.lanes[1:]],
-            tags=[lane.Ticker for lane in self.lanes] if self._several_ else ()
-        )
+        engine = self._lifecycle_(self._engine_.System)
         engine.focus(self._lane_)
         self._engine_ = engine
         self.restore(state, book=False)
@@ -2127,17 +2150,8 @@ class SystemAPI(ServiceAPI, ABC):
             lane.Strategy.Signals = []
             lane.Strategy._long_bars_ = 0
             lane.Strategy._short_bars_ = 0
-        portfolio = self.portfolio.portfolio_management() if self.portfolio is not None else None
-        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = portfolio is not None, [], None, None, [None] * len(self.lanes)
-        engine = LifecycleAPI(
-            system_machine=self.system_management(),
-            strategy_machine=self.strategy.strategy_management(),
-            signal_machine=self.strategy.signal_management(),
-            risk_machine=self.strategy.risk_management(),
-            portfolio_machine=portfolio,
-            lanes=[(lane.Strategy.strategy_management(), lane.Strategy.signal_management(), lane.Strategy.risk_management()) for lane in self.lanes[1:]],
-            tags=[lane.Ticker for lane in self.lanes] if self._several_ else ()
-        )
+        engine = self._lifecycle_(self.system_management())
+        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, [], None, None, [None] * len(self.lanes)
         self._engine_ = engine
         self._wire_(engine)
         self._shutdown_ = False

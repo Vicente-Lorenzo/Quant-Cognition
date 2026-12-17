@@ -43,7 +43,7 @@ from Library.System.Lane import LaneAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import ContractAPI, CommissionMode, SwapMode, TradingMode
 from Library.Universe.Security import SecurityAPI
-from Library.Utility.Datetime import epoch_to_datetime, timestamp_to_datetime, utc_now, Weekday
+from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime, timestamp_to_datetime, utc_now, Weekday
 from Library.Utility.File import PruneAPI
 from Library.Utility.Profiler import timer
 from Library.Utility.Typing import MISSING, Missing
@@ -186,11 +186,17 @@ class RealtimeAPI(SystemAPI):
         self._recovering_: bool = False
         self._restored_: bool = False
         self._missed_: list = []
+        self._agenda_: deque = deque()
+        self._tapes_: dict = {}
+        self._reached_: Union[datetime, None] = None
+        self._horizon_: Union[datetime, None] = None
+        self._crossings_: int = 0
+        self._fired_: dict = {}
         self._last_bar_: dict = {}
         self._intercepted_: list = []
         self._pending_: list = []
         self._targets_: dict = {}
-        self._rates_: dict = {}
+        self._live_rates_: dict = {}
 
     def _connect_(self) -> None:
         """Binds the shared memory and opens the database, then connects the system.
@@ -317,22 +323,22 @@ class RealtimeAPI(SystemAPI):
     def receive_update_id(self) -> UpdateID:
         """Reads the next update's identifier.
 
-        Queued updates, which a recovery prepared, come first. Once they are done the actions that were wanted meanwhile are
+        What a recovery has to replay comes first, one step at a time. Once it is done the actions that were wanted meanwhile are
         resumed, and later updates come from the cBot.
 
         Returns:
             The update.
         """
-        if self._uids_:
+        if self._uids_ or self._replay_next_():
             update_id, self._detached_ = self._uids_.popleft()
             self._replaying_ = True
             return update_id
         # Replayed updates are done: the actions wanted while down are decided now, before the first live update
         if self._restored_:
-            self._restored_ = False
+            self._restored_, self._tapes_ = False, {}
             self._pending_ = self._resume_() + self._pending_
             self._announced_ = True
-            self._log_.info(lambda: f"Recovery Operation: Completed · {len(self._intercepted_)} Actions Wanted While Down · {len(self._pending_)} To Send")
+            self._log_.info(lambda: f"Recovery Operation: Completed · {self._crossings_} Targets Crossed · {len(self._intercepted_)} Actions Wanted While Down · {len(self._pending_)} To Send")
             self._notify_(Severity.Info, f"Recovered · {len(self._intercepted_)} actions wanted while down · {len(self._pending_)} sent now")
         self._replaying_, self._detached_ = False, False
         self._last_update_data_ = self._receive_()
@@ -815,7 +821,7 @@ class RealtimeAPI(SystemAPI):
         Returns:
             The same tick, with its rates from the pair itself when the account asset is one of its assets, or the last live rates otherwise.
         """
-        ticker, asset, live = self.lanes[index].Security.Ticker, getattr(self.account, "Asset", None), self._rates_.get(index)
+        ticker, asset, live = self.lanes[index].Security.Ticker, getattr(self.account, "Asset", None), self._live_rates_.get(index)
         if tick.AskQuoteConversion is not None or tick.Ask is None or tick.Bid is None: return tick
         ask, bid = tick.Ask.Price, tick.Bid.Price
         if ticker.BaseAsset == asset: rates = (1.0, 1.0, 1.0 / bid, 1.0 / ask)
@@ -836,35 +842,75 @@ class RealtimeAPI(SystemAPI):
             for tick in {id(each): each for each in (point.AskTick, point.MidTick, point.BidTick) if each is not None}.values(): self._rate_(index, tick)
         return bar
 
-    def _crossed_(self, start: datetime, stop: datetime) -> list[dict]:
-        """Finds the price targets that were crossed while the run was down.
+    def _lane_tape_(self, lane: LaneAPI) -> Union[TapeAPI, None]:
+        """Returns the ticks of a lane's security while the run was down, read once; `None` when the security is not in the database.
 
         Args:
-            start: When the run went down.
-            stop: Now.
+            lane: The lane.
+        """
+        if lane.Security is None or lane.Security.UID is None: return None
+        if lane.Index not in self._tapes_: self._tapes_[lane.Index] = TapeAPI.read(self._db_, lane.Security.UID, self._reached_, self._horizon_, workers=1)
+        return self._tapes_[lane.Index]
+
+    def _closes_at_(self, index: int, moment: datetime) -> datetime:
+        """Returns when the platform reported the close of a bar, which is at the security's first tick from its end on.
+
+        Args:
+            index: The lane's position.
+            moment: The end of the bar.
 
         Returns:
-            One event per armed target that the lane's ticks reached, at the first tick that did.
+            The moment of that tick, or the end of the bar when no tick came yet.
         """
-        events = []
+        tape = self._lane_tape_(self.lanes[index])
+        if tape is None: return moment
+        first = int(np.searchsorted(tape.Stamps, datetime_to_epoch(moment)))
+        return epoch_to_datetime(int(tape.Stamps[first])) if first < tape.Stamps.size else moment
+
+    @staticmethod
+    def _target_price_(record: dict) -> Union[float, None]:
+        """Returns the price of a price-target record, `None` when the target is off.
+
+        Args:
+            record: The record of the action that set it.
+        """
+        return record["Ask"] if "Ask" in record else record["Bid"]
+
+    def _crossed_(self, start: datetime, stop: datetime) -> list[dict]:
+        """Finds the next armed price targets that the ticks of a span reached.
+
+        A target already told is not told again until the strategy moves it, for what it answers while down is refused and every later tick would ask again.
+
+        Args:
+            start: The start of the span.
+            stop: Its end, left out.
+
+        Returns:
+            One event per target reached at the first moment any was; empty when none was.
+        """
+        events, low, high = [], datetime_to_epoch(start), datetime_to_epoch(stop)
+        if low >= high: return events
         for lane in self.lanes:
-            armed = {name: record for name, record in (self._targets_.get(lane.Ticker) or {}).items() if record.get("Ask" if name.startswith("Ask") else "Bid") is not None}
-            if not armed or lane.Security is None or lane.Security.UID is None: continue
-            tape = TapeAPI.read(self._db_, lane.Security.UID, start, stop, workers=1)
-            if not tape.Stamps.size: continue
+            armed = {name: record for name, record in (self._targets_.get(lane.Ticker) or {}).items() if self._target_price_(record) not in (None, self._fired_.get((lane.Ticker, name)))}
+            tape = self._lane_tape_(lane) if armed else None
+            if tape is None: continue
+            first, last = np.searchsorted(tape.Stamps, (low, high))
             for name, record in armed.items():
-                price, side = (record["Ask"], tape.Asks) if name.startswith("Ask") else (record["Bid"], tape.Bids)
+                price, side = self._target_price_(record), tape.Asks[first:last] if name.startswith("Ask") else tape.Bids[first:last]
                 hits = np.flatnonzero(side >= price) if "Above" in name else np.flatnonzero(side <= price)
                 if not hits.size: continue
-                moment = epoch_to_datetime(int(tape.Stamps[hits[0]]))
-                tick = self._rate_(lane.Index, TickAPI(Security=lane.Security, Timestamp=moment, Ask=float(tape.Asks[hits[0]]), Bid=float(tape.Bids[hits[0]])))
+                index = first + hits[0]
+                moment = epoch_to_datetime(int(tape.Stamps[index]))
+                if events and moment > events[0]["Time"]: continue
+                if events and moment < events[0]["Time"]: events = []
+                tick = self._rate_(lane.Index, TickAPI(Security=lane.Security, Timestamp=moment, Ask=float(tape.Asks[index]), Bid=float(tape.Bids[index])))
                 events.append({"Time": moment, "Ticker": lane.Ticker, "Update": name, "Position": None, "Trade": None, "Order": None, "Action": None, "Tick": tick})
         return events
 
     def _split_(self, index: int, warmups: dict) -> dict:
         """Splits a lane's warmup frames at the last bar the snapshot saw.
 
-        Bars before it are the warmup; later ones are queued to be replayed as missed.
+        Bars before it are the warmup, the last of them each market's last bar; later ones are queued to be replayed as missed.
 
         Args:
             index: The lane's position.
@@ -885,7 +931,10 @@ class RealtimeAPI(SystemAPI):
             for row in frame.filter(pl.col(column) > mark).iter_rows(named=True):
                 bar = self._rated_(index, BarAPI.row(row, lane.Security, timeframe))
                 self._missed_.append((row[column] + timedelta(seconds=timeframe.Seconds or 0), index, name, bar))
-            if name == self._markets_[0].Name and kept[name].height: self._last_bar_[index] = BarAPI.row(kept[name].row(-1, named=True), lane.Security, timeframe)
+            if not kept[name].height: continue
+            # The stream that preceded the execution left a newer bar on the market; the replay starts from the one the snapshot saw
+            lane.Markets[name].Bar = self._rated_(index, BarAPI.row(kept[name].row(-1, named=True), lane.Security, timeframe))
+            if name == self._markets_[0].Name: self._last_bar_[index] = lane.Markets[name].Bar
         return kept
 
     def _trade_of_(self, lane: LaneAPI, record: dict) -> TradeAPI:
@@ -950,10 +999,10 @@ class RealtimeAPI(SystemAPI):
         self._queue_(update, lane.Index, args, True)
 
     def _replay_bars_(self, bars: list) -> None:
-        """Queues the bars missed while the run was down, with a final `Complete`.
+        """Queues the bars of one lane that closed together while the run was down, with a final `Complete`.
 
         Args:
-            bars: The missed bars, as `(time, lane, market name, bar)`.
+            bars: The bars, as `(time, lane, market name, bar)`.
         """
         for _, index, name, bar in bars:
             self._uids_.append((UpdateID.BarClosed, True))
@@ -962,12 +1011,36 @@ class RealtimeAPI(SystemAPI):
             if name == self._markets_[0].Name: self._last_bar_[index] = bar
         self._uids_.append((UpdateID.Complete, True))
 
+    def _replay_next_(self) -> bool:
+        """Queues what a recovery has to replay next: the price targets reached before the next broker event or bar, else that event or bar.
+
+        The targets are looked for one step at a time because the strategy moves them as it replays.
+
+        Returns:
+            `False` when nothing is left.
+        """
+        if not self._restored_: return False
+        moment = self._agenda_[0][0] if self._agenda_ else self._horizon_
+        if crossed := self._crossed_(self._reached_, moment):
+            self._reached_ = crossed[0]["Time"] + timedelta(milliseconds=1)
+            self._crossings_ += len(crossed)
+            for event in crossed:
+                self._fired_[(event["Ticker"], event["Update"])] = self._target_price_(self._targets_[event["Ticker"]][event["Update"]])
+                self._replayed_(event)
+            return True
+        if not self._agenda_: return False
+        moment, item = self._agenda_.popleft()
+        self._reached_ = max(self._reached_, moment)
+        if isinstance(item, list): self._replay_bars_(item)
+        else: self._replayed_(item)
+        return True
+
     def _recover_(self) -> None:
         """Brings a restarted run back to where it was.
 
         It checks the strategy's layout against the snapshot's, restores its state, reads the broker's records since the snapshot,
-        reconciles them and queues, in time order, the broker's events, the crossed targets and the missed bars, all of them
-        detached. A layout change or an inconsistency halts the deployment.
+        reconciles them and lines up, in time order, the broker's events and the missed bars, which replay detached together with the
+        price targets crossed between them. A layout change or an inconsistency halts the deployment.
         """
         self._recovering_ = False
         layout = self.layout()
@@ -979,33 +1052,32 @@ class RealtimeAPI(SystemAPI):
         with broker.client(self._settings_.account) as client: data = BrokerAPI.read(client, created - timedelta(days=1))
         symbols = {int(lane.Security.Symbol): lane.Ticker for lane in self.lanes}
         lots = {lane.Ticker: lane.Security.Contract.LotSize for lane in self.lanes}
+        points = {lane.Ticker: lane.Security.Contract.PointSize for lane in self.lanes}
         outbox = json.loads(self._latest_["Actions"]) if self._latest_["Actions"] else []
-        reconcile = ReconcileAPI(state=self._saved_, outbox=outbox, positions=data["Positions"], orders=data["Orders"], deals=data["Deals"], history=data["History"], symbols=symbols, lots=lots, label=self.label(), moment=utc_now())
+        reconcile = ReconcileAPI(state=self._saved_, outbox=outbox, positions=data["Positions"], orders=data["Orders"], deals=data["Deals"], history=data["History"], symbols=symbols, lots=lots, points=points, label=self.label(), moment=utc_now())
         events = reconcile.events(created)
         if reconcile.Problems: self._halt_(" · ".join(reconcile.Problems))
-        crossed = self._crossed_(created, utc_now())
-        bars = sorted(self._missed_, key=lambda item: (item[0], item[1]))
+        self._tapes_, self._fired_, self._crossings_ = {}, {}, 0
+        self._reached_, self._horizon_ = created, utc_now() + timedelta(milliseconds=1)
+        # A bar may have closed on another security in the very millisecond the run went down, so this tape starts there
+        bars = [(self._closes_at_(index, moment), index, name, bar) for moment, index, name, bar in sorted(self._missed_, key=lambda item: (item[1], item[0]))]
+        # The targets are looked for from the next millisecond on, since the strategy already answered the tick it went down on
+        self._reached_ += timedelta(milliseconds=1)
         # The account's balance already includes the trades closed while down, which replay as updates, so they are taken out to avoid counting them twice
         if self.account is not None: self.account.Balance -= sum(event["Trade"]["NetPnL"] for event in events if event["Trade"] is not None)
-        # Denials are replayed first; the other events and the missed bars are then merged in time order, bars before events at the same instant
-        denials = [event for event in events if event["Update"] == "Denied"]
-        for event in denials: self._replayed_(event)
-        queue = [(event["Time"], 1, event) for event in events + crossed if event["Update"] != "Denied"] + [(moment, 0, (moment, index, name, bar)) for moment, index, name, bar in bars]
+        # Denials are replayed first; the rest is merged in time order and, at the same instant, the answers to what was being sent come before the bars and the bars before the other events
+        queue = [(event["Time"], 0 if event["Deal"] < 0 else 2, event) for event in events if event["Update"] != "Denied"] + [(moment, 1, (moment, index, name, bar)) for moment, index, name, bar in bars]
+        self._agenda_ = deque((created, event) for event in events if event["Update"] == "Denied")
+        # The markets of one lane that close together are handed over as one; each lane is a group of its own, since its machines only see its own bars
         group = []
         for moment, kind, item in sorted(queue, key=lambda entry: (entry[0], entry[1])):
-            if kind == 0 and group and group[-1][0] != moment:
-                self._replay_bars_(group)
-                group = []
-            if kind == 0:
+            if kind == 1 and group and group[-1][:2] == item[:2]:
                 group.append(item)
                 continue
-            if group:
-                self._replay_bars_(group)
-                group = []
-            self._replayed_(item)
-        if group: self._replay_bars_(group)
+            group = [item] if kind == 1 else []
+            self._agenda_.append((moment, group or item))
         self._restored_ = True
-        self._log_.info(lambda: f"Recovery Operation: Restored · Down Since {created:%Y-%m-%d %H:%M:%S} · {len(events)} Broker Events · {len(crossed)} Targets Crossed · {len(bars)} Bars")
+        self._log_.info(lambda: f"Recovery Operation: Restored · Down Since {created:%Y-%m-%d %H:%M:%S} · {len(events)} Broker Events · {len(bars)} Bars")
         self._notify_(Severity.Info, f"Recovering · down since {created:%Y-%m-%d %H:%M} UTC · {len(events)} broker events · {len(bars)} bars to replay")
 
     def _intercept_(self, action: ActionAPI) -> None:
@@ -1018,7 +1090,9 @@ class RealtimeAPI(SystemAPI):
         """
         if action.ActionID in (ActionID.Complete, ActionID.Shutdown): return
         if action.ActionID.name.endswith("Target"):
-            self._targets_.setdefault(action.Security or self.lanes[0].Ticker, {})[action.ActionID.name] = action.record()
+            ticker, name = action.Security or self.lanes[0].Ticker, action.ActionID.name
+            record = self._targets_.setdefault(ticker, {})[name] = action.record()
+            if self._target_price_(record) is None: self._fired_.pop((ticker, name), None)
             return
         if not self._trading_(action): return
         self._intercepted_.append(action)
@@ -1029,18 +1103,32 @@ class RealtimeAPI(SystemAPI):
         """Rebuilds the price-target actions to arm again after a recovery."""
         return [ActionAPI.parse(record) for armed in self._targets_.values() for record in armed.values()]
 
+    @staticmethod
+    def _kind_(action: ActionAPI) -> tuple:
+        """Returns what an action is about, so that a later one about the same replaces it.
+
+        A security's market entries are all about the same whatever their direction: a strategy closes one before it opens the next, while sent together both would open.
+
+        Args:
+            action: The action.
+        """
+        name = "Entry" if action.ActionID in (ActionID.OpenBuyPosition, ActionID.OpenSellPosition) else action.ActionID.name
+        return name, getattr(action, "PositionID", None), getattr(action, "OrderID", None), action.Security
+
     def _resume_(self) -> list:
         """Chooses which of the actions wanted while the run was down to send now.
 
-        Only the latest of each kind is kept. The catch-up policy decides: `Wait` sends the actions that still apply to an open position
-        or order, `Act` sends the ones that open or increase too, and `Alert` sends none and warns. Price targets are always armed again.
+        Only the latest of each kind is kept, in the order they were wanted. The catch-up policy decides: `Wait` sends the actions that still apply to an open
+        position or order, `Act` sends the ones that open or increase too, and `Alert` sends none and warns. Price targets are always armed again.
 
         Returns:
             The actions.
         """
         policy, latest = CatchUp.parse(self._settings_.catch_up) or CatchUp.Wait, {}
         for action in self._intercepted_:
-            latest[(action.ActionID.name, getattr(action, "PositionID", None), getattr(action, "OrderID", None), action.Security)] = action
+            kind = self._kind_(action)
+            latest.pop(kind, None)
+            latest[kind] = action
         actions = []
         for action in latest.values():
             if GuardAPI.adds(action):
@@ -1150,8 +1238,9 @@ class RealtimeAPI(SystemAPI):
                 if not self._announced_:
                     self._announced_ = True
                     self._notify_(Severity.Info, "Started")
-                actions = self._guarded_(self._pending_ + actions)
-                self._pending_ = []
+                # What waited to be sent gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart
+                decided = {self._kind_(action) for action in actions}
+                actions, self._pending_ = self._guarded_([action for action in self._pending_ if self._kind_(action) not in decided] + actions), []
                 if not self._save_(actions):
                     for action in [action for action in actions if GuardAPI.adds(action)]: self._answer_(action, "Snapshot Unsaved")
                     actions = [action for action in actions if not GuardAPI.adds(action)]
@@ -1242,7 +1331,7 @@ class RealtimeAPI(SystemAPI):
                     warmups[name] = self._splice_(frame, stream)
                 if state.Bars:
                     close = state.Bars[-1].ClosePoint.BidTick
-                    self._rates_[index] = tuple(getattr(value, "Price", value) for value in (close.AskBaseConversion, close.BidBaseConversion, close.AskQuoteConversion, close.BidQuoteConversion))
+                    self._live_rates_[index] = tuple(getattr(value, "Price", value) for value in (close.AskBaseConversion, close.BidBaseConversion, close.AskQuoteConversion, close.BidQuoteConversion))
                 if self._saved_ is not None: warmups = self._split_(index, warmups)
                 self._initialize_(warmups)
                 state.Buffers.clear()
