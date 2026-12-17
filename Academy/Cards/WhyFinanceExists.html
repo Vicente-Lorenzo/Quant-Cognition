@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Academy</title>
+    <link rel="stylesheet" href="../Kit/Style.css">
+</head>
+<body>
+
+<section data-screen="Origin">
+    <h2>Seed now, harvest later</h2>
+    <div class="split">
+        <div class="stack">
+            <p>A farmer has land but no seed. A neighbor has spare seed that slowly rots in the barn.</p>
+            <p>Try both worlds. Where does the extra grain come from?</p>
+            <div id="worlds"></div>
+            <p class="small">This is a very old idea. Around 2000 BC in Mesopotamia, the normal commercial rate was already about 20% a year (Hudson, Biblical Archaeology Society, 2019).</p>
+        </div>
+        <div class="stack">
+            <div id="barn"></div>
+            <p class="moral" id="moral"></p>
+        </div>
+    </div>
+</section>
+
+<section data-screen="Guess">
+    <h2>The council wants cheap loans</h2>
+    <div class="split even">
+    <div class="question big">
+        <p>A village has 8 people with savings and 8 people with projects. Loans feel expensive, so the council sets a maximum interest rate of 2%. How many projects get money now?</p>
+        <button type="button" data-hint="Cheap for the borrower, yes. But what does the saver think of 2%?">More than before</button>
+        <button type="button" data-hint="Every loan needs two people to say yes. Does 2% change anyone's mind?">The same as before</button>
+        <button type="button" data-right="Right. On the next screen you can see why.">Fewer than before</button>
+    </div>
+    <div id="crowd"></div>
+    </div>
+</section>
+
+<section data-screen="Play">
+    <h2>Find the rate that brings them together</h2>
+    <div class="split">
+        <div class="stack">
+            <ol class="goals" id="goals"></ol>
+            <p id="story"></p>
+            <div id="rate"></div>
+            <p class="reply done" id="lesson" aria-live="polite" hidden></p>
+            <button type="button" class="action" id="onward" hidden>Next goal</button>
+        </div>
+        <div class="stack">
+            <div id="village"></div>
+            <div class="legend">
+                <span><i style="background: var(--first)"></i>saver with a loan</span>
+                <span><i style="background: var(--second); border-radius: 2px"></i>project with a loan</span>
+                <span><i style="border: 2px solid var(--ink-soft)"></i>says yes, but has no partner</span>
+                <span><i style="background: var(--idle)"></i>says no at this rate</span>
+            </div>
+            <div class="tiles" id="results"></div>
+        </div>
+    </div>
+</section>
+
+<section data-screen="Idea">
+    <h2>The interest rate is the price both sides accept</h2>
+    <div class="split">
+        <div class="stack">
+            <p>A saver asks to be paid for three things. Two are the same for every borrower. Which one tells them apart?</p>
+            <p>Now move inflation. Who pays more?</p>
+            <div id="inflation"></div>
+            <p class="moral" id="answer" hidden>Everyone pays more when inflation rises. Only risk tells the borrowers apart.</p>
+            <p class="small">Loans for one year, with example numbers.</p>
+        </div>
+        <div class="stack">
+            <p class="formula">rate ≈ waiting + inflation + risk</p>
+            <div id="parts"></div>
+            <div class="legend">
+                <span><i style="background: var(--first); border-radius: 2px"></i>waiting, 1%: I could use the money today</span>
+                <span><i style="background: var(--second); border-radius: 2px"></i>inflation: it will buy less later</span>
+                <span><i style="background: var(--third); border-radius: 2px"></i>risk: I may not get it back</span>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section data-screen="Business">
+    <h2>Finance moves money through time, and risk between people</h2>
+    <div class="stack">
+        <div id="businesses"></div>
+        <div class="split">
+            <dl class="facts" id="facts"></dl>
+            <div id="middle"></div>
+        </div>
+        <p class="small">A simplification to fix in Central Banks: a modern bank does not just pass savings on, it creates money when it lends (Bank of England, Quarterly Bulletin 2014 Q1). On what finance is for: Merton, A Functional Perspective of Financial Intermediation, 1995.</p>
+    </div>
+</section>
+
+<section data-screen="Check">
+    <h2>Check yourself</h2>
+    <div class="checks">
+        <div class="question">
+            <p>In the village, the rate jumps from 5% to 10%. What happens to the number of loans?</p>
+            <button type="button" data-hint="More savers say yes. How many projects can still pay 10%?">It goes up</button>
+            <button type="button" data-right="7 savers would lend, but only 3 projects can pay 10%.">It goes down</button>
+            <button type="button" data-hint="Think of a project that earns 8%. Does it still borrow?">It stays the same</button>
+        </div>
+        <div class="question">
+            <p>A bank pays savers 4% and charges 7%, on €400 for one year. Everyone repays. What does it earn, before costs?</p>
+            <button type="button" data-hint="That is what borrowers pay. The savers want their part.">€28</button>
+            <button type="button" data-hint="That is what the savers receive.">€16</button>
+            <button type="button" data-right="The gap is 3%, and 3% of €400 is €12.">€12</button>
+        </div>
+        <div class="question">
+            <p>Which one mainly moves risk, and not money through time?</p>
+            <button type="button" data-hint="The buyer gives money now and gets it back later. That is time.">A 5-year bond</button>
+            <button type="button" data-right="The fund pays a premium, and someone else takes the loss if shares fall.">A put option bought by a pension fund</button>
+            <button type="button" data-hint="Money now for a house, money back over years. That is time.">A home loan</button>
+        </div>
+        <details class="interview">
+            <summary>Interview: "What does finance actually do, and where does an exotics desk fit in?" Say your answer out loud, then open this.</summary>
+            <p>It moves money to where it earns more, and risk to whoever is better placed to hold it. An exotics desk does the second. It sells a client the payoff they need, hedges it with simpler products, and earns the difference if the hedge works.</p>
+        </details>
+    </div>
+</section>
+
+<section data-screen="Card">
+    <article class="pocket">
+        <div id="memory"></div>
+        <p class="idea">Finance moves money to where it is worth more, and risk to whoever can hold it.</p>
+        <p class="formula">rate ≈ waiting + inflation + risk</p>
+        <dl class="facts">
+            <dt>Who wants it</dt><dd>Savers with money to spare, and projects that need it now</dd>
+            <dt>What hurts</dt><dd>Borrowers who do not repay. A rate held too low: many ask, few lend</dd>
+        </dl>
+        <p class="mine"></p>
+    </article>
+</section>
+
+<script src="../Kit/List.js"></script>
+<script src="../Kit/Formulas.js"></script>
+<script src="../Kit/Draw.js"></script>
+<script>
+/* The pictures of this card. Every number is invented, and every loan in the village is €100 for one year. */
+
+const SAVERS = [1, 2, 3, 4, 5, 7, 9, 11];
+const PROJECTS = [14, 12, 10, 8, 6, 4, 3, 1];
+const euros = value => `€${Number(value.toFixed(1))}`;
+
+/** Origin: the same seed with and without a loan. */
+const Barn = {
+
+    /** Draws a pile of sacks, five to a row, growing upward from its base. */
+    pile(svg, x, base, count, color) {
+        for (let index = 0; index < count; index++) Draw.shape(svg, "rect", {
+            "x": x + (index % 5) * 22, "y": base - 20 - Math.floor(index / 5) * 22, "width": 20, "height": 20, "rx": 5, "fill": color});
+        Draw.shape(svg, "text", {"x": x, "y": base + 18, "class": "soft"}, `${count} sacks`);
+    },
+
+    /** Draws the place where the lent sacks were. */
+    gone(svg, x, base, count) {
+        for (let index = 0; index < count; index++) Draw.shape(svg, "rect", {
+            "x": x + (index % 5) * 22 + 1, "y": base - 19 - Math.floor(index / 5) * 22, "width": 18, "height": 18, "rx": 4, "fill": "none", "stroke": "var(--axis)", "stroke-width": 1.5});
+    },
+
+    /** Draws a field with nothing on it. */
+    land(svg, x) {
+        Draw.shape(svg, "rect", {"x": x, "y": 218, "width": 128, "height": 62, "rx": 8, "fill": "none", "stroke": "var(--axis)", "stroke-width": 1.5});
+        Draw.shape(svg, "text", {"x": x + 64, "y": 254, "class": "soft", "text-anchor": "middle"}, "empty land");
+    },
+
+    /** Draws an arrow with its label beside the middle. */
+    arrow(svg, fromX, fromY, toX, toY, label, shiftX, shiftY) {
+        Draw.shape(svg, "path", {"d": `M${fromX} ${fromY} L${toX} ${toY}`, "class": "flow"});
+        Draw.shape(svg, "circle", {"cx": toX, "cy": toY, "r": 4, "fill": "var(--ink-soft)"});
+        Draw.shape(svg, "text", {"x": (fromX + toX) / 2 + shiftX, "y": (fromY + toY) / 2 + shiftY}, label);
+    },
+
+    /** Draws both people, now and after the harvest. */
+    draw(loan) {
+        const svg = Draw.picture(620, 350, loan ? "With a loan both people end with more" : "Without a loan the seed rots and the land stays empty");
+        Draw.shape(svg, "text", {"x": 130, "y": 20, "class": "strong"}, "Now");
+        Draw.shape(svg, "text", {"x": 440, "y": 20, "class": "strong"}, "After the harvest");
+        Draw.shape(svg, "text", {"x": 0, "y": 110, "class": "strong"}, "Neighbor");
+        Draw.shape(svg, "text", {"x": 0, "y": 270, "class": "strong"}, "Farmer");
+        Draw.shape(svg, "line", {"x1": 0, "y1": 165, "x2": 620, "y2": 165, "class": "grid"});
+        if (loan) {
+            Barn.gone(svg, 130, 130, 10);
+            Barn.pile(svg, 130, 280, 10, "var(--first)");
+            Barn.pile(svg, 440, 130, 12, "var(--first)");
+            Barn.pile(svg, 440, 280, 18, "var(--second)");
+            Barn.arrow(svg, 185, 140, 185, 224, "lends 10", 12, 12);
+            Barn.arrow(svg, 255, 250, 425, 115, "repays 12", 10, 18);
+        } else {
+            Barn.pile(svg, 130, 130, 10, "var(--first)");
+            Barn.pile(svg, 440, 130, 8, "var(--first)");
+            Barn.land(svg, 130);
+            Barn.land(svg, 440);
+            Barn.arrow(svg, 255, 110, 425, 110, "2 rot", -18, -10);
+        }
+        Draw.shape(svg, "text", {"x": 440, "y": 335, "class": "strong"}, loan ? "Together: 30 sacks" : "Together: 8 sacks");
+        document.querySelector("#barn").replaceChildren(svg.parentNode);
+        document.querySelector("#moral").textContent = loan
+            ? "The extra grain comes from the land. The seed moved to where it was worth more, and both people gain."
+            : "The seed loses value, and the land gives nothing.";
+    }
+};
+
+/** Guess: the village before anything is known about its people. */
+const Crowd = {
+
+    /** Draws 8 savers, 8 projects and an open question between them. */
+    draw() {
+        const svg = Draw.picture(440, 270, "8 savers and 8 projects");
+        for (let index = 0; index < 8; index++) {
+            const x = (index % 2) * 34, y = 60 + Math.floor(index / 2) * 34;
+            Draw.shape(svg, "circle", {"cx": 60 + x, "cy": y, "r": 12, "fill": "var(--first)"});
+            Draw.shape(svg, "rect", {"x": 334 + x, "y": y - 12, "width": 24, "height": 24, "rx": 5, "fill": "var(--second)"});
+        }
+        Draw.shape(svg, "text", {"x": 77, "y": 216, "class": "strong", "text-anchor": "middle"}, "8 savers");
+        Draw.shape(svg, "text", {"x": 363, "y": 216, "class": "strong", "text-anchor": "middle"}, "8 projects");
+        Draw.shape(svg, "path", {"d": "M130 111 H310", "class": "flow"});
+        Draw.shape(svg, "text", {"x": 220, "y": 98, "class": "strong", "text-anchor": "middle"}, "2% at most");
+        Draw.shape(svg, "text", {"x": 220, "y": 140, "class": "soft", "text-anchor": "middle"}, "how many loans?");
+        return svg;
+    }
+};
+
+/** Play: savers and projects placed at their own rate. The line is the interest rate, and it can be dragged. */
+const Village = {
+
+    height: rate => 356 - rate * 21,
+
+    /** Draws one person at their own rate: filled with a loan, hollow without a partner, gray when they say no. */
+    person(svg, side, rate, state) {
+        const color = side === "saver" ? "var(--first)" : "var(--second)";
+        const fill = {"loan": color, "waiting": "var(--surface)", "out": "var(--idle)"}[state];
+        const look = {"fill": fill, "stroke": state === "waiting" ? color : "var(--surface)", "stroke-width": 2};
+        const y = Village.height(rate);
+        const node = side === "saver"
+            ? Draw.shape(svg, "circle", {"cx": 200, "cy": y, "r": 9, ...look})
+            : Draw.shape(svg, "rect", {"x": 431, "y": y - 9, "width": 18, "height": 18, "rx": 4, ...look});
+        Draw.tip(node, side === "saver" ? `Lends if paid ${rate}% or more` : `Earns ${rate}%, so can pay up to ${rate}%`);
+    },
+
+    /** Draws the village at one rate. `cap` adds the council's maximum, `titles` names the two columns. */
+    draw(savers, projects, rate, cap, titles = ["Savers: the least they accept", "Projects: the most they can pay"]) {
+        const result = Formulas.matchLoans(savers, projects, rate, 100);
+        const svg = Draw.picture(640, 372, `At ${rate}% there are ${result.loans} loans`);
+        for (const tick of [0, 5, 10, 15]) {
+            Draw.shape(svg, "line", {"x1": 44, "y1": Village.height(tick), "x2": 600, "y2": Village.height(tick), "class": "grid"});
+            Draw.shape(svg, "text", {"x": 36, "y": Village.height(tick) + 5, "class": "soft", "text-anchor": "end"}, `${tick}%`);
+        }
+        Draw.shape(svg, "text", {"x": 200, "y": 16, "class": "strong", "text-anchor": "middle"}, titles[0]);
+        Draw.shape(svg, "text", {"x": 440, "y": 16, "class": "strong", "text-anchor": "middle"}, titles[1]);
+        const least = [...savers].sort((one, other) => one - other), most = [...projects].sort((one, other) => other - one);
+        for (let index = 0; index < result.loans; index++) {
+            const from = Village.height(least[index]), to = Village.height(most[index]);
+            Draw.shape(svg, "path", {"d": `M212 ${from} C320 ${from} 320 ${to} 428 ${to}`, "class": "flow"});
+        }
+        if (cap !== undefined) {
+            Draw.shape(svg, "line", {"x1": 44, "y1": Village.height(cap), "x2": 600, "y2": Village.height(cap), "stroke": "var(--ink-soft)", "stroke-width": 1.5, "stroke-dasharray": "6 4"});
+            Draw.shape(svg, "text", {"x": 50, "y": Village.height(cap) - 7, "class": "soft"}, `Maximum ${cap}%`);
+        }
+        const line = Draw.shape(svg, "g", {"style": "cursor: ns-resize; touch-action: none"});
+        Draw.shape(line, "line", {"x1": 44, "y1": Village.height(rate), "x2": 600, "y2": Village.height(rate), "stroke": "var(--ink)", "stroke-width": 2});
+        Draw.shape(line, "line", {"x1": 44, "y1": Village.height(rate), "x2": 640, "y2": Village.height(rate), "stroke": "transparent", "stroke-width": 26});
+        Draw.shape(line, "rect", {"x": 578, "y": Village.height(rate) - 14, "width": 60, "height": 28, "rx": 14, "fill": "var(--ink)"});
+        Draw.shape(line, "text", {"x": 608, "y": Village.height(rate) + 5, "text-anchor": "middle", "class": "strong", "style": "fill: var(--surface)"}, `${rate}%`);
+        const state = (index, willing) => index < result.loans ? "loan" : index < willing ? "waiting" : "out";
+        least.forEach((minimum, index) => Village.person(svg, "saver", minimum, state(index, result.lenders)));
+        most.forEach((earned, index) => Village.person(svg, "project", earned, state(index, result.borrowers)));
+        return {svg, line, result};
+    }
+};
+
+/** Play: three goals, from one saver and one project to the whole village under a maximum rate. */
+const Game = {
+
+    rounds: [
+        {"name": "One loan", "savers": [2], "projects": [10], "start": 0, "most": 15,
+         "story": "Ana has €100 to spare and lends at 2% or more. Ben's project turns €100 into €110 in a year. Make the loan happen: drag the line, or use the slider.",
+         "done": result => result.loans === 1,
+         "lesson": "Any rate from 2% to 10% works. The loan creates the €10, and the rate only decides how Ana and Ben share it."},
+        {"name": "The village", "savers": SAVERS, "projects": PROJECTS, "start": 12, "most": 15,
+         "story": "Now the whole village: 8 savers and 8 projects, €100 each. The best projects get the money first. Fund as many as you can.",
+         "done": result => result.loans === 5,
+         "lesson": "5 loans, from 5% to 6%. Everyone who says yes has a partner. Higher or lower, someone is left waiting."},
+        {"name": "The maximum", "savers": SAVERS, "projects": PROJECTS, "start": 0, "most": 2, "cap": 2,
+         "story": "Back to your guess. The council allows 2% at most. Fund as many projects as you can.",
+         "done": result => result.loans === 2,
+         "lesson": "7 projects ask for money, but only 2 savers lend. Loans are cheap, and almost nobody gets one."}
+    ],
+
+    /** Draws the current round at one rate and checks its goal. */
+    move(rate) {
+        const round = Game.rounds[Game.round];
+        const {svg, line, result} = Village.draw(round.savers, round.projects, rate, round.cap);
+        line.addEventListener("pointerdown", Game.drag);
+        document.querySelector("#village").replaceChildren(svg.parentNode);
+        const tile = (value, label) => Draw.element("div", {}, Draw.element("b", {}, value), Draw.element("span", {}, label));
+        document.querySelector("#results").replaceChildren(
+            tile(`${result.loans} of ${round.projects.length}`, "projects with a loan"),
+            tile(euros(result.total), "earned in a year"),
+            tile(euros(result.interest), "goes to savers"),
+            tile(euros(result.profit), "stays with projects"));
+        if (round.done(result)) Game.finish();
+    },
+
+    /** Follows the pointer while the line is dragged, through the slider so both always agree. */
+    drag(event) {
+        event.preventDefault();
+        const input = document.querySelector("#rate input");
+        const follow = move => {
+            const box = document.querySelector("#village svg").getBoundingClientRect();
+            input.value = (356 - (move.clientY - box.top) * 372 / box.height) / 21;
+            input.dispatchEvent(new Event("input"));
+        };
+        const stop = () => {
+            removeEventListener("pointermove", follow);
+            removeEventListener("pointerup", stop);
+            removeEventListener("pointercancel", stop);
+        };
+        addEventListener("pointermove", follow);
+        addEventListener("pointerup", stop);
+        addEventListener("pointercancel", stop);
+    },
+
+    /** Marks the goal as done, shows its lesson and offers the next one. */
+    finish() {
+        document.querySelectorAll("#goals li")[Game.round].classList.add("done");
+        document.querySelector("#lesson").textContent = Game.rounds[Game.round].lesson;
+        document.querySelector("#lesson").hidden = false;
+        document.querySelector("#onward").hidden = Game.round === Game.rounds.length - 1;
+    },
+
+    /** Starts a round. */
+    play(position) {
+        Game.round = position;
+        const round = Game.rounds[position];
+        document.querySelectorAll("#goals li").forEach((goal, index) => goal.classList.toggle("now", index === position));
+        document.querySelector("#story").textContent = round.story;
+        document.querySelector("#lesson").hidden = true;
+        document.querySelector("#onward").hidden = true;
+        document.querySelector("#rate").replaceChildren(Draw.slider({
+            "label": "Interest rate", "min": 0, "max": round.most, "step": 0.5, "value": round.start, "show": value => `${value}%`, "move": Game.move}));
+        Game.move(round.start);
+    },
+
+    /** Lists the goals and starts the first one. */
+    start() {
+        document.querySelector("#goals").append(...Game.rounds.map(round => Draw.element("li", {}, round.name)));
+        document.querySelector("#onward").addEventListener("click", () => Game.play(Game.round + 1));
+        Game.play(0);
+    }
+};
+
+/** Idea: the rate each borrower pays, built from its three parts. Inflation is the same for everyone. */
+const Parts = {
+
+    borrowers: [{"name": "Government", "risk": 0}, {"name": "Large company", "risk": 2}, {"name": "New restaurant", "risk": 9}],
+
+    /** Draws one bar per borrower, for one year, at one level of inflation. */
+    draw(inflation) {
+        const svg = Draw.picture(640, 262, `The rates asked when inflation is ${inflation}%`);
+        const place = rate => 130 + rate * 24;
+        for (const tick of [0, 5, 10, 15, 20]) {
+            Draw.shape(svg, "line", {"x1": place(tick), "y1": 10, "x2": place(tick), "y2": 228, "class": "grid"});
+            Draw.shape(svg, "text", {"x": place(tick), "y": 250, "class": "soft", "text-anchor": "middle"}, `${tick}%`);
+        }
+        Parts.borrowers.forEach(({name, risk}, row) => {
+            const y = 28 + row * 70;
+            let from = 0;
+            Draw.shape(svg, "text", {"x": 0, "y": y + 21}, name);
+            for (const [part, size, color] of [["waiting", 1, "--first"], ["inflation", inflation, "--second"], ["risk", risk, "--third"]]) {
+                if (!size) continue;
+                const bar = Draw.shape(svg, "rect", {"x": place(from), "y": y, "width": size * 24 - 2, "height": 32, "rx": 4, "fill": `var(${color})`});
+                Draw.tip(bar, `${size}% for ${part}`);
+                if (size >= 2) Draw.shape(svg, "text", {"x": place(from) + 8, "y": y + 21, "class": "strong", "style": "fill: #ffffff; pointer-events: none"}, `${size}%`);
+                from += size;
+            }
+            Draw.shape(svg, "text", {"x": place(from) + 8, "y": y + 22, "class": "strong"}, `pays ${from}%`);
+        });
+        document.querySelector("#parts").replaceChildren(svg.parentNode);
+    }
+};
+
+/** Business: who stands in the middle, what moves, how they earn and what hurts them. */
+const Middle = {
+
+    businesses: [
+        {"name": "Lending bank", "left": "Savers", "middle": "Bank", "right": "Borrowers",
+         "there": ["money now", "money now"], "back": ["money later, +4%", "money later, +7%"],
+         "facts": {"Moves": "Money through time", "Earns": "The gap between the rate it charges and the rate it pays", "Hurt by": "Borrowers who do not repay, or savers who all want their money back at once"}},
+        {"name": "Share and bond markets", "left": "Investors", "middle": "Bank", "right": "Companies",
+         "there": ["money now", "money now, less a fee"], "back": ["shares or bonds", "shares or bonds"],
+         "facts": {"Moves": "Money through time, straight from investors to companies", "Earns": "A fee for bringing them together", "Hurt by": "Shares or bonds it promised to sell and cannot"}},
+        {"name": "Derivatives desk", "left": "Pension fund", "middle": "Desk", "right": "Market",
+         "there": ["premium", "pays for the hedge"], "back": ["protection", "hedge"],
+         "facts": {"Moves": "Risk, from someone who does not want it to someone who can hold it", "Earns": "The price it charges, less the cost of the hedge", "Hurt by": "The risks the hedge does not cover"}}
+    ],
+
+    /** Draws the three boxes with what goes one way and what comes back. */
+    draw(position) {
+        const business = Middle.businesses[position];
+        const svg = Draw.picture(640, 210, `${business.left}, ${business.middle} and ${business.right}`);
+        [business.left, business.middle, business.right].forEach((name, index) => {
+            const chosen = index === 1;
+            Draw.shape(svg, "rect", {"x": index * 260, "y": 65, "width": 120, "height": 80, "rx": 14, "fill": chosen ? "var(--accent)" : "var(--plane)"});
+            Draw.shape(svg, "text", {"x": index * 260 + 60, "y": 110, "text-anchor": "middle", "class": "strong", ...(chosen && {"style": "fill: #ffffff"})}, name);
+        });
+        [120, 380].forEach((x, index) => {
+            Draw.shape(svg, "path", {"d": `M${x + 10} 88 H${x + 128}`, "class": "flow"});
+            Draw.shape(svg, "path", {"d": `M${x + 122} 83 l8 5 l-8 5`, "fill": "none", "stroke": "var(--ink-soft)", "stroke-width": 1.5});
+            Draw.shape(svg, "path", {"d": `M${x + 130} 122 H${x + 12}`, "class": "flow"});
+            Draw.shape(svg, "path", {"d": `M${x + 18} 117 l-8 5 l8 5`, "fill": "none", "stroke": "var(--ink-soft)", "stroke-width": 1.5});
+            Draw.shape(svg, "text", {"x": x + 70, "y": 48, "text-anchor": "middle"}, business.there[index]);
+            Draw.shape(svg, "text", {"x": x + 70, "y": 174, "text-anchor": "middle"}, business.back[index]);
+        });
+        document.querySelector("#middle").replaceChildren(svg.parentNode);
+        document.querySelector("#facts").replaceChildren(...Object.entries(business.facts).flatMap(([name, text]) => [Draw.element("dt", {}, name), Draw.element("dd", {}, text)]));
+    }
+};
+
+document.querySelector("#worlds").append(Draw.tabs(["Without a loan", "With a loan"], position => Barn.draw(position === 1)));
+document.querySelector("#crowd").append(Crowd.draw().parentNode);
+document.querySelector("#inflation").append(Draw.slider({"label": "Inflation", "min": 0, "max": 8, "step": 1, "value": 2, "show": value => `${value}%`, "move": value => {
+    Parts.draw(value);
+    document.querySelector("#answer").hidden = false;
+}}));
+Parts.draw(2);
+document.querySelector("#businesses").append(Draw.tabs(Middle.businesses.map(business => business.name), Middle.draw));
+document.querySelector("#memory").append(Village.draw(SAVERS, PROJECTS, 5.5, undefined, ["Savers", "Projects"]).svg.parentNode);
+Game.start();
+</script>
+<script src="../Kit/Card.js"></script>
+</body>
+</html>

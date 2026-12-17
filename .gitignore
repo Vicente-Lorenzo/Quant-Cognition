@@ -17,6 +17,7 @@
 *.pstat
 *.log
 *.html
+!Academy/**/*.html
 
 *.aux
 *.bbl

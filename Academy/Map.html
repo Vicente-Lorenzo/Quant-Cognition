@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Academy</title>
+    <link rel="stylesheet" href="Kit/Style.css">
+    <style>
+        .page { display: flex; flex-direction: column; gap: 10px; min-width: 1240px; max-width: 1760px; min-height: 100vh; margin: 0 auto; padding: 14px 24px; }
+        .top { display: flex; align-items: baseline; gap: 18px; }
+        .top h1 { font-size: 26px; }
+        .top .legend { margin-left: auto; align-items: center; }
+        .pips { display: inline-flex; gap: 2px; margin-right: 6px; }
+        .pips i, .legend .pips i { width: 12px; height: 4px; margin: 0; border-radius: 2px; background: var(--axis); }
+        .pips i.on, .legend .pips i.on { background: var(--accent); }
+
+        .road { position: relative; display: grid; grid-template-columns: repeat(var(--stages), 1fr); gap: 0 24px; padding: 16px 18px; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); }
+        .road > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+        .road path { fill: none; stroke: var(--axis); stroke-width: 1; opacity: .4; }
+        .road path.lit { stroke: var(--accent); stroke-width: 1.75; opacity: .9; }
+        .road.chosen path:not(.lit) { opacity: .08; }
+        .stage { position: relative; display: flex; flex-direction: column; gap: 6px; }
+        .stage header { min-height: 54px; }
+        .stage h2 { font-size: 15px; }
+        .stage p { font-size: 12px; line-height: 1.3; color: var(--ink-soft); }
+
+        .node { display: flex; flex-direction: column; justify-content: center; gap: 5px; min-height: 36px; padding: 4px 8px; border: 1px solid var(--grid); border-radius: 9px; background: var(--plane); color: var(--ink-soft); font-size: 12px; line-height: 1.2; text-align: left; }
+        .node.ready { border-color: var(--accent); background: var(--surface); color: var(--ink); font-weight: 600; }
+        .node:hover { border-color: var(--ink-soft); }
+        .road.chosen .node:not(.lit) { opacity: .35; }
+        .node.lit { color: var(--ink); border-color: var(--accent); }
+        .node.picked { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+        .node.picked .pips i { background: rgba(255, 255, 255, .4); }
+        .node.picked .pips i.on { background: #ffffff; }
+
+        .about { position: sticky; bottom: 10px; display: flex; align-items: center; gap: 28px; min-height: 88px; padding: 10px 20px; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); }
+        .about h3 { font-size: 19px; }
+        .about > div { flex: 1; }
+        .about .action { text-decoration: none; white-space: nowrap; }
+    </style>
+</head>
+<body>
+<main class="page">
+    <div class="top">
+        <h1>Academy</h1>
+        <p class="small" id="progress"></p>
+        <div class="legend" id="levels"></div>
+    </div>
+    <div id="topics"></div>
+    <div class="road" id="road"></div>
+    <div class="about" id="about"></div>
+</main>
+
+<script src="Kit/List.js"></script>
+<script src="Kit/Draw.js"></script>
+<script>
+/* The map: one column per stage, one box per card, and the links between them, all read from the list of cards. */
+
+const Road = {
+
+    nodes: new Map(),
+    find: id => CARDS.find(card => card.id === id),
+    next: id => CARDS.filter(card => card.needs.includes(id)),
+
+    /** The cards given and everything they need, back to the base. */
+    back(ids, found = new Set()) {
+        for (const id of ids) if (!found.has(id)) { found.add(id); Road.back(Road.find(id).needs, found); }
+        return found;
+    },
+
+    /** Four small marks, filled up to a level. */
+    pips(level) {
+        const row = Draw.element("span", {"class": "pips"});
+        for (let step = 1; step < LEVELS.length; step++) row.append(Draw.element("i", {"class": step <= level ? "on" : ""}));
+        return row;
+    },
+
+    /** Draws one column per stage, with its cards in order. */
+    build() {
+        const road = document.querySelector("#road");
+        road.style.setProperty("--stages", STAGES.length);
+        for (const [position, stage] of STAGES.entries()) {
+            const column = Draw.element("section", {"class": "stage"}, Draw.element("header", {}, Draw.element("h2", {}, `${position + 1} ${stage.name}`), Draw.element("p", {}, stage.question)));
+            for (const card of CARDS.filter(card => card.stage === stage.name)) {
+                const node = Draw.element("button", {"type": "button", "class": card.ready ? "node ready" : "node", "aria-label": `${card.title}, ${LEVELS[card.level]}`}, card.title, ...(card.level ? [Road.pips(card.level)] : []));
+                node.addEventListener("click", () => Road.pick(card.id));
+                Road.nodes.set(card.id, node);
+                column.append(node);
+            }
+            road.append(column);
+        }
+        document.querySelector("#levels").append(...LEVELS.map((name, level) => Draw.element("span", {}, Road.pips(level), name)));
+        const covered = CARDS.filter(card => card.level > 0).length, ready = CARDS.filter(card => card.ready).length;
+        document.querySelector("#progress").textContent = `${CARDS.length} cards · ${ready} ready to open · ${covered} covered`;
+    },
+
+    /** Draws the links between the boxes, at their current place on the page. */
+    link() {
+        const road = document.querySelector("#road"), frame = road.getBoundingClientRect();
+        road.querySelector(":scope > svg")?.remove();
+        const svg = Draw.picture(frame.width, frame.height, "Links between the cards");
+        for (const card of CARDS) for (const need of card.needs) {
+            const from = Road.nodes.get(need).getBoundingClientRect(), to = Road.nodes.get(card.id).getBoundingClientRect();
+            const same = Math.abs(from.left - to.left) < 2;
+            const startX = (same ? from.left : from.right) - frame.left, endX = to.left - frame.left;
+            const startY = from.top + from.height / 2 - frame.top, endY = to.top + to.height / 2 - frame.top;
+            const bend = same ? -14 : 12;
+            const path = Draw.shape(svg, "path", {"d": `M${startX} ${startY} C${startX + bend} ${startY} ${endX - Math.abs(bend)} ${endY} ${endX} ${endY}`});
+            path.classList.toggle("lit", Boolean(Road.lit?.has(need) && Road.lit.has(card.id)));
+        }
+        road.prepend(svg);
+    },
+
+    /** Lights up a set of cards and the links between them; no set shows the whole map. */
+    light(ids, picked) {
+        Road.lit = ids;
+        document.querySelector("#road").classList.toggle("chosen", Boolean(ids));
+        for (const [id, node] of Road.nodes) {
+            node.classList.toggle("lit", Boolean(ids?.has(id)));
+            node.classList.toggle("picked", id === picked);
+        }
+        Road.link();
+    },
+
+    /** Shows one card: the road that leads to it, and what it opens. */
+    pick(id) {
+        const card = Road.find(id), titles = cards => cards.map(one => one.title).join(" · ");
+        const part = (label, text) => Draw.element("div", {}, Draw.element("p", {"class": "small"}, label), Draw.element("p", {}, text));
+        Road.light(new Set([...Road.back([id]), ...Road.next(id).map(one => one.id)]), id);
+        document.querySelectorAll("#topics button").forEach(button => button.setAttribute("aria-pressed", false));
+        document.querySelector("#about").replaceChildren(
+            Draw.element("div", {}, Draw.element("h3", {}, card.title), Draw.element("p", {}, card.question), Draw.element("p", {"class": "small"}, card.reviewed ? `${LEVELS[card.level]} · last reviewed ${card.reviewed}` : LEVELS[card.level])),
+            part("Know first", titles(card.needs.map(Road.find)) || "Nothing, this is the start"),
+            part("Leads to", titles(Road.next(id)) || "The end of the road"),
+            card.ready ? Draw.element("a", {"class": "action", "href": `Cards/${id}.html`}, "Open the card") : Draw.element("p", {"class": "small"}, "Not written yet"));
+        history.replaceState(null, "", `#${id}`);
+    },
+
+    /** Shows the cards of a topic, or the whole map when the first button is chosen. */
+    choose(position) {
+        const topic = TOPICS[position - 1], ids = topic && Road.back(topic.cards);
+        Road.light(ids);
+        document.querySelector("#about").replaceChildren(Draw.element("div", {}, Draw.element("h3", {}, topic ? topic.name : "The whole road"),
+            Draw.element("p", {}, topic ? `${ids.size} cards lead here, from the base up.` : "From left to right. Choose a card to see the road that leads to it and what it opens, or a topic above.")));
+        history.replaceState(null, "", location.pathname);
+    },
+
+    /** Builds the page and opens it on the card named in the address, if any. */
+    start() {
+        const wanted = location.hash.slice(1);
+        Road.build();
+        document.querySelector("#topics").append(Draw.tabs(["Everything", ...TOPICS.map(topic => topic.name)], Road.choose));
+        if (Road.find(wanted)) Road.pick(wanted);
+        addEventListener("resize", Road.link);
+    }
+};
+
+Road.start();
+</script>
+</body>
+</html>
