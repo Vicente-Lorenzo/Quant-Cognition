@@ -1,11 +1,13 @@
 """Tests for the trading scripts: a deployment hands the Connector its settings and runs only through its Scheduler task, and the kill switch halts every deployment and closes only what each one opened."""
+import os
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from Library.Auth.Role import RoleAPI
 from Library.Database.Dataframe import pl
 from Library.Scheduler.Run import RunStatus
 from Library.System.Deployment import DeploymentAPI
@@ -109,6 +111,54 @@ def test_the_runner_runs_only_through_its_scheduler_task_and_stops_when_it_is_tu
     assert service._stopping_() is False
     service._manager_.Tasks["Trading.Drill"]["Enabled"] = False
     assert service._stopping_() is True
+
+def _waiting_(monkeypatch, rounds: list, patience: float = 60.0, enabled: bool = True):
+    """Builds a deployment whose data services are behind as `rounds` says, one entry for each look, the last one repeating.
+
+    Returns:
+        The service and the list of the sleeps it took between two looks.
+    """
+    service = DeploymentServiceAPI(settings=DeploymentAPI.parse(ARGUMENTS), patience=patience)
+    service._manager_, service._uid_ = FakeManagerAPI([{**_deployment_("Trading.Drill", "Drill"), "Enabled": enabled}]), "Trading.Drill"
+    looks, slept = list(rounds), []
+    monkeypatch.setattr(service, "_behind_", lambda: looks.pop(0) if len(looks) > 1 else looks[0])
+    monkeypatch.setattr(service, "stopped", lambda timeout=None: bool(slept.append(timeout)) if timeout else False)
+    return service, slept
+
+def test_a_deployment_waits_for_the_data_services_that_started_with_it(monkeypatch):
+    """A deployment that starts before its data services have caught up waits for them instead of being refused, and one that finds them running does not wait."""
+    service, slept = _waiting_(monkeypatch, [["Data.Market", "Data.Book"], ["Data.Market"], []])
+    assert service._await_() is True and len(slept) == 2
+    service, slept = _waiting_(monkeypatch, [[]])
+    assert service._await_() is True and slept == []
+
+def test_the_wait_for_the_data_services_ends_with_its_patience_or_with_the_task(monkeypatch):
+    """Services that never catch up are left to the pre-flight once the patience is over, and turning the task off ends the wait at once."""
+    service, slept = _waiting_(monkeypatch, [["Data.Market"]], patience=0.0)
+    assert service._await_() is True and slept == []
+    service, slept = _waiting_(monkeypatch, [["Data.Market"]], enabled=False)
+    assert service._await_() is False and slept == []
+
+@pytest.mark.parametrize("status, pid, running", [("Running", "own", True), ("Initializing", "own", False), ("Running", "gone", False), ("Running", None, False), (None, None, False)])
+def test_a_service_counts_as_running_only_while_its_process_lives(status, pid, running):
+    """The row of a service killed with the Scheduler still says `Running` until its lease ends, so its process is checked too."""
+    number = {"own": os.getpid(), "gone": 2 ** 31 - 8, None: None}[pid]
+    db = SimpleNamespace(first=lambda **kwargs: {"Status": status, "PID": number} if status is not None else None)
+    assert DeploymentServiceAPI._running_(db, "Data.Market") is running
+
+@pytest.mark.parametrize("live, refused, reasons, judged", [(False, False, [], 0), (True, False, ["5.0 of 14 days on demo"], 1), (True, True, ["No backtest of these parameters among the run folders"], 0)])
+def test_only_a_live_account_needs_a_demo_first(monkeypatch, tmp_path, live, refused, reasons, judged):
+    """A live deployment starts only when its demo passed, a demo one is never asked, and the replay is not run for a start that something else already refuses."""
+    (tmp_path / "Parameters.yml").write_text("{}", encoding="utf-8")
+    service, calls = DeploymentServiceAPI(settings=DeploymentAPI.parse(f"--strategy Test --ticker EURUSD --timeframe Minute --account 123456 --parameters \"{(tmp_path / 'Parameters.yml').as_posix()}\"")), []
+    administrator = (None, RoleAPI.Administrator)
+    service._uid_, service._manager_ = "Trading.Drill", SimpleNamespace(principal=lambda owner: administrator)
+    service._vault_ = SimpleNamespace(administrator=lambda: None, resolve=lambda **kwargs: "password")
+    service._rehearsal_ = SimpleNamespace(judge=lambda settings, root: calls.append(root) or ["5.0 of 14 days on demo"])
+    monkeypatch.setattr(Deployment, "PostgresDatabaseAPI", lambda database: nullcontext(SimpleNamespace(first=lambda **kwargs: None)))
+    for name, value in {"_tested_": not refused, "_matched_": True, "_behind_": [], "_orphans_": 0}.items(): monkeypatch.setattr(service, name, lambda *args, value=value: value)
+    task = {**_deployment_("Trading.Drill", "Drill"), "Owner": "User", "RunRole": RoleAPI.Administrator.name, "EditRole": RoleAPI.Administrator.name}
+    assert service._preflight_(task, {"Live": live, "Login": 1}, tmp_path) == reasons and len(calls) == judged
 
 @pytest.fixture
 def repository(tmp_path, monkeypatch):

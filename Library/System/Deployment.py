@@ -40,6 +40,7 @@ class DeploymentAPI:
         parser.add_argument("--timeout", type=int, default=300)
         parser.add_argument("--handshake", type=int, default=180)
         parser.add_argument("--commit", default=None)
+        parser.add_argument("--rehearsal", type=float, default=14.0)
         parser.add_argument("--paused", action="store_true")
         parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
         parser.add_argument("--run", default=None)

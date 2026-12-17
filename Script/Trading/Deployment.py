@@ -1,11 +1,14 @@
 """Entry point of a live deployment: a service task of the Scheduler that checks the preconditions, then runs the cBot and supervises it until the task is stopped; any failure halts the deployment and notifies Operations."""
 import sys
 import json
+import time
 import hashlib
 import subprocess
 from pathlib import Path
 from argparse import Namespace
 from typing import Union
+
+import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -19,6 +22,7 @@ from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Run import RunAPI
 from Library.System.Automate import AutomateAPI
 from Library.System.Deployment import DeploymentAPI
+from Library.System.Rehearsal import RehearsalAPI
 from Library.System.System import SystemAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.IO import copy, read_json, read_yaml
@@ -33,20 +37,23 @@ class DeploymentServiceAPI(DataServiceAPI):
     It refuses to start unless the pre-flight checks pass, then hands the run to `AutomateAPI` and polls whether the task was stopped or disabled.
     """
 
-    def __init__(self, *, settings: Namespace, vault: Union[str, Missing] = MISSING, poll: float = 10.0, scan: int = 500) -> None:
+    def __init__(self, *, settings: Namespace, vault: Union[str, Missing] = MISSING, poll: float = 10.0, scan: int = 500, patience: float = 1800.0) -> None:
         """
         Args:
             settings: The parsed deployment arguments (account, strategy, parameters file, commit, chart and timeframe).
             vault: The database holding the vault; the same as the settings' database when missing.
             poll: Seconds between two looks at whether the task was stopped.
             scan: How many of the newest run folders `_tested_` examines.
+            patience: Seconds the data services are given to catch up before the pre-flight judges them.
         """
         super().__init__(database=settings.database, vault=vault)
         self._settings_ = settings
         self._poll_ = poll
         self._scan_ = scan
+        self._patience_ = patience
         self._manager_ = ManagerAPI(database=settings.database)
         self._broker_ = BrokerAPI(database=settings.database)
+        self._rehearsal_ = RehearsalAPI(database=settings.database)
         self._notification_ = NotificationAPI(database=settings.database)
         self._uid_: Union[str, None] = None
 
@@ -138,14 +145,37 @@ class DeploymentServiceAPI(DataServiceAPI):
 
     @staticmethod
     def _running_(db, task: str) -> bool:
-        """Tells whether the newest run of a task is still running.
+        """Tells whether the newest run of a task is still running and its process alive.
+
+        A service killed with the Scheduler keeps its `Running` row until its lease ends, so the row alone would vouch for a dead one.
 
         Args:
             db: The open database.
             task: The task's UID.
         """
         row = db.first(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :tid:', order='"StartedAt" DESC NULLS LAST', parameters={"tid": task})
-        return row is not None and row["Status"] == "Running"
+        return row is not None and row["Status"] == "Running" and row["PID"] is not None and psutil.pid_exists(row["PID"])
+
+    def _behind_(self) -> list[str]:
+        """Names the data services a deployment depends on that are not running yet; one is running only once it has caught up."""
+        with PostgresDatabaseAPI(database=self._database_) as db: return [name for name in ("Data.Market", "Data.Book") if not self._running_(db, name)]
+
+    def _await_(self) -> bool:
+        """Waits for the data services to catch up.
+
+        After the machine or the Scheduler restarts everything starts together, and a deployment refused for being faster than its data would stay halted until someone noticed.
+
+        Returns:
+            False when the task was stopped meanwhile; True when the services are running or the patience ran out, which the pre-flight then reports.
+        """
+        deadline, waiting = time.monotonic() + self._patience_, False
+        while behind := self._behind_():
+            if self._stopping_(): return False
+            if time.monotonic() >= deadline: return True
+            if not waiting: self._log_.info(lambda behind=behind: f"Deployment Supervision: Waiting · {' · '.join(behind)} Catching Up")
+            waiting = True
+            self.stopped(self._poll_)
+        return True
 
     def _tested_(self) -> bool:
         """Tells whether these parameters were backtested.
@@ -200,7 +230,7 @@ class DeploymentServiceAPI(DataServiceAPI):
     def _preflight_(self, task: dict, account: dict, root: Path) -> list[str]:
         """Checks everything a safe start needs.
 
-        A live account needs an Administrator-owned task; the cTrader CLI password must be in the vault; the parameters must exist and have been backtested; the Connector's enums must match Python's; the Market and Book services must run; deployments on one netting account must not share a ticker; the margin level must stay beyond twice the stop-out; and no unrecoverable positions or orders may exist.
+        A live account needs an Administrator-owned task; the cTrader CLI password must be in the vault; the parameters must exist and have been backtested; the Connector's enums must match Python's; the Market and Book services must run; deployments on one netting account must not share a ticker; the margin level must stay beyond twice the stop-out; and no unrecoverable positions or orders may exist. A live account then needs a demo of the same strategy that its offline replay agrees with (`RehearsalAPI`).
 
         Args:
             task: The Scheduler task row.
@@ -221,9 +251,8 @@ class DeploymentServiceAPI(DataServiceAPI):
         elif not self._tested_(): problems.append("No backtest of these parameters among the run folders")
         # A stale Connector build would speak different enum values than the Python side
         if not self._matched_(root): problems.append("The Connector's enums differ from Python's · run python -m Script.Setup.Enum and rebuild")
+        problems += [f"{name} is not running · the tape or the account may be stale" for name in self._behind_()]
         with PostgresDatabaseAPI(database=self._database_) as db:
-            for name in ("Data.Market", "Data.Book"):
-                if not self._running_(db, name): problems.append(f"{name} is not running · the tape or the account may be stale")
             book = db.first(schema=AccountAPI.Schema, table=AccountAPI.Table, condition='"Number" = :number:', parameters={"number": account.get("Login")})
             if book is not None and book.get("AccountType") == "Netted":
                 tickers = set(DeploymentAPI.tickers(self._settings_))
@@ -234,6 +263,8 @@ class DeploymentServiceAPI(DataServiceAPI):
             if book is not None and book.get("MarginLevel") and book.get("MarginStopLevel") and book["MarginLevel"] < 2.0 * book["MarginStopLevel"]: problems.append(f"Margin level {book['MarginLevel']:.0f}% within twice the stop-out")
             orphans = self._orphans_(db)
             if orphans: problems.append(f"{orphans} positions or orders at the broker carry this deployment's label but nothing was saved · close them or adopt them by hand")
+        # The replay takes a while, so it runs only when nothing else keeps a live account from starting
+        if account.get("Live") and not problems: problems += self._rehearsal_.judge(self._settings_, root)
         return problems
 
     def _parameters_(self, root: Path) -> dict:
@@ -268,7 +299,7 @@ class DeploymentServiceAPI(DataServiceAPI):
         self._manager_.halt(self._uid_, reason)
 
     def work(self) -> None:
-        """Runs the pre-flight, then the cBot until the task is stopped.
+        """Waits for the data services, runs the pre-flight, then the cBot until the task is stopped.
 
         A refused pre-flight halts the deployment.
 
@@ -279,6 +310,7 @@ class DeploymentServiceAPI(DataServiceAPI):
         task = self._identify_()
         account = self._broker_.account(self._settings_.account)
         root = self._root_()
+        if not self._await_(): return
         problems = self._preflight_(task, account, root)
         if problems: return self._halt_(task, f"Pre-flight refused · {' · '.join(problems)}")
         self.ready(task["Name"])
