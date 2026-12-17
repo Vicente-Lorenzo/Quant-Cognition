@@ -14,7 +14,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 
 | Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| 1 | **1** | Live trading — built 2026-10-21; what remains: the downtime laboratory (1.4), demo before live (1.5), notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
+| 1 | **1** | Live trading — built 2026-10-21; what remains: notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
 | 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | — |
 | 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
 | 4 | **3** | The framework hard pass — speed and simplicity in every module, opened by the test gaps of 11.1 | — |
@@ -28,7 +28,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 | 12 | **9** | Option strategy pricer and backtester | 8 (chain data) |
 | between | **11** | Remaining — small items, each taken on its own | — |
 
-**Next:** 1.4, then 1.5, while 2.1's demo recording runs.
+**Next:** 2.1 from the demo recording, then 2.2.
 
 **Five rules bind the order.**
 
@@ -55,14 +55,6 @@ The module and service run in the `Notification` workflow; the Scheduler's alert
 ### 1.3 The internet drop
 
 Not drilled: cutting the line also cuts the session driving the drill. Pull the network cable during a demo deployment with a position open and its stop hit while down. Also answers whether the cTrader command line re-reads its password to reconnect.
-
-### 1.4 The downtime laboratory
-
-`--revive` proves a crash with no downtime is invisible. Add the other half offline: stop the strategy for a span while the backtester keeps the broker side alive, recover through `ReconcileAPI` from the simulator's records, and require the states and memory the policy implies. Scenarios: stop loss, take profit, close by hand, partial close, stop-out, a pending order filled and one expired, an entry and an exit signal while down, a crash between sending an order and its answer, two deployments on one account.
-
-### 1.5 Demo before live
-
-Nothing yet checks that an Administrator's live task had demo runs agreeing with their offline twins. Before a live task may start, require a set period on demo in which a backtest of the same parameters over the same span opened every position the deployment opened, as the goldens' twins do (the recording is 2.1's).
 
 ### 1.7 Other brokers: terms, rules and tapes (alongside)
 
@@ -107,9 +99,21 @@ State accuracy and speed against more than cTrader: same data, same strategy.
 
 Every offline fill is at the exact tick price with no delay (a market order at its send tick, a stop at the first tick at or beyond it), as in cTrader's backtester, so the goldens see neither. Live fills come later and can be worse, most on news and in thin hours: every offline result is optimistic by that much.
 
-- **Measure first:** each fill, demo and live, against the quote when its order was sent (the Book service mirrors the fills, the run log has the moment): delay and price moved, by security, hour, order type and size.
+- **Measured on demo, 2026-12-17** (929 currency fills of three months against the tape):
+
+  | Part | Result |
+  |---|---|
+  | From the tick that closes a bar to the order at the broker | 50-65 ms at the median; about 390 ms when the order waits for the answer to another, as in a reversal |
+  | From there to the fill | 200-300 ms, evenly spread, for market, stop and target orders alike |
+  | Price | the quote at the moment of the fill, plus a cost by size |
+  | EURUSD under 100 000 units (682 fills) | nothing on average: 87 % at the price asked, 6.5 % better, 6.5 % worse |
+  | EURUSD, 100 000 to 900 000 (38 fills) | 1-2 points beyond the quote |
+  | EURUSD over 900 000 (51 fills) | 4-6 points beyond the quote |
+  | Stops (41 fills) | 2.1 points beyond their level on average, 10 at most |
+
+- **Still to measure:** a live account, whose server has its own delay, and the thin hours and news, of which the demo has few fills.
 - **Then model** what the data shows — points or a share of the spread, fixed or drawn, by hour — as a fourth cost beside spread, commission and swap, plus a delay. Both default to `Off`, so the goldens stay as they are. Report slippage as its own P&L column beside spread and commission.
-- **Market impact:** an order larger than the volume quoted at the best price fills partly worse, which the tape does not show; measure whether retail sizes on the majors ever reach it before modelling it.
+- **Market impact:** an order larger than the volume quoted at the best price fills partly worse, which the tape does not show; the demo shows it from about 100 000 units on EURUSD.
 - **Done when:** the model's slippage matches the measured distribution on a month it was not fitted on.
 
 ---
@@ -137,6 +141,10 @@ Measured 2026-09-29, before several securities: offline 6.7-35× faster than cTr
 - **Indicator streaming:** `Technical.update_data` builds a one-row Polars frame per indicator per bar — about 39 of 90 s under cProfile on the DDPG golden. Update on numpy scalars; keep the frame path for the warmup.
 - **`MarketAPI.update_data`** is linear in its 154 columns, 42 µs a bar; build only the series a strategy reads.
 - **The strategy layer and the state machines**, measured on the `Test` and `Trend` strategies.
+- **A run of several securities reads its tapes one after another (measured 2026-12-17).** Half a year of seven majors takes 30 s, 22 of them reading: 19 reads of 13 tapes, EURUSD seven times as the conversion pair. Read each tape once and all of them together.
+- **An event shows its position after the whole cycle (found 2026-12-17).** The offline engine queues the position object itself, so when one cycle holds two changes of the same position (25 000 units down to 12 000, then up to 37 000) the first event already reads 37 000 and the later entry price. Live, each event carries the position as it was then. Queue what the position was; goldens whose strategy changes a position twice in a cycle would move.
+- **A strategy that handles `Tick` gets none offline (found 2026-12-17).** Live its `Subscription` brings every tick; offline only bars, targets and fills reach it, with no warning. Deliver them, or refuse the run by name.
+- **An exact tie is decided by rounding noise (found 2026-12-17).** `SMA.stream` adds the new close and drops the oldest, so its last digit depends on the bar the run started at. On EURUSD H1, 2023-06-07 04:00, the close and the 20-bar average are both 1.06904, and the average comes out as 1.06904 or 1.0690400000000002: no signal or a sell. A restart, a replay or a backtest that starts elsewhere can so differ by a trade from the run it copies. Computing each bar from its own window makes it exact; goldens that hold such a tie would move.
 - **Done when:** each change is measured on the goldens' runs with every golden byte-identical, and the `ARCHITECTURE.md` speed table is re-measured.
 
 ### 3.3 The services
@@ -465,6 +473,8 @@ Small items with no phase of their own, each taken on its own.
 
 Test files against lines of code, 2026-12-17: `Statistic` 4 for 3367 · `Scheduler` 3 for 3199 · `Model` 4 for 2288 · `Web` 8 for 6807 · `Auth` 2 for 769 · `Indicator` 4 for 2706.
 
+**A process number can be reused:** `cancel` and the cycle reset end the process recorded with the run by its number alone. After a crash Windows may have given that number to another program; compare the process's start time with the run's first.
+
 **A race in `Tests/Scheduler/test_Access.py::test_a_runner_whose_run_was_closed_elsewhere_stands_down`** — failed under full-suite load on 2026-09-28 and twice more by 2026-10-05, passed alone every time: the test closes the run once the child has written its marker, and under load the executor's own `Initializing` write can land after that close. Wait for the runner's first write, not the marker.
 
 ### 11.2 Blocked
@@ -651,7 +661,7 @@ Open phases were numbered in the order they will be done, Phases 16 and 17 merge
 |---|---|
 | Phases 0-6, 18 and the thesis | done — the Done log |
 | Phases 16 and 17, 9.2, 9.3 | Phase 1, built 2026-10-21; what remains is listed there |
-| 16.6 | 1.4, the part not built |
+| 16.6 | 1.4, closed 2026-12-17 |
 | 17.2, 17.6, 11.0 | Phase 12 (1.6 until 2026-12-17) |
 | 17.0 | 1.7 |
 | Phase 15 | Phase 2 |
