@@ -280,6 +280,21 @@ class Stream(IntFlag):
     Trade = 32
     All = Tick | BarOpened | BarClosed | Order | Position | Trade
 
+    @classmethod
+    def of(cls, update: str) -> Union[Stream, None]:
+        """Finds the stream that carries an update, as the Connector sends it.
+
+        Args:
+            update: The update's name, such as `OpenedBuyPosition`.
+
+        Returns:
+            The stream: `Trade` for every update that closes volume; None for one that is always sent, such as a price target.
+        """
+        if update in (cls.Tick.name, cls.BarOpened.name, cls.BarClosed.name): return cls[update]
+        if "Order" in update: return cls.Order
+        if "Position" not in update: return None
+        return cls.Position if update.startswith(("Opened", "Increased", "Modified")) else cls.Trade
+
 @dataclass(slots=True)
 class _StreamActionAPI_(ActionAPI):
     """A command that names streams.

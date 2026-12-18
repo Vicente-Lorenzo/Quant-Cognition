@@ -33,9 +33,15 @@ class LifecycleAPI(EngineAPI):
             portfolio_machine: The portfolio machine, when the run has one.
             lanes: The `(strategy, signal, risk)` machines of every lane after the first; a missing machine becomes a dummy.
             tags: The security of each lane, lane 0 first; empty leaves the actions untagged.
+
+        Raises:
+            ValueError: If the logic of a machine is badly defined.
         """
         system = system_machine or self._dummy_()
         portfolio = (portfolio_machine,) if portfolio_machine is not None else ()
+        # A run ends by shutting every machine down, so one that ignores the shutdown in any state is refused before the run starts
+        for machine in (system, strategy_machine, signal_machine, risk_machine, *portfolio, *(machine for lane in lanes for machine in lane)):
+            if machine is not None: machine.compile(finish=UpdateID.Shutdown)
         super().__init__(machines=[
             system,
             strategy_machine or self._dummy_(),

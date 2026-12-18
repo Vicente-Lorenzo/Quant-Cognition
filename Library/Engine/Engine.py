@@ -11,6 +11,8 @@ class EngineAPI(DataclassAPI):
     """
     Several machines that see the same events, in order; the engine is finished once all of them are.
 
+    Every machine is compiled as the engine is built, so a badly defined one is refused before the first event.
+
     Args:
         machines: The machines, in the order they receive each event.
     """
@@ -19,8 +21,9 @@ class EngineAPI(DataclassAPI):
     _machines_: list[MachineAPI] = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self, machines: list[MachineAPI]) -> None:
-        """Keeps the machines in the order given."""
+        """Keeps the machines in the order given and compiles them."""
         self._machines_ = machines
+        for machine in machines: machine.compile()
 
     @property
     def IsTerminated(self) -> bool:

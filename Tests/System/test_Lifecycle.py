@@ -1,4 +1,6 @@
 """Tests for `LifecycleAPI`: the trading engine of one system, strategy, signal and risk machine, built on `Library.Engine`."""
+import pytest
+
 from Library.Engine import MachineAPI
 from Library.Protocol.Update import UpdateID, CompleteUpdateAPI
 from Library.System.Lifecycle import LifecycleAPI
@@ -18,15 +20,31 @@ def test_lifecycle_api_termination_via_shutdown():
     engine.perform(UpdateID.Shutdown, _complete_update_())
     assert engine.IsTerminated is True
 
+def _machine_(name: str, deaf: bool = False) -> MachineAPI:
+    """Builds a machine that ends on a completed cycle and, unless it is deaf, on a shutdown.
+
+    Args:
+        name: The machine's name.
+        deaf: Whether it ignores the shutdown.
+
+    Returns:
+        The machine.
+    """
+    machine = MachineAPI(Name=name, Events=len(UpdateID))
+    running, done = machine.state(name="Running"), machine.state(name="Done", end=True)
+    running.on(event=UpdateID.Complete, to=done)
+    if not deaf: running.on(event=UpdateID.Shutdown, to=done)
+    return machine
+
 def test_lifecycle_api_with_custom_machines():
-    """Given machines replace the defaults: four machines already at their end leave the lifecycle terminated."""
-    sys_m = MachineAPI(Name="Sys", Events=len(UpdateID))
-    sys_m.state(name="End", end=True)
-    strat_m = MachineAPI(Name="Strat", Events=len(UpdateID))
-    strat_m.state(name="End", end=True)
-    sig_m = MachineAPI(Name="Sig", Events=len(UpdateID))
-    sig_m.state(name="End", end=True)
-    risk_m = MachineAPI(Name="Risk", Events=len(UpdateID))
-    risk_m.state(name="End", end=True)
-    engine = LifecycleAPI(system_machine=sys_m, strategy_machine=strat_m, signal_machine=sig_m, risk_machine=risk_m)
+    """Given machines replace the defaults: once the four reach their own end the lifecycle is terminated."""
+    engine = LifecycleAPI(system_machine=_machine_("Sys"), strategy_machine=_machine_("Strat"), signal_machine=_machine_("Sig"), risk_machine=_machine_("Risk"))
+    assert engine.IsTerminated is False
+    engine.perform(UpdateID.Complete, _complete_update_())
     assert engine.IsTerminated is True
+
+@pytest.mark.parametrize("place", ["system_machine", "strategy_machine", "signal_machine", "risk_machine", "portfolio_machine", "lanes"])
+def test_a_machine_that_ignores_the_shutdown_is_refused_wherever_it_sits(place):
+    """Every machine of a run, those of the further lanes included, must end on a shutdown, or the lifecycle is not built."""
+    deaf = _machine_("Deaf", deaf=True)
+    with pytest.raises(ValueError, match=r"Machine Deaf: Refused.*\[Running\] Shutdown"): LifecycleAPI(**{place: [(None, None, deaf)] if place == "lanes" else deaf})

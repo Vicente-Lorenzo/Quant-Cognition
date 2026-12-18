@@ -22,14 +22,15 @@ class MarketStateAPI(StateAPI):
 
     Markets: dict = field(default_factory=dict, repr=False)
 
-    def on(self, *, market: Any = MISSING, event: Any, action: Union[Callable[[Any], Union[list, None]], None] = None, to: Union[Self, Missing] = MISSING, reason: Union[str, None] = None) -> None:
+    def on(self, *, market: Any = MISSING, event: Any, trigger: Union[Callable[[Any], bool], Missing] = MISSING, action: Union[Callable[[Any], Union[list, None]], Missing] = MISSING, to: Union[Self, Missing] = MISSING, reason: Union[str, None] = None) -> None:
         """
-        Wires a transition, resolving an optional market selector into market names.
+        Adds a route, resolving an optional market selector into market names; `StateAPI.on` explains how the routes of an event compete.
 
         Args:
             market: The market name, timeframe or collection of them the transition reacts to; no market constraint when omitted.
             event: The update that triggers the transition.
-            action: The callback run on the event; it may return actions to emit.
+            trigger: Called with the update; the route is taken only when it answers true. Omitted, it always is.
+            action: The callback run when the route is taken; it may return actions to emit.
             to: The state entered afterwards; the same state when omitted.
             reason: The transition's log reason.
 
@@ -38,7 +39,7 @@ class MarketStateAPI(StateAPI):
         """
         if market is not MISSING and event not in (UpdateID.BarOpened, UpdateID.BarClosed): raise ValueError(f"Strategy Wiring: Refused · {getattr(event, 'name', event)} belongs to the security · only a bar event names its market")
         source = MarketsAPI.select(self.Markets, market) if market is not MISSING else MISSING
-        StateAPI.on(self, source=source, event=event, action=action, to=to, reason=reason)
+        StateAPI.on(self, source=source, event=event, trigger=trigger, action=action, to=to, reason=reason)
 
 @dataclass(slots=True)
 class MarketMachineAPI(MachineAPI):

@@ -133,7 +133,7 @@ def test_warmup_leaves_buffering_to_the_bar_receiver(realtime_system):
     update = MagicMock(); update.Bar = bar
     engine = realtime_system.system_management()
     initialization = engine.state(name="Initialization")
-    transition = next(t for t in initialization._transitions_ if t is not None and getattr(t, "Action", None) and t.Action.__name__ == "warmup")
+    transition = next(route for routes in initialization._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "warmup")
     transition.perform(update)
     assert realtime_system._warmups_[0].Bars == [bar]
 
@@ -157,8 +157,8 @@ def test_warmup_reuses_the_database_frame_at_execution(realtime_system, monkeypa
     bar.dict.return_value = {"Timestamp": stamps[2]}
     engine = realtime_system.system_management()
     initialization = engine.state(name="Initialization")
-    warmup = next(t for t in initialization._transitions_ if t is not None and getattr(t, "Action", None) and t.Action.__name__ == "warmup")
-    execute = next(t for t in initialization._transitions_ if t is not None and getattr(t, "Action", None) and t.Action.__name__ == "execute")
+    warmup = next(route for routes in initialization._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "warmup")
+    execute = next(route for routes in initialization._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "execute")
     warmup.perform(MagicMock(Bar=bar))
     update = MagicMock()
     update.Market.Name = "Default"
@@ -176,7 +176,7 @@ def test_warmup_emits_execution_when_window_reached(realtime_system):
     update = MagicMock(); update.Bar = bar
     engine = realtime_system.system_management()
     initialization = engine.state(name="Initialization")
-    transition = next(t for t in initialization._transitions_ if t is not None and getattr(t, "Action", None) and t.Action.__name__ == "warmup")
+    transition = next(route for routes in initialization._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "warmup")
     actions = transition.perform(update)
     assert realtime_system._warmups_[0].Ready is True
     assert actions[0].ActionID == ActionID.Execution
@@ -191,7 +191,7 @@ def test_init_market_clears_sync_buffer(realtime_system):
     update.Book.Account = MagicMock()
     engine = realtime_system.system_management()
     initialization = engine.state(name="Initialization")
-    transition = next(t for t in initialization._transitions_ if t is not None and getattr(t, "Action", None) and t.Action.__name__ == "execute")
+    transition = next(route for routes in initialization._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "execute")
     transition.perform(update)
     assert realtime_system._warmups_[0].Bars == []
 
@@ -386,7 +386,7 @@ def test_the_handshake_names_the_markets_and_the_tickers_in_order(realtime_syste
     realtime_system._securities_ = tuple(SimpleNamespace(Ticker=SimpleNamespace(UID=ticker)) for ticker in ("EURUSD", "US500"))
     realtime_system._symbols_ = ("EURUSD", "US 500")
     realtime_system.strategy = type("S", (), {"Subscription": 7})()
-    init = next(transition for transition in realtime_system.system_management().state(name="Initialization")._transitions_ if transition is not None and getattr(transition.Action, "__name__", "") == "init")
+    init = next(route for routes in realtime_system.system_management().state(name="Initialization")._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "init")
     actions = init.perform(MagicMock(ProcessID=1))
     assert (actions[0].Markets, actions[0].Tickers) == ("H1|D1|M1", "EURUSD|US 500")
 
@@ -510,7 +510,7 @@ def test_execution_waits_for_every_lane_to_warm_up():
     """Execution starts only once every lane has warmed up."""
     system = _lanes_system_()
     system._indicator_window_ = lambda *args: 1
-    warmup = next(transition for transition in system.system_management().state(name="Initialization")._transitions_ if transition is not None and getattr(transition.Action, "__name__", "") == "warmup")
+    warmup = next(route for routes in system.system_management().state(name="Initialization")._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "warmup")
     assert not warmup.perform(MagicMock())
     system._enter_(1)
     assert warmup.perform(MagicMock())[0].ActionID == ActionID.Execution

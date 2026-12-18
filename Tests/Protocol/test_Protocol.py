@@ -363,3 +363,14 @@ def test_an_order_expiry_change_carries_epoch_milliseconds_and_zero_to_remove_it
     codec = BinaryAPI('B', 'i', 'q')
     assert codec.unpack(ModifySellStopOrderExpiryActionAPI(OrderID=5, Expiry=datetime(2023, 1, 9, 12)).serialize())[1:] == (5, 1673265600000)
     assert codec.unpack(ModifySellStopOrderExpiryActionAPI(OrderID=5, Expiry=None).serialize())[-1] == 0
+
+def test_every_update_names_the_stream_that_carries_it():
+    """Each update belongs to the stream the Connector sends it on, and those it always sends belong to none."""
+    from Library.Protocol.Action import Stream
+    from Library.Protocol.Update import UpdateID
+    streams = {update.name: Stream.of(update.name) for update in UpdateID}
+    always = {"Init", "Account", "Security", "Execution", "AskAboveTarget", "AskBelowTarget", "BidAboveTarget", "BidBelowTarget", "Denied", "Exception", "MarginCallTrigger", "Complete", "Shutdown", "Proposals"}
+    assert {name for name, stream in streams.items() if stream is None} == always
+    assert {name for name, stream in streams.items() if stream is Stream.Trade} == {f"{verb}{side}Position{what}" for side in ("Buy", "Sell") for verb, what in (("Decreased", "Volume"), ("Closed", ""), ("StopLoss", ""), ("TakeProfit", ""), ("MarginCall", ""), ("MarginCallDecreased", "Volume"))}
+    assert {name for name, stream in streams.items() if stream is Stream.Position} == {f"{verb}{side}Position{what}" for side in ("Buy", "Sell") for verb, what in (("Opened", ""), ("Increased", "Volume"), ("Modified", "StopLoss"), ("Modified", "TakeProfit"))}
+    assert all(stream is Stream.Order for name, stream in streams.items() if name.endswith("Order") or "Order" in name)

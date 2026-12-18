@@ -16,7 +16,7 @@ from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
 
 class _Weekly_(PortfolioAPI):
-    """A portfolio strategy with a one-state machine that completes on every closed bar."""
+    """A portfolio strategy whose machine completes on every closed bar."""
 
     def portfolio_management(self):
         """Builds the portfolio machine, which answers a closed bar with a complete action.
@@ -25,7 +25,9 @@ class _Weekly_(PortfolioAPI):
             The portfolio machine.
         """
         machine = self.machine("Portfolio Management")
-        machine.state(name="Watching").on(event=UpdateID.BarClosed, action=lambda update: [CompleteActionAPI()])
+        watching = machine.state(name="Watching")
+        watching.on(event=UpdateID.BarClosed, action=lambda update: [CompleteActionAPI()])
+        watching.on(event=UpdateID.Shutdown, to=machine.state(name="Termination", end=True))
         return machine
 
 def test_a_run_without_a_portfolio_strategy_takes_the_base_one_which_adds_no_machine():

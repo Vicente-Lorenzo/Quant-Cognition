@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from Library.Utility.Parameter import Parameter
+from Library.Protocol.Action import Stream
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Strategy import StrategyAPI
 from Library.System.Realtime import RealtimeAPI
@@ -160,13 +161,36 @@ def test_a_timeframe_that_would_close_inside_the_finest_is_refused():
     with pytest.raises(ValueError, match="M45 does not nest in M30"):
         _system_({"MarketManagement": {"Fast": "M30", "Slow": "M45"}}, "M30")._assemble_()
 
-def test_a_strategy_whose_machine_never_ends_fails_at_shutdown_instead_of_spinning():
-    """A machine that never reaches an end state raises `RuntimeError` at shutdown instead of looping."""
+def test_a_strategy_whose_machine_never_ends_is_refused_before_the_run_starts():
+    """A machine without an end state is refused when the strategy is deployed, before any update is read."""
     system = _connected_({"MarketManagement": {"Signal": "H1"}})
     system.receive_update_id = MagicMock(return_value=UpdateID.Shutdown)
     machine = system.strategy.machine("Signal Management")
     machine.state(name="Watching")
     system.strategy.signal_management = lambda: machine
     system._process_actions_ = MagicMock()
-    with pytest.raises(RuntimeError, match="Signal Management never reached an end state"):
+    with pytest.raises(ValueError, match="Machine Signal Management: Refused.*no end state"):
         system.deploy()
+    system.receive_update_id.assert_not_called()
+
+@pytest.mark.parametrize("owner", ["Signal", "Portfolio"])
+@pytest.mark.parametrize("event, stream", [(UpdateID.Tick, Stream.Tick), (UpdateID.BarOpened, Stream.BarOpened), (UpdateID.BarClosed, Stream.BarClosed), (UpdateID.FilledBuyLimitOrder, Stream.Order), (UpdateID.OpenedBuyPosition, Stream.Position), (UpdateID.ClosedSellPosition, Stream.Trade)])
+def test_a_machine_that_waits_for_an_update_its_strategy_does_not_subscribe_to_is_refused(event, stream, owner):
+    """An update outside the subscription never arrives live, so a machine of the strategy or of the portfolio waiting for it is refused before the run starts, and accepted once subscribed."""
+    system = _connected_({"MarketManagement": {"Signal": "H1"}})
+    system.receive_update_id = MagicMock(return_value=UpdateID.Shutdown)
+    system._process_actions_ = MagicMock()
+    def management():
+        """Builds a machine that waits for the event."""
+        machine = system.strategy.machine(f"{owner} Management")
+        watching = machine.state(name="Watching")
+        watching.on(event=event, action=lambda update: None)
+        watching.on(event=UpdateID.Shutdown, to=machine.state(name="Termination", end=True))
+        return machine
+    system.strategy.signal_management = lambda: None
+    setattr(system.strategy if owner == "Signal" else system.portfolio, f"{owner.lower()}_management", management)
+    system.strategy.Subscription = Stream.All & ~stream
+    with pytest.raises(ValueError, match=f"Strategy Wiring: Refused · {owner} Management waits for {event.name}"): system.deploy()
+    system.receive_update_id.assert_not_called()
+    system.strategy.Subscription = Stream.All
+    system._wire_(system._lifecycle_(system.system_management()))

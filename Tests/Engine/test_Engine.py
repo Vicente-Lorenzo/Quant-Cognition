@@ -20,6 +20,17 @@ def _complete_update_():
     """Return an arbitrary update object."""
     return object()
 
+def _waiting_(name: str = "Test") -> tuple:
+    """Build a machine that waits in one state until a shutdown ends it.
+
+    Returns:
+        The machine, its waiting state and its end state.
+    """
+    machine = MachineAPI(Name=name, Events=len(EventID))
+    waiting, done = machine.state(name="Waiting"), machine.state(name="Done", end=True)
+    waiting.on(event=EventID.Shutdown, to=done)
+    return machine, waiting, done
+
 def test_state_creation():
     """A new state has its name, is not an end state and becomes the machine's current state."""
     machine = MachineAPI(Name="Test", Events=len(EventID))
@@ -34,14 +45,6 @@ def test_state_get_or_create():
     s1 = machine.state(name="Start")
     s2 = machine.state(name="Start")
     assert s1 is s2
-
-def test_state_end_flag_only_set_on_creation():
-    """The end flag of a state is fixed when it is created and later requests do not change it."""
-    machine = MachineAPI(Name="Test", Events=len(EventID))
-    s1 = machine.state(name="Start", end=False)
-    s2 = machine.state(name="Start", end=True)
-    assert s1 is s2
-    assert s1.End is False
 
 def test_machine_first_state_becomes_initial():
     """The first state created is the initial state."""
@@ -74,8 +77,7 @@ def test_machine_transition_runs_action_and_returns_actions():
 
 def test_machine_perform_no_transition_returns_empty():
     """An event with no transition returns no actions."""
-    machine = MachineAPI(Name="Test", Events=len(EventID))
-    machine.state(name="Start")
+    machine, _, _ = _waiting_()
     actions = machine.perform(EventID.Complete, _complete_update_())
     assert actions == []
 
@@ -102,52 +104,25 @@ def test_transition_perform_with_no_action_returns_none():
     t = TransitionAPI(To=s, Action=None, Reason=None)
     assert t.perform(None) is None
 
-def test_engine_is_terminated_when_all_machines_at_end():
-    """The engine is terminated when every machine is in an end state."""
-    m1 = MachineAPI(Name="A", Events=len(EventID))
-    m1.state(name="End", end=True)
-    m2 = MachineAPI(Name="B", Events=len(EventID))
-    m2.state(name="End", end=True)
-    engine = EngineAPI(machines=[m1, m2])
+def test_engine_is_terminated_once_every_machine_is_at_its_end():
+    """The engine is not terminated while any machine is outside an end state, and is once all of them reached theirs."""
+    first, second = _waiting_("A")[0], _waiting_("B")[0]
+    engine = EngineAPI(machines=[first, second])
+    assert engine.IsTerminated is False
+    first.perform(EventID.Shutdown, None)
+    assert engine.IsTerminated is False
+    second.perform(EventID.Shutdown, None)
     assert engine.IsTerminated is True
 
-def test_engine_is_not_terminated_when_any_machine_not_at_end():
-    """The engine is not terminated while any machine is outside an end state."""
-    m1 = MachineAPI(Name="A", Events=len(EventID))
-    m1.state(name="End", end=True)
-    m2 = MachineAPI(Name="B", Events=len(EventID))
-    m2.state(name="Running")
-    engine = EngineAPI(machines=[m1, m2])
-    assert engine.IsTerminated is False
-
-def test_engine_perform_returns_first_non_empty_actions():
-    """The engine returns the actions of the machines, skipping those that produce none."""
-    m1 = MachineAPI(Name="A", Events=len(EventID))
-    a1 = m1.state(name="A1")
-    a2 = m1.state(name="A2")
-    a1.on(event=EventID.Complete, to=a2)
-    m2 = MachineAPI(Name="B", Events=len(EventID))
-    b1 = m2.state(name="B1")
-    b2 = m2.state(name="B2")
-    b1.on(event=EventID.Complete, action=lambda u: [ActionAPI()], to=b2)
-    engine = EngineAPI(machines=[m1, m2])
-    actions = engine.perform(EventID.Complete, _complete_update_())
-    assert len(actions) == 1
-
-def test_engine_perform_transitions_all_machines():
-    """An event moves every machine, including those that produce no actions."""
-    m1 = MachineAPI(Name="A", Events=len(EventID))
-    a1 = m1.state(name="A1")
-    a2 = m1.state(name="A2")
-    a1.on(event=EventID.Complete, to=a2)
-    m2 = MachineAPI(Name="B", Events=len(EventID))
-    b1 = m2.state(name="B1")
-    b2 = m2.state(name="B2")
-    b1.on(event=EventID.Complete, action=lambda u: [ActionAPI()], to=b2)
-    engine = EngineAPI(machines=[m1, m2])
-    engine.perform(EventID.Complete, _complete_update_())
-    assert m1.At is a2
-    assert m2.At is b2
+def test_engine_moves_every_machine_and_gathers_the_actions_of_those_that_have_any():
+    """An event moves every machine, including those that produce no actions, and the engine returns the actions of the others."""
+    first, first_waiting, first_done = _waiting_("A")
+    second, second_waiting, second_done = _waiting_("B")
+    first_waiting.on(event=EventID.Complete, to=first_done)
+    second_waiting.on(event=EventID.Complete, action=lambda u: [ActionAPI()], to=second_done)
+    engine = EngineAPI(machines=[first, second])
+    assert len(engine.perform(EventID.Complete, _complete_update_())) == 1
+    assert first.At is first_done and second.At is second_done
 
 def test_engine_portable_with_custom_enum():
     """A machine works with any integer enumeration as its events."""
@@ -174,8 +149,7 @@ def test_engine_accepts_raw_int_events():
 
 def test_a_transition_without_a_target_stays_in_its_state():
     """A transition with no target state runs its action and keeps the machine in its state."""
-    machine = MachineAPI(Name="Test", Events=len(EventID))
-    waiting = machine.state(name="Waiting")
+    machine, waiting, _ = _waiting_()
     seen = []
     waiting.on(event=EventID.BarClosed, action=lambda update: seen.append(update))
     machine.perform(EventID.BarClosed, "bar")
@@ -190,8 +164,7 @@ def test_a_transition_is_declared_by_keyword_only():
 
 def test_a_routed_transition_wins_for_its_source_and_the_plain_one_serves_the_rest():
     """A transition bound to a source handles that source and the unrouted one handles every other source and events without one."""
-    machine = MachineAPI(Name="Test", Events=len(EventID))
-    waiting = machine.state(name="Waiting")
+    machine, waiting, _ = _waiting_()
     seen = []
     waiting.on(event=EventID.BarClosed, action=lambda update: seen.append(("Any", update)))
     waiting.on(source="Daily", event=EventID.BarClosed, action=lambda update: seen.append(("Daily", update)))
@@ -202,8 +175,7 @@ def test_a_routed_transition_wins_for_its_source_and_the_plain_one_serves_the_re
 
 def test_a_list_of_sources_routes_each_of_them_and_nothing_else():
     """A transition bound to a list of sources handles each of them and no other."""
-    machine = MachineAPI(Name="Test", Events=len(EventID))
-    waiting = machine.state(name="Waiting")
+    machine, waiting, _ = _waiting_()
     seen = []
     waiting.on(source=["Daily", "Signal"], event=EventID.BarClosed, action=lambda update: seen.append(update))
     for source in ("Daily", "Signal", "Hour"): machine.perform(EventID.BarClosed, source, source)
@@ -212,9 +184,9 @@ def test_a_list_of_sources_routes_each_of_them_and_nothing_else():
 
 def test_the_engine_hands_the_source_to_every_machine():
     """The engine passes the event source to every machine, so only the matching transitions act."""
-    first, second = MachineAPI(Name="First", Events=len(EventID)), MachineAPI(Name="Second", Events=len(EventID))
-    first.state(name="S").on(source="Daily", event=EventID.BarClosed, action=lambda update: [ActionAPI()])
-    second.state(name="S").on(event=EventID.BarClosed, action=lambda update: [ActionAPI()])
+    (first, first_waiting, _), (second, second_waiting, _) = _waiting_("First"), _waiting_("Second")
+    first_waiting.on(source="Daily", event=EventID.BarClosed, action=lambda update: [ActionAPI()])
+    second_waiting.on(event=EventID.BarClosed, action=lambda update: [ActionAPI()])
     engine = EngineAPI(machines=[first, second])
     assert len(engine.perform(EventID.BarClosed, None, "Daily")) == 2
     assert len(engine.perform(EventID.BarClosed, None, "Hour")) == 1

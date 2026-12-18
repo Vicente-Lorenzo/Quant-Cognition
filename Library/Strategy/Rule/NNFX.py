@@ -410,7 +410,7 @@ class NNFXStrategyAPI(StrategyAPI):
 
         The machine waits for a position, then walks `Waiting SO` (the scaling-out target is armed), `Waiting TSL` (the stop sits at break-even
         and the trailing target is armed) and `Waiting Close` (the trailing stop is active) and returns to `No Position` on any close.
-        Features that are off skip their state; with no risk feature on, the machine only registers the opened positions.
+        Only the states of the features that are on exist; with no risk feature on, the machine only registers the opened positions.
 
         Returns:
             The risk machine.
@@ -431,47 +431,62 @@ class NNFXStrategyAPI(StrategyAPI):
 
         initialization = risk_engine.state(name="Initialization")
         waiting_open = risk_engine.state(name="No Position")
-        waiting_so = risk_engine.state(name="Waiting SO")
-        waiting_tsl = risk_engine.state(name="Waiting TSL")
+        waiting_so = risk_engine.state(name="Waiting SO") if self._use_scaling_out_ else None
+        waiting_tsl = risk_engine.state(name="Waiting TSL") if self._use_trailing_stop_loss_ else None
         waiting_close = risk_engine.state(name="Waiting Close")
         termination = risk_engine.state(name="Termination", end=True)
 
         initialization.on(event=UpdateID.Execution, to=waiting_open, reason="Initialized")
         initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
 
-        waiting_open.on(event=UpdateID.OpenedBuyPosition, action=self.define_so_buy_action, to=waiting_so, reason="Opened Buy Position")
-        waiting_open.on(event=UpdateID.OpenedSellPosition, action=self.define_so_sell_action, to=waiting_so, reason="Opened Sell Position")
+        # An opened position enters the first state its features need
+        if self._use_scaling_out_:
+            waiting_open.on(event=UpdateID.OpenedBuyPosition, action=self.define_so_buy_action, to=waiting_so, reason="Opened Buy Position")
+            waiting_open.on(event=UpdateID.OpenedSellPosition, action=self.define_so_sell_action, to=waiting_so, reason="Opened Sell Position")
+        elif self._use_trailing_stop_loss_:
+            waiting_open.on(event=UpdateID.OpenedBuyPosition, action=self.define_tsl_open_buy_action, to=waiting_tsl, reason="Opened Buy Position")
+            waiting_open.on(event=UpdateID.OpenedSellPosition, action=self.define_tsl_open_sell_action, to=waiting_tsl, reason="Opened Sell Position")
+        else:
+            waiting_open.on(event=UpdateID.OpenedBuyPosition, action=self.register_open_buy_action, to=waiting_close, reason="Opened Buy Position")
+            waiting_open.on(event=UpdateID.OpenedSellPosition, action=self.register_open_sell_action, to=waiting_close, reason="Opened Sell Position")
         waiting_open.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
-        waiting_so.on(event=UpdateID.ClosedBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Closed Buy Position")
-        waiting_so.on(event=UpdateID.StopLossBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Stop-Loss Hit on Buy Position")
-        waiting_so.on(event=UpdateID.TakeProfitBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Take-Profit Hit on Buy Position")
-        waiting_so.on(event=UpdateID.MarginCallBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Margin Call on Buy Position")
-        waiting_so.on(event=UpdateID.ClosedSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Closed Sell Position")
-        waiting_so.on(event=UpdateID.StopLossSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Stop-Loss Hit on Sell Position")
-        waiting_so.on(event=UpdateID.TakeProfitSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Take-Profit Hit on Sell Position")
-        waiting_so.on(event=UpdateID.MarginCallSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Margin Call on Sell Position")
-        waiting_so.on(event=UpdateID.BidAboveTarget, action=self.close_buy_partially_action, reason="Hit SO Activation for Buy Position")
-        waiting_so.on(event=UpdateID.AskBelowTarget, action=self.close_sell_partially_action, reason="Hit SO Activation for Sell Position")
-        waiting_so.on(event=UpdateID.DecreasedBuyPositionVolume, action=self.breakeven_buy_action, reason="Closed Partially Buy Position")
-        waiting_so.on(event=UpdateID.DecreasedSellPositionVolume, action=self.breakeven_sell_action, reason="Closed Partially Sell Position")
-        waiting_so.on(event=UpdateID.ModifiedBuyPositionStopLoss, action=self.define_tsl_buy_action, to=waiting_tsl, reason="Moved Buy Position to Break-Even")
-        waiting_so.on(event=UpdateID.ModifiedSellPositionStopLoss, action=self.define_tsl_sell_action, to=waiting_tsl, reason="Moved Sell Position to Break-Even")
-        waiting_so.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
+        if self._use_scaling_out_:
+            waiting_so.on(event=UpdateID.ClosedBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Closed Buy Position")
+            waiting_so.on(event=UpdateID.StopLossBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Stop-Loss Hit on Buy Position")
+            waiting_so.on(event=UpdateID.TakeProfitBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Take-Profit Hit on Buy Position")
+            waiting_so.on(event=UpdateID.MarginCallBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Margin Call on Buy Position")
+            waiting_so.on(event=UpdateID.ClosedSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Closed Sell Position")
+            waiting_so.on(event=UpdateID.StopLossSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Stop-Loss Hit on Sell Position")
+            waiting_so.on(event=UpdateID.TakeProfitSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Take-Profit Hit on Sell Position")
+            waiting_so.on(event=UpdateID.MarginCallSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Margin Call on Sell Position")
+            waiting_so.on(event=UpdateID.BidAboveTarget, action=self.close_buy_partially_action, reason="Hit SO Activation for Buy Position")
+            waiting_so.on(event=UpdateID.AskBelowTarget, action=self.close_sell_partially_action, reason="Hit SO Activation for Sell Position")
+            waiting_so.on(event=UpdateID.DecreasedBuyPositionVolume, action=self.breakeven_buy_action, reason="Closed Partially Buy Position")
+            waiting_so.on(event=UpdateID.DecreasedSellPositionVolume, action=self.breakeven_sell_action, reason="Closed Partially Sell Position")
+            # Without a trailing stop, the break-even move is the last stop change, so the position only waits for its close
+            if self._use_trailing_stop_loss_:
+                waiting_so.on(event=UpdateID.ModifiedBuyPositionStopLoss, action=self.define_tsl_buy_action, to=waiting_tsl, reason="Moved Buy Position to Break-Even")
+                waiting_so.on(event=UpdateID.ModifiedSellPositionStopLoss, action=self.define_tsl_sell_action, to=waiting_tsl, reason="Moved Sell Position to Break-Even")
+            else:
+                waiting_so.on(event=UpdateID.ModifiedBuyPositionStopLoss, to=waiting_close, reason="Moved Buy Position to Break-Even")
+                waiting_so.on(event=UpdateID.ModifiedSellPositionStopLoss, to=waiting_close, reason="Moved Sell Position to Break-Even")
+            waiting_so.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
-        waiting_tsl.on(event=UpdateID.ClosedBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Closed Buy Position")
-        waiting_tsl.on(event=UpdateID.StopLossBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Stop-Loss Hit on Buy Position")
-        waiting_tsl.on(event=UpdateID.TakeProfitBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Take-Profit Hit on Buy Position")
-        waiting_tsl.on(event=UpdateID.MarginCallBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Margin Call on Buy Position")
-        waiting_tsl.on(event=UpdateID.ClosedSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Closed Sell Position")
-        waiting_tsl.on(event=UpdateID.StopLossSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Stop-Loss Hit on Sell Position")
-        waiting_tsl.on(event=UpdateID.TakeProfitSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Take-Profit Hit on Sell Position")
-        waiting_tsl.on(event=UpdateID.MarginCallSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Margin Call on Sell Position")
-        waiting_tsl.on(event=UpdateID.BidAboveTarget, action=self.detected_tsl_buy_action, reason="Hit TSL Activation for Buy Position")
-        waiting_tsl.on(event=UpdateID.AskBelowTarget, action=self.detected_tsl_sell_action, reason="Hit TSL Activation for Sell Position")
-        waiting_tsl.on(event=UpdateID.ModifiedBuyPositionStopLoss, action=self.define_tsl_buy_action, to=waiting_close, reason="Activated TSL for Buy Position")
-        waiting_tsl.on(event=UpdateID.ModifiedSellPositionStopLoss, action=self.define_tsl_sell_action, to=waiting_close, reason="Activated TSL for Sell Position")
-        waiting_tsl.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
+        if self._use_trailing_stop_loss_:
+            waiting_tsl.on(event=UpdateID.ClosedBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Closed Buy Position")
+            waiting_tsl.on(event=UpdateID.StopLossBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Stop-Loss Hit on Buy Position")
+            waiting_tsl.on(event=UpdateID.TakeProfitBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Take-Profit Hit on Buy Position")
+            waiting_tsl.on(event=UpdateID.MarginCallBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Margin Call on Buy Position")
+            waiting_tsl.on(event=UpdateID.ClosedSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Closed Sell Position")
+            waiting_tsl.on(event=UpdateID.StopLossSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Stop-Loss Hit on Sell Position")
+            waiting_tsl.on(event=UpdateID.TakeProfitSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Take-Profit Hit on Sell Position")
+            waiting_tsl.on(event=UpdateID.MarginCallSellPosition, action=self.undefine_tsl_sell_action, to=waiting_open, reason="Margin Call on Sell Position")
+            waiting_tsl.on(event=UpdateID.BidAboveTarget, action=self.detected_tsl_buy_action, reason="Hit TSL Activation for Buy Position")
+            waiting_tsl.on(event=UpdateID.AskBelowTarget, action=self.detected_tsl_sell_action, reason="Hit TSL Activation for Sell Position")
+            waiting_tsl.on(event=UpdateID.ModifiedBuyPositionStopLoss, action=self.define_tsl_buy_action, to=waiting_close, reason="Activated TSL for Buy Position")
+            waiting_tsl.on(event=UpdateID.ModifiedSellPositionStopLoss, action=self.define_tsl_sell_action, to=waiting_close, reason="Activated TSL for Sell Position")
+            waiting_tsl.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
         waiting_close.on(event=UpdateID.ClosedBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Closed Buy Position")
         waiting_close.on(event=UpdateID.StopLossBuyPosition, action=self.undefine_tsl_buy_action, to=waiting_open, reason="Stop-Loss Hit on Buy Position")
@@ -487,26 +502,10 @@ class NNFXStrategyAPI(StrategyAPI):
         waiting_close.on(event=UpdateID.ModifiedSellPositionStopLoss, action=self.define_tsl_sell_action, reason="Updated TSL for Sell Position")
         waiting_close.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
-        # Without scaling out, an opened position skips Waiting SO and enters the first state its remaining features need
-        if not self._use_scaling_out_:
-            if self._use_trailing_stop_loss_:
-                waiting_open.on(event=UpdateID.OpenedBuyPosition, action=self.define_tsl_open_buy_action, to=waiting_tsl, reason="Opened Buy Position")
-                waiting_open.on(event=UpdateID.OpenedSellPosition, action=self.define_tsl_open_sell_action, to=waiting_tsl, reason="Opened Sell Position")
-            else:
-                waiting_open.on(event=UpdateID.OpenedBuyPosition, action=self.register_open_buy_action, to=waiting_close, reason="Opened Buy Position")
-                waiting_open.on(event=UpdateID.OpenedSellPosition, action=self.register_open_sell_action, to=waiting_close, reason="Opened Sell Position")
-        # Without a trailing stop, the break-even move is the last stop change, so the machine skips Waiting TSL
-        if not self._use_trailing_stop_loss_:
-            waiting_so.on(event=UpdateID.ModifiedBuyPositionStopLoss, to=waiting_close, reason="Moved Buy Position to Break-Even")
-            waiting_so.on(event=UpdateID.ModifiedSellPositionStopLoss, to=waiting_close, reason="Moved Sell Position to Break-Even")
-        # The stagnation stop counts bars in the state the position waits in, whichever features are active
+        # The stagnation stop counts bars in the first state an opened position waits in
         if self._use_stagnation_:
-            waiting_so.on(event=UpdateID.BarClosed, action=self.stagnation_stop_loss_action)
-            if not self._use_scaling_out_:
-                if self._use_trailing_stop_loss_:
-                    waiting_tsl.on(event=UpdateID.BarClosed, action=self.stagnation_stop_loss_action)
-                else:
-                    waiting_close.on(event=UpdateID.BarClosed, action=self.stagnation_stop_loss_action)
+            first = waiting_so if self._use_scaling_out_ else waiting_tsl if self._use_trailing_stop_loss_ else waiting_close
+            first.on(event=UpdateID.BarClosed, action=self.stagnation_stop_loss_action)
 
         return risk_engine
 

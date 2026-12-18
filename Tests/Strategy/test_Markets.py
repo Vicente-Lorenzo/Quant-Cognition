@@ -50,6 +50,7 @@ def test_a_strategy_machine_routes_by_market_and_falls_back_to_every_market():
     """A market machine runs the handlers registered for the source market and falls back to the any-market handler otherwise."""
     machine = MarketMachineAPI(Name="Signal Management", Events=len(UpdateID), Markets=_specs_())
     waiting = machine.state(name="Waiting")
+    waiting.on(event=UpdateID.Shutdown, to=machine.state(name="Termination", end=True))
     seen = []
     waiting.on(event=UpdateID.BarClosed, action=lambda update: seen.append(("Any", update)))
     waiting.on(market=Timeframe.D1, event=UpdateID.BarClosed, action=lambda update: seen.append(("Daily", update)))

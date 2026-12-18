@@ -35,7 +35,7 @@ from Library.Book.Ledger import LedgerAPI
 from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
-from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, ShutdownActionAPI
+from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, ShutdownActionAPI, Stream
 from Library.Protocol.Update import (
     UpdateID,
     CompleteUpdateAPI,
@@ -1902,11 +1902,21 @@ class SystemAPI(ServiceAPI, ABC):
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())
 
     def _wire_(self, engine: LifecycleAPI) -> None:
-        """Logs how the strategy's machines receive the bars of the markets, warning when a machine would receive several markets without naming one.
+        """Checks that the strategies and the portfolio receive every update they wait for, and logs how their machines receive the bars of the markets.
+
+        A machine that would receive several markets without naming one is warned about.
 
         Args:
             engine: The lifecycle engine.
+
+        Raises:
+            ValueError: If a machine of a strategy or of the portfolio waits for an update outside the run's subscription, which live would never arrive.
         """
+        # One subscription serves the run; the bookkeeping machine is left out, as it books whatever the strategy chose to hear
+        unheard = [event for event in UpdateID if (stream := Stream.of(event.name)) is not None and not stream & self.strategy.Subscription]
+        for machine in (*(machine for lane in self.lanes for machine in engine.lane(lane.Index)[1:]), *((engine.Portfolio,) if engine.Portfolio is not None else ())):
+            waiting = [event.name for event in unheard if machine.wiring(event)]
+            if waiting: raise ValueError(f"Strategy Wiring: Refused · {machine.Name} waits for {' · '.join(waiting)} · Add the stream to the Subscription of {type(self.strategy).__name__}")
         markets = list(self.markets)
         for machine in engine.Deciders:
             for event in (UpdateID.BarOpened, UpdateID.BarClosed):
