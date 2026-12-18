@@ -524,7 +524,7 @@ A lane per symbol and timeframe, or markets the strategy names. Until decided, t
 
 ### 11.10 Several accounts offline — future work (decided 2026-10-15)
 
-Live already runs several accounts at once, one cTrader instance each, nothing shared on the Python side (four demo accounts together on 2026-10-09, each run's orders only on its own account, the twins opening all 140 closed positions as the broker did). Offline, independent accounts are several runs over one window sharing the tape through `ShareAPI`, plus one combined report in a common currency. One strategy allocating across accounts needs several books in one engine, the lanes' mechanism one level up. **Done when** an offline run over two accounts equals the two single-account runs trade for trade, with a combined report.
+Live already runs several accounts at once, one cTrader instance each, nothing shared on the Python side (four demo accounts together on 2026-10-09, each run's orders only on its own account, the twins opening all 140 closed positions as the broker did). Offline, independent accounts are several runs over one window sharing the tape through `ShareAPI`, plus one combined report in a common currency. One strategy allocating across accounts needs several books in one engine, the lanes' mechanism one level up. **Wanted 2026-12-18, after the strategy and portfolio work:** one portfolio over several accounts and account currencies, its exposure measured in one common currency; live, each account needs its own cTrader instance, so one Python run must serve several. **Done when** an offline run over two accounts equals the two single-account runs trade for trade, with a combined report.
 
 ### 11.11 This machine as the host
 
