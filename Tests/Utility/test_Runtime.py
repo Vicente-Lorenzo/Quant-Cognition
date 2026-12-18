@@ -78,7 +78,10 @@ def _gone_(pid: int, seconds: float = 10.0) -> bool:
     """
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE: return True
+        # The process may end between being found and being asked, which is the answer waited for
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE: return True
+        except psutil.NoSuchProcess: return True
         time.sleep(0.1)
     return False
 
