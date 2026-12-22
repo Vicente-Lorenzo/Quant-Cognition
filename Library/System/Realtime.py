@@ -1168,14 +1168,20 @@ class RealtimeAPI(SystemAPI):
         kept, positions = [], len(book.BuyPositions) + len(book.SellPositions)
         balance = self.account.Balance if self.account is not None else 0.0
         equity = book.Equity if book is not None else balance
+        # The guard follows the balance on every cycle, so a loss booked while nothing opens still counts in its day
+        if self.account is not None: self._guard_.track(balance, utc_now())
         for action in actions:
             reason = None
             if GuardAPI.adds(action):
                 if self._paused_: reason = "Paused"
                 elif self._unsaved_: reason = "Snapshot Unsaved"
                 else: reason = self._guard_.refuse(action, positions, balance, equity, utc_now())
-            if reason is None: kept.append(action)
-            else: self._answer_(action, reason)
+            if reason is not None:
+                self._answer_(action, reason)
+                continue
+            kept.append(action)
+            # An opening takes its place at once, so those sent together cannot pass the limit together
+            if action.ActionID.name.startswith("Open"): positions += 1
         return kept
 
     def _save_(self, actions: list) -> bool:

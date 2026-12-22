@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from Library.Book.Position import PositionType
 from Library.System.Guard import GuardAPI
 from Library.System.Realtime import RealtimeAPI
-from Library.Protocol.Action import CloseBuyPositionActionAPI, IncreaseBuyPositionVolumeActionAPI, OpenBuyPositionActionAPI
+from Library.Protocol.Action import CloseBuyPositionActionAPI, IncreaseBuyPositionVolumeActionAPI, OpenBuyLimitOrderActionAPI, OpenBuyPositionActionAPI
 
 def _open_(volume: float = 10000.0) -> OpenBuyPositionActionAPI:
     """Build an open-buy action of the given volume.
@@ -46,6 +46,25 @@ def test_the_total_loss_counts_from_the_start_and_survives_a_restart():
     restored = GuardAPI({"TotalLoss": 10.0})
     restored.recall(guard.memory())
     assert restored.refuse(_open_(), 0, 8950.0, 8950.0, datetime(2026, 10, 25, 12)).startswith("Total Loss")
+
+def test_a_loss_taken_before_the_days_first_order_counts_as_the_days():
+    """The day opens with the last balance of the day before, so a position closed at a loss overnight counts, and a restart remembers it."""
+    guard = GuardAPI({"DailyLoss": 3.0})
+    guard.track(10000.0, datetime(2026, 10, 21, 12))
+    restored = GuardAPI({"DailyLoss": 3.0})
+    restored.recall(guard.memory())
+    for each in (guard, restored):
+        each.track(9600.0, datetime(2026, 10, 22, 1))
+        assert each.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 22, 10)).startswith("Daily Loss")
+        assert each.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 23, 10)) is None
+
+def test_a_snapshot_saved_before_the_last_balance_was_kept_is_still_read():
+    """A memory without the last balance restores the day, and the next day opens with the balance then seen."""
+    guard = GuardAPI({"DailyLoss": 3.0})
+    guard.recall({"Day": "2026-10-21", "Opening": 10000.0, "Start": 10000.0})
+    assert guard.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 21, 12)).startswith("Daily Loss")
+    assert guard.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 22, 12)) is None
+
 def _engine_(paused: bool, unsaved: bool = False, limits: dict = None) -> SimpleNamespace:
     """Build a minimal stand-in for a realtime engine that records the answers given to refused actions.
 
@@ -77,3 +96,16 @@ def test_an_unsaved_snapshot_and_the_limits_refuse_new_risk_in_that_order():
     assert RealtimeAPI._guarded_(engine, [_open_()]) == [] and engine.Answered == [("OpenBuyPosition", "Snapshot Unsaved")]
     engine = _engine_(paused=False, limits={"Volume": 1.0})
     assert RealtimeAPI._guarded_(engine, [_open_()]) == [] and engine.Answered[0][1].startswith("Volume")
+
+def test_a_cycle_without_actions_still_tells_the_guard_the_balance():
+    """The engine reports the balance on every cycle, so a loss booked while nothing is opened reaches the daily limit."""
+    engine = _engine_(paused=False, limits={"DailyLoss": 3.0})
+    RealtimeAPI._guarded_(engine, [])
+    assert engine._guard_.memory()["Opening"] == 10000.0
+
+def test_orders_sent_together_count_against_the_position_limit():
+    """Each open let through takes a place, so opens sent together cannot pass the limit together, whatever their kind."""
+    engine = _engine_(paused=False, limits={"Positions": 2})
+    kept = RealtimeAPI._guarded_(engine, [_open_(), _open_(), _open_(), OpenBuyLimitOrderActionAPI(Volume=10000.0, LimitPrice=1.1, StopLoss=None, TakeProfit=None)])
+    assert len(kept) == 2
+    assert [reason for _, reason in engine.Answered] == ["Positions 2 at 2", "Positions 2 at 2"]
