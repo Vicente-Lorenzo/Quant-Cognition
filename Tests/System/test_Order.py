@@ -4,8 +4,8 @@ from datetime import datetime
 
 import pytest
 
-from Library.Book.Order import OrderStatus, TimeInForce
-from Library.Book.Position import PositionType
+from Library.Book.Order import OrderAPI, OrderStatus, TimeInForce
+from Library.Book.Position import PositionAPI, PositionType
 from Library.Market.Price import Direction
 from Library.Protocol.Action import OpenBuyLimitOrderActionAPI, OpenSellStopOrderActionAPI, OpenBuyStopLimitOrderActionAPI, ModifyBuyLimitOrderLimitPriceActionAPI, ModifyBuyLimitOrderVolumeActionAPI, ModifyBuyPositionVolumeActionAPI, ModifyBuyStopLimitOrderStopPriceActionAPI, ModifyBuyStopLimitOrderStopLossActionAPI, OpenBuyPositionActionAPI, ModifyBuyLimitOrderExpiryActionAPI
 from Library.Protocol.Update import UpdateID
@@ -151,3 +151,53 @@ def test_an_order_expiry_can_be_moved_or_removed():
     assert uid in engine._orders_
     engine._emit_amend_(ModifyBuyLimitOrderExpiryActionAPI(OrderID=uid, Expiry=None), "Expiry")
     assert order.ExpirationTimestamp is None and order.TimeInForce == TimeInForce.GoodTillCancel and engine._expiry_() is None
+
+def _waiting_(engine, kind) -> list:
+    """List the positions or the orders the waiting events carry.
+
+    Args:
+        engine: Test engine.
+        kind: Class of the items to list.
+
+    Returns:
+        The items, oldest event first.
+    """
+    return [argument for argument in engine._arg_queue_ if isinstance(argument, kind)]
+
+def test_two_changes_in_one_cycle_show_two_states():
+    """Each event of a cycle shows the position as it was after its own change, and the last one carries the position itself."""
+    engine = _book_()
+    uid = _open_(engine, Direction.Buy, 10_000.0, stop=50.0)
+    position = engine._positions_[uid]
+    opened, entry = position.StopLossPrice.Price, position.EntryPrice.Price
+    engine._emit_modify_(uid, "StopLossPrice", 1.05, UpdateID.ModifiedBuyPositionStopLoss, "Stop Loss")
+    engine._tick_ = _Tick_(1.2002, 1.2, MOMENT)
+    engine._emit_target_volume_(ModifyBuyPositionVolumeActionAPI(PositionID=uid, Volume=30_000.0), Direction.Buy, 0)
+    engine._emit_target_volume_(ModifyBuyPositionVolumeActionAPI(PositionID=uid, Volume=20_000.0), Direction.Buy, 0)
+    first, second, third, last = _waiting_(engine, PositionAPI)[:4]
+    assert [each.Volume for each in (first, second, third, last)] == [10_000.0, 10_000.0, 30_000.0, 20_000.0]
+    assert [each.StopLossPrice.Price for each in (first, second, third, last)] == [opened, 1.05, 1.05, 1.05]
+    assert first.EntryPrice.Price == second.EntryPrice.Price == entry and third.EntryPrice.Price > entry
+    assert third.CommissionPnL is not last.CommissionPnL and last is position and engine._positions_[uid] is position
+
+def test_two_changes_of_an_order_in_one_cycle_show_two_states():
+    """A waiting order moved, resized and cancelled in one cycle shows each state in its own event."""
+    engine = _book_()
+    uid = _place_(engine, OpenBuyLimitOrderActionAPI(Volume=10_000.0, LimitPrice=1.07, StopLoss=None, TakeProfit=None))
+    order = engine._orders_[uid]
+    engine._emit_amend_(ModifyBuyLimitOrderLimitPriceActionAPI(OrderID=uid, LimitPrice=1.06), "LimitPrice")
+    engine._emit_amend_(ModifyBuyLimitOrderVolumeActionAPI(OrderID=uid, Volume=20_000.0), "Volume")
+    engine._withdraw_(order)
+    seen = _waiting_(engine, OrderAPI)
+    assert [(each.LimitPrice.Price, each.Volume, each.OrderStatus) for each in seen] == [(1.07, 10_000.0, OrderStatus.Accepted), (1.06, 10_000.0, OrderStatus.Accepted), (1.06, 20_000.0, OrderStatus.Accepted), (1.06, 20_000.0, OrderStatus.Cancelled)]
+    assert seen[-1] is order
+
+def test_a_change_that_is_refused_leaves_the_waiting_event_with_the_item_itself():
+    """Only a change that happens copies: after one refused, or with one change alone, the event still carries the item the engine holds."""
+    engine = _book_()
+    uid = _place_(engine, OpenBuyLimitOrderActionAPI(Volume=10_000.0, LimitPrice=1.07, StopLoss=None, TakeProfit=None))
+    engine._emit_amend_(ModifyBuyLimitOrderVolumeActionAPI(OrderID=uid, Volume=1.0), "Volume")
+    assert _waiting_(engine, OrderAPI)[0] is engine._orders_[uid]
+    uid = _open_(engine, Direction.Buy, 10_000.0)
+    engine._emit_target_volume_(ModifyBuyPositionVolumeActionAPI(PositionID=uid, Volume=1.0), Direction.Buy, 0)
+    assert _waiting_(engine, PositionAPI)[0] is engine._positions_[uid]

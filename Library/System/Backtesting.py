@@ -8,6 +8,7 @@ import math
 import threading
 import contextlib
 
+from copy import copy
 from pathlib import Path
 from itertools import count
 from collections import deque
@@ -34,8 +35,10 @@ from Library.Market.Point import PointAPI
 from Library.Market.Price import Direction, PriceAPI
 from Library.Market.Tape import ShareAPI, TapeAPI
 from Library.Market.Tick import TickAPI
+from Library.Market.Timestamp import TimestampAPI
 from Library.Book.Account import AccountAPI, AccountType, Environment, MarginMode, StopOutMode
 from Library.Book.Order import OrderAPI, OrderStatus, OrderType, TimeInForce
+from Library.Book.PnL import PnLAPI
 from Library.Book.Position import PositionAPI, PositionType
 from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import ActionAPI, ActionID, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
@@ -1731,6 +1734,22 @@ class BacktestingAPI(SystemAPI):
         for arg in args: self._arg_queue_.append(arg)
         self._uid_queue_.append(UpdateID.Complete)
 
+    def _freeze_(self, item: Union[OrderAPI, PositionAPI]) -> None:
+        """Gives the waiting updates their own copy of an order or a position that is about to change, so each shows the state it tells of.
+
+        Called only once the change is certain: its own update then carries the item itself, which is what the books end up holding.
+
+        Args:
+            item: The order or the position.
+        """
+        places = [place for place, argument in enumerate(self._arg_queue_) if argument is item]
+        if not places: return
+        frozen = copy(item)
+        # Prices, results and times are changed in place, so the copy needs its own
+        for name, value in vars(item).items():
+            if isinstance(value, (PriceAPI, PnLAPI, TimestampAPI)): setattr(frozen, name, copy(value))
+        for place in places: self._arg_queue_[place] = frozen
+
     def _net_position_(self) -> Union[PositionAPI, None]:
         """Returns the single position of a netted account, or `None`."""
         return next(iter(self._positions_.values()), None)
@@ -1750,6 +1769,7 @@ class BacktestingAPI(SystemAPI):
         """
         margin = self._margin_(position.Volume + volume, self._tick_)
         if not self._affords_(direction, margin, position): self._deny_(action, "NoMoney"); return
+        self._freeze_(position)
         if sl_price is not None: position.StopLossPrice = sl_price
         if tp_price is not None: position.TakeProfitPrice = tp_price
         ask, bid = self._ask_bid_(self._tick_)
@@ -1777,6 +1797,7 @@ class BacktestingAPI(SystemAPI):
             volume: The volume to close.
             update_id: The update to send; the plain decrease when missing.
         """
+        self._freeze_(position)
         remaining = position.Volume - volume
         trade = self._build_trade_(position, volume, self._tick_, self._exit_price_(position, self._tick_))
         lots = self._lots_of_(position)
@@ -1919,6 +1940,7 @@ class BacktestingAPI(SystemAPI):
         """
         position = self._positions_.get(position_id)
         if position is None: self._log_.error(lambda: f"Action Modify {label}: Failed · Due to Position not found"); return
+        self._freeze_(position)
         setattr(position, field, level)
         if field == "StopLossPrice" and position_id in self._trailing_:
             ask, bid = self._ask_bid_(self._tick_)
@@ -2050,10 +2072,10 @@ class BacktestingAPI(SystemAPI):
         """
         order = self._orders_.get(action.OrderID)
         if order is None: self._log_.error(lambda: f"Action Modify Order {field}: Failed · Due to Order not found"); return
+        if field == "Volume" and not self._valid_volume_(action.Volume): self._deny_(action, "BadVolume"); return
+        self._freeze_(order)
         match field:
-            case "Volume":
-                if not self._valid_volume_(action.Volume): self._deny_(action, "BadVolume"); return
-                order.Volume = action.Volume
+            case "Volume": order.Volume = action.Volume
             case "StopPrice":
                 self._shift_(order, self._level_(action.StopPrice))
                 order.StopPrice = self._level_(action.StopPrice)
@@ -2091,6 +2113,7 @@ class BacktestingAPI(SystemAPI):
         """
         del self._orders_[order.UID]
         self._relative_.pop(order.UID, None)
+        self._freeze_(order)
         order.OrderStatus, order.LastUpdateTimestamp = OrderStatus.Cancelled, self._tick_.Timestamp.DateTime
         self._arm_version_ += 1
         self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
