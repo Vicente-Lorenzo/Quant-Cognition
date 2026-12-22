@@ -115,3 +115,17 @@ def test_a_volume_in_hundredths_of_a_unit_opens_like_a_whole_one():
     engine._contract_.VolumeMin, engine._contract_.VolumeStep = 0.01, 0.01
     for volume in (0.29, 0.37, 2.69): _open_(engine, Direction.Buy, volume)
     assert [position.Volume for position in engine._positions_.values()] == [0.29, 0.37, 2.69]
+
+@pytest.mark.parametrize("direction, stop, kept", [
+    (Direction.Sell, 1.1, None),
+    (Direction.Sell, 4.9, None),
+    (Direction.Sell, 5.0, 1.07046),
+    (Direction.Buy, 1.4, None),
+    (Direction.Buy, 4.9, None),
+    (Direction.Buy, 5.0, 1.06995)
+])
+def test_an_opening_stop_inside_the_spread_is_dropped_as_the_broker_drops_it(direction, stop, kept):
+    """A market order whose stop the price is already at or beyond opens without it: 4.9 pips of spread cover any stop up to 4.9 pips."""
+    engine = _hedging_()
+    position = engine._positions_[_open_(engine, direction, 10_000.0, ask=1.07045, bid=1.06996, stop=stop)]
+    assert (position.StopLossPrice.Price if position.StopLossPrice is not None else None) == kept

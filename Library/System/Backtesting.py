@@ -1725,7 +1725,8 @@ class BacktestingAPI(SystemAPI):
     def _emit_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction) -> None:
         """Opens a position at the market.
 
-        The stop loss and take profit given in pips become prices around the entry.
+        The stop loss and take profit given in pips become prices around the entry. A stop the price is already at or beyond, as when the
+        spread is wider than its distance, is dropped and the position opens without it.
 
         Args:
             action: The open action.
@@ -1738,6 +1739,10 @@ class BacktestingAPI(SystemAPI):
         sign = 1.0 if direction == Direction.Buy else -1.0
         sl_price = self._round_(entry - sign * self._span_pips_(action.StopLoss)) if action.StopLoss else None
         tp_price = self._round_(entry + sign * self._span_pips_(action.TakeProfit)) if action.TakeProfit else None
+        # The live server fills such an order and leaves its stop out without a word (measured on demo at the daily rollover)
+        if sl_price is not None and sign * ((bid if direction == Direction.Buy else ask) - sl_price) <= 0.0:
+            self._log_.debug(lambda: f"Execution Operation: Stop Dropped ({action.ActionID.name} · {action.StopLoss:g} Pips inside the Spread)")
+            sl_price = None
         if self._netting_: self._emit_net_open_(action, direction, volume, sl_price, tp_price)
         else: self._emit_plain_open_(action, direction, volume, sl_price, tp_price)
 
