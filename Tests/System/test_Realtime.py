@@ -137,6 +137,22 @@ def test_warmup_leaves_buffering_to_the_bar_receiver(realtime_system):
     transition.perform(update)
     assert realtime_system._warmups_[0].Bars == [bar]
 
+def test_a_live_run_on_tick_bars_refuses_a_stored_warmup(realtime_system, monkeypatch):
+    """Stored tick bars restart every session day and the broker's own may not, so a live run whose indicators need them is refused before reading any."""
+    from datetime import datetime
+    from Library.Market.Market import MarketAPI
+    pulls = []
+    monkeypatch.setattr(MarketAPI, "pull_bars", staticmethod(lambda *args, **kwargs: pulls.append(kwargs)))
+    realtime_system._timeframe_ = TimeframeAPI(UID="T100")
+    realtime_system._security_.UID = 1
+    initialization = realtime_system.system_management().state(name="Initialization")
+    warmup = next(route for routes in initialization._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "warmup")
+    bar = MagicMock()
+    bar.Timestamp.DateTime = datetime(2024, 1, 1)
+    realtime_system._indicator_window_ = lambda: 2
+    with pytest.raises(ValueError, match="Phase Warmup: Refused · .*T100"): warmup.perform(MagicMock(Bar=bar))
+    assert pulls == []
+
 def test_warmup_reuses_the_database_frame_at_execution(realtime_system, monkeypatch):
     """The history pulled at warmup is reused at execution and spliced with the buffered bars, with one database pull in all.
 

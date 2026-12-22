@@ -13,6 +13,7 @@ from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Markets import MarketsAPI
 from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
 from Library.System.Dispatcher import DispatcherAPI
+from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
 
@@ -262,6 +263,7 @@ def test_the_system_holds_bar_proposals_until_every_active_mandate_has_closed_th
     system = object.__new__(BacktestingAPI)
     judged = []
     system._judge_ = lambda engine, actions, event: judged.append((list(actions), event)) or list(actions)
+    system._markets_, system._timeframes_ = MarketsAPI.declare(None, "H1"), {"Default": TimeframeAPI(UID="H1")}
     system._proposed_, system._boundary_, system._released_, system._frontier_ = [], None, None, [None, None, None]
     first, second, third, fourth = (datetime(2024, 1, 1, hour) for hour in (10, 11, 12, 13))
     def exchange(mandate: int, stamp: datetime, actions: list) -> list:
@@ -287,3 +289,17 @@ def test_the_system_holds_bar_proposals_until_every_active_mandate_has_closed_th
     assert names(exchange(1, fourth, ["j"])) == ["i", "j"]
     system._closures_, system._event_ = [], UpdateID.StopLossBuyPosition
     assert names(system._review_(None, [SimpleNamespace(ActionID=ActionID.OpenBuyPosition, Name="f")])) == ["f"] and judged[-1][1] == UpdateID.StopLossBuyPosition
+
+@pytest.mark.parametrize("timeframe", ["T100", "R10"])
+def test_the_system_judges_at_once_the_proposals_of_bars_that_last_no_fixed_time(timeframe):
+    """Tick and Renko bars of two securities never close together, so the portfolio answers each mandate's proposals as its bar closes and holds none back."""
+    from Library.System.Backtesting import BacktestingAPI
+    system = object.__new__(BacktestingAPI)
+    judged = []
+    system._judge_ = lambda engine, actions, event: judged.append((mandate, event)) or list(actions)
+    system._markets_, system._timeframes_ = MarketsAPI.declare(None, timeframe), {"Default": TimeframeAPI(UID=timeframe)}
+    system._proposed_, system._boundary_, system._released_, system._frontier_ = [], None, None, [None, None]
+    for mandate, hour in ((0, 10), (0, 11), (1, 9), (0, 12)):
+        system._closures_, system._event_ = [(mandate, datetime(2024, 1, 1, hour))], UpdateID.BarClosed
+        assert [action.Name for action in system._review_(None, [SimpleNamespace(ActionID=ActionID.CloseBuyPosition, Name=hour)])] == [hour]
+    assert judged == [(0, UpdateID.BarClosed), (0, UpdateID.BarClosed), (1, UpdateID.BarClosed), (0, UpdateID.BarClosed)]

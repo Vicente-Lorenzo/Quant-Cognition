@@ -11,7 +11,9 @@ RUNS = [
     ("stops and targets", "Test", "EURUSD", "Hour", "2023-01-01", "2023-02-01", None),
     ("a trend followed", "Trend", "EURUSD", "Hour", "2023-01-01", "2023-02-01", None),
     ("waiting orders and trailing stops", "Script", "EURUSD", "Hour", "2023-01-09", "2023-01-21", "Tests/Golden/Matrix/Golden 21.yml"),
-    ("two timeframes", "Context", "EURUSD", "Minute", "2023-01-02", "2023-01-05", None)
+    ("two timeframes", "Context", "EURUSD", "Minute", "2023-01-02", "2023-01-05", None),
+    ("tick bars", "Test", "EURUSD", "T500", "2023-01-09", "2023-01-14", None),
+    ("bricks", "Test", "EURUSD", "R10", "2023-01-09", "2023-01-21", None)
 ]
 
 @pytest.mark.parametrize("label, strategy, tickers, timeframe, start, stop, parameters", RUNS, ids=[run[0] for run in RUNS])

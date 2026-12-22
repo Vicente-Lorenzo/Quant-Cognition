@@ -5,6 +5,7 @@ These tests need the `Quant` tape and skip when it is unavailable.
 import sys
 import filecmp
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from Library.Market.Tape import TapeAPI
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
 from Library.Strategy.Rule.Trend import TrendStrategyAPI
 from Library.Strategy.Syntax import SweepAPI
-from Library.System import LearningAPI, OptimizationAPI
+from Library.System import BacktestingAPI, LearningAPI, OptimizationAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -65,7 +66,7 @@ def _timeframe_(uid: str) -> TimeframeAPI:
     """
     with PostgresDatabaseAPI(database="Quant") as db: return TimeframeAPI(UID=uid, db=db, autoload=True)
 
-def _start_(folder: Path, strategy: str, timeframe: str, start: str, stop: str, parameters: dict) -> subprocess.Popen:
+def _start_(folder: Path, strategy: str, timeframe: str, start: str, stop: str, parameters: dict, *extra: str, tickers: str = "EURUSD") -> subprocess.Popen:
     """Start a backtest from the command line.
 
     Args:
@@ -75,14 +76,16 @@ def _start_(folder: Path, strategy: str, timeframe: str, start: str, stop: str, 
         start: The start.
         stop: The stop.
         parameters: The parameters laid over the strategy's own.
+        *extra: Further arguments.
+        tickers: The securities.
 
     Returns:
         The process.
     """
     pinned = folder.parent / f"{folder.name}.yml"
     write_yaml(pinned, parameters, safe=False)
-    arguments = ["Backtesting", "--strategy", strategy, "--ticker", "EURUSD", "--timeframe", timeframe, "--start", start, "--stop", stop, "--account-asset", "USD",
-                 "--console", "Warning", "--file", "Warning", "--report", "--export", "--parameters", str(pinned), "--run", str(folder)]
+    arguments = ["Backtesting", "--strategy", strategy, "--ticker", tickers, "--timeframe", timeframe, "--start", start, "--stop", stop, "--account-asset", "USD",
+                 "--console", "Warning", "--file", "Warning", "--report", "--export", "--parameters", str(pinned), "--run", str(folder), *extra]
     return subprocess.Popen([sys.executable, "-m", "Library.System.Main", *arguments], cwd=traceback_root(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 def _trades_(folder: Path) -> int:
@@ -116,6 +119,34 @@ def test_a_window_without_a_bar_ends_normally(security, tmp_path):
     """A day too quiet for one brick of 500 pips ends normally, with a report and no trade."""
     assert _start_(tmp_path / "Empty", "Test", "R500", "2023-01-09", "2023-01-09", {}).wait(timeout=300) == 0
     assert _trades_(tmp_path / "Empty") == 0 and (tmp_path / "Empty" / "Output" / "Result.json").is_file()
+
+def test_a_history_too_short_for_the_warmup_is_told(security, tmp_path):
+    """A run that starts a few days into the stored history says how many of the bars its indicators need were found; one with enough history says nothing."""
+    with PostgresDatabaseAPI(database="Quant") as db: first = TapeAPI.first(db, security.UID)
+    runs = {}
+    for name, start in (("Short", first + timedelta(days=5)), ("Enough", first + timedelta(days=365))):
+        runs[name] = _start_(tmp_path / name, "Test", "D1", str(start.date()), str((start + timedelta(days=10)).date()), {})
+    assert {name: run.wait(timeout=300) for name, run in runs.items()} == {"Short": 0, "Enough": 0}
+    told = {name: "Phase Warmup: Short · " in "".join(path.read_text(encoding="utf-8") for path in (tmp_path / name).rglob("*.log")) for name in runs}
+    assert told == {"Short": True, "Enough": False}
+
+def test_several_securities_on_bricks_share_one_account_in_time_order(security, tmp_path):
+    """Three securities on Renko bars under `Exposure` trade, their account's equity rises in time without repeating a moment, and the named benchmark is drawn."""
+    folder = tmp_path / "Several"
+    assert _start_(folder, "Test", "R10", "2023-01-09", "2023-01-14", {"PortfolioManagement": {"Portfolio": ["Exposure"]}}, "--benchmark", "EURUSD", tickers="EURUSD,GBPUSD,USDCHF").wait(timeout=300) == 0
+    rows = (folder / "Output" / "Export" / "Account" / "Equity.csv").read_text(encoding="utf-8").splitlines()[1:]
+    moments = [row.split(",")[0] for row in rows]
+    assert len(moments) > 10 and moments == sorted(set(moments))
+    logs = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*.log"))
+    assert "Benchmark Operation: Skipped" not in logs
+    assert "EURUSD" in (folder / "Output" / "Result.json").read_text(encoding="utf-8")
+
+def test_a_walk_over_bricks_is_refused_by_name(security, tmp_path):
+    """A brick's prices are the levels of its box, which nothing traded at, so bricks cannot be the steps a run is filled on."""
+    system = BacktestingAPI(strategy=TrendStrategyAPI, security=security, timeframe=_timeframe_("H1"), resolution="R5", parameters=Parameter(TrendStrategyAPI.defaults("Backtesting"), "."), start="2023-01-09", stop="2023-01-10",
+                            account=("USD", 10000.0, 30.0, None), report=False, export=False, run=tmp_path / "Bricks", **COSTS)
+    with pytest.raises(ValueError, match="Resolution R5: Failed · Due to brick prices"):
+        with system: system.run()
 
 def test_an_optimization_searches_one_kind_of_bar_against_another(security, tmp_path):
     """A search of a market's bars scores each kind on its own bars, alone and with workers alike, and a backtest of the winner reproduces its exports."""

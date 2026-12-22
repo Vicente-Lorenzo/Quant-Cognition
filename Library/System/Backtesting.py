@@ -251,7 +251,7 @@ class BacktestingAPI(SystemAPI):
         the mode cannot run on it. A failure closes the database before it propagates.
 
         Raises:
-            ValueError: If the resolution is coarser than the execution timeframe, or the account digits are neither given nor stored.
+            ValueError: If the resolution is coarser than the execution timeframe or cuts bricks, or the account digits are neither given nor stored.
         """
         # A run that fans out publishes its tapes first, so the parent holds no private copy and workers attach to the shared ones
         if self._spawns_(): self._shelve_()
@@ -272,6 +272,7 @@ class BacktestingAPI(SystemAPI):
                 self._resolution_ = TimeframeAPI(UID="T1" if self._auto_ else uid, db=self._db_)
             if self._resolution_ > self._timeframe_:
                 raise ValueError(f"Resolution {self._resolution_.UID}: Failed · Due to source coarser than execution timeframe {self._timeframe_.UID}")
+            if self._finer_() and self._resolution_.IsRenko: raise ValueError(f"Resolution {self._resolution_.UID}: Failed · Due to brick prices being levels nothing traded at")
             if self._account_digits_ is MISSING: self._account_digits_ = self._stored_digits_()
             self.account = self._build_account_()
             self._annotate_(Currency=self.account.Asset, AccountType=self.account.AccountType.name, AssetDigits=self.account.AssetDigits, Leverage=self.account.Leverage, StopOut=self.account.MarginStopLevel, MarginMode=self.account.MarginMode.name, StopOutMode=self._stop_out_mode_.name, MarginCall=list(self._margin_calls_))
@@ -652,6 +653,8 @@ class BacktestingAPI(SystemAPI):
             # Doubling bounds the number of reads when windows grow one after another
             reach = max(count, 2 * histories[name][1] if name in histories else 0)
             histories[name] = (self._before_(self._db_, timeframe, self._start_, reach, self._shelf_.get(self._security_.UID, MISSING)), reach)
+            found = histories[name][0].height
+            if found < count: self._log_.warning(lambda: f"Phase Warmup: Short · {found} of {count} {name} Bars before the start{self._mandate_note_()}")
         warmup = histories[name][0].tail(count)
         if not len(known): return warmup
         rows = known.frame()

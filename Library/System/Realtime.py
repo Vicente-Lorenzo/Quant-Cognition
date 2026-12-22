@@ -1348,6 +1348,8 @@ class RealtimeAPI(SystemAPI):
                 state.Window = self._indicator_window_()
                 state.Behind = self._behind_(update.Bar.Timestamp.DateTime, self._timeframe_)
                 if state.Window > 0 and self._db_ is not None and security is not None and security.UID is not None:
+                    # Stored tick bars restart every session day, which the broker's own are not known to do
+                    if self._timeframe_.IsTick: raise ValueError(f"Phase Warmup: Refused · Stored {self._timeframe_.UID} bars may not line up with the broker's")
                     state.Frame = MarketAPI.pull_bars(self._db_, security.UID, self._timeframe_.UID, stop=update.Bar.Timestamp.DateTime, limit=state.Window + state.Behind)
                     state.Stamps = state.Frame[str(BarAPI.ID.Timestamp)].to_list() if state.Frame.height else []
                 self._log_.debug(lambda: f"Phase Warmup: Started · Window {state.Window} · Database {len(state.Stamps)} Bars{self._mandate_note_()}")

@@ -184,3 +184,15 @@ def test_a_total_answers_for_every_book_it_joins():
     assert total.BuyPositions == [position] and total.SellPositions == [] and total.BuyOrders == [order] and total.SellOrders == []
     assert total.position(1) is position and total.order(2) is order
     assert total.position(2) is None and total.order(1) is None
+
+def test_a_total_never_records_a_moment_before_its_last_one():
+    """Bars of two securities that open at different moments reach the total in the order they close, and its curves and margin keep one rising moment each."""
+    total, first, second = _book_(), _book_(), _book_()
+    total.join("EURUSD", first)
+    total.join("USDJPY", second)
+    flat = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (True, True, True))
+    for pnl, moment in ((10.0, datetime(2024, 1, 1, 10)), (20.0, datetime(2024, 1, 1, 8)), (30.0, datetime(2024, 1, 1, 12))):
+        first._positions_[1] = _position_(pnl)
+        total._add_bar_(moment, *flat)
+    assert list(total.EquityCurve.Track) == [(datetime(2024, 1, 1, 10), 10020.0), (datetime(2024, 1, 1, 12), 10030.0)]
+    assert [stamp for stamp, _ in total.BuyEquityCurve.Track] == [stamp for stamp, _ in total.MarginTrack] == [datetime(2024, 1, 1, 10), datetime(2024, 1, 1, 12)]

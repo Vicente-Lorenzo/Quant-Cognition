@@ -267,7 +267,7 @@ class BookAPI(DatapointAPI):
         Records the total's equity, curves and margin after a bar of a joined book.
 
         Args:
-            timestamp: The bar's time.
+            timestamp: The bar's time; an earlier one than the last recorded counts as the last.
             total: The highest and lowest open P&L of the joined book over the bar, relative to its P&L at the close.
             buy: The same for its long positions.
             sell: The same for its short positions.
@@ -275,6 +275,8 @@ class BookAPI(DatapointAPI):
         """
         equity = self.Equity
         self._track_equity_(equity)
+        # Tick and Renko bars of several securities open at different moments, so one that closes later may have opened earlier
+        if self._equity_stamp_ is not None: timestamp = max(timestamp, self._equity_stamp_)
         self._equity_stamp_ = timestamp
         origin = self._initial_balance_ or 0.0
         buy_close, sell_close = origin + self._buy_realized_ + self.BuyUnrealizedPnL, origin + self._sell_realized_ + self.SellUnrealizedPnL

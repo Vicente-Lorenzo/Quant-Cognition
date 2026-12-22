@@ -57,7 +57,7 @@ Offline every bar and every mix run, in a backtest, an optimization and a learni
 
 - **Live:** time bars come from cTrader, checked equal to ours; one cTrader does not offer (`M90`) is made from its `M1` bars. Tick and Renko bars are built by our own rule in the Connector, seeded from the warm-up, because users report that cTrader's live and backtest bricks differ. `M7`, `D2` and `D3` are compared with cTrader's before they are allowed.
 - **When a bar becomes known** is the same as offline, and the order fills at that tick's real price. One jump may complete several bricks: all are applied, then one decision.
-- **The refusals left in `RealtimeAPI._declare_` go,** and with them `_nests_`.
+- **The refusals left in `RealtimeAPI` go:** those of `_declare_`, with `_nests_`, and the stored warm-up of a tick run.
 - **To measure on demo:** the live feed may count ticks differently from the stored tape. Tick bars start again each day, which keeps such a difference within one day; Renko does not depend on the count.
 
 ## 4. Talking
@@ -98,7 +98,7 @@ cautious.on(event=UpdateID.Proposals, action=self.review_cautiously)
 3. Approved, it goes through the hard limits to the broker in the same cycle.
 4. The mandate is told at once, whatever the answer. `Approved`: the portfolio and the limits let it through and it has left. `Denied`: the reason, and it may order again. The answer is an event of its own that waits for no other, and there may be any number of them in one instant. The broker's own events, a fill or a rejection, follow as today.
 
-- **No waiting for other products.** Today every order, closes included, waits until each product has closed the same bar, up to a whole bar when one is silent. Over three weeks of 2024 the last of seven USD pairs ticked 0.6 s after the first in the median hour, over 5.7 s after in one hour of twenty, and never in the same instant.
+- **No waiting for other products.** Today every order of a time bar, closes included, waits until each product has closed the same bar, up to a whole bar when one is silent. Over three weeks of 2024 the last of seven USD pairs ticked 0.6 s after the first in the median hour, over 5.7 s after in one hour of twenty, and never in the same instant.
 - **A limit, stop or stop-limit entry is judged when it is placed** and counts in full from then on, since the broker fills it without asking. A portfolio that suspends a mandate, or a limit that is breached, cancels its waiting entries.
 - **What already stands at the broker fills without asking:** stop losses and take profits. The portfolio judges a change to them, not their fill. A hard limit that closes, and a person's buttons, ask nobody.
 - **Protecting a hedge:** `Exposure` measures each side of a currency alone, so a close always looks like less risk. A new setting, `MaxNetCurrencyRisk`, measures both sides together and refuses the close that would pass it. When two mandates hold the two sides and neither may leave alone, the portfolio closes both.

@@ -783,7 +783,7 @@ class SystemAPI(ServiceAPI, ABC):
                 provider_uid, _, ticker_uid = spec.rpartition(":")
                 security = SecurityAPI(Provider=provider_uid or self._security_.Provider, Ticker=ticker_uid, db=database, autoload=True)
                 first, last = parse_datetime(start, end_of_day=False), parse_datetime(stop, end_of_day=True)
-                tape, frame = TapeAPI.span(database, security.UID, self._timeframe_, first, last)
+                tape, frame = TapeAPI.span(database, security.UID, self._timeframe_, first, last, pip=security.Contract.PipSize)
                 frame = frame.filter(pl.col("Timestamp") >= datetime_to_epoch(first))
                 if frame.is_empty(): raise ValueError(f"No {self._timeframe_.UID} Bars")
                 benchmarks[self._label_(security)] = list(zip(map(epoch_to_datetime, frame["Timestamp"].to_list()), tape.Bids[frame["Close"].to_numpy()].tolist()))
@@ -1844,7 +1844,8 @@ class SystemAPI(ServiceAPI, ABC):
     def _review_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Passes the trading actions of a run with a portfolio machine through its review.
 
-        Actions proposed as bars close are held until every mandate has reached that bar, then reviewed together.
+        Actions proposed as bars close are held until every mandate has reached that bar, then reviewed together. Bars that last no fixed time
+        never close together, so theirs are reviewed at once.
 
         Args:
             engine: The dispatcher engine.
@@ -1856,6 +1857,7 @@ class SystemAPI(ServiceAPI, ABC):
         reviewed = [action for action in actions if not self._trading_(action)]
         trading = [action for action in actions if self._trading_(action)]
         if not self._closures_: return reviewed + (self._judge_(engine, trading, self._event_) if trading else [])
+        if self._timeframes_[self._markets_[0].Name].Seconds is None: return reviewed + self._judge_(engine, trading, UpdateID.BarClosed)
         for mandate, stamp in self._closures_:
             if self._boundary_ is not None and stamp > self._boundary_:
                 reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
