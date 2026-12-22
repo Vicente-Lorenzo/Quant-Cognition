@@ -108,7 +108,7 @@ def _engine_(commission=(CommissionType.Points, 3.5)):
     engine._tag_ = None
     engine._pids_, engine._tids_ = itertools.count(1), itertools.count(1)
     engine.account = AccountAPI(MarginMode=MarginMode.Max, MarginUsed=0.0)
-    engine.ledger = SimpleNamespace(Equity=1_000_000.0)
+    engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=1_000_000.0))
     engine._account_leverage_, engine._held_, engine._account_stop_out_, engine._siblings_, engine._priced_ = 100.0, 0.0, 0.0, [], {}
     engine._stop_out_mode_, engine._margin_calls_, engine._armed_ = StopOutMode.Fair, (), []
     engine._log_ = LoggingAPI()

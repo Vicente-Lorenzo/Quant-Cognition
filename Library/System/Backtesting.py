@@ -1256,7 +1256,7 @@ class BacktestingAPI(SystemAPI):
             `True` when the extra margin the account would hold does not exceed its free equity.
         """
         needed = self._combined_([*self._side_(direction, replaced), (direction, margin)]) - self._held_
-        return needed <= self.ledger.Equity - (self.account.MarginUsed or 0.0) + EPSILON
+        return needed <= self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0) + EPSILON
 
     def _hold_(self, direction: Direction) -> None:
         """Prices the margin of one side's positions at the current tick and updates the account.
@@ -1274,7 +1274,7 @@ class BacktestingAPI(SystemAPI):
         self._held_ = self._combined_([(position.Direction, self._priced_.get(position.UID, 0.0)) for position in self._positions_.values()])
         account = self.account
         account.MarginUsed = truncate(sum(executor._held_ for executor in self._siblings_ or [self]), self._account_digits_)
-        equity = self.ledger.Equity
+        equity = self.portfolio.Book.Equity
         account.MarginFree = equity - account.MarginUsed
         account.MarginLevel = equity / account.MarginUsed * 100.0 if account.MarginUsed > EPSILON else None
 
@@ -1306,7 +1306,7 @@ class BacktestingAPI(SystemAPI):
     def _settled_(self) -> float:
         """Returns the account's equity without this mandate's floating P&L, where the other mandates count at their own latest tick."""
         others = sum(sibling._floating_(sibling._tick_) for sibling in self._siblings_ if sibling is not self and sibling._positions_)
-        return self.ledger.Equity - self.ledger.UnrealizedPnL + others
+        return self.portfolio.Book.Equity - self.portfolio.Book.UnrealizedPnL + others
 
     def _exposure_(self) -> Union[tuple[float, float, float, float], None]:
         """Bounds the account's equity linearly in the current bid and ask, for the tick filter.
@@ -1474,7 +1474,7 @@ class BacktestingAPI(SystemAPI):
             action: The refused action.
             reason: Why, such as `NoMoney` or `BadVolume`.
         """
-        self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self.ledger.Equity - (self.account.MarginUsed or 0.0):.2f}")
+        self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0):.2f}")
         self._enqueue_(UpdateID.Denied, action.ActionID, reason)
 
     def _lots_of_(self, position: PositionAPI) -> list:
@@ -2005,7 +2005,7 @@ class BacktestingAPI(SystemAPI):
             self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
             return
         if not self._affordable_(order.Direction, order.Volume):
-            self._log_.debug(lambda: f"Margin Operation: Refused (Order {order.UID} · NoMoney) · Free {self.ledger.Equity - (self.account.MarginUsed or 0.0):.2f}")
+            self._log_.debug(lambda: f"Margin Operation: Refused (Order {order.UID} · NoMoney) · Free {self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0):.2f}")
             order.OrderStatus, order.LastUpdateTimestamp = OrderStatus.Rejected, stamp
             self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
             return
@@ -2672,7 +2672,7 @@ class BacktestingAPI(SystemAPI):
         """Settles the run at its end as cTrader does: updates the book with the last bar, applies the remaining swaps and charges the closing commission of the open positions."""
         if self._executors_:
             for executor in self._executors_: executor._settle_()
-            self.ledger.settle()
+            self.portfolio.Book.settle()
             return
         if self._dataset_.ExecutionBars: self.book.update_data(self._dataset_.ExecutionBars[-1])
         # Rolls up to the end of the run are charged before the closing commission, as cTrader settles the open positions
@@ -2837,7 +2837,7 @@ class BacktestingAPI(SystemAPI):
             self._settle_()
             self._transition_(self._execution_timer_, "Execution", self._finalization_timer_)
             if self._auto_: self._log_.debug(lambda: f"Phase Resolution: Completed · Auto · {sum(executor._descended_ for executor in self._executors_ or [self])} Descended · {sum(executor._skipped_ for executor in self._executors_ or [self])} Skipped")
-            self._report_(self.ledger if self._executors_ else update.Book, self.account, self._start_.date(), self._stop_.date())
+            self._report_(self.portfolio.Book if self._executors_ else update.Book, self.account, self._start_.date(), self._stop_.date())
 
         initialization.on(event=UpdateID.Execution, action=execute, to=execution, reason="Market Initialized")
         initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")

@@ -31,7 +31,6 @@ from Library.Book.Account import AccountAPI, AccountType
 from Library.Book.Order import OrderAPI, OrderType
 from Library.Book.PnL import PnLAPI
 from Library.Book.Book import BookAPI
-from Library.Book.Ledger import LedgerAPI
 from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
@@ -243,7 +242,6 @@ class SystemAPI(ServiceAPI, ABC):
         self.account: Union[AccountAPI, None] = None
         self.security: SecurityAPI = self._security_
         self.mandates: list[MandateAPI] = []
-        self.ledger: Union[BookAPI, None] = None
         self._mandate_: int = 0
         self._engine_: Union[LifecycleAPI, None] = None
         self.markets: dict = {}
@@ -391,7 +389,7 @@ class SystemAPI(ServiceAPI, ABC):
     def _assemble_(self) -> None:
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
 
-        A run of several securities also gets a ledger that joins every mandate's book.
+        The portfolio holds the total of the mandates' books, which with one mandate is that mandate's own book.
         """
         self._declare_()
         parameters = self._mandate_parameters_ if self._several_ else (self._parameters_,)
@@ -400,11 +398,11 @@ class SystemAPI(ServiceAPI, ABC):
         self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
         self.portfolio = self._portfolio_(self._parameters_.PortfolioManagement)(portfolio_management=self._parameters_.PortfolioManagement)
         self.portfolio.Markets = self.strategy.Markets
-        self.ledger = self.book
+        self.portfolio.Mandates, self.portfolio.Book = self.mandates, self.book
         if self._several_:
-            self.ledger = LedgerAPI()
-            self.ledger.RiskFree = self._risk_free_
-            for each in self.mandates: self.ledger.join(each.Ticker, each.Book)
+            self.portfolio.Book = BookAPI()
+            self.portfolio.Book.RiskFree = self._risk_free_
+            for each in self.mandates: self.portfolio.Book.join(each.Ticker, each.Book)
 
     def _connect_(self) -> None:
         """Takes each mandate's indicators, names its markets and marks the system connected."""
@@ -999,8 +997,8 @@ class SystemAPI(ServiceAPI, ABC):
             start: The first day.
             stop: The last day.
         """
-        ledger = self.ledger
-        net = generate_net_report(ledger.Positions, ledger.Trades, account, start, stop, (ledger.BuyEquityCurve, ledger.SellEquityCurve, ledger.EquityCurve))
+        total = self.portfolio.Book
+        net = generate_net_report(total.Positions, total.Trades, account, start, stop, (total.BuyEquityCurve, total.SellEquityCurve, total.EquityCurve))
         self.statistics, self.benchmarks = net, None
         if not (self._reporting_ or self._exporting_ or self._plotting_): return
         currency = getattr(account, "Asset", None) or None
@@ -1018,13 +1016,13 @@ class SystemAPI(ServiceAPI, ABC):
         if self._benchmarking_:
             try: benchmarks = self._benchmarks_(start, stop, holds)
             except Exception as error: self._log_.error(lambda error=error: f"Benchmark Operation: Failed · {error}")
-            self.benchmarks = generate_benchmark_report(ledger.EquityCurve.Track, benchmarks, start, stop, risk_free=self._risk_free_)
+            self.benchmarks = generate_benchmark_report(total.EquityCurve.Track, benchmarks, start, stop, risk_free=self._risk_free_)
         tables[f"{ACCOUNT_LABEL}/Net"] = unitize(net, currency)
-        tables[f"{ACCOUNT_LABEL}/Margin"] = unitize(generate_margin_report(ledger), currency)
+        tables[f"{ACCOUNT_LABEL}/Margin"] = unitize(generate_margin_report(total), currency)
         if self.benchmarks is not None and not self.benchmarks.is_empty(): tables[f"{ACCOUNT_LABEL}/{BENCHMARK_LABEL}"] = self.benchmarks
-        series[f"{ACCOUNT_LABEL}/Equity"] = denominate(self._equity_(ledger), currency)
+        series[f"{ACCOUNT_LABEL}/Equity"] = denominate(self._equity_(total), currency)
         chart = self.mandates[0]
-        self._plot_(ledger, account, start, stop, benchmarks, tables, holds[0][1], ledger.Trades, chart.Strategy, marks[chart.Ticker], travels)
+        self._plot_(total, account, start, stop, benchmarks, tables, holds[0][1], total.Trades, chart.Strategy, marks[chart.Ticker], travels)
         if self._reporting_: self._announce_(tables)
         if self._exporting_: self._export_({**tables, **series})
         self._delivered_()
@@ -1343,7 +1341,7 @@ class SystemAPI(ServiceAPI, ABC):
                     return actions
                 case UpdateID.Account:
                     self.account = self._receive_update_account_()
-                    if self._several_: self.ledger.Account = self.account
+                    if self._several_: self.portfolio.Book.Account = self.account
                     actions += self._everyone_(engine, update_id, AccountUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                 case UpdateID.Security:
                     self.security = self.mandates[self._mandate_].Security = self._receive_update_security_()
@@ -1430,7 +1428,7 @@ class SystemAPI(ServiceAPI, ABC):
                     actions += engine.perform(update_id, MarginCallDecreasedSellPositionVolumeUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=pos, Trade=trade))
                 case UpdateID.MarginCallTrigger:
                     level, threshold = self.receive_update_margin_call()
-                    self.ledger.margin_call()
+                    self.portfolio.Book.margin_call()
                     self._log_.warning(lambda level=level, threshold=threshold: f"Margin Call: Triggered (Level {level:.2f}% · Threshold {threshold:g}%)")
                     actions += self._everyone_(engine, update_id, MarginCallTriggerUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Level=level, Threshold=threshold))
                 case UpdateID.OpenedBuyStopOrder:
@@ -1849,7 +1847,7 @@ class SystemAPI(ServiceAPI, ABC):
         """
         mandates = [self._mandate_at_(action.Security) if self._several_ else self.mandates[0] for action in actions]
         proposals = [ProposalAPI(Mandate=mandate.Index, Ticker=mandate.Ticker, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in zip(mandates, actions)]
-        update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.ledger, Event=event, Proposals=proposals,
+        update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.portfolio.Book, Event=event, Proposals=proposals,
                                     Books={mandate.Ticker: mandate.Book for mandate in self.mandates}, Markets={mandate.Ticker: mandate.Market for mandate in self.mandates}, Securities={mandate.Ticker: mandate.Security for mandate in self.mandates})
         return engine.review(UpdateID.Proposals, update)
 

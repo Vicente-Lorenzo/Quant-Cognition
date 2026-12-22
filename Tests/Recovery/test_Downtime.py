@@ -2,7 +2,7 @@
 
 `_BrokerAPI_` is the offline engine keeping the records a real broker answers with. `_DowntimeAPI_` runs a deployed strategy on it, crashes the strategy at one
 moment and restarts it at another through the real recovery. Between the two the crashed strategy stays connected with every action refused: it keeps the
-broker's ledger and shows where the recovered one must arrive.
+broker's records and shows where the recovered one must arrive.
 """
 import copy
 import json
@@ -383,11 +383,11 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         SystemAPI._connect_(self)
         for mandate, executor in zip(self.mandates, self._executors_ or [self]):
             executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
-            if executor is not self: executor.ledger = self.ledger
+            if executor is not self: executor.portfolio = self.portfolio
             # The handshake of a restart brings the account and the security again
             mandate.Book.Account, mandate.Book.Security = self.account, mandate.Security
             mandate.Strategy.Recording, mandate.Strategy.Signals, mandate.Strategy._long_bars_, mandate.Strategy._short_bars_ = False, [], 0, 0
-        self.ledger.Account = self.account
+        self.portfolio.Book.Account = self.account
         self._engine_ = self._lifecycle_(system)
         for index in reversed(range(len(self.mandates))):
             self._enter_(index)

@@ -191,12 +191,12 @@ def test_plateau_stays_linear_on_a_large_grid():
     assert select(scored, SelectionMode.Plateau, adjacency=SpaceAPI.neighborhoods) is not None
     assert time.perf_counter() - start < 1.0
 
-def _elector_(stages: list, ledger: dict, election: ElectionMode = ElectionMode.Frequency) -> OptimizationAPI:
+def _elector_(stages: list, labeled: dict, election: ElectionMode = ElectionMode.Frequency) -> OptimizationAPI:
     """Build an optimization engine with only the state election reads.
 
     Args:
         stages: Recorded stage results.
-        ledger: Candidates by parameter label.
+        labeled: Candidates by parameter label.
         election: Election mode.
 
     Returns:
@@ -204,47 +204,47 @@ def _elector_(stages: list, ledger: dict, election: ElectionMode = ElectionMode.
     """
     engine = object.__new__(OptimizationAPI)
     engine._stages_ = stages
-    engine._ledger_ = ledger
+    engine._labels_ = labeled
     engine._election_ = election
     return engine
 
-def _ledger_(*labels) -> dict:
-    """Build a ledger of candidates keyed by label.
+def _labeled_(*labels) -> dict:
+    """Build the candidates by label.
 
     Args:
         *labels: Candidate labels, numbered from 1.
 
     Returns:
-        The ledger.
+        The candidates by label.
     """
     return {label: CandidateAPI(index=index, overrides={"MoneyManagement": {"RiskPercentage": [label]}})
             for index, label in enumerate(labels, start=1)}
 
 def test_election_takes_the_most_selected_candidate():
     """Election takes the candidate selected by the most stages and reports its votes."""
-    ledger = _ledger_("RiskPercentage=1", "RiskPercentage=2")
+    labeled = _labeled_("RiskPercentage=1", "RiskPercentage=2")
     stages = [{"Parameters": "RiskPercentage=1", "Training": 0.1, "Validation": None},
               {"Parameters": "RiskPercentage=2", "Training": 0.9, "Validation": None},
               {"Parameters": "RiskPercentage=2", "Training": 0.2, "Validation": None}]
-    candidate, evidence = _elector_(stages, ledger)._elect_()
+    candidate, evidence = _elector_(stages, labeled)._elect_()
     assert candidate.index == 2
     assert evidence["Votes"] == 2
 
 def test_election_breaks_a_tie_on_accumulated_fitness():
     """A tie in votes is broken by the accumulated fitness."""
-    ledger = _ledger_("RiskPercentage=1", "RiskPercentage=2")
+    labeled = _labeled_("RiskPercentage=1", "RiskPercentage=2")
     stages = [{"Parameters": "RiskPercentage=1", "Training": 0.1, "Validation": 0.2},
               {"Parameters": "RiskPercentage=2", "Training": 0.1, "Validation": 0.9}]
-    candidate, evidence = _elector_(stages, ledger)._elect_()
+    candidate, evidence = _elector_(stages, labeled)._elect_()
     assert candidate.index == 2
     assert evidence["Votes"] == 1
 
 def test_election_prefers_validation_over_training():
     """Validation fitness outweighs training fitness in election."""
-    ledger = _ledger_("RiskPercentage=1", "RiskPercentage=2")
+    labeled = _labeled_("RiskPercentage=1", "RiskPercentage=2")
     stages = [{"Parameters": "RiskPercentage=1", "Training": 9.0, "Validation": 0.1},
               {"Parameters": "RiskPercentage=2", "Training": 0.0, "Validation": 0.5}]
-    assert _elector_(stages, ledger)._elect_()[0].index == 2
+    assert _elector_(stages, labeled)._elect_()[0].index == 2
 
 def test_election_without_any_stage_returns_nothing():
     """Election returns `None` when there are no stages."""

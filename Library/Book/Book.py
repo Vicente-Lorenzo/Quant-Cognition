@@ -1,7 +1,7 @@
 """
 The account's book: `BookAPI` keeps the open orders, positions and closed trades of one run or one mirrored account, marks them to every tick and bar, and keeps the equity curves and margin extremes.
 
-`LedgerAPI` builds on it to join the books of several securities under one account.
+A book can join other books, one per mandate of a run, and is then their total: one account's figures over all of them.
 """
 from __future__ import annotations
 
@@ -46,7 +46,10 @@ class BookAPI(DatapointAPI):
 
     The book is driven by events: `open_order`, `open_position`, `close_position` and the like change its state, and
     `update_data` marks the open positions to a tick or a bar. Realized P&L is a running sum per side; unrealized P&L is
-    read from the positions. A book joined to a `LedgerAPI` leaves the account-wide curves and margin to it.
+    read from the positions.
+
+    A book that joins others is their total: its orders, positions and unrealized P&L are theirs together, and each joined
+    book reports its ticks, bars and closes to it and leaves it the margin and the account-wide curves.
     """
 
     Schema: ClassVar[str] = "Book"
@@ -70,7 +73,8 @@ class BookAPI(DatapointAPI):
     _buy_equity_curve_: CurveAPI = field(default_factory=CurveAPI, init=False)
     _sell_equity_curve_: CurveAPI = field(default_factory=CurveAPI, init=False)
     _last_conversion_: float = field(default=1.0, init=False)
-    _ledger_: Union[BookAPI, None] = field(default=None, init=False)
+    _books_: list[tuple[str, BookAPI]] = field(default_factory=list, init=False)
+    _total_: Union[BookAPI, None] = field(default=None, init=False)
     _margin_track_: list[tuple] = field(default_factory=list, init=False)
     _used_margin_peak_: float = field(default=0.0, init=False)
     _free_margin_trough_: Union[float, None] = field(default=None, init=False)
@@ -224,8 +228,8 @@ class BookAPI(DatapointAPI):
         if used > EPSILON and (self._margin_level_trough_ is None or low / used * 100.0 < self._margin_level_trough_): self._margin_level_trough_ = low / used * 100.0
 
     def _watch_margin_(self) -> None:
-        """Gauges the margin at the current equity, or leaves it to the ledger the book is joined to."""
-        if self._ledger_ is not None: self._ledger_._watch_margin_()
+        """Gauges the margin at the current equity, or leaves it to the total the book is joined to."""
+        if self._total_ is not None: self._total_._watch_margin_()
         else: self._gauge_margin_(self.Equity)
 
     def _record_margin_(self, stamp: datetime) -> None:
@@ -246,13 +250,53 @@ class BookAPI(DatapointAPI):
         Args:
             equity: The current equity.
         """
-        if self._ledger_ is None: self._gauge_margin_(equity)
+        if self._total_ is None: self._gauge_margin_(equity)
         if self._equity_stamp_ is None: return
         origin = self._initial_balance_ or 0.0
         self._equity_curve_.record(self._equity_stamp_, equity)
         self._buy_equity_curve_.record(self._equity_stamp_, origin + self._buy_realized_ + self.BuyUnrealizedPnL)
         self._sell_equity_curve_.record(self._equity_stamp_, origin + self._sell_realized_ + self.SellUnrealizedPnL)
-        if self._ledger_ is None: self._record_margin_(self._equity_stamp_)
+        if self._total_ is None: self._record_margin_(self._equity_stamp_)
+
+    def _add_tick_(self) -> None:
+        """Tracks the total's equity peak and trough after a tick of a joined book."""
+        self._track_equity_(self.Equity)
+
+    def _add_bar_(self, timestamp: datetime, total: tuple, buy: tuple, sell: tuple, firsts: tuple) -> None:
+        """
+        Records the total's equity, curves and margin after a bar of a joined book.
+
+        Args:
+            timestamp: The bar's time.
+            total: The highest and lowest open P&L of the joined book over the bar, relative to its P&L at the close.
+            buy: The same for its long positions.
+            sell: The same for its short positions.
+            firsts: Whether the high came before the low for the total, the long and the short curves.
+        """
+        equity = self.Equity
+        self._track_equity_(equity)
+        self._equity_stamp_ = timestamp
+        origin = self._initial_balance_ or 0.0
+        buy_close, sell_close = origin + self._buy_realized_ + self.BuyUnrealizedPnL, origin + self._sell_realized_ + self.SellUnrealizedPnL
+        self._equity_curve_.record(timestamp, equity)
+        self._buy_equity_curve_.record(timestamp, buy_close)
+        self._sell_equity_curve_.record(timestamp, sell_close)
+        self._observe_(self._equity_curve_, equity + total[0], equity + total[1], equity, firsts[0])
+        self._observe_(self._buy_equity_curve_, buy_close + buy[0], buy_close + buy[1], buy_close, firsts[1])
+        self._observe_(self._sell_equity_curve_, sell_close + sell[0], sell_close + sell[1], sell_close, firsts[2])
+        self._record_margin_(timestamp)
+        self._gauge_margin_(min(equity, equity + total[0], equity + total[1]))
+
+    def _add_trade_(self, trade: TradeAPI) -> None:
+        """
+        Adds a joined book's closed trade to the total.
+
+        Args:
+            trade: The trade.
+        """
+        self._trades_.append(trade)
+        self._realize_(trade)
+        self.settle()
 
     @staticmethod
     def _high_first_(high: Union[TickAPI, None], low: Union[TickAPI, None]) -> bool:
@@ -432,7 +476,7 @@ class BookAPI(DatapointAPI):
         self._track_equity_(equity)
         # A tick only moves the peak and the trough: the curves take one point per bar
         if isinstance(data, TickAPI):
-            if self._ledger_ is not None: self._ledger_.track()
+            if self._total_ is not None: self._total_._add_tick_()
             return
         self._equity_stamp_ = timestamp
         origin = self._initial_balance_ or 0.0
@@ -440,16 +484,27 @@ class BookAPI(DatapointAPI):
         self._equity_curve_.record(timestamp, equity)
         self._buy_equity_curve_.record(timestamp, buy_base + buy_pnl)
         self._sell_equity_curve_.record(timestamp, sell_base + sell_pnl)
-        base = (self._account_.Balance if (self._account_ and self._account_.Balance is not None) else 0.0) if self._ledger_ is None else origin + self._buy_realized_ + self._sell_realized_
+        base = (self._account_.Balance if (self._account_ and self._account_.Balance is not None) else 0.0) if self._total_ is None else origin + self._buy_realized_ + self._sell_realized_
         bid_first = self._high_first_(data.HighPoint.BidTick if data.HighPoint else None, data.LowPoint.BidTick if data.LowPoint else None)
         ask_first = self._high_first_(data.HighPoint.AskTick if data.HighPoint else None, data.LowPoint.AskTick if data.LowPoint else None)
         self._observe_(self._equity_curve_, base + high_pnl, base + low_pnl, equity, bid_first if longs else ask_first)
-        if self._ledger_ is None:
+        if self._total_ is None:
             self._record_margin_(timestamp)
             self._gauge_margin_(min(equity, base + high_pnl, base + low_pnl))
         self._observe_(self._buy_equity_curve_, buy_base + buy_high_pnl, buy_base + buy_low_pnl, buy_base + buy_pnl, bid_first)
         self._observe_(self._sell_equity_curve_, sell_base + sell_high_pnl, sell_base + sell_low_pnl, sell_base + sell_pnl, ask_first)
-        if self._ledger_ is not None: self._ledger_.mark(timestamp, (high_pnl - buy_pnl - sell_pnl, low_pnl - buy_pnl - sell_pnl), (buy_high_pnl - buy_pnl, buy_low_pnl - buy_pnl), (sell_high_pnl - sell_pnl, sell_low_pnl - sell_pnl), (bid_first if longs else ask_first, bid_first, ask_first))
+        if self._total_ is not None: self._total_._add_bar_(timestamp, (high_pnl - buy_pnl - sell_pnl, low_pnl - buy_pnl - sell_pnl), (buy_high_pnl - buy_pnl, buy_low_pnl - buy_pnl), (sell_high_pnl - sell_pnl, sell_low_pnl - sell_pnl), (bid_first if longs else ask_first, bid_first, ask_first))
+
+    def join(self, ticker: str, book: BookAPI) -> None:
+        """
+        Makes this book the total of another one too.
+
+        Args:
+            ticker: The security the joined book trades.
+            book: The book to join.
+        """
+        book._total_ = self
+        self._books_.append((ticker, book))
 
     def restore(self, positions: list[PositionAPI], orders: list[OrderAPI]) -> None:
         """
@@ -689,7 +744,7 @@ class BookAPI(DatapointAPI):
         equity = self.Equity
         self._track_equity_(equity)
         self._record_equity_(equity)
-        if self._ledger_ is not None: self._ledger_.close(trade)
+        if self._total_ is not None: self._total_._add_trade_(trade)
 
     def margin_call(self) -> None:
         """Counts a margin call."""
@@ -754,6 +809,7 @@ class BookAPI(DatapointAPI):
         Args:
             uid: The UID.
         """
+        if self._books_: return next((order for _, book in self._books_ if (order := book.order(uid)) is not None), None)
         return self._orders_.get(uid)
 
     def position(self, uid: int) -> Union[PositionAPI, None]:
@@ -763,6 +819,7 @@ class BookAPI(DatapointAPI):
         Args:
             uid: The UID.
         """
+        if self._books_: return next((position for _, book in self._books_ if (position := book.position(uid)) is not None), None)
         return self._positions_.get(uid)
 
     def trade(self, uid: int) -> Union[TradeAPI, None]:
@@ -798,21 +855,25 @@ class BookAPI(DatapointAPI):
     @property
     def BuyOrders(self) -> list[OrderAPI]:
         """Returns the open buy orders."""
+        if self._books_: return [order for _, book in self._books_ for order in book.BuyOrders]
         return [o for o in self._orders_.values() if o.IsBuy]
 
     @property
     def SellOrders(self) -> list[OrderAPI]:
         """Returns the open sell orders."""
+        if self._books_: return [order for _, book in self._books_ for order in book.SellOrders]
         return [o for o in self._orders_.values() if o.IsSell]
 
     @property
     def BuyPositions(self) -> list[PositionAPI]:
         """Returns the open long positions."""
+        if self._books_: return [position for _, book in self._books_ for position in book.BuyPositions]
         return [p for p in self._positions_.values() if p.IsLong]
 
     @property
     def SellPositions(self) -> list[PositionAPI]:
         """Returns the open short positions."""
+        if self._books_: return [position for _, book in self._books_ for position in book.SellPositions]
         return [p for p in self._positions_.values() if p.IsShort]
 
     @property
@@ -855,16 +916,19 @@ class BookAPI(DatapointAPI):
     @property
     def BuyUnrealizedPnL(self) -> float:
         """Returns the net P&L of the open long positions."""
+        if self._books_: return sum(book.BuyUnrealizedPnL for _, book in self._books_)
         return sum((p.NetPnL.PnL or 0.0) for p in self._positions_.values() if p.NetPnL and p.IsLong)
 
     @property
     def SellUnrealizedPnL(self) -> float:
         """Returns the net P&L of the open short positions."""
+        if self._books_: return sum(book.SellUnrealizedPnL for _, book in self._books_)
         return sum((p.NetPnL.PnL or 0.0) for p in self._positions_.values() if p.NetPnL and p.IsShort)
 
     @property
     def UnrealizedPnL(self) -> float:
         """Returns the net P&L of the open positions."""
+        if self._books_: return sum(book.UnrealizedPnL for _, book in self._books_)
         return sum((p.NetPnL.PnL or 0.0) for p in self._positions_.values() if p.NetPnL)
 
     @property
@@ -884,8 +948,8 @@ class BookAPI(DatapointAPI):
 
     @property
     def Equity(self) -> float:
-        """Returns the equity: the balance plus the unrealized P&L; under a ledger, the initial balance plus the realized P&L of every book."""
-        if self._ledger_ is not None: return (self._initial_balance_ or 0.0) + self._buy_realized_ + self._sell_realized_ + self.UnrealizedPnL
+        """Returns the equity: the balance plus the unrealized P&L; for a book joined to a total, its own initial balance plus its realized and unrealized P&L."""
+        if self._total_ is not None: return (self._initial_balance_ or 0.0) + self._buy_realized_ + self._sell_realized_ + self.UnrealizedPnL
         balance = self._account_.Balance if self._account_ and self._account_.Balance is not None else 0.0
         return balance + self.UnrealizedPnL
 
@@ -952,6 +1016,7 @@ class BookAPI(DatapointAPI):
     @property
     def StopOuts(self) -> int:
         """Returns the number of stop outs."""
+        if self._books_: return sum(book.StopOuts for _, book in self._books_)
         return self._stop_outs_
 
     @property
@@ -1006,18 +1071,24 @@ class BookAPI(DatapointAPI):
         """Returns the annualized log return in percent."""
         return calculate_log_percentage(self.AnnualizedLogReturn)
 
-    def position(self, uid: int) -> Union[PositionAPI, None]:
-        """
-        Finds an open position.
-
-        Args:
-            uid: The UID.
-        """
-        return self._positions_.get(uid)
-
     def closed(self) -> list[TradeAPI]:
         """Returns the closed trades."""
         return list(self._trades_)
+
+    def books(self) -> list[tuple[str, BookAPI]]:
+        """Returns the joined books with their tickers, none for a book that is not a total."""
+        return list(self._books_)
+
+    @staticmethod
+    def _union_(frames: list[tuple[str, pl.DataFrame]]) -> pl.DataFrame:
+        """
+        Stacks frames under a Ticker column.
+
+        Args:
+            frames: The frames by ticker; empty ones are skipped.
+        """
+        frames = [frame.with_columns(pl.lit(ticker).alias("Ticker")) for ticker, frame in frames if not frame.is_empty()]
+        return pl.concat(frames, how="diagonal_relaxed") if frames else pl.DataFrame()
 
     @staticmethod
     def _frame_(items) -> pl.DataFrame:
@@ -1032,18 +1103,22 @@ class BookAPI(DatapointAPI):
 
     @property
     def Orders(self) -> pl.DataFrame:
-        """Returns the orders, closed ones first, then the open ones."""
+        """Returns the orders, closed ones first, then the open ones; a total adds a Ticker column."""
+        if self._books_: return self._union_([(ticker, book.Orders) for ticker, book in self._books_])
         return self._frame_([*self._history_, *self._orders_.values()])
 
     @property
     def Positions(self) -> pl.DataFrame:
-        """Returns the open positions."""
+        """Returns the open positions; a total adds a Ticker column."""
+        if self._books_: return self._union_([(ticker, book.Positions) for ticker, book in self._books_])
         return self._frame_(self._positions_.values())
 
     @property
     def Trades(self) -> pl.DataFrame:
-        """Returns the closed trades."""
-        return self._frame_(self._trades_)
+        """Returns the closed trades in order; a total adds a Ticker column."""
+        if not self._books_ or not self._trades_: return self._frame_(self._trades_)
+        tickers = {id(trade): ticker for ticker, book in self._books_ for trade in book.closed()}
+        return self._frame_(self._trades_).with_columns(pl.Series("Ticker", [tickers.get(id(trade)) for trade in self._trades_], dtype=pl.String))
 
     @property
     def Deals(self) -> pl.DataFrame:

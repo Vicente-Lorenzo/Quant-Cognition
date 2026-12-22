@@ -1186,9 +1186,10 @@ class RealtimeAPI(SystemAPI):
         """
         self._refresh_()
         # Every product counts, and so does a waiting order, which the broker fills without asking again
-        kept, positions = [], sum(len(items) for mandate in self.mandates for items in (mandate.Book.BuyPositions, mandate.Book.SellPositions, mandate.Book.BuyOrders, mandate.Book.SellOrders))
+        book = self.portfolio.Book
+        kept, positions = [], len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders)
         balance = self.account.Balance if self.account is not None else 0.0
-        equity = self.ledger.Equity if self.ledger is not None else balance
+        equity = book.Equity
         # The guard follows the balance on every cycle, so a loss booked while nothing opens still counts in its day
         if self.account is not None: self._guard_.track(balance, utc_now())
         for action in actions:

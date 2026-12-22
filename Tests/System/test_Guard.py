@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from Library.Book.Book import BookAPI
-from Library.Book.Ledger import LedgerAPI
 from Library.Book.Position import PositionType
 from Library.System.Guard import GuardAPI
 from Library.System.Realtime import RealtimeAPI
@@ -109,12 +108,13 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
         The stand-in engine; its `Answered` list holds `(action name, reason)` pairs.
     """
     answered, account = [], SimpleNamespace(Balance=10000.0)
-    books, ledger = books or (_book_(),), LedgerAPI()
+    books = books or (_book_(),)
+    total = BookAPI() if len(books) > 1 else books[0]
     for index, book in enumerate(books):
         book._account_ = account
-        if len(books) > 1: ledger.join(str(index), book)
-    ledger._account_ = account
-    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], ledger=ledger, account=account, _guard_=GuardAPI(limits or {}), Answered=answered)
+        if len(books) > 1: total.join(str(index), book)
+    total._account_ = account
+    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _guard_=GuardAPI(limits or {}), Answered=answered)
     engine.mandates = [SimpleNamespace(Book=book, Ticker=str(index)) for index, book in enumerate(books)]
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_

@@ -13,17 +13,20 @@ from Library.Strategy.Machine import MarketMachineAPI
 from Library.Utility.Math import EPSILON
 
 if TYPE_CHECKING:
+    from Library.Book.Book import BookAPI
     from Library.Book.Order import OrderAPI
     from Library.Book.Position import PositionAPI
     from Library.Protocol.Action import ActionAPI
     from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI
+    from Library.System.Mandate import MandateAPI
     from Library.Utility.Parameter import Parameter
 
 class PortfolioAPI:
     """
     Reviews the proposals of all mandates together, the pass-through base of the portfolio strategies.
 
-    `PortfolioManagement` holds the portfolio parameters and `Markets` the strategy's market table.
+    `PortfolioManagement` holds the portfolio parameters, `Markets` the strategy's market table, `Mandates` the run's
+    mandates and `Book` the total of their books, which with one mandate is that mandate's own.
     """
 
     @classmethod
@@ -45,6 +48,8 @@ class PortfolioAPI:
         """
         self.PortfolioManagement: Union[Parameter, None] = portfolio_management
         self.Markets: dict = {}
+        self.Mandates: list[MandateAPI] = []
+        self.Book: Union[BookAPI, None] = None
 
     def _setting_(self, key: str, default: Any) -> Any:
         """

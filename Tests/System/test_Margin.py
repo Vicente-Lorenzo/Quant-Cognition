@@ -13,11 +13,11 @@ from Tests.System.test_Hedging import _hedging_, _open_
 from Tests.System.test_Netting import _Tick_
 
 def _account_(engine, equity: float, asset: str = "EUR", mode: MarginMode = MarginMode.Max, digits: int = 2):
-    """Give a test engine a stub ledger and the account settings margin depends on.
+    """Give a test engine a stub total book and the account settings margin depends on.
 
     Args:
         engine: Test engine.
-        equity: Equity of the stub ledger.
+        equity: Equity of the stub book.
         asset: Account asset.
         mode: Margin mode of the account.
         digits: Decimals of the account asset.
@@ -25,7 +25,7 @@ def _account_(engine, equity: float, asset: str = "EUR", mode: MarginMode = Marg
     Returns:
         The same engine.
     """
-    engine.ledger = SimpleNamespace(Equity=equity)
+    engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=equity))
     engine.account.MarginMode = mode
     engine._account_asset_, engine._account_digits_ = asset, digits
     return engine
@@ -101,7 +101,7 @@ def _stop_out_(equity: float, level: float = 30.0):
     """
     engine = _account_(_hedging_(), equity)
     engine._account_stop_out_ = level
-    engine.ledger = SimpleNamespace(Equity=equity, UnrealizedPnL=0.0)
+    engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=equity, UnrealizedPnL=0.0))
     engine._siblings_ = []
     engine._synth_tick_ = lambda timestamp, ask, bid, raw_ask, raw_bid: _Tick_(ask, bid, timestamp)
     engine._cut_ = lambda stamp: None

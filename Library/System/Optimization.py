@@ -137,7 +137,7 @@ class OptimizationAPI(BacktestingAPI):
         self._pool_: Union[tuple, None] = None
         self._baseline_ = self._parameters_
         self._stages_: list = []
-        self._ledger_: dict = {}
+        self._labels_: dict = {}
         self._trials_: int = 0
         self._carried_: dict = {}
         self._winner_: Union[CandidateAPI, None] = None
@@ -290,12 +290,12 @@ class OptimizationAPI(BacktestingAPI):
         # The parent's own connection is closed before the pool starts, to stay within the connection budget
         self._disconnect_()
         pool = self._acquire_(start, stop, max(self._reach_(candidate) for candidate in grid))
-        ledger = {candidate.index: candidate for candidate in grid}
+        candidates = {candidate.index: candidate for candidate in grid}
         scores = {}
         for index, score in pool.map(OptimizationAPI._score_, [(c.index, c.overrides) for c in grid], chunksize=max(1, min(self._CHUNK_, -(-len(grid) // self._workers_)))):
             scores[index] = score
             if tracker is not None: tracker.advance()
-        return [(ledger[index], scores.get(index)) for index in sorted(scores)]
+        return [(candidates[index], scores.get(index)) for index in sorted(scores)]
 
     def _stage_(self, fold: int, order: int, stage: dict, winners: list, span: tuple, tracker,
                 seeded: Union[dict, None] = None) -> Union[tuple, None]:
@@ -389,7 +389,7 @@ class OptimizationAPI(BacktestingAPI):
                     self._log_.warning(lambda index=index: f"Fold Optimization: Barren ({index}) · No candidate produced a fitness")
                     continue
                 candidate, score, trail = outcome
-                self._ledger_[candidate.label()] = candidate
+                self._labels_[candidate.label()] = candidate
                 verified = self._evaluate_(candidate, validation[0], validation[1]) if validation is not None else None
                 if validation is not None:
                     self._stitch_(index, candidate.label(), validation, verified, training=score, settings=candidate.settings())
@@ -416,7 +416,7 @@ class OptimizationAPI(BacktestingAPI):
         chosen = elect(records, self._election_)
         if chosen is None: return None
         key, evidence = chosen
-        candidate = self._ledger_.get(key)
+        candidate = self._labels_.get(key)
         return (candidate, evidence) if candidate is not None else None
 
     def _summarize_(self, test) -> None:

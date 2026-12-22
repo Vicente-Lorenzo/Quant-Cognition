@@ -7,7 +7,6 @@ import pytest
 
 from Library.Book.Account import AccountAPI
 from Library.Book.Book import BookAPI
-from Library.Book.Ledger import LedgerAPI
 from Library.Book.Position import PositionAPI
 from Library.Database.Dataframe import pl
 from Library.Engine import MachineAPI
@@ -60,17 +59,17 @@ def test_an_account_wide_event_reaches_every_mandate_once_with_its_own_update():
     assert engine.IsTerminated
 
 def test_the_account_book_adds_every_mandates_unrealized_pnl_to_the_one_balance():
-    """The ledger's equity is the shared balance plus the unrealized PnL of every mandate's book."""
+    """The total's equity is the shared balance plus the unrealized PnL of every mandate's book."""
     account = AccountAPI(Balance=10000.0)
-    ledger, eurusd, usdjpy = LedgerAPI(), BookAPI(), BookAPI()
-    ledger.join("EURUSD", eurusd)
-    ledger.join("USDJPY", usdjpy)
-    for book in (ledger, eurusd, usdjpy): book.Account = account
+    total, eurusd, usdjpy = BookAPI(), BookAPI(), BookAPI()
+    total.join("EURUSD", eurusd)
+    total.join("USDJPY", usdjpy)
+    for book in (total, eurusd, usdjpy): book.Account = account
     eurusd.open_position(None, PositionAPI(UID=1, Direction=Direction.Buy, Volume=1000.0, EntryTimestamp=datetime(2024, 1, 2), EntryPrice=1.1, NetPnL=12.0))
     usdjpy.open_position(None, PositionAPI(UID=2, Direction=Direction.Sell, Volume=1000.0, EntryTimestamp=datetime(2024, 1, 2), EntryPrice=140.0, NetPnL=-5.0))
-    assert ledger.UnrealizedPnL == 7.0 and ledger.Equity == 10007.0
+    assert total.UnrealizedPnL == 7.0 and total.Equity == 10007.0
     assert eurusd.Equity == 10012.0 and usdjpy.Equity == 9995.0
-    assert sorted(ledger.Positions["Ticker"].to_list()) == ["EURUSD", "USDJPY"]
+    assert sorted(total.Positions["Ticker"].to_list()) == ["EURUSD", "USDJPY"]
 
 def test_an_action_for_a_security_outside_the_run_is_refused_by_name():
     """A lookup for a security outside the run raises `ValueError` naming it and the securities of the run."""

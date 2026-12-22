@@ -519,13 +519,13 @@ class ReplayAPI:
         trades = db.records(schema=TradeAPI.Schema, table=TradeAPI.Table, condition=condition, parameters=parameters)
         positions = db.records(schema=PositionAPI.Schema, table=PositionAPI.Table, condition=condition, parameters=parameters)
         orders = cls.orders(db, account, {row["Position"] for row in trades} | {row["UID"] for row in positions})
-        ledger = cls.balance(cls.facts(db, account))
+        balance = cls.balance(cls.facts(db, account))
         if label is not MISSING:
             entries = [row["EntryTimestamp"] for row in trades + positions if row["EntryTimestamp"] is not None]
-            origin = (ledger(min(entries)) if entries else None) or 0.0
+            origin = (balance(min(entries)) if entries else None) or 0.0
             exits = sorted((row["ExitTimestamp"], row["NetPnL"] or 0.0) for row in trades)
             stamps, sums = [stamp for stamp, _ in exits], list(np.cumsum([net for _, net in exits])) if exits else []
-            ledger = lambda moment: origin + (float(sums[bisect_right(stamps, moment) - 1]) if bisect_right(stamps, moment) else 0.0)
+            balance = lambda moment: origin + (float(sums[bisect_right(stamps, moment) - 1]) if bisect_right(stamps, moment) else 0.0)
         marks, skipped = [], []
         # Securities replay one after the other and their marks are summed afterwards
         for uid in sorted({row["Security"] for row in trades + positions}):
@@ -549,7 +549,7 @@ class ReplayAPI:
         for own in marks:
             for stamp, end, _ in own: ends[stamp] = max(ends.get(stamp, end), end)
         unrealized = [cls._unrealized_(own, grid) for own in marks]
-        balances = [ledger(ends[stamp]) or 0.0 for stamp in grid]
+        balances = [balance(ends[stamp]) or 0.0 for stamp in grid]
         equities = [balances[index] + sum(values[index] for values in unrealized) for index in range(len(grid))]
         curve = CurveAPI()
         for stamp, equity in zip(grid, equities):

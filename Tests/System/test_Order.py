@@ -112,9 +112,9 @@ def test_a_netted_fill_needs_margin_only_for_what_it_adds(held, volume, affordab
     engine = _book_(equity=60.0)
     engine._netting_ = True
     if held is not None:
-        engine.ledger.Equity = 1_000_000.0
+        engine.portfolio.Book.Equity = 1_000_000.0
         _net_(engine, held, 5_000.0)
-        engine.ledger.Equity = 60.0
+        engine.portfolio.Book.Equity = 60.0
     assert engine._affordable_(Direction.Buy, volume) is affordable
 def test_a_volume_outside_the_contract_is_denied_as_bad_volume_on_every_path():
     """An open, an order amendment and a position volume change outside the contract limits are each denied as `BadVolume` and change nothing."""
