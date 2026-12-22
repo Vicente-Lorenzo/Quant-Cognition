@@ -1,4 +1,4 @@
-"""The base of every engine: `SystemAPI` builds a run's mandates (strategy, markets, indicators and book per security), routes updates to the machines through `LifecycleAPI`, enforces the account and position-mode rules and produces the reports, exports and plots; `SystemType` names the kinds of run.
+"""The base of every engine: `SystemAPI` builds a run's mandates (strategy, markets, indicators and book per security), routes updates to the machines through `DispatcherAPI`, enforces the account and position-mode rules and produces the reports, exports and plots; `SystemType` names the kinds of run.
 
 `RealtimeAPI` and `BacktestingAPI` are its siblings: they supply the updates and execute the actions.
 """
@@ -128,7 +128,7 @@ from Library.Protocol.Update import (
 )
 from Library.Strategy.Markets import MarketsAPI
 from Library.System.Mandate import MandateAPI
-from Library.System.Lifecycle import LifecycleAPI
+from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import STAMP, datetime_to_epoch, epoch_to_datetime, parse_datetime, utc_now
@@ -243,7 +243,7 @@ class SystemAPI(ServiceAPI, ABC):
         self.security: SecurityAPI = self._security_
         self.mandates: list[MandateAPI] = []
         self._mandate_: int = 0
-        self._engine_: Union[LifecycleAPI, None] = None
+        self._engine_: Union[DispatcherAPI, None] = None
         self.markets: dict = {}
         self.indicators: dict = {}
         self.market: Union[MarketAPI, None] = None
@@ -1309,14 +1309,14 @@ class SystemAPI(ServiceAPI, ABC):
         """
         raise NotImplementedError
 
-    def _process_updates_(self, engine: LifecycleAPI) -> list[ActionAPI]:
+    def _process_updates_(self, engine: DispatcherAPI) -> list[ActionAPI]:
         """Receives updates and hands them to the machines until a cycle ends.
 
         A cycle ends at `Complete` or `Shutdown`. Updates bound to a security are routed to its mandate, the others reach every mandate.
         Several bars that close together are handed over as one: settled in timeframe order, then decided in the markets' order.
 
         Args:
-            engine: The lifecycle engine.
+            engine: The dispatcher engine.
 
         Returns:
             The actions the machines produced.
@@ -1564,11 +1564,11 @@ class SystemAPI(ServiceAPI, ABC):
         """Reads the mandate the next update belongs to; the base has one mandate."""
         return 0
 
-    def _everyone_(self, engine: LifecycleAPI, update_id: UpdateID, update) -> list[ActionAPI]:
+    def _everyone_(self, engine: DispatcherAPI, update_id: UpdateID, update) -> list[ActionAPI]:
         """Hands an update to every mandate, each with its own security, market, indicators and book.
 
         Args:
-            engine: The lifecycle engine.
+            engine: The dispatcher engine.
             update_id: The update.
             update: The update's payload, for mandate 0.
 
@@ -1834,11 +1834,11 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return self._mandate_at_(action.Security).Book if self._several_ else self.book
 
-    def _judge_(self, engine: LifecycleAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
+    def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
         """Submits the proposed actions to the portfolio machine for review.
 
         Args:
-            engine: The lifecycle engine.
+            engine: The dispatcher engine.
             actions: The proposed trading actions.
             event: The update they answer.
 
@@ -1860,13 +1860,13 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return action.ActionID.name.startswith(("Open", "Modify", "Close", "Increase", "Decrease"))
 
-    def _review_(self, engine: LifecycleAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
+    def _review_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Passes the trading actions of a run with a portfolio machine through its review.
 
         Actions proposed as bars close are held until every mandate has reached that bar, then reviewed together.
 
         Args:
-            engine: The lifecycle engine.
+            engine: The dispatcher engine.
             actions: The strategy's actions.
 
         Returns:
@@ -1899,13 +1899,13 @@ class SystemAPI(ServiceAPI, ABC):
             self.send_action(action)
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())
 
-    def _wire_(self, engine: LifecycleAPI) -> None:
+    def _wire_(self, engine: DispatcherAPI) -> None:
         """Checks that the strategies and the portfolio receive every update they wait for, and logs how their machines receive the bars of the markets.
 
         A machine that would receive several markets without naming one is warned about.
 
         Args:
-            engine: The lifecycle engine.
+            engine: The dispatcher engine.
 
         Raises:
             ValueError: If a machine of a strategy or of the portfolio waits for an update outside the run's subscription, which live would never arrive.
@@ -2031,7 +2031,7 @@ class SystemAPI(ServiceAPI, ABC):
             "Bars": {name: self._last_bar_time_(market) for name, market in mandate.Markets.items()}
         }
 
-    def _lifecycle_(self, system: MachineAPI) -> LifecycleAPI:
+    def _dispatcher_(self, system: MachineAPI) -> DispatcherAPI:
         """Builds the engine that runs the machines of every mandate's strategy and of the portfolio.
 
         Args:
@@ -2041,7 +2041,7 @@ class SystemAPI(ServiceAPI, ABC):
             The engine, its strategy machines at their first states.
         """
         first = self.mandates[0].Strategy
-        return LifecycleAPI(
+        return DispatcherAPI(
             system_machine=system,
             strategy_machine=first.strategy_management(),
             signal_machine=first.signal_management(),
@@ -2123,7 +2123,7 @@ class SystemAPI(ServiceAPI, ABC):
             strategy.Recording, strategy.Signals = old.Recording, old.Signals
             mandate.Strategy = strategy
         self.strategy = self.mandates[self._mandate_].Strategy
-        engine = self._lifecycle_(self._engine_.System)
+        engine = self._dispatcher_(self._engine_.System)
         engine.focus(self._mandate_)
         self._engine_ = engine
         self.restore(state, book=False)
@@ -2158,7 +2158,7 @@ class SystemAPI(ServiceAPI, ABC):
             mandate.Strategy.Signals = []
             mandate.Strategy._long_bars_ = 0
             mandate.Strategy._short_bars_ = 0
-        engine = self._lifecycle_(self.system_management())
+        engine = self._dispatcher_(self.system_management())
         self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, [], None, None, [None] * len(self.mandates)
         self._engine_ = engine
         self._wire_(engine)

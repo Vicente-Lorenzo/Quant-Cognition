@@ -11,7 +11,7 @@ from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, Complet
 from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI, UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Portfolio import LimitsPortfolioAPI, PortfolioAPI, RotationPortfolioAPI
-from Library.System.Lifecycle import LifecycleAPI
+from Library.System.Dispatcher import DispatcherAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
 
@@ -31,11 +31,11 @@ class _Weekly_(PortfolioAPI):
         return machine
 
 def test_a_run_without_a_portfolio_strategy_takes_the_base_one_which_adds_no_machine():
-    """Without a portfolio setting the catalog returns the base strategy, which adds no machine to the lifecycle."""
+    """Without a portfolio setting the catalog returns the base strategy, which adds no machine to the dispatcher."""
     assert CatalogAPI.portfolio(None) is PortfolioAPI
     assert CatalogAPI.portfolio(Parameter({"PositionMode": ["Netting"]}, "test.yml")) is PortfolioAPI
     assert PortfolioAPI().portfolio_management() is None
-    assert len(LifecycleAPI(portfolio_machine=None)._machines_) == 4
+    assert len(DispatcherAPI(portfolio_machine=None)._machines_) == 4
 
 def test_an_unknown_portfolio_strategy_is_refused_by_name_and_the_known_ones_resolve():
     """An unknown portfolio name raises a `ValueError` listing the known ones, and the known names resolve to their classes."""
@@ -45,11 +45,11 @@ def test_an_unknown_portfolio_strategy_is_refused_by_name_and_the_known_ones_res
     assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Rotation"]}, "test.yml")) is RotationPortfolioAPI
 
 def test_a_portfolio_strategy_with_a_machine_runs_beside_the_mandates(monkeypatch):
-    """A portfolio strategy with a machine adds a fifth machine to the lifecycle, and that machine answers a bar update."""
+    """A portfolio strategy with a machine adds a fifth machine to the dispatcher, and that machine answers a bar update."""
     monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (_Weekly_,))
     portfolio = CatalogAPI.portfolio(Parameter({"Portfolio": ["_Weekly_"]}, "test.yml"))
     assert portfolio is _Weekly_
-    engine = LifecycleAPI(portfolio_machine=portfolio().portfolio_management())
+    engine = DispatcherAPI(portfolio_machine=portfolio().portfolio_management())
     assert len(engine._machines_) == 5 and len(engine.perform(UpdateID.BarClosed, None)) == 1
 
 PAIRS = {"EURUSD": ("EUR", "USD"), "EURJPY": ("EUR", "JPY"), "GBPUSD": ("GBP", "USD")}

@@ -1,15 +1,15 @@
-"""Limits of a live deployment: `GuardAPI` refuses an action that raises exposure and would break a configured limit."""
+"""Limits of a live deployment: `LimitAPI` refuses an action that raises exposure and would break a configured limit."""
 from datetime import date, datetime
 from typing import Union
 from zoneinfo import ZoneInfo
 
 from Library.Utility.Math import EPSILON
 
-class GuardAPI:
+class LimitAPI:
     """Refuses the actions of a deployment that raise its exposure and would break its limits.
 
     The limits are the largest volume, the most open positions and waiting orders, the daily loss and the total loss (both a percent of a
-    reference balance); a limit left `None` is not checked. The guard follows the balance (`track`) and remembers the day and
+    reference balance); a limit left `None` is not checked. It follows the balance (`track`) and remembers the day and
     its opening balance, which a restart restores through `memory` and `recall`.
     """
 
@@ -30,7 +30,7 @@ class GuardAPI:
         self._balance_: Union[float, None] = None
 
     def memory(self) -> dict:
-        """Captures what the guard must keep across a restart.
+        """Captures what the limits must keep across a restart.
 
         Returns:
             The current day (ISO text), its opening balance, the last balance seen and the balance the total loss is measured from.

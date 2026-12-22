@@ -1,5 +1,5 @@
-"""The engines of a run: the system and its lifecycle, the realtime, backtesting, optimization and learning drivers, and the space algebra and selection rules the offline engines share."""
-from Library.System.Lifecycle import LifecycleAPI
+"""The engines of a run: the system and its dispatcher, the realtime, backtesting, optimization and learning drivers, and the space algebra and selection rules the offline engines share."""
+from Library.System.Dispatcher import DispatcherAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode
 from Library.System.Space import CandidateAPI, SpaceAPI
 from Library.System.System import SystemType, SystemAPI
@@ -9,7 +9,7 @@ from Library.System.Learning import LearningAPI
 from Library.System.Optimization import OptimizationAPI
 
 __all__ = [
-    "LifecycleAPI",
+    "DispatcherAPI",
     "ElectionMode",
     "FitnessType",
     "SelectionMode",

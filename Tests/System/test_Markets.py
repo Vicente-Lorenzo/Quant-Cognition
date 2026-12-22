@@ -193,4 +193,4 @@ def test_a_machine_that_waits_for_an_update_its_strategy_does_not_subscribe_to_i
     with pytest.raises(ValueError, match=f"Strategy Wiring: Refused · {owner} Management waits for {event.name}"): system.deploy()
     system.receive_update_id.assert_not_called()
     system.strategy.Subscription = Stream.All
-    system._wire_(system._lifecycle_(system.system_management()))
+    system._wire_(system._dispatcher_(system.system_management()))

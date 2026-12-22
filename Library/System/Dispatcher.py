@@ -1,11 +1,11 @@
-"""The lifecycle of a run: `LifecycleAPI` is the engine that holds the machines of the system, the strategy, the signal, the risk and the portfolio, and routes each update to them."""
+"""The dispatcher of a run: `DispatcherAPI` is the engine that holds the machines of the system, the strategy, the signal, the risk and the portfolio, and routes each update to them."""
 from typing import Any, Sequence, Union
 
 from Library.Engine import EngineAPI, MachineAPI
 from Library.Protocol.Update import UpdateID
 from Library.Utility.Typing import MISSING
 
-class LifecycleAPI(EngineAPI):
+class DispatcherAPI(EngineAPI):
     """Routes a run's updates to its machines, one route per mandate.
 
     Mandate 0 is the run's own machines; each further mandate brings its own strategy, signal and risk machines and shares the
@@ -197,4 +197,4 @@ class LifecycleAPI(EngineAPI):
         execution.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
         return machine
 
-__all__ = ["LifecycleAPI"]
+__all__ = ["DispatcherAPI"]

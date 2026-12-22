@@ -1,4 +1,4 @@
-"""Tests for mandates, the per-security machines of one run: event routing in the lifecycle, the shared account book and the exports of multi-security backtests."""
+"""Tests for mandates, the per-security machines of one run: event routing in the dispatcher, the shared account book and the exports of multi-security backtests."""
 import re
 from datetime import datetime
 from types import SimpleNamespace
@@ -13,7 +13,7 @@ from Library.Engine import MachineAPI
 from Library.Market.Price import Direction
 from Library.Protocol.Action import CloseBuyPositionActionAPI
 from Library.Protocol.Update import UpdateID
-from Library.System.Lifecycle import LifecycleAPI
+from Library.System.Dispatcher import DispatcherAPI
 from Library.System.Main import SystemCommandAPI
 
 COLUMNS = ["Direction", "Volume", "EntryTimestamp", "ExitTimestamp", "EntryPrice", "ExitPrice", "GrossPnL", "CommissionPnL", "SwapPnL", "NetPnL"]
@@ -40,7 +40,7 @@ def _machine_(name: str, acted: list, actions: tuple = ()) -> MachineAPI:
 def test_a_mandate_event_reaches_the_system_its_mandate_and_the_portfolio_and_its_actions_name_the_mandate():
     """A focused mandate's event runs the system, that mandate's machines and the portfolio, and the returned actions carry the mandate's security."""
     acted = []
-    engine = LifecycleAPI(system_machine=_machine_("System", acted), strategy_machine=_machine_("Strategy 0", acted), signal_machine=_machine_("Signal 0", acted, (CloseBuyPositionActionAPI(PositionID=1),)), risk_machine=_machine_("Risk 0", acted),
+    engine = DispatcherAPI(system_machine=_machine_("System", acted), strategy_machine=_machine_("Strategy 0", acted), signal_machine=_machine_("Signal 0", acted, (CloseBuyPositionActionAPI(PositionID=1),)), risk_machine=_machine_("Risk 0", acted),
                           portfolio_machine=_machine_("Portfolio", acted), mandates=[(_machine_("Strategy 1", acted), _machine_("Signal 1", acted, (CloseBuyPositionActionAPI(PositionID=2),)), _machine_("Risk 1", acted))], tags=["EURUSD", "USDJPY"])
     engine.focus(1)
     actions = engine.perform(UpdateID.BarClosed, "bar")
@@ -48,9 +48,9 @@ def test_a_mandate_event_reaches_the_system_its_mandate_and_the_portfolio_and_it
     assert [(action.PositionID, action.Security) for action in actions] == [(2, "USDJPY")]
 
 def test_an_account_wide_event_reaches_every_mandate_once_with_its_own_update():
-    """A broadcast runs every mandate once with its own update, and a shutdown terminates the lifecycle."""
+    """A broadcast runs every mandate once with its own update, and a shutdown terminates the dispatcher."""
     acted = []
-    engine = LifecycleAPI(system_machine=_machine_("System", acted), strategy_machine=_machine_("Strategy 0", acted), signal_machine=_machine_("Signal 0", acted), risk_machine=_machine_("Risk 0", acted),
+    engine = DispatcherAPI(system_machine=_machine_("System", acted), strategy_machine=_machine_("Strategy 0", acted), signal_machine=_machine_("Signal 0", acted), risk_machine=_machine_("Risk 0", acted),
                           mandates=[(_machine_("Strategy 1", acted), _machine_("Signal 1", acted), _machine_("Risk 1", acted))], tags=["EURUSD", "USDJPY"])
     engine.broadcast(UpdateID.Execution, ["mandate 0", "mandate 1"])
     assert acted == [("System", "mandate 0"), ("Strategy 0", "mandate 0"), ("Signal 0", "mandate 0"), ("Risk 0", "mandate 0"), ("Strategy 1", "mandate 1"), ("Signal 1", "mandate 1"), ("Risk 1", "mandate 1")]

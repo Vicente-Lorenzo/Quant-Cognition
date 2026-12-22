@@ -22,7 +22,7 @@ from Library.Protocol.Update import UpdateID
 from Library.Strategy import ScriptStrategyAPI, TrendStrategyAPI, Rule
 from Library.System import Realtime
 from Library.System.Backtesting import BacktestingAPI
-from Library.System.Guard import GuardAPI
+from Library.System.Limit import LimitAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -169,7 +169,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._downs_, self._fallen_ = list(downs), None
         self._lost_, self._hand_, self._others_, self._mute_, self._severed_ = lost, hand, others or {}, False, False
         self._task_, self._settings_, self._checked_ = {"Name": LABEL}, SimpleNamespace(catch_up=policy, account=0, paused=False), float("inf")
-        self._guard_, self._notification_ = GuardAPI({}), SimpleNamespace(notify=lambda *args, **kwargs: None)
+        self._limit_, self._notification_ = LimitAPI({}), SimpleNamespace(notify=lambda *args, **kwargs: None)
         self.Snapshots, self.Missed, self.Replayed, self.Sent = [], [], [], []
         self._known_: set = set()
         self._told_: dict = {}
@@ -388,7 +388,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             mandate.Book.Account, mandate.Book.Security = self.account, mandate.Security
             mandate.Strategy.Recording, mandate.Strategy.Signals, mandate.Strategy._long_bars_, mandate.Strategy._short_bars_ = False, [], 0, 0
         self.portfolio.Book.Account = self.account
-        self._engine_ = self._lifecycle_(system)
+        self._engine_ = self._dispatcher_(system)
         for index in reversed(range(len(self.mandates))):
             self._enter_(index)
             self._initialize_(self._split_(index, frames[index]))

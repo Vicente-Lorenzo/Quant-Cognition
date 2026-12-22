@@ -73,13 +73,13 @@ class DeploymentAPI:
 
     @staticmethod
     def limits(settings: Namespace) -> dict:
-        """Collects the limits a deployment sets for its `GuardAPI`.
+        """Collects the limits a deployment sets for its `LimitAPI`.
 
         Args:
             settings: The parsed settings.
 
         Returns:
-            The limits that were given, keyed as `GuardAPI` reads them.
+            The limits that were given, keyed as `LimitAPI` reads them.
         """
         pairs = (("Volume", settings.max_volume), ("Positions", settings.max_positions), ("DailyLoss", settings.daily_loss), ("TotalLoss", settings.total_loss), ("StartBalance", settings.start_balance), ("Zone", settings.zone))
         return {key: value for key, value in pairs if value is not None}

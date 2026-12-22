@@ -255,6 +255,6 @@ def test_of_two_closes_being_sent_the_first_one_is_answered():
 
 def test_a_snapshot_with_the_old_names_is_read():
     """A snapshot saved before the names changed is read under the new ones, and one with the new names is left as it is."""
-    renamed = RealtimeAPI._renamed_({"Lanes": [1], "Targets": {}})
-    assert renamed == {"Mandates": [1], "Targets": {}}
+    renamed = RealtimeAPI._renamed_({"Lanes": [1], "Guard": {"Balance": 5.0}, "Targets": {}})
+    assert renamed == {"Mandates": [1], "Limits": {"Balance": 5.0}, "Targets": {}}
     assert RealtimeAPI._renamed_(renamed) == renamed

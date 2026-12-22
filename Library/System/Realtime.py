@@ -1,6 +1,6 @@
 """The live engine: `RealtimeAPI` runs a strategy against the Connector cBot over shared memory, decoding its updates and sending its actions, and `WarmupAPI` holds one mandate's warmup state.
 
-A deployed run also keeps a snapshot of its state, guards its actions against the deployment's limits and recovers from a restart by replaying what it missed.
+A deployed run also keeps a snapshot of its state, holds its actions to the deployment's limits and recovers from a restart by replaying what it missed.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from Library.Protocol.Update import UpdateID, CompleteUpdateAPI, InitUpdateAPI, 
 from Library.Recovery import BrokerAPI, CatchUp, ReconcileAPI, SnapshotAPI
 from Library.Scheduler.Manager import ManagerAPI
 from Library.System.Deployment import DeploymentAPI
-from Library.System.Guard import GuardAPI
+from Library.System.Limit import LimitAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import ContractAPI, CommissionMode, SwapMode, TradingMode
@@ -77,7 +77,7 @@ class RealtimeAPI(SystemAPI):
 
     The Connector cBot launches it and exchanges binary messages with it through shared memory: every update is decoded into the
     objects the strategy reads, and every action is framed with its mandate and sent back. P&L, margin and contract terms come
-    from the wire as cTrader computes them. A run started from a deployment also guards its actions, saves a snapshot before sending
+    from the wire as cTrader computes them. A run started from a deployment also limits its actions, saves a snapshot before sending
     them and, when it restarts, reconciles with the broker and replays what happened while it was down.
     """
 
@@ -176,7 +176,7 @@ class RealtimeAPI(SystemAPI):
         self._paused_: bool = False
         self._announced_: bool = False
         self._checked_: float = 0.0
-        self._guard_: Union[GuardAPI, None] = None
+        self._limit_: Union[LimitAPI, None] = None
         self._notification_: Union[NotificationAPI, None] = None
         self._unsaved_: bool = False
         self._uids_: deque = deque()
@@ -795,7 +795,7 @@ class RealtimeAPI(SystemAPI):
         Returns:
             The state with each earlier key under its current name.
         """
-        names = {"Lanes": "Mandates"}
+        names = {"Lanes": "Mandates", "Guard": "Limits"}
         return {names.get(key, key): value for key, value in state.items()}
 
     def _load_deployment_(self) -> None:
@@ -807,7 +807,7 @@ class RealtimeAPI(SystemAPI):
         self._saved_ = self._renamed_(json.loads(self._latest_["State"])) if self._latest_ is not None else None
         # Old snapshots are pruned at load, always keeping the latest one
         if self._latest_ is not None: self._db_.remove(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task: AND "Sequence" < :sequence: AND "CreatedAt" < :horizon:', parameters={"task": self._deployment_, "sequence": self._sequence_, "horizon": utc_now() - timedelta(days=PruneAPI.DAYS)})
-        self._guard_ = GuardAPI(DeploymentAPI.limits(self._settings_))
+        self._limit_ = LimitAPI(DeploymentAPI.limits(self._settings_))
         self._notification_ = NotificationAPI(database=self._database_)
         self._paused_ = self._settings_.paused
 
@@ -1060,7 +1060,7 @@ class RealtimeAPI(SystemAPI):
         if self._latest_["Layout"] != layout: self._halt_(f"Layout {self._latest_['Layout']} saved · {layout} now")
         self.restore(self._saved_)
         self._targets_ = self._saved_.get("Targets") or {}
-        if self._saved_.get("Guard"): self._guard_.recall(self._saved_["Guard"])
+        if self._saved_.get("Limits"): self._limit_.recall(self._saved_["Limits"])
         created, broker = self._latest_["CreatedAt"], BrokerAPI(database=self._database_)
         with broker.client(self._settings_.account) as client: data = BrokerAPI.read(client, created - timedelta(days=1))
         symbols = {int(mandate.Security.Symbol): mandate.Ticker for mandate in self.mandates}
@@ -1164,7 +1164,7 @@ class RealtimeAPI(SystemAPI):
         """
         mandate = self._mandate_at_(action.Security) if self._several_ and action.Security is not None else self.mandates[0]
         self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, reason), False)
-        self._log_.warning(lambda: f"Deployment Guard: Refused ({action.ActionID.name}) · {reason}")
+        self._log_.warning(lambda: f"Deployment Limit: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 
     def _adds_(self, action: ActionAPI) -> bool:
@@ -1173,9 +1173,9 @@ class RealtimeAPI(SystemAPI):
         Args:
             action: The action.
         """
-        return self._trading_(action) and GuardAPI.adds(action, self._book_of_(action))
+        return self._trading_(action) and LimitAPI.adds(action, self._book_of_(action))
 
-    def _guarded_(self, actions: list) -> list:
+    def _limited_(self, actions: list) -> list:
         """Refuses the actions that raise exposure when the deployment is paused, its snapshot cannot be saved or a limit would be broken.
 
         Args:
@@ -1190,14 +1190,14 @@ class RealtimeAPI(SystemAPI):
         kept, positions = [], len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders)
         balance = self.account.Balance if self.account is not None else 0.0
         equity = book.Equity
-        # The guard follows the balance on every cycle, so a loss booked while nothing opens still counts in its day
-        if self.account is not None: self._guard_.track(balance, utc_now())
+        # The limits follow the balance on every cycle, so a loss booked while nothing opens still counts in its day
+        if self.account is not None: self._limit_.track(balance, utc_now())
         for action in actions:
             reason = None
             if self._adds_(action):
                 if self._paused_: reason = "Paused"
                 elif self._unsaved_: reason = "Snapshot Unsaved"
-                else: reason = self._guard_.refuse(action, positions, balance, equity, utc_now())
+                else: reason = self._limit_.refuse(action, positions, balance, equity, utc_now())
             if reason is not None:
                 self._answer_(action, reason)
                 continue
@@ -1223,7 +1223,7 @@ class RealtimeAPI(SystemAPI):
             if action.ActionID.name.startswith("Open") and getattr(action, "Reference", MISSING) is None: action.Reference = uuid.uuid4().hex[:16]
             if action.ActionID.name.endswith("Target"): self._targets_.setdefault(action.Security or self.mandates[0].Ticker, {})[action.ActionID.name] = action.record()
         # The snapshot is written before the actions go out, so a restart knows what was sent
-        state = json.dumps({**self.capture(), "Targets": self._targets_, "Guard": self._guard_.memory()}, default=self._jsonable_, separators=(",", ":"))
+        state = json.dumps({**self.capture(), "Targets": self._targets_, "Limits": self._limit_.memory()}, default=self._jsonable_, separators=(",", ":"))
         outbox = [action.record() for action in actions if self._trading_(action)]
         # An unchanged state with nothing to send needs no new snapshot
         if state == self._written_ and not outbox: return True
@@ -1247,7 +1247,7 @@ class RealtimeAPI(SystemAPI):
         """Sends the strategy's actions, after the checks a deployed run owes them.
 
         While replaying, the actions of a detached update are kept and the others wait to be sent. In execution a deployed run
-        recovers once, guards the actions and saves a snapshot before sending them.
+        recovers once, limits the actions and saves a snapshot before sending them.
 
         Args:
             actions: The actions.
@@ -1268,7 +1268,7 @@ class RealtimeAPI(SystemAPI):
                     self._notify_(Severity.Info, "Started")
                 # What waited to be sent gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart
                 decided = {self._kind_(action) for action in actions}
-                actions, self._pending_ = self._guarded_([action for action in self._pending_ if self._kind_(action) not in decided] + actions), []
+                actions, self._pending_ = self._limited_([action for action in self._pending_ if self._kind_(action) not in decided] + actions), []
                 if not self._save_(actions):
                     raising = [action for action in actions if self._adds_(action)]
                     for action in raising: self._answer_(action, "Snapshot Unsaved")
