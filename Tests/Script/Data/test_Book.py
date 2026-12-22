@@ -227,3 +227,16 @@ def test_an_open_position_on_a_security_without_a_tape_is_left_for_later(tape):
     service = BookWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")
     position = {"UID": 31, "Security": security, "Direction": "Buy", "Volume": 1000.0, "EntryTimestamp": DAY, "EntryPrice": 1.1, "Status": "Opened", "CommissionPnL": 0.0, "SwapPnL": 0.0}
     assert service._derive_(db, security, [], [position], []) == 0
+
+def test_a_position_gone_before_its_closing_deal_was_read_takes_its_entry_from_its_opening_order(mirror):
+    """A position closed between two reads of one sync is removed before its closing deal arrives: the trade still gets its entry time, from the fill of the order that opened it."""
+    db, security, _ = mirror
+    filled = DAY + timedelta(hours=10)
+    orders = [{"UID": 91, "Account": ACCOUNT, "Position": 90, "Security": security, "Direction": "Sell", "OrderStatus": "Filled", "ClosingOrder": False, "LastUpdateTimestamp": filled, "UpdatedBy": "Tester"},
+              {"UID": 92, "Account": ACCOUNT, "Position": 90, "Security": security, "Direction": "Buy", "OrderStatus": "Filled", "ClosingOrder": True, "LastUpdateTimestamp": filled + timedelta(minutes=3), "UpdatedBy": "Tester"},
+              {"UID": 93, "Account": ACCOUNT, "Position": 94, "Security": security, "Direction": "Buy", "OrderStatus": "Rejected", "ClosingOrder": False, "LastUpdateTimestamp": filled, "UpdatedBy": "Tester"}]
+    db.upsert(schema=OrderAPI.Schema, table=OrderAPI.Table, data=orders, key=["UID"])
+    service = BookWorkerAPI(account=ACCOUNT, horizon=DAY, database="Tests", vault="Tests")
+    assert service._entries_(db) == {90: filled}
+    PositionAPI(UID=90, Account=ACCOUNT, Security=security, Direction="Sell", EntryTimestamp=filled - timedelta(milliseconds=5), db=db).save(by="Tester")
+    assert service._entries_(db) == {90: filled - timedelta(milliseconds=5)}

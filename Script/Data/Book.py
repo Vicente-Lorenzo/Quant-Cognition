@@ -15,7 +15,7 @@ from Library.Market.Download import DownloadAPI
 from Library.Market.Price import Direction
 from Library.Book.Account import AccountAPI, Environment, MarginMode
 from Library.Book.Cashflow import CashflowAPI
-from Library.Book.Order import OrderAPI
+from Library.Book.Order import OrderAPI, OrderStatus
 from Library.Book.Position import PositionAPI, PositionStatus, PositionType
 from Library.Book.Replay import ReplayAPI
 from Library.Book.Trade import TradeAPI
@@ -160,8 +160,15 @@ class BookWorkerAPI(DataServiceAPI):
         return rows
 
     def _entries_(self, db: PostgresDatabaseAPI) -> dict:
-        """Returns the entry timestamps already stored for the account, by position ID, from its trades and then its positions."""
-        entries = {row["Position"]: row["EntryTimestamp"] for row in db.records(schema=TradeAPI.Schema, table=TradeAPI.Table, columns=["Position", "EntryTimestamp"], condition='"Account" = :account: AND "EntryTimestamp" IS NOT NULL', parameters={"account": self._account_})}
+        """Returns the entry timestamps already stored for the account, by position ID, from its opening orders, then its trades and then its positions.
+
+        A position that closes between two reads of one sync is removed before its closing deal is read, so only its opening order still tells when it was filled.
+        """
+        opened = '"Account" = :account: AND "OrderStatus" = :filled: AND "ClosingOrder" = :closing: AND "LastUpdateTimestamp" IS NOT NULL'
+        orders = db.records(schema=OrderAPI.Schema, table=OrderAPI.Table, columns=["Position", "LastUpdateTimestamp"], condition=opened, parameters={"account": self._account_, "filled": OrderStatus.Filled.name, "closing": False})
+        # The earliest fill comes last, so it is the one kept
+        entries = {row["Position"]: row["LastUpdateTimestamp"] for row in sorted(orders, key=lambda row: row["LastUpdateTimestamp"], reverse=True)}
+        entries.update({row["Position"]: row["EntryTimestamp"] for row in db.records(schema=TradeAPI.Schema, table=TradeAPI.Table, columns=["Position", "EntryTimestamp"], condition='"Account" = :account: AND "EntryTimestamp" IS NOT NULL', parameters={"account": self._account_})})
         entries.update({row["UID"]: row["EntryTimestamp"] for row in db.records(schema=PositionAPI.Schema, table=PositionAPI.Table, columns=["UID", "EntryTimestamp"], condition='"Account" = :account: AND "EntryTimestamp" IS NOT NULL', parameters={"account": self._account_})})
         return entries
 
