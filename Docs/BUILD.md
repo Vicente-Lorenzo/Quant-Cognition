@@ -166,7 +166,7 @@ The words "lane", "ledger" and "guard" leave the framework's code, texts and tes
 
 **Files:** `Library/Market/Clock.py`, `Library/System/{Backtesting,System,Realtime}.py`, `Tests/System/{test_Timeframes,test_Markets,test_Backtesting}.py`.
 
-**Produces:** `ClockAPI(tape, markets: dict[str, pl.DataFrame])`: `Moments`, the sorted distinct `Known` ticks of every market, and `Revealed[name]`, how many of its bars are known at each. The walk goes from moment to moment: roll swaps, reveal every bar that ended, send `BarClosed` per market in today's settling order, then one `Complete`. A market no machine listens to is revealed and sends nothing.
+**Produces:** `ClockAPI(tape, bars: dict[str, pl.DataFrame], start, quiet)`, by timeframe: `Moments`, the distinct times at which a bar becomes known, `Known`, `Revealed` (how many bars are known at each), `known(timeframe)` (those known when the walk starts) and `steps(tape)` (the bars between moments). The walk goes from moment to moment: roll swaps, reveal every bar that ended, send `BarClosed` per market in today's settling order, then one `Complete`. A market no machine listens to makes no moment and sends nothing; it is brought up to date whenever something is sent.
 
 - `ContextAPI`, `_contexts_`, `_closing_`, `_load_context_` and the "finest" and "runs alone" refusals go. `_nests_` moves to `RealtimeAPI`, which keeps refusing what it cannot feed until step 6.
 - Equity keeps one point per bar of the run's timeframe.

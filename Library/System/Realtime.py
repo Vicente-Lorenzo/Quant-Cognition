@@ -198,6 +198,35 @@ class RealtimeAPI(SystemAPI):
         self._targets_: dict = {}
         self._live_rates_: dict = {}
 
+    @staticmethod
+    def _nests_(coarse: TimeframeAPI, fine: TimeframeAPI) -> bool:
+        """Tells whether the bars of a coarse timeframe close only when a bar of a fine one closes.
+
+        Args:
+            coarse: The coarser timeframe.
+            fine: The finer timeframe.
+        """
+        if coarse.UID == fine.UID: return True
+        if fine.Unit in ("D", "W", "MN"): return fine.UID == "D1" and coarse.Unit in ("D", "W", "MN")
+        if coarse.Unit in ("D", "W", "MN"): return 1440 % fine.Minutes == 0
+        return coarse.Minutes % fine.Minutes == 0
+
+    def _declare_(self) -> None:
+        """Reads the strategy's markets and refuses the mixes the cBot cannot feed.
+
+        Raises:
+            ValueError: If a market runs on Renko, the run's timeframe is not the finest, a tick market has company, or a market does not nest in the finest.
+        """
+        super()._declare_()
+        for name, timeframe in self._timeframes_.items():
+            if timeframe.IsRenko: raise ValueError(f"Market {name}: Refused · Renko runs offline only for now")
+        finest = min(self._timeframes_.values())
+        if finest.UID != self._timeframe_.UID: raise ValueError(f"Market Management: Refused · The run's timeframe {self._timeframe_.UID} must be the finest declared · {finest.UID}")
+        if len({timeframe.UID for timeframe in self._timeframes_.values()}) == 1: return
+        if any(timeframe.IsTick for timeframe in self._timeframes_.values()): raise ValueError("Market Management: Refused · A tick market runs alone for now")
+        for name, timeframe in self._timeframes_.items():
+            if not self._nests_(timeframe, finest): raise ValueError(f"Market {name}: Refused · {timeframe.UID} does not nest in {finest.UID} · its bars would close inside one of them")
+
     def _connect_(self) -> None:
         """Binds the shared memory and opens the database, then connects the system.
 

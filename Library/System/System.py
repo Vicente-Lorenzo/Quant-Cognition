@@ -279,24 +279,11 @@ class SystemAPI(ServiceAPI, ABC):
         """Tells whether the system is not connected."""
         return not self._connected_
 
-    @staticmethod
-    def _nests_(coarse: TimeframeAPI, fine: TimeframeAPI) -> bool:
-        """Tells whether the bars of a coarse timeframe close only when a bar of a fine one closes.
-
-        Args:
-            coarse: The coarser timeframe.
-            fine: The finer timeframe.
-        """
-        if coarse.UID == fine.UID: return True
-        if fine.Unit in ("D", "W", "MN"): return fine.UID == "D1" and coarse.Unit in ("D", "W", "MN")
-        if coarse.Unit in ("D", "W", "MN"): return 1440 % fine.Minutes == 0
-        return coarse.Minutes % fine.Minutes == 0
-
     def _declare_(self) -> None:
         """Reads the strategy's markets and checks they can run together.
 
         Raises:
-            ValueError: If a market names several securities or one that the run does not trade, spans several timeframes, differs between mandates, does not nest in the finest timeframe, or the run's timeframe is not the finest.
+            ValueError: If a market names several securities or one that the run does not trade, spans several timeframes or differs between mandates.
         """
         self._markets_ = MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)
         ticker = self._security_.Ticker.UID if self._security_ is not None and self._security_.Ticker else None
@@ -308,12 +295,6 @@ class SystemAPI(ServiceAPI, ABC):
         for parameters in self._mandate_parameters_[1:]:
             if MarketsAPI.declare(parameters.MarketManagement, self._timeframe_.UID) != self._markets_: raise ValueError("Market Management: Refused · Every security of a run declares the same markets")
         timeframes = {market.Name: TimeframeAPI(UID=market.Timeframes[0]) for market in self._markets_}
-        finest = min(timeframes.values())
-        if finest.UID != self._timeframe_.UID: raise ValueError(f"Market Management: Refused · The run's timeframe {self._timeframe_.UID} must be the finest declared · {finest.UID}")
-        if len({timeframe.UID for timeframe in timeframes.values()}) > 1:
-            if any(timeframe.IsTick for timeframe in timeframes.values()): raise ValueError("Market Management: Refused · A tick market runs alone for now")
-            for name, timeframe in timeframes.items():
-                if not self._nests_(timeframe, finest): raise ValueError(f"Market {name}: Refused · {timeframe.UID} does not nest in {finest.UID} · its bars would close inside one of them")
         self._settling_ = {name: rank for rank, name in enumerate(sorted(timeframes, key=lambda name: timeframes[name]))}
         self._deciding_ = {market.Name: rank for rank, market in enumerate(self._markets_)}
         self._timeframes_ = timeframes
@@ -1363,7 +1344,9 @@ class SystemAPI(ServiceAPI, ABC):
                     if len(closed) == 1: actions += engine.perform(UpdateID.BarClosed, closed[0], closed[0].Market.Name)
                     else:
                         for update in sorted(closed, key=lambda update: self._settling_[update.Market.Name]): actions += engine.settle(UpdateID.BarClosed, update, update.Market.Name)
-                        for update in sorted(closed, key=lambda update: self._deciding_[update.Market.Name]): actions += engine.decide(UpdateID.BarClosed, update, update.Market.Name)
+                        # Bricks that one tick completed are all settled, and their market decides once, on the last
+                        latest = {update.Market.Name: update for update in closed}
+                        for update in sorted(latest.values(), key=lambda update: self._deciding_[update.Market.Name]): actions += engine.decide(UpdateID.BarClosed, update, update.Market.Name)
                 case UpdateID.AskAboveTarget:
                     actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.AskBelowTarget:

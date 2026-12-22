@@ -156,6 +156,20 @@ def test_bars_closing_together_settle_finest_first_and_decide_in_declaration_ord
     assert calls == [("settle", "Signal"), ("settle", "Daily"), ("decide", "Daily"), ("decide", "Signal")]
     assert system.markets["Daily"].Bar == "daily bar" and system.markets["Signal"].Bar == "hourly bar"
 
+def test_a_gap_of_several_bricks_gives_one_decision():
+    """Bricks of one market that a single tick completed are all settled in order, then decided on once, on the last."""
+    system = _connected_({"MarketManagement": {"Signal": "H1", "Daily": "D1"}})
+    queue = [("Signal", "first brick"), ("Signal", "second brick"), ("Daily", "daily bar"), ("Signal", "third brick")]
+    system.receive_update_id = MagicMock(side_effect=[*[UpdateID.BarClosed] * 4, UpdateID.Complete])
+    system._receive_update_market_bar_ = lambda: queue.pop(0)
+    calls, engine = [], MagicMock()
+    engine.settle.side_effect = lambda event, update, source: calls.append(("settle", update.Bar)) or []
+    engine.decide.side_effect = lambda event, update, source: calls.append(("decide", update.Bar)) or []
+    engine.perform.side_effect = lambda event, update, source=None: []
+    system._process_updates_(engine)
+    assert calls == [("settle", "first brick"), ("settle", "second brick"), ("settle", "third brick"), ("settle", "daily bar"), ("decide", "third brick"), ("decide", "daily bar")]
+    assert system.markets["Signal"].Bar == "third brick"
+
 def test_a_timeframe_that_would_close_inside_the_finest_is_refused():
     """A timeframe that does not nest in the finest raises `ValueError`."""
     with pytest.raises(ValueError, match="M45 does not nest in M30"):

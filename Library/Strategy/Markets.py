@@ -2,6 +2,7 @@
 
 Main classes: `MarketSpecAPI` (one declared market) and `MarketsAPI` (parsing a declaration and selecting markets).
 """
+import re
 from typing import Any, Union
 from dataclasses import dataclass
 
@@ -61,12 +62,12 @@ class MarketsAPI:
             The distinct timeframes in declaration order.
 
         Raises:
-            ValueError: A value is not one of cTrader's timeframes, or none is given.
+            ValueError: A value is neither one of cTrader's timeframes nor a Renko box, or none is given.
         """
         found = []
         for given in (tuple(timeframes) if isinstance(timeframes, (list, tuple)) else (timeframes,)):
             timeframe = TimeframeAPI.normalize(given) if given is not None else ""
-            if not isinstance(timeframe, Timeframe): raise ValueError(f"Market {name}: Refused · {given!r} is not one of cTrader's timeframes")
+            if not isinstance(timeframe, Timeframe) and not (isinstance(timeframe, str) and re.fullmatch(r"R[1-9]\d*", timeframe)): raise ValueError(f"Market {name}: Refused · {given!r} is not one of cTrader's timeframes")
             if timeframe not in found: found.append(timeframe)
         if not found: raise ValueError(f"Market {name}: Refused · No timeframe")
         return tuple(found)
@@ -116,7 +117,7 @@ class MarketsAPI:
             if not isinstance(each, Timeframe) and each in specs: names = [each]
             else:
                 timeframe = each if isinstance(each, Timeframe) else TimeframeAPI.normalize(each) if isinstance(each, str) else None
-                names = [name for name, spec in specs.items() if isinstance(timeframe, Timeframe) and timeframe in spec.Timeframes]
+                names = [name for name, spec in specs.items() if timeframe in spec.Timeframes]
             if not names: raise ValueError(f"Strategy Wiring: Refused · No market matches {each!r} · Markets {' · '.join(specs) or 'None'}")
             chosen.extend(name for name in names if name not in chosen)
         return tuple(chosen)

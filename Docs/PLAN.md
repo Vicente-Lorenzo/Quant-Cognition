@@ -241,7 +241,7 @@ Discipline, not code. Decide the window now, write it here, and do not look at i
 
 ### 4.6 Search beyond three free parameters
 
-TPE or random search once the space exceeds three free dimensions. **The trap that would silently corrupt every sweep:** `DatasetAPI` carries `IndicatorResults`. Learning caches them safely (its indicators never change between episodes); **Optimization varies indicator parameters**, so reusing a cached tape wholesale scores every candidate with the *first* candidate's indicators — plausible, meaningless numbers. Rule: reuse the market-data tape, always `inject(replace(tape, IndicatorResults=None))`. Never warm every candidate to the grid's worst-case window (`ARCHITECTURE.md`).
+TPE or random search once the space exceeds three free dimensions. Indicator values are kept by their settings, so candidates may share one dataset. Never warm every candidate to the grid's worst-case window (`ARCHITECTURE.md`).
 
 ### 4.7 One system for rules and weights — to brainstorm (asked 2026-10-20)
 

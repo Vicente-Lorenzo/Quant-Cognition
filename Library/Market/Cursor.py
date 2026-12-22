@@ -68,14 +68,17 @@ class CursorAPI:
         """
         return CursorAPI(frame.get_column, frame.columns, frame.height, frame.height - self._size_, self)
 
-    def advance(self) -> None:
-        """Reveals the next row.
+    def advance(self, count: int = 1) -> None:
+        """Reveals the next rows.
+
+        Args:
+            count: How many.
 
         Raises:
-            IndexError: If every row is already revealed.
+            IndexError: If the table has fewer left.
         """
-        if self._count_ >= self._size_: raise IndexError(f"Cursor Advance: Refused · No Row After {self._size_}")
-        self._count_ += 1
+        if self._count_ + count > self._size_: raise IndexError(f"Cursor Advance: Refused · No Row After {self._size_}")
+        self._count_ += count
 
     def get_column(self, name: str) -> pl.Series:
         """Gives the revealed part of a column.

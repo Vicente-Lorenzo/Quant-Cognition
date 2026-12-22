@@ -337,7 +337,8 @@ class BookAPI(DatapointAPI):
         Marks every open position to a tick or a bar.
 
         Gross and net P&L follow the close; each position's best and worst P&L and price while open follow the bar's
-        extremes. A bar also records one point per curve; a tick only moves the equity peak and trough.
+        extremes. A bar also records one point per curve; a tick only moves the equity peak and trough. A Renko bar marks
+        nothing: it opens and closes on the levels of its box, prices that may never have traded.
 
         Args:
             data: The tick or the bar.
@@ -352,6 +353,7 @@ class BookAPI(DatapointAPI):
             high_ask = low_ask = ask
             high_bid_rate = low_bid_rate = high_ask_rate = low_ask_rate = conversion
         else:
+            if data.Timeframe is not None and data.Timeframe.IsRenko: return
             marks = data.marks()
             close, timestamp = marks.Close, marks.Timestamp
             if self._through_ is not None and close <= self._through_: return

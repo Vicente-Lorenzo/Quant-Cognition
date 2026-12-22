@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 from Library.Database.Dataframe import np, pl
 from Library.Indicator.Indicator import IndicatorAPI
+from Library.Book.Book import BookAPI
 from Library.Market.Bars import BarsAPI
+from Library.Market.Clock import ClockAPI
 from Library.Market.Market import MarketAPI
 from Library.Market.Price import Direction
 from Library.Market.Tape import TapeAPI
@@ -37,6 +39,16 @@ def _table_(size: int) -> BarsAPI:
     tape = TapeAPI(Security=1, Stamps=stamps, Asks=prices + 0.0001, Bids=prices, Volumes=np.ones(size))
     return BarsAPI.cut(tape, tape.bars(TimeframeAPI(UID="M1")), SecurityAPI(UID=1), TimeframeAPI(UID="M1"), None, None)
 
+def _clock_(size: int) -> ClockAPI:
+    """Build the clock of a run that walks some minute bars of one tick each, after one bar it already knows.
+
+    Args:
+        size: The bars walked.
+    """
+    stamps = datetime_to_epoch(datetime(2020, 1, 1)) + 60_000 * np.arange(size + 1, dtype=np.int64)
+    tape = TapeAPI(Security=1, Stamps=stamps, Asks=np.ones(size + 1), Bids=np.ones(size + 1), Volumes=np.ones(size + 1))
+    return ClockAPI(tape, {"M1": tape.bars(TimeframeAPI(UID="M1"))}, int(stamps[0]))
+
 def _dataset_(**overrides):
     """Build a dataset with empty defaults.
 
@@ -46,9 +58,12 @@ def _dataset_(**overrides):
     Returns:
         The dataset.
     """
+    bars = overrides.get("ExecutionBars", _table_(0))
     fields = dict(
-        WarmupBars=pl.DataFrame(),
-        ExecutionBars=_table_(0),
+        WarmupBars={},
+        MarketBars={"M1": bars},
+        ExecutionBars=bars,
+        Clock=_clock_(len(bars)),
         Ticks=TapeAPI.empty(1),
         Conversions=(None, None)
     )
@@ -537,6 +552,7 @@ def test_a_run_with_nothing_open_builds_no_tick_until_one_is_read(monkeypatch):
     monkeypatch.setattr(TickAPI, "__post_init__", lambda self, *args: built.append(1) or build(self, *args))
     engine, bars = _walk_engine_(), _table_(30)
     engine._dataset_, engine._timeframe_ = _dataset_(ExecutionBars=bars), TimeframeAPI(UID="M1")
+    engine.book = BookAPI()
     engine._timeframes_, engine._auto_, engine._resolution_, engine._tag_ = {"Market": engine._timeframe_}, False, engine._timeframe_, None
     engine._roll_index_, engine._segmented_, engine._uid_queue_, engine._arg_queue_ = engine._rolls_[0].size, False, deque(), deque()
     walk, seen = engine._traverse_(ProgressAPI(30, label="Test", unit="bars"), False), []
@@ -608,8 +624,8 @@ def _preload_stub_(window: int = 20):
     """
     engine = object.__new__(BacktestingAPI)
     engine._injected_ = None
-    engine._window_ = window
-    engine._security_ = type("S", (), {"UID": 1})()
+    engine._windows_ = {"D1": window}
+    engine._security_ = type("S", (), {"UID": 1, "Contract": None})()
     engine._timeframe_ = type("T", (), {"UID": "D1"})()
     engine._timeframes_ = {}
     engine._start_ = datetime(2023, 1, 1)
@@ -628,7 +644,8 @@ def _loaded_(bars: BarsAPI) -> tuple:
     Returns:
         The tuple that `_load_tape_` returns.
     """
-    return pl.DataFrame(), (None, None), bars, TapeAPI.empty(1), None, [None], {}
+    later = bars.slice(1)
+    return _clock_(len(later)), {"D1": bars.slice(0, 1)}, {"D1": later}, later, TapeAPI.empty(1), (None, None), None, {}
 
 def test_preload_cache_reuses_across_instances(monkeypatch):
     """Engines with the same range and window share one preloaded dataset, and a different range loads again.
@@ -639,7 +656,7 @@ def test_preload_cache_reuses_across_instances(monkeypatch):
     BacktestingAPI._PRELOAD_CACHE_.clear()
     BacktestingAPI._TAPE_CACHE_.clear()
     bars = _table_(3)
-    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, first, history: None)
+    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, timeframe, known, histories: None)
     calls = []
     monkeypatch.setattr(BacktestingAPI, "_load_tape_", lambda self: (calls.append(1), _loaded_(bars))[1])
     first, second = _preload_stub_(), _preload_stub_()
@@ -664,7 +681,7 @@ def test_preload_rebuilds_per_window_but_loads_the_tape_once(monkeypatch):
     BacktestingAPI._TAPE_CACHE_.clear()
     bars = _table_(3)
     windows = []
-    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, first, history: windows.append(self._window_))
+    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, timeframe, known, histories: windows.append(self._windows_["D1"]))
     tapes = []
     monkeypatch.setattr(BacktestingAPI, "_load_tape_", lambda self: (tapes.append(1), _loaded_(bars))[1])
     narrow, wide = _preload_stub_(20), _preload_stub_(30)
@@ -685,7 +702,7 @@ def test_preload_injects_dataset_without_loading(monkeypatch):
     """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     calls = []
-    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, first, history: calls.append("bars"))
+    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, timeframe, known, histories: calls.append("bars"))
     monkeypatch.setattr(BacktestingAPI, "_load_tape_", lambda self: calls.append("tape"))
     ticks = TapeAPI.empty(1)
     bars = _table_(3)
@@ -747,6 +764,25 @@ def test_no_offline_system_shadows_a_private_method_of_its_engine():
         shadowed = {name for name in vars(child) if name in engine | system and name not in {"_connect_", "_disconnect_", "_spawns_", "_worker_", "_workspace_", "_analysis_", "_fitness_", "_replay_", "_report_"}}
         assert not shadowed, (child.__name__, sorted(shadowed))
 
+class _Known_:
+    """Stub table of the bars known when a walk starts."""
+
+    def __init__(self, stamps: list) -> None:
+        """Hold the bars, each closing at its own open.
+
+        Args:
+            stamps: Their opens.
+        """
+        self.Labels = np.array(stamps, dtype=np.int64)
+
+    def __len__(self) -> int:
+        """Count the bars."""
+        return self.Labels.size
+
+    def frame(self) -> pl.DataFrame:
+        """Build the frame of the bars."""
+        return pl.DataFrame({"Timestamp": self.Labels, "Close": self.Labels.astype(float)})
+
 def test_a_published_history_serves_every_window_without_a_read(monkeypatch):
     """A published history serves any warmup window without a database read.
 
@@ -754,14 +790,13 @@ def test_a_published_history_serves_every_window_without_a_read(monkeypatch):
         monkeypatch: Pytest fixture that forbids the read.
     """
     history = pl.DataFrame({"Timestamp": [1, 2, 3, 4, 5], "Close": [1.0, 2.0, 3.0, 4.0, 5.0]})
-    early = pl.DataFrame({"Timestamp": [6], "Close": [6.0]})
     monkeypatch.setattr(TapeAPI, "before", classmethod(lambda cls, *args, **kwargs: pytest.fail("Read the database")))
-    engine, cell = _preload_stub_(3), [None]
-    engine._history_ = {engine._start_: (history, 5)}
-    assert engine._load_warmup_(early, _table_(0), cell)["Close"].to_list() == [4.0, 5.0, 6.0]
-    engine._window_ = 5
-    assert engine._load_warmup_(early, _table_(0), cell)["Close"].to_list() == [2.0, 3.0, 4.0, 5.0, 6.0]
-    assert cell[0][0] is history
+    engine, histories = _preload_stub_(3), {}
+    engine._history_ = {("D1", engine._start_): (history, 5)}
+    assert engine._load_warmup_(engine._timeframe_, _Known_([6]), histories)["Close"].to_list() == [4.0, 5.0, 6.0]
+    engine._windows_ = {"D1": 5}
+    assert engine._load_warmup_(engine._timeframe_, _Known_([6]), histories)["Close"].to_list() == [2.0, 3.0, 4.0, 5.0, 6.0]
+    assert histories["D1"][0] is history
 
 def test_a_start_without_a_published_history_reads_its_own(monkeypatch):
     """A start without a published history reads its own warmup from the database.
@@ -790,9 +825,15 @@ def test_a_start_without_a_published_history_reads_its_own(monkeypatch):
         return SimpleNamespace(materialize=lambda bars, timeframe: history), None
     monkeypatch.setattr(TapeAPI, "before", classmethod(before))
     engine = _preload_stub_(3)
-    engine._history_, engine._db_, engine._readers_, engine._shelf_ = {datetime(2020, 1, 1): (history, 5)}, None, 1, {}
-    assert engine._load_warmup_(pl.DataFrame({"Timestamp": [6], "Close": [6.0]}), _table_(0), [None])["Close"].to_list() == [4.0, 5.0, 6.0]
+    engine._history_, engine._db_, engine._readers_, engine._shelf_ = {("D1", datetime(2020, 1, 1)): (history, 5)}, None, 1, {}
+    assert engine._load_warmup_(engine._timeframe_, _Known_([6]), {})["Close"].to_list() == [4.0, 5.0, 6.0]
     assert reads == [(engine._start_, 2)]
+
+def test_the_bars_that_open_after_the_start_join_the_warmup_beyond_its_window():
+    """The warmup keeps its window of bars that open before the start, and the ones known later follow them."""
+    engine, late = _preload_stub_(2), datetime_to_epoch(datetime(2023, 1, 2))
+    engine._history_ = {("D1", engine._start_): (pl.DataFrame({"Timestamp": [4, 5], "Close": [4.0, 5.0]}), 2)}
+    assert engine._load_warmup_(engine._timeframe_, _Known_([6, late]), {})["Timestamp"].to_list() == [5, 6, late]
 
 def test_extract_inject_round_trips_state():
     """A dataset extracted from one engine and injected into another is used as is."""

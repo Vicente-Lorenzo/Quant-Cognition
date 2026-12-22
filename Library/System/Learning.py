@@ -276,7 +276,7 @@ class LearningAPI(BacktestingAPI):
         return frame.with_columns(columns)
 
     def _mirror_dataset_(self, dataset: DatasetAPI) -> DatasetAPI:
-        """Builds the mirrored version of a dataset: the warmup and the executed bars with inverted prices.
+        """Builds the mirrored version of a dataset: the warmups, the bars and the steps of every timeframe with inverted prices.
 
         Args:
             dataset: The dataset.
@@ -284,14 +284,19 @@ class LearningAPI(BacktestingAPI):
         Returns:
             The mirrored dataset, without indicator values.
         """
-        warmup, rows = dataset.WarmupBars, dataset.ExecutionBars.frame()
-        source = warmup if warmup.height else rows
+        run = self._timeframe_.UID
+        warmup = dataset.WarmupBars[run]
+        source = warmup if warmup.height else dataset.ExecutionBars.frame()
         anchor_price = source[str(BarAPI.OID.ClosePoint.BidTick.Bid)][0] if source.height else 1.0
         # Mirroring prices as anchor / price keeps the first close at the same level, so only the direction of the moves flips
         anchor = anchor_price * anchor_price
         base, quote = self._account_asset_ == self._quote_asset_, self._account_asset_ == self._base_asset_
-        bars = BarsAPI.of(self._mirror_frame_(rows, anchor, base, quote), self._security_, self._timeframe_)
-        return replace(dataset, WarmupBars=self._mirror_frame_(warmup, anchor, base, quote), ExecutionBars=bars, IndicatorResults={})
+        def mirrored(bars: BarsAPI) -> BarsAPI:
+            """Mirrors a table of bars."""
+            return BarsAPI.of(self._mirror_frame_(bars.frame(), anchor, base, quote), self._security_, bars.Timeframe)
+        bars = {name: mirrored(table) for name, table in dataset.MarketBars.items()}
+        steps = bars[run] if dataset.ExecutionBars is dataset.MarketBars[run] else mirrored(dataset.ExecutionBars)
+        return replace(dataset, WarmupBars={name: self._mirror_frame_(frame, anchor, base, quote) for name, frame in dataset.WarmupBars.items()}, MarketBars=bars, ExecutionBars=steps, IndicatorResults={})
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
         """Sets the strategy up for training.

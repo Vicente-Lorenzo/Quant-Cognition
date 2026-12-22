@@ -210,13 +210,16 @@ class MarketAPI(DatapointAPI):
         else:
             self._data_.extend(df)
 
-    def advance(self) -> None:
-        """Reveals the next row of a market bound to a cursor.
+    def advance(self, count: int = 1) -> None:
+        """Reveals the next rows of a market bound to a cursor.
+
+        Args:
+            count: How many.
 
         Raises:
-            IndexError: If every row is already revealed.
+            IndexError: If the table has fewer left.
         """
-        self._data_.advance()
+        self._data_.advance(count)
 
     def update_offset(self, offset: int = 1) -> None:
         """Sets the row that counts as the latest, in every series.

@@ -980,6 +980,20 @@ class TapeAPI:
             origins = self._origins_(heads, timeframe)
             fallback = origins - shift - offsets[np.searchsorted(edges, self.Stamps[starts], side="right") - 1]
             labels = pl.Series(origins - shift).cast(pl.Datetime("ms")).dt.replace_time_zone(zone, ambiguous="earliest", non_existent="null").dt.convert_time_zone("UTC").dt.replace_time_zone(None).cast(pl.Int64).fill_null(pl.Series(fallback)).to_numpy()
+        return self._indexed_(labels, starts, ends, known, extremes, levels)
+
+    @staticmethod
+    def _indexed_(labels: Union[np.ndarray, pl.Series], starts: np.ndarray, ends: np.ndarray, known: np.ndarray, extremes: dict, levels: dict) -> pl.DataFrame:
+        """Puts bars together as the frame of tick indexes that `bars` gives.
+
+        Args:
+            labels: The bars' opens in epoch milliseconds.
+            starts: The first tick of each bar.
+            ends: The last tick of each bar.
+            known: The tick at which each bar is known to be complete.
+            extremes: The columns of `_extremes_`.
+            levels: The columns only a brick has.
+        """
         return pl.DataFrame({
             "Timestamp": labels,
             "Gap": np.maximum(starts - 1, 0),
@@ -995,6 +1009,21 @@ class TapeAPI:
             "Volume": extremes["Volume"],
             **levels
         })
+
+    def split(self, starts: np.ndarray, labels: np.ndarray, workers: int = 32) -> pl.DataFrame:
+        """Builds the bars that lie between chosen ticks, each up to the next one and the last to the tape's end.
+
+        Args:
+            starts: The first tick of each bar, in order.
+            labels: The open each bar is named by, in epoch milliseconds.
+            workers: The threads to use.
+
+        Returns:
+            The frame that `bars` gives, without a brick's levels.
+        """
+        known = np.append(starts[1:], self.Stamps.size)[:starts.size]
+        with ThreadPoolExecutor(max_workers=workers) as pool: extremes = self._extremes_(pool, starts)
+        return self._indexed_(labels, starts, known - 1, known, extremes, {})
 
     @classmethod
     def floor(cls, moment: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> datetime:
@@ -1050,6 +1079,25 @@ class TapeAPI:
         return cls.floor(start, timeframe, zone, roll), stop + cls._length_(timeframe) + timedelta(days=2)
 
     @classmethod
+    def origin(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, start: datetime, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, pip: Union[float, Missing] = MISSING) -> datetime:
+        """Gives the moment from which the ticks must be read to build the bars of a period.
+
+        Args:
+            db: The open connection, which only Renko reads.
+            security: The security's UID.
+            timeframe: The timeframe.
+            start: The period's first moment.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+            workers: The connections and threads to use.
+            shelf: A tape in memory to read from.
+            pip: The security's pip size, which only Renko needs.
+        """
+        # Bricks are known only some way into a read, so theirs starts where the last one before the period was found
+        if timeframe.IsRenko: return epoch_to_datetime(cls.before(db, security, timeframe, start, 1, zone, roll, workers, shelf, pip)[0].Bounds[0])
+        return cls.floor(start, timeframe, zone, roll)
+
+    @classmethod
     def span(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, start: datetime, stop: datetime, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, bars: Union[pl.DataFrame, Missing] = MISSING, pip: Union[float, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
         """Reads the ticks and builds the bars of a period.
 
@@ -1069,9 +1117,7 @@ class TapeAPI:
         Returns:
             The tape and the bars that open at or before `stop` (including the one containing `start`).
         """
-        # Bricks are known only some way into a read, so theirs starts where the last one before the period was found
-        if timeframe.IsRenko: window = epoch_to_datetime(cls.before(db, security, timeframe, start, 1, zone, roll, workers, shelf, pip)[0].Bounds[0]), stop
-        else: window = cls.reach(start, stop, timeframe, zone, roll)
+        window = (cls.origin(db, security, timeframe, start, zone, roll, workers, shelf, pip), stop) if timeframe.IsRenko else cls.reach(start, stop, timeframe, zone, roll)
         tape = cls.read(db, security, *window, workers, shelf)
         if bars is not MISSING: return tape, bars
         bars = tape.bars(timeframe, zone, roll, workers, pip)
