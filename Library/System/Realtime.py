@@ -194,6 +194,7 @@ class RealtimeAPI(SystemAPI):
         self._last_bar_: dict = {}
         self._intercepted_: list = []
         self._pending_: list = []
+        self._closed_: tuple = (None, None)
         self._targets_: dict = {}
         self._live_rates_: dict = {}
 
@@ -552,6 +553,16 @@ class RealtimeAPI(SystemAPI):
         held = self.book.position(position) if self.book is not None else None
         return self._portion_(held.SpreadPnL, volume, held.Volume) if held is not None else None
 
+    def _trade_margin_(self, position: int, volume: float) -> Union[float, None]:
+        """Works out the margin a closed volume held, as a share of its position's.
+
+        Args:
+            position: The position's identifier.
+            volume: The volume closed.
+        """
+        held = self.book.position(position) if self.book is not None else None
+        return round(held.UsedMargin * volume / held.Volume, self.account.AssetDigits) if held is not None and held.UsedMargin is not None and held.Volume else None
+
     def receive_update_position(self, offset: int = _bar_payload_) -> PositionAPI:
         """Decodes a position, keeping the account's margin the broker reports.
 
@@ -622,6 +633,7 @@ class RealtimeAPI(SystemAPI):
             ExitPrice=exit_price,
             Volume=volume,
             Quantity=quantity,
+            UsedMargin=self._trade_margin_(position_id, volume),
             GrossPnL=gross_pnl,
             SpreadPnL=self._trade_spread_(position_id, volume),
             CommissionPnL=commission_pnl,
@@ -1209,6 +1221,17 @@ class RealtimeAPI(SystemAPI):
         """Returns the current time, naive and in UTC."""
         return utc_now()
 
+    def _even_(self) -> bool:
+        """Tells whether every product that holds a position has closed the latest bar, so their results add up to an equity the account had.
+
+        A product that let a whole bar pass had no price in it and is not waited for.
+        """
+        closes = {mandate.Index: mandate.Market.Bar.Timestamp.DateTime for mandate in self.mandates if mandate.Market.Bar is not None} if self._several_ else {}
+        latest = max(closes.values(), default=None)
+        if latest != self._closed_[1]: self._closed_ = self._closed_[1], latest
+        before = self._closed_[0]
+        return all(closes.get(mandate.Index) == latest or (before is not None and closes.get(mandate.Index, before) < before) for mandate in self.mandates if closes and (mandate.Book.BuyPositions or mandate.Book.SellPositions))
+
     def _blocked_(self) -> Union[str, None]:
         """Tells why the deployment opens nothing at this moment: it is paused, or its snapshot cannot be saved; `None` when neither."""
         if self._paused_: return "Paused"
@@ -1226,7 +1249,7 @@ class RealtimeAPI(SystemAPI):
             The actions that may go.
         """
         if self._task_ is None: return super()._limited_(actions)
-        if self._replaying_ or self._recovering_ or self._engine_.System.At.Name != "Execution": return actions
+        if self._detached_ or self._recovering_ or self._engine_.System.At.Name != "Execution": return actions
         self._refresh_()
         # What waited to be sent gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart
         decided = {self._kind_(action) for action in actions}
@@ -1273,18 +1296,20 @@ class RealtimeAPI(SystemAPI):
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
         """Sends the strategy's actions, after what a deployed run owes them.
 
-        While replaying, the actions of a detached update are kept and the others wait to be sent. In execution a deployed run
-        recovers once, and saves a snapshot before sending anything.
+        While replaying, the actions of a detached update are kept. What a refusal decided here is answered with leaves together with the actions that
+        were let through, since once they are sent only the cBot's next event can carry more. In execution a deployed run recovers once, and saves a
+        snapshot before sending anything.
 
         Args:
             actions: The actions.
             terminated: Whether the strategy has terminated.
         """
-        if self._replaying_:
-            if not self._detached_: self._pending_ += [action for action in actions if action.ActionID not in (ActionID.Complete, ActionID.Shutdown)]
-            else:
-                for action in self._offset_(actions): self._intercept_(action)
+        if self._detached_:
+            for action in self._offset_(actions): self._intercept_(action)
             return
+        self._outgoing_ += actions
+        if self._uids_ and not terminated: return
+        actions, self._outgoing_ = self._outgoing_, []
         if self._task_ is not None:
             if self._recovering_:
                 actions = [action for action in actions if not self._trading_(action)]
@@ -1297,6 +1322,9 @@ class RealtimeAPI(SystemAPI):
                     raising = [action for action in actions if self._adds_(action)]
                     for action in raising: self._answer_(action, "Snapshot Unsaved")
                     actions = [action for action in actions if action not in raising]
+                    if raising and not terminated:
+                        self._outgoing_ = actions
+                        return
         super()._process_actions_(actions, terminated)
 
     def system_management(self) -> MachineAPI:

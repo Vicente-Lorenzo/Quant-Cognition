@@ -11,7 +11,7 @@ import pytest
 from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Market.Tape import TapeAPI
-from Library.Protocol.Action import ActionID, CloseBuyStopOrderActionAPI, OpenBuyPositionActionAPI, OpenBuyStopOrderActionAPI
+from Library.Protocol.Action import ActionID, CloseBuyStopOrderActionAPI, OpenBuyPositionActionAPI, OpenBuyStopOrderActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Portfolio.Exposure import ExposureAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
@@ -170,15 +170,16 @@ def test_closes_come_before_opens_and_opens_before_the_tick(market, timeframe, m
     starts = [place for place, name in enumerate(names) if name == last]
     assert len(starts) > 5 and all(names[place - order.index(last):place - order.index(last) + len(order)] == order for place in starts)
 
-def test_an_answer_to_a_tick_fills_at_that_tick(market):
-    """An order sent on a tick is priced at it, not at the bar's close nor at the next tick."""
+@pytest.mark.parametrize("spread", [(SpreadType.Accurate, 0.0), (SpreadType.Points, 10.0), (SpreadType.Markup, 10.0), (SpreadType.Random, 30.0, 7), (SpreadType.Percentage, 0.01)], ids=lambda spread: spread[0].name)
+def test_an_answer_to_a_tick_fills_at_that_tick(market, spread):
+    """An order sent on a tick is priced at what it shows, whatever spread the run charges, not at the bar's close nor at the next tick."""
     chosen = []
     def answer(event, update) -> list:
         """Buy once, on the thousandth tick."""
         if event is not UpdateID.Tick: return []
         chosen.append(update.Tick)
         return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=10000.0, StopLoss=None, TakeProfit=None)] if len(chosen) == 1000 else []
-    system, _ = _listen_(market, answer=answer)
+    system, _ = _listen_(market, answer=answer, spread=spread)
     position, = system.book.BuyPositions
     assert position.EntryPrice.Price == chosen[999].Ask.Price and position.EntryTimestamp.DateTime == chosen[999].Timestamp.DateTime
 
@@ -255,3 +256,38 @@ def test_a_bar_is_decided_before_the_orders_its_next_tick_fills(market):
     position, = run(False)
     assert datetime_to_epoch(position.EntryTimestamp.DateTime) == ended and position.EntryPrice.Price == price
     assert run(True) == []
+
+@pytest.mark.parametrize("step,event", [("5 BuyLimit 10000 300 Expiry 130", UpdateID.ExpiredBuyLimitOrder), ("2 Buy 10000 Stop 5 Trail", UpdateID.ModifiedBuyPositionStopLoss)], ids=["expired", "trailed"])
+def test_an_answer_inside_a_bar_fills_at_the_tick_that_was_told(market, step, event):
+    """What answers an order that expired or a stop that moved is priced at the tick where it happened, never at an earlier one."""
+    told = []
+    def answer(heard, update) -> list:
+        """Sell once, on the event."""
+        if heard is not event: return []
+        told.append(update.Order.LastUpdateTimestamp.DateTime if event is UpdateID.ExpiredBuyLimitOrder else update.Position.EntryTimestamp.DateTime)
+        return [OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None)] if len(told) == 1 else []
+    system, _ = _listen_(market, step, events=(event,), answer=answer)
+    tape, position = market["Tape EURUSD"], system.book.SellPositions[0]
+    place = int(np.searchsorted(tape.Stamps, datetime_to_epoch(position.EntryTimestamp.DateTime)))
+    assert position.EntryPrice.Price == float(tape.Bids[place])
+    if event is UpdateID.ExpiredBuyLimitOrder: assert position.EntryTimestamp.DateTime == told[0]
+    else:
+        # The stop first moves when the bid first rises above the one the buy opened at
+        opened = int(np.searchsorted(tape.Stamps, datetime_to_epoch(told[0])))
+        assert place == opened + int(np.argmax(tape.Bids[opened:] > tape.Bids[opened]))
+
+@pytest.mark.parametrize("tickers", [("EURUSD", "GBPUSD"), ("GBPUSD", "EURUSD")], ids="-".join)
+def test_no_tick_is_told_twice_when_another_security_trades_at_its_instant(market, tickers):
+    """At 01:44:48.390 both securities tick, for each the last time in its bar; an order of either there makes the other look again and still hear every tick once."""
+    moment = datetime(2023, 1, 2, 1, 44, 48, 390000)
+    for buyer in tickers:
+        def answer(event, update) -> list:
+            """Hold a position in each security, then trade one of them at the shared instant."""
+            ticker = update.Security.Ticker.UID
+            first = event is UpdateID.BarClosed and not update.Book.BuyPositions
+            there = event is UpdateID.Tick and ticker == buyer and update.Tick.Timestamp.DateTime == moment and len(update.Book.BuyPositions) < 2
+            return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=10000.0, StopLoss=None, TakeProfit=None, Security=ticker)] if first or there else []
+        _, told = _listen_(market, timeframe="M15", events=(UpdateID.Tick,), tickers=tickers, answer=answer)
+        for ticker in tickers:
+            heard = _ticks_(told, ticker)
+            assert heard == _raw_(market, heard[0][0], ticker)

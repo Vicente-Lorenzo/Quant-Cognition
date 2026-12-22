@@ -435,7 +435,7 @@ def test_the_spread_cost_follows_each_fill_like_the_broker_mirror(realtime_syste
         """
         ticks = b"".join(RealtimeAPI._binary_tick_.pack(0, ask, bid, 1.0, 1.0, rate, rate, 1.0) for _ in range(9))
         return bytes([update_id.value, 0]) + BinaryAPI.INT64.pack(0) + ticks + BinaryAPI.FLOAT64.pack(0.0)
-    held = MagicMock(Volume=10000.0, SpreadPnL=MagicMock(PnL=-1.0))
+    held = MagicMock(Volume=10000.0, SpreadPnL=MagicMock(PnL=-1.0), UsedMargin=355.55)
     realtime_system.book = MagicMock(position=lambda uid: held if uid == 7 else None)
     realtime_system._last_update_data_ = prefix(UpdateID.OpenedBuyPosition, 1.10002, 1.10000, 0.9)
     assert realtime_system._position_spread_(8, 10000.0) == pytest.approx(-0.00002 * 10000.0 * 0.9)
@@ -444,6 +444,8 @@ def test_the_spread_cost_follows_each_fill_like_the_broker_mirror(realtime_syste
     realtime_system._last_update_data_ = prefix(UpdateID.DecreasedBuyPositionVolume, 1.10003, 1.10000, 0.9)
     assert (realtime_system._position_spread_(7, 4000.0), realtime_system._trade_spread_(7, 6000.0)) == pytest.approx((-0.4, -0.6))
     assert realtime_system._position_spread_(9, 4000.0) is None and realtime_system._trade_spread_(9, 4000.0) is None
+    realtime_system.account = MagicMock(AssetDigits=2)
+    assert realtime_system._trade_margin_(7, 6000.0) == 213.33 and realtime_system._trade_margin_(9, 4000.0) is None
 
 def test_a_context_warmup_keeps_one_bar_per_label_and_prefers_the_wire():
     """Splicing the database history with the wire bars keeps one bar per label and prefers the wire's."""

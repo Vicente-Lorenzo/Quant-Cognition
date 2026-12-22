@@ -342,7 +342,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         """
         running = self._engine_.System.At.Name == "Execution" and not terminated
         if not self._mute_:
-            crash = running and not self._replaying_ and bool(self._downs_) and self.now() >= self._downs_[0][0]
+            crash = running and not (self._replaying_ or self._uids_) and bool(self._downs_) and self.now() >= self._downs_[0][0]
             self._severed_ = crash and self._lost_
             super()._process_actions_(actions, terminated)
             if crash: self._crash_(actions)

@@ -6,6 +6,7 @@ new can be left out of the other unseen. The tests need the `Quant` tape and ski
 from argparse import ArgumentParser
 from datetime import datetime
 from functools import cache
+from random import Random
 
 import pytest
 
@@ -63,6 +64,45 @@ class _HearingAPI_(_ProbeAPI_):
         for event in (UpdateID.Tick, UpdateID.BarOpened): machine._states_["Running"].on(event=event, action=lambda update: None)
         return machine
 
+def _replying_(**replies: str) -> type:
+    """Build a script that also answers events, each the first time it hears it.
+
+    Args:
+        **replies: The step to run, without its bar, by the name of the event.
+    """
+    class _ReplyingAPI_(_ProbeAPI_):
+        """Script that answers what it is told."""
+
+        def _reply_(self, name: str, update) -> list:
+            """Answer an event once in each security.
+
+            Args:
+                name: The event.
+                update: Its update.
+            """
+            heard = self.__dict__.setdefault("_heard_", set())
+            if name not in replies or name in heard: return []
+            heard.add(name)
+            return self._act_(update, replies[name].split())
+
+        def _remember_position_(self, update) -> list:
+            """Remember an opened position and answer it.
+
+            Args:
+                update: The opened position.
+            """
+            super()._remember_position_(update)
+            return self._reply_(f"Opened{update.Position.Direction.name}Position", update)
+
+        def signal_management(self):
+            """Build the script's machine and wire the events that are answered, but the openings it hears already."""
+            machine = super().signal_management()
+            for name in replies:
+                if not name.startswith("Opened"): machine._states_["Running"].on(event=UpdateID[name], action=lambda update, name=name: self._reply_(name, update))
+            return machine
+
+    return _ReplyingAPI_
+
 def _amended_(orders: tuple = ORDERS) -> tuple:
     """Return the steps that place every kind of order far away, change each of its fields and take it back.
 
@@ -104,11 +144,22 @@ SCENARIOS = {
     "tick bars": (("3 Buy 10000 Stop 10 Target 10", "9 SellStop 10000 3"), {"timeframe": "T500", "stop": "2023-01-10"}),
     "bricks": (("3 Buy 10000 Stop 10 Target 10", "9 SellStop 10000 3"), {"timeframe": "R5", "stop": "2023-01-10"}),
     "two securities": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30", "9 BuyLimit 10000 5"), {"ticker": "EURUSD,USDJPY"}),
-    "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "Positions": [1]}}),
+    "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [1]}}),
+    "exits answered": (("2 Buy 10000 Stop 10 Target 10", "2 Sell 10000 Stop 10 Target 10", "6 Sell 10000", "8 Close P3"), {"strategy": _replying_(StopLossBuyPosition="Buy 5000", StopLossSellPosition="Sell 5000", TakeProfitBuyPosition="Buy 6000 Stop 10", TakeProfitSellPosition="Sell 6000 Stop 10", ClosedSellPosition="Buy 7000")}),
+    "orders answered": (("2 BuyLimit 10000 5", "2 SellLimit 10000 300 Expiry 200", "2 Buy 10000 Stop 10 Trail"), {"strategy": _replying_(FilledBuyLimitOrder="Sell 5000", ExpiredSellLimitOrder="Buy 6000", ModifiedBuyPositionStopLoss="Sell 7000")}),
     "limit of volume": (("2 Buy 10000", "3 Buy 20000", "4 Increase P1 15000", "5 Increase P1 25000"), {"limits": {"Volume": [15000.0]}}),
     "limit of positions": (("2 Buy 10000", "2 Sell 10000", "3 Close P1", "4 BuyLimit 10000 300", "5 Buy 10000"), {"limits": {"Positions": [1]}}),
     "limit of exposure": (("2 Buy 10000", "3 Sell 10000", "4 Buy 10000", "5 Close P1", "6 Buy 10000"), {"limits": {"Exposure": [250.0]}}),
     "limit of margin": (("2 Buy 10000", "3 Buy 10000", "4 Buy 10000"), {"limits": {"Margin": [8.0]}}),
+    "limit of positions answered": (("2 Buy 10000", "2 Buy 10000", "4 BuyLimit 10000 3"), {"strategy": _replying_(OpenedBuyPosition="Buy 10000", FilledBuyLimitOrder="Sell 10000"), "limits": {"Positions": [3]}}),
+    "limit of exposure answered": (("2 Buy 10000", "2 Buy 10000"), {"strategy": _replying_(OpenedBuyPosition="Buy 10000"), "limits": {"Exposure": [220.0]}}),
+    "limit of margin answered": (("2 Buy 10000", "2 Buy 10000", "2 Buy 900000"), {"strategy": _replying_(OpenedBuyPosition="Buy 10000", Denied="Buy 10000"), "limits": {"Margin": [12.0]}}),
+    "refusals answered": (("2 Buy 10000", "4 Buy 10000", "4 Buy 900000", "4 Sell 10000", "4 Sell 800000", "6 BuyLimit 700000 5", "6 Close P1"), {"strategy": _replying_(Denied="Sell 600000", ClosedBuyPosition="Buy 500000"), "limits": {"Exposure": [350.0]}}),
+    "a refusal beside a reduction": (("2 Buy 100000", "20 Resize P1 50000", "20 SellStop 5000 3", "30 Close P1", "30 Sell 900000"), {"limits": {"Positions": [1], "Exposure": [2000.0]}}),
+    "limits of a netted account": (("2 Buy 20000", "4 Sell 5000", "6 Sell 40000", "8 Buy 25000", "9 Buy 10000", "9 Buy 10000"), {"account": ("USD", 10000.0, 30.0, None, "Netted"), "limits": {"Positions": [1], "Exposure": [280.0]}}),
+    "limits of two securities": (("2 Buy 10000", "2 Buy 10000", "4 Sell 10000", "5 Close P1", "6 Buy 10000"), {"ticker": "EURUSD,USDJPY", "strategy": _replying_(OpenedBuyPosition="Buy 10000"), "limits": {"Positions": [3]}}),
+    "limits in a third currency": (("2 Buy 10000", "4 Buy 10000", "6 Sell 60000", "30 Buy 10000", "85 Buy 10000"), {"ticker": "USDJPY", "account": ("EUR", 10000.0, 30.0, None, "Hedged"), "limits": {"Exposure": [400.0], "TotalLoss": [1.0]}}),
+    "loss of two securities": (("2 Sell 100000", "30 Buy 10000", "60 Buy 10000", "60 Close P1", "80 Buy 10000"), {"ticker": "EURUSD,GBPUSD", "limits": {"TotalLoss": [3.0]}}),
     "limit of spread": (tuple(f"{bar} Buy 10000" for bar in range(2, 24)), {"limits": {"Spread": [0.05]}}),
     "limit of age": (("10 Buy 10000", "21 Buy 10000", "22 Buy 10000"), {"start": "2023-01-06", "stop": "2023-01-10", "limits": {"Age": [3600.0]}}),
     "limit of requests": (("2 Buy 10000", "2 Buy 10000", "2 Buy 10000", "3 StopLoss P1 50", "3 StopLoss P2 50", "3 StopLoss P1 60", "3 Close P1", "3 Close P2"), {"limits": {"Requests": [2]}}),
@@ -177,7 +228,7 @@ class _NotesAPI_:
         facts, (position, order, trade, tick) = {}, (getattr(update, name, None) for name in ("Position", "Order", "Trade", "Tick"))
         if position is not None: facts["Position"] = (*self._number_(position), *self.figures(position, "EntryPrice", "StopLossPrice", "TakeProfitPrice", "CommissionPnL", "SwapPnL", "UsedMargin"), self._moment_(position.EntryTimestamp))
         if order is not None: facts["Order"] = (*self._number_(order), order.OrderType, order.OrderStatus, *self.figures(order, "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExecutionPrice"), self._moment_(order.ExpirationTimestamp))
-        if trade is not None: facts["Trade"] = (trade.Direction, trade.Volume, *self.figures(trade, "EntryPrice", "ExitPrice", "GrossPnL", "CommissionPnL", "SwapPnL", "NetPnL"), self._moment_(trade.EntryTimestamp), self._moment_(trade.ExitTimestamp))
+        if trade is not None: facts["Trade"] = (trade.Direction, trade.Volume, *self.figures(trade, "EntryPrice", "ExitPrice", "GrossPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin"), self._moment_(trade.EntryTimestamp), self._moment_(trade.ExitTimestamp))
         if tick is not None: facts["Tick"] = (self._moment_(tick.Timestamp), *self.figures(tick, "Ask", "Bid"))
         if event in (UpdateID.BarOpened, UpdateID.BarClosed): facts["Bar"] = (update.Market.Name, self._moment_(update.Bar.Timestamp), *(self.figures(getattr(update.Bar, point), "Ask", "Bid") for point in ("OpenPoint", "HighPoint", "LowPoint", "ClosePoint")), update.Bar.Volume)
         if event is UpdateID.Denied: facts["Refusal"] = (update.ActionID.name, update.Reason)
@@ -239,6 +290,45 @@ def test_both_engines_give_the_same_answers(label):
     (told, sent, ended), (told_live, sent_live, ended_live) = _traced_(label, False), _traced_(label, True)
     for place, (offline, live) in enumerate(zip(told, told_live)): assert offline == live, f"Update {place} differs"
     assert len(told) == len(told_live) and sent == sent_live and ended == ended_live
+
+def _order_(source: Random, waiting: bool) -> str:
+    """Write a random opening step, without its bar.
+
+    Args:
+        source: The source of chance.
+        waiting: Whether it may be an order that waits.
+    """
+    kind = source.choice(["", "", "", "Limit", "Stop", "StopLimit"]) if waiting else ""
+    words = [f"{source.choice(['Buy', 'Sell'])}{kind} {source.choice([5000, 10000, 20000, 60000, 150000])}"]
+    if kind: words.append(f"{source.choice([3, 8, 20])}{' 6' if kind == 'StopLimit' else ''}")
+    if source.random() < 0.6: words.append(f"Stop {source.choice([5, 12, 30])}{' Trail' if not kind and source.random() < 0.4 else ''}")
+    if source.random() < 0.5: words.append(f"Target {source.choice([6, 15, 40])}")
+    if kind and source.random() < 0.5: words.append(f"Expiry {source.choice([45, 130, 600])}")
+    return " ".join(words)
+
+def _random_(seed: int) -> tuple:
+    """Write a random scenario: a script, answers to what it is told, limits, an account and its securities.
+
+    Args:
+        seed: The seed.
+    """
+    source = Random(seed)
+    events = ("OpenedBuyPosition", "OpenedSellPosition", "Denied", "StopLossBuyPosition", "StopLossSellPosition", "TakeProfitBuyPosition", "FilledBuyLimitOrder", "FilledSellStopOrder", "ExpiredBuyLimitOrder", "ModifiedBuyPositionStopLoss")
+    limits = {"Positions": source.randint(1, 4), "Exposure": source.choice([150.0, 400.0, 900.0]), "Margin": source.choice([5.0, 15.0, 40.0]), "TotalLoss": source.choice([1.0, 3.0]), "DailyLoss": source.choice([0.5, 2.0])}
+    steps = tuple(f"{bar} {_order_(source, True)}" for bar in sorted(source.randint(1, 60) for _ in range(source.randint(2, 9))))
+    return steps, {
+        "strategy": _replying_(**{event: _order_(source, False) for event in source.sample(events, source.randint(0, 4))}),
+        "limits": {name: [limit] for name, limit in limits.items() if source.random() < 0.35},
+        "ticker": source.choice(["EURUSD", "USDJPY", "EURUSD,USDJPY", "EURUSD,GBPUSD"]),
+        "account": (source.choice(["USD", "EUR"]), 10000.0, 30.0, None, source.choice(["Hedged", "Netted"]))}
+
+@pytest.mark.parametrize("seed", range(20))
+def test_both_engines_give_the_same_answers_to_a_random_script(monkeypatch, seed):
+    """What nobody thought of writing down is the same in both engines too."""
+    monkeypatch.setitem(SCENARIOS, f"random {seed}", _random_(seed))
+    (told, *rest), (told_live, *rest_live) = _traced_(f"random {seed}", False), _traced_(f"random {seed}", True)
+    for place, (offline, live) in enumerate(zip(told, told_live)): assert offline == live, f"Update {place} differs"
+    assert len(told) == len(told_live) and rest == rest_live
 
 @pytest.mark.parametrize("label", APART["scenario"])
 def test_a_scenario_apart_is_refused_live(label):

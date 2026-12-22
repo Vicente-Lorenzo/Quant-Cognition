@@ -12,6 +12,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Union
 from zoneinfo import ZoneInfo
 
+from Library.Book.Account import AccountType
 from Library.Utility.Math import EPSILON
 from Library.Utility.Parameter import Parameter
 
@@ -46,7 +47,7 @@ class StandingAPI:
 
         Args:
             weight: What the action adds, or `None` when no limit needs it.
-            opening: Whether it opens a position or an order, instead of raising the volume of one.
+            opening: Whether it takes a place, instead of raising the volume of one.
         """
         if opening: self.Positions += 1
         if weight is None: return
@@ -224,12 +225,12 @@ class LimitAPI:
     def recall(self, memory: dict) -> None:
         """Restores what `memory` captured.
 
-        A reached total loss stays until a person gives another percentage or another starting balance.
+        A reached total loss stays until a person gives another percentage or another starting balance; giving none keeps the remembered one.
 
         Args:
             memory: The dictionary `memory` returned; a start balance of `None` keeps the one the limits gave, and an older one may lack the last balance and what follows it.
         """
-        same = memory.get("Given", self._given_) == self._given_
+        same = self._given_ is None or memory.get("Given", self._given_) == self._given_
         self._day_ = date.fromisoformat(memory["Day"]) if memory["Day"] else None
         self._opening_ = memory["Opening"]
         self._balance_ = memory.get("Balance")
@@ -242,17 +243,47 @@ class LimitAPI:
     def held(action, book) -> Union[object, None]:
         """Finds the position or waiting order whose volume an action changes, or `None` for any other action.
 
+        On a netted account a market order changes the position its security holds.
+
         Args:
             action: The action.
             book: The book of the action's security.
         """
         name = action.ActionID.name
-        if not name.endswith("Volume"): return None
-        return book.order(action.OrderID) if name.endswith("OrderVolume") else book.position(action.PositionID)
+        if name.endswith("OrderVolume"): return book.order(action.OrderID)
+        if name.endswith("PositionVolume"): return book.position(action.PositionID)
+        if name not in ("OpenBuyPosition", "OpenSellPosition") or book.Account is None or book.Account.AccountType is not AccountType.Netted: return None
+        return next(iter((*book.BuyPositions, *book.SellPositions)), None)
+
+    @classmethod
+    def moves(cls, action, book) -> tuple[float, float]:
+        """Returns the volume held before an action that names one and after it.
+
+        Args:
+            action: The action.
+            book: The book of the action's security.
+
+        Returns:
+            Both volumes; the second is below zero when the action turns a netted position around, and both are zero when what it changes is not held.
+        """
+        held, opens = cls.held(action, book), action.ActionID.name.startswith("Open")
+        if held is None: return 0.0, action.Volume if opens else 0.0
+        if not opens: return held.Volume, action.Volume
+        return held.Volume, held.Volume + (action.Volume if held.IsLong is (action.ActionID.name == "OpenBuyPosition") else -action.Volume)
+
+    @classmethod
+    def opens(cls, action, book) -> bool:
+        """Tells whether an action takes a place among the positions and waiting orders, which one that joins or turns a netted position does not.
+
+        Args:
+            action: The action about to be sent.
+            book: The book of the action's security.
+        """
+        return action.ActionID.name.startswith("Open") and cls.held(action, book) is None
 
     @classmethod
     def adds(cls, action, book) -> bool:
-        """Tells whether an action raises exposure: it opens, increases, or sets the volume of a position or a waiting order above the one held.
+        """Tells whether an action raises exposure: it opens, turns a netted position around, or sets the volume of a position or a waiting order above the one held.
 
         Args:
             action: The action about to be sent.
@@ -261,20 +292,20 @@ class LimitAPI:
         Returns:
             Whether it raises exposure.
         """
-        if action.ActionID.name.startswith(("Open", "Increase")): return True
-        held = cls.held(action, book)
-        return held is not None and action.Volume > held.Volume + EPSILON
+        if not action.ActionID.name.startswith("Open") and not action.ActionID.name.endswith("Volume"): return False
+        before, after = cls.moves(action, book)
+        return after > before + EPSILON or after < -EPSILON
 
     @classmethod
     def exits(cls, action, book) -> bool:
-        """Tells whether an action only takes risk away: it closes, reduces or cancels.
+        """Tells whether an action only takes risk away: it closes, reduces or cancels, an opposite order of a netted account included.
 
         Args:
             action: The action about to be sent.
             book: The book of the action's security.
         """
         name = action.ActionID.name
-        return name.startswith(("Close", "Decrease")) or (name.endswith("Volume") and not cls.adds(action, book))
+        return name.startswith("Close") or (name.startswith("Open") or name.endswith("Volume")) and not cls.adds(action, book)
 
     def track(self, balance: float, now: datetime) -> None:
         """Follows the balance, so that a new day opens with the one the day before ended with.
@@ -348,12 +379,13 @@ class LimitAPI:
         while self._sent_ and self._sent_[0] <= now - timedelta(seconds=60): self._sent_.popleft()
         return f"Requests {len(self._sent_)} at {self._requests_} a minute" if len(self._sent_) >= self._requests_ else None
 
-    def refuse(self, action, standing: StandingAPI, weight: Union[WeightAPI, None] = None) -> Union[str, None]:
+    def refuse(self, action, standing: StandingAPI, opening: bool = True, weight: Union[WeightAPI, None] = None) -> Union[str, None]:
         """Checks an action that raises exposure (`adds`) against the limits, after `track` and `breach` were given the same moment.
 
         Args:
             action: The action about to be sent.
             standing: What the account holds.
+            opening: Whether it takes a place (`opens`).
             weight: What the action adds, needed when `Weighing`; `None` without a quote to measure it with.
 
         Returns:
@@ -361,7 +393,7 @@ class LimitAPI:
         """
         volume = getattr(action, "Volume", None)
         if self._volume_ is not None and volume is not None and volume > self._volume_ + 1e-9: return f"Volume {volume:g} above {self._volume_:g}"
-        if self._positions_ is not None and action.ActionID.name.startswith("Open") and standing.Positions >= self._positions_: return f"Positions {standing.Positions} at {self._positions_}"
+        if self._positions_ is not None and opening and standing.Positions >= self._positions_: return f"Positions {standing.Positions} at {self._positions_}"
         if self._daily_reached_: return f"Daily Loss {self._daily_:g}% reached"
         if self._total_reached_: return f"Total Loss {self._total_:g}% reached"
         if not self._weighing_: return None

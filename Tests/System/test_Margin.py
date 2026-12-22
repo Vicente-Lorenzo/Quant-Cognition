@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from Library.Book.Account import MarginMode, StopOutMode
+from Library.Book.Trade import TradeAPI
 from Library.Market.Price import Direction
 from Library.Protocol.Action import ActionID, IncreaseBuyPositionVolumeActionAPI, DecreaseBuyPositionVolumeActionAPI
 from Library.Protocol.Update import UpdateID
@@ -87,6 +88,8 @@ def test_a_volume_change_reprices_the_whole_position_at_the_current_rate():
     engine._tick_ = _Tick_(1.07202, 1.07200, datetime(2024, 1, 1, 13, 0))
     engine._emit_target_volume_(DecreaseBuyPositionVolumeActionAPI(PositionID=uid, Volume=20_000.0), Direction.Buy, -1)
     assert engine._positions_[uid].UsedMargin == 214.4
+    # The part closed held half of the margin the position was opened with
+    assert next(argument for argument in engine._arg_queue_ if isinstance(argument, TradeAPI)).UsedMargin == 214.73
     engine._emit_target_volume_(IncreaseBuyPositionVolumeActionAPI(PositionID=uid, Volume=50_000.0), Direction.Buy, 1)
     assert engine._positions_[uid].UsedMargin == 536.0 and engine.account.MarginUsed == 536.0
 def _stop_out_(equity: float, level: float = 30.0):

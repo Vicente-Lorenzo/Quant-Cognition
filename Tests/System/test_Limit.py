@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
+from Library.Book.Account import AccountType
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
@@ -27,9 +28,12 @@ from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
+from Library.Protocol.Update import UpdateID
 from Library.Protocol.Action import (
+    AskBelowTargetActionAPI,
     CloseBuyLimitOrderActionAPI,
     CloseBuyPositionActionAPI,
+    CloseSellPositionActionAPI,
     DecreaseBuyPositionVolumeActionAPI,
     IncreaseBuyPositionVolumeActionAPI,
     ModifyBuyLimitOrderVolumeActionAPI,
@@ -37,6 +41,7 @@ from Library.Protocol.Action import (
     ModifyBuyPositionVolumeActionAPI,
     OpenBuyLimitOrderActionAPI,
     OpenBuyPositionActionAPI,
+    OpenSellPositionActionAPI,
     ShutdownActionAPI
 )
 
@@ -50,6 +55,16 @@ def _open_(volume: float = 10000.0) -> OpenBuyPositionActionAPI:
         The open-buy action.
     """
     return OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=volume, StopLoss=20.0, TakeProfit=None)
+
+def _bare_(side: str, volume: float, **kwargs) -> OpenBuyPositionActionAPI | OpenSellPositionActionAPI:
+    """Build an opening without levels.
+
+    Args:
+        side: `Buy` or `Sell`.
+        volume: Its volume.
+        **kwargs: Further fields of the action.
+    """
+    return {"Buy": OpenBuyPositionActionAPI, "Sell": OpenSellPositionActionAPI}[side](PositionType=PositionType.Normal, Volume=volume, StopLoss=None, TakeProfit=None, **kwargs)
 
 def _book_(positions: dict = None, orders: dict = None) -> BookAPI:
     """Build a book holding long positions and waiting buy orders.
@@ -83,7 +98,7 @@ def _refuse_(limit: LimitAPI, action, positions: int, balance: float, equity: fl
     """
     limit.track(balance, now)
     limit.breach(equity)
-    return limit.refuse(action, StandingAPI(Positions=positions, Equity=equity), WeightAPI(**weight) if weight else None)
+    return limit.refuse(action, StandingAPI(Positions=positions, Equity=equity), True, WeightAPI(**weight) if weight else None)
 
 def test_an_action_adds_exposure_when_it_opens_or_raises_a_volume():
     """Opening and raising the volume of a position or a waiting order add exposure; closing and lowering do not."""
@@ -142,23 +157,23 @@ def test_a_snapshot_saved_before_the_last_balance_was_kept_is_still_read():
 def test_a_limit_lets_through_up_to_its_number_and_refuses_beyond(limits, under, over, reason):
     """Each limit counts what the account holds plus what the order adds, and its own number is still allowed."""
     limit, standing = LimitAPI(limits), StandingAPI(Equity=10000.0, Margin=3000.0, Exposure={"EUR": 4000.0, "USD": 15000.0})
-    assert limit.Weighing and limit.refuse(_open_(), standing, WeightAPI(**under)) is None and limit.refuse(_open_(), standing, WeightAPI(**over)) == reason
+    assert limit.Weighing and limit.refuse(_open_(), standing, True, WeightAPI(**under)) is None and limit.refuse(_open_(), standing, True, WeightAPI(**over)) == reason
 
 def test_longs_and_shorts_of_a_currency_add_up_and_orders_let_through_count_at_once():
     """10,000 bought and 10,000 sold are 20,000 of exposure, and an order let through takes its room before the next one is asked about."""
     limit, standing = LimitAPI({"Exposure": 150.0, "Margin": 50.0}), StandingAPI(Equity=10000.0)
     weight = WeightAPI(Assets=("EUR", "USD"), Exposure=10000.0, Margin=300.0)
-    assert limit.refuse(_open_(), standing, weight) is None
+    assert limit.refuse(_open_(), standing, True, weight) is None
     standing.grow(weight, True)
     assert (standing.Positions, standing.Margin, standing.Exposure) == (1, 300.0, {"EUR": 10000.0, "USD": 10000.0})
-    assert limit.refuse(_open_(), standing, weight) == "Exposure EUR 200% above 150%"
+    assert limit.refuse(_open_(), standing, True, weight) == "Exposure EUR 200% above 150%"
 
 def test_what_cannot_be_weighed_is_refused():
     """Without a quote or without equity nothing can be measured against the limits, so nothing opens."""
     limit = LimitAPI({"Exposure": 200.0})
-    assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), None) == "Quote Missing"
-    assert limit.refuse(_open_(), StandingAPI(Equity=0.0), WeightAPI(Assets=("EUR", "USD"), Exposure=1.0)).startswith("Exposure EUR")
-    assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), WeightAPI(Assets=("EUR", "USD"), Exposure=float("nan"))).startswith("Exposure EUR")
+    assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), True, None) == "Quote Missing"
+    assert limit.refuse(_open_(), StandingAPI(Equity=0.0), True, WeightAPI(Assets=("EUR", "USD"), Exposure=1.0)).startswith("Exposure EUR")
+    assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), True, WeightAPI(Assets=("EUR", "USD"), Exposure=float("nan"))).startswith("Exposure EUR")
 
 def test_requests_count_over_the_last_minute():
     """The number of requests is counted over any 60 seconds, not over the minute of the clock."""
@@ -217,6 +232,15 @@ def test_a_total_loss_stays_through_a_restart_until_a_person_lifts_it():
         answers[name] = _refuse_(restored, _open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 25, 12)), restored.memory()["Start"]
     assert answers == {"Same": ("Total Loss 10% reached", 10000.0), "Raised": (None, 10000.0), "Lowered": (None, 10000.0), "Started": (None, 8900.0)}
 
+def test_leaving_the_starting_balance_out_does_not_lift_a_reached_total_loss():
+    """A deployment that gave a starting balance and restarts without one stays stopped, and still counts from the balance it had."""
+    limit = LimitAPI({"TotalLoss": 10.0, "StartBalance": 10000.0})
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    limit.breach(8900.0)
+    restored = LimitAPI({"TotalLoss": 10.0})
+    restored.recall(json.loads(json.dumps(limit.memory())))
+    assert _refuse_(restored, _open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 25, 12)) == "Total Loss 10% reached" and restored.memory()["Start"] == 10000.0
+
 def test_a_reached_daily_loss_stays_through_a_restart_on_the_same_day():
     """A restart on the day the daily loss was reached keeps it, and the next day lifts it."""
     limit = LimitAPI({"DailyLoss": 5.0})
@@ -239,7 +263,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     Returns:
         The stand-in engine; its `Answered` list holds `(action name, reason)` pairs.
     """
-    answered, account = [], SimpleNamespace(Balance=10000.0)
+    answered, account = [], SimpleNamespace(Balance=10000.0, AccountType=AccountType.Hedged)
     books = books or (_book_(),)
     total = BookAPI() if len(books) > 1 else books[0]
     for index, book in enumerate(books):
@@ -247,14 +271,16 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
         if len(books) > 1: total.join(str(index), book)
     total._account_ = account
     engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
-                             _task_={}, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
-    engine.mandates = [SimpleNamespace(Book=book, Ticker=str(index)) for index, book in enumerate(books)]
+                             _task_={}, _underway_=[], _refused_=[], _answered_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
+    engine.mandates = [SimpleNamespace(Book=book, Ticker=str(index), Index=index) for index, book in enumerate(books)]
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
     engine._watch_, engine._log_ = partial(RealtimeAPI._watch_, engine), Mock()
+    engine._worth_, engine._even_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), lambda: True, partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
     engine._standing_, engine._weight_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._weight_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
+    engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
     engine._answer_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
 
@@ -312,6 +338,26 @@ def test_the_positions_of_every_product_count():
     opening.Security = "1"
     assert RealtimeAPI._limited_(engine, [opening]) == [] and engine.Answered == [("OpenBuyPosition", "Positions 2 at 2")]
 
+def test_an_order_without_a_conversion_rate_is_refused_and_never_stops_the_run():
+    """A quote that came without the rate to the account's currency cannot be weighed, so the order is refused by the limit it would be measured with."""
+    engine = _engine_(False, limits={"Exposure": 200.0})
+    tick = SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime.now()), BidBaseConversion=None)
+    engine.account.MarginUsed, engine.account.Leverage, engine.mandates[0].Tick, engine.mandates[0].Markets = 0.0, 30.0, tick, {}
+    engine.mandates[0].Security = SimpleNamespace(Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"), Contract=SimpleNamespace(PipSize=0.0001))
+    engine._quote_of_, engine._spread_of_, engine._appraise_ = RealtimeAPI._quote_of_, lambda mandate, quote: 0.0001, partial(RealtimeAPI._appraise_, engine)
+    assert RealtimeAPI._limited_(engine, [_open_()]) == [] and [name for name, _ in engine.Answered] == ["OpenBuyPosition"] and engine.Answered[0][1].startswith("Exposure EUR")
+
+def test_a_live_loss_limit_waits_for_the_bar_of_every_product_that_holds():
+    """Products whose bars close at the same moment are told one after the other, so the loss is judged once all that hold have closed it; one that let a whole bar pass is not waited for."""
+    engine = _engine_(False, books=(_book_({1: 1000.0}), _book_({2: 1000.0}), _book_()))
+    engine._closed_ = (None, None)
+    def closes(*hours: int) -> bool:
+        """Set the hour each product last closed a bar at, and ask."""
+        for mandate, hour in zip(engine.mandates, hours): mandate.Market = SimpleNamespace(Bar=SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime(2026, 10, 21, hour))))
+        return RealtimeAPI._even_(engine)
+    assert closes(1, 1, 1) and not closes(2, 1, 1) and closes(2, 2, 1)
+    assert not closes(3, 2, 1) and closes(4, 2, 1) and closes(4, 4, 1)
+
 def test_an_action_about_no_product_passes_in_a_run_of_several():
     """The run's own actions name no product, so no book is looked up for them."""
     engine, shutdown = _engine_(paused=True, books=(_book_(), _book_())), ShutdownActionAPI()
@@ -336,14 +382,17 @@ def test_a_volume_raised_while_down_waits_for_the_catch_up_policy():
         assert RealtimeAPI._resume_(engine) == expected
 
 def test_an_unsaved_snapshot_holds_back_a_raised_volume():
-    """When the snapshot of a cycle cannot be saved, a raised volume is refused and a lowered one still leaves."""
+    """When the snapshot of a cycle cannot be saved, a raised volume is refused and a lowered one still leaves, once the refusal has been told."""
     engine, sent = object.__new__(RealtimeAPI), []
     book = _book_(positions={1: 8000.0})
     lowered, raised = ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=5000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0)
-    engine._replaying_, engine._recovering_, engine._announced_, engine._task_, engine._pending_ = False, False, True, {}, []
+    engine._replaying_, engine._recovering_, engine._announced_, engine._task_, engine._detached_, engine._uids_, engine._outgoing_ = False, False, True, {}, False, [], []
     engine._engine_ = SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution")))
     engine._limited_, engine._save_, engine._book_of_, engine._answer_ = lambda actions: actions, lambda actions: False, lambda action: book, lambda action, reason: sent.append(reason)
-    with patch.object(SystemAPI, "_process_actions_", lambda self, actions, terminated: sent.append(actions)): engine._process_actions_([lowered, raised])
+    with patch.object(SystemAPI, "_process_actions_", lambda self, actions, terminated: sent.append(actions)):
+        engine._process_actions_([lowered, raised])
+        assert sent == ["Snapshot Unsaved"]
+        engine._process_actions_([])
     assert sent == ["Snapshot Unsaved", [lowered]]
 
 @pytest.fixture(scope="module")
@@ -351,19 +400,19 @@ def market() -> dict:
     """Load the securities the backtests trade and the hourly timeframe.
 
     Returns:
-        Each security by its ticker, and the timeframe under `H1`.
+        Each security by its ticker and each timeframe by its UID.
 
     Raises:
         Skipped: When the database or a tape is unavailable.
     """
     try:
         with PostgresDatabaseAPI(database="Quant") as db:
-            found = {ticker: SecurityAPI(Provider="Spotware", Ticker=ticker, db=db, autoload=True) for ticker in ("EURUSD", "GBPUSD")}
+            found = {ticker: SecurityAPI(Provider="Spotware", Ticker=ticker, db=db, autoload=True) for ticker in ("EURUSD", "GBPUSD", "USDJPY")}
             if any(TapeAPI.first(db, security.UID) is None for security in found.values()): pytest.skip("No tape")
-            return {**found, "H1": TimeframeAPI(UID="H1", db=db, autoload=True)}
+            return {**found, **{uid: TimeframeAPI(UID=uid, db=db, autoload=True) for uid in ("H1", "D1")}}
     except Exception as error: pytest.skip(f"Quant database unavailable · {error}")
 
-def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section: dict = None, start: str = "2023-01-03", stop: str = "2023-01-06", **kwargs) -> tuple:
+def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section: dict = None, start: str = "2023-01-03", stop: str = "2023-01-06", answers: dict = None, mode: str = "Native", **kwargs) -> tuple:
     """Run a script offline and keep what it was refused.
 
     Args:
@@ -373,6 +422,8 @@ def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section:
         section: The `LimitManagement` section of the parameters.
         start: The first day.
         stop: The last day.
+        answers: What the strategy answers an event with: a function of the update that returns actions, by event.
+        mode: The position mode.
         **kwargs: Further arguments of the engine.
 
     Returns:
@@ -381,7 +432,40 @@ def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section:
     refused, refusers = [], []
 
     class Listener(ScriptStrategyAPI):
-        """Script that keeps its refusals."""
+        """Script that keeps its refusals and answers what it is told."""
+
+        def _reply_(self, event: UpdateID, update) -> list:
+            """Answer an event.
+
+            Args:
+                event: The event.
+                update: Its update.
+            """
+            return (answers or {}).get(event, lambda update: [])(update)
+
+        def run(self, update) -> list:
+            """Answer a closed bar, then run the script on it.
+
+            Args:
+                update: The closed bar.
+            """
+            return [*self._reply_(UpdateID.BarClosed, update), *(super().run(update) or [])]
+
+        def _remember_position_(self, update) -> list:
+            """Remember an opened position and answer it.
+
+            Args:
+                update: The opened position.
+            """
+            super()._remember_position_(update)
+            return self._reply_(UpdateID[f"Opened{update.Position.Direction.name}Position"], update)
+
+        def signal_management(self):
+            """Build the script's machine and wire the answers to the events it does not hear itself."""
+            machine = super().signal_management()
+            for event in answers or {}:
+                if event not in (UpdateID.BarClosed, UpdateID.OpenedBuyPosition, UpdateID.OpenedSellPosition): machine._states_["Running"].on(event=event, action=partial(self._reply_, event))
+            return machine
 
         def _log_denied_(self, update) -> None:
             """Keep a refusal.
@@ -393,9 +477,9 @@ def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section:
             refusers.append(self)
 
     securities = [market[ticker] for ticker in tickers]
-    parameters = {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"]}, **({"LimitManagement": section} if section else {})}
-    system = BacktestingAPI(strategy=Listener, security=securities if len(securities) > 1 else securities[0], timeframe=market["H1"], start=start, stop=stop,
-                            **{"resolution": MISSING, "parameters": Parameter(parameters, "Limit.yml"), "account": ("USD", 10000.0, 30.0, None, "Hedged"), "spread": (SpreadType.Accurate, MISSING), "commission": (CommissionType.Accurate, MISSING), "swap": (SwapType.Accurate, MISSING, MISSING), "report": False, "export": False, **kwargs})
+    parameters = {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": [mode]}, **({"LimitManagement": section} if section else {})}
+    system = BacktestingAPI(strategy=Listener, security=securities if len(securities) > 1 else securities[0], start=start, stop=stop,
+                            **{"timeframe": market["H1"], "resolution": MISSING, "parameters": Parameter(parameters, "Limit.yml"), "account": ("USD", 10000.0, 30.0, None, "Hedged"), "spread": (SpreadType.Accurate, MISSING), "commission": (CommissionType.Accurate, MISSING), "swap": (SwapType.Accurate, MISSING, MISSING), "report": False, "export": False, **kwargs})
     with system: system.run()
     system.Refusers = refusers
     return system, refused
@@ -468,7 +552,7 @@ def _traded_(system) -> list:
     return [trade for mandate in system.mandates for trade in (*mandate.Book.BuyTrades, *mandate.Book.SellTrades)]
 
 def _reached_(market: dict, trades: list, level: float, stop: datetime) -> datetime:
-    """Work out from the raw prices alone when the equity of some closed buys first stood at or below a level.
+    """Work out from the raw prices alone when the equity of some closed positions first stood at or below a level.
 
     Args:
         market: The securities.
@@ -483,7 +567,12 @@ def _reached_(market: dict, trades: list, level: float, stop: datetime) -> datet
     with PostgresDatabaseAPI(database="Quant") as db: tapes = [TapeAPI.read(db, trade.Security.UID, start - timedelta(hours=1), stop) for trade in trades]
     stamps = np.unique(np.concatenate([tape.Stamps for tape in tapes]))
     stamps = stamps[stamps > datetime_to_epoch(start)]
-    equity = 10000.0 + sum((tape.Bids[np.searchsorted(tape.Stamps, stamps, side="right") - 1] - trade.EntryPrice.Price) * trade.Volume for tape, trade in zip(tapes, trades))
+    equity = 10000.0
+    for tape, trade in zip(tapes, trades):
+        places = np.searchsorted(tape.Stamps, stamps, side="right") - 1
+        bids, asks = tape.Bids[places], tape.Asks[places]
+        moved = bids - trade.EntryPrice.Price if trade.IsLong else trade.EntryPrice.Price - asks
+        equity = equity + moved * trade.Volume / (asks if trade.Security.Ticker.UID.startswith("USD") else 1.0)
     return epoch_to_datetime(int(stamps[np.flatnonzero(equity <= level + 1e-6)[0]]))
 
 @pytest.mark.parametrize("resolution", ["Auto", "T1"])
@@ -556,3 +645,121 @@ def test_the_quote_is_the_last_one_the_run_has_seen(market):
     for limit, count in ((spread + 0.01, 1), (spread - 0.01, 0)):
         system, refused = _backtest_(market, "2 Buy 10000", section={"Spread": [limit]}, **_costless_())
         assert len(system.book.BuyPositions) == count and len(refused) == 1 - count
+
+def test_a_loss_limit_adds_up_the_securities_at_one_instant(market):
+    """A buy and a sell on two related securities lose together late; no hour closes the run earlier because one of them was priced before the other."""
+    sides = {"EURUSD": "Sell", "GBPUSD": "Buy"}
+    first = lambda update: [_bare_(sides.pop(update.Security.Ticker.UID), 100000.0)] if update.Security.Ticker.UID in sides else []
+    system, _ = _backtest_(market, tickers=("EURUSD", "GBPUSD"), section={"TotalLoss": [1.5, "Close"]}, start="2023-01-14", stop="2023-01-17", answers={UpdateID.BarClosed: first}, **_costless_())
+    trades = _traded_(system)
+    assert len(trades) == 2 and {trade.ExitTimestamp.DateTime for trade in trades} == {_reached_(market, trades, 9850.0, datetime(2023, 1, 18))}
+
+@pytest.mark.parametrize("resolution", ["Auto", "T1"])
+@pytest.mark.parametrize("start", ["2023-01-05", "2023-01-12", "2023-01-18"])
+def test_a_loss_limit_misses_no_tick_when_the_second_security_trades_first(market, start, resolution):
+    """On these days GBPUSD trades before EURUSD at the first bar's close; the loss of both together still ends the run at its own tick."""
+    day = datetime.fromisoformat(start)
+    system, _ = _backtest_(market, "1 Buy 110000", tickers=("EURUSD", "GBPUSD"), section={"TotalLoss": [1.0, "Close"]}, resolution=resolution, start=start, stop=str((day + timedelta(days=1)).date()), **_costless_())
+    trades = _traded_(system)
+    assert min(trades, key=lambda trade: trade.EntryTimestamp.DateTime).Security.UID == market["GBPUSD"].UID
+    assert len(trades) == 2 and {trade.ExitTimestamp.DateTime for trade in trades} == {_reached_(market, trades, 9900.0, day + timedelta(days=2))}
+
+def test_a_loss_limit_is_judged_at_the_spread_the_run_charges(market):
+    """With a fixed spread the tape's own, wider one at the end of an hour closes nothing: the equity the limit reads is the one the run would close at."""
+    spread, volume = 5.0 * market["EURUSD"].Contract.PointSize, 200000.0
+    steps, kwargs = ("20 Sell 200000",), {"start": "2023-03-15", "stop": "2023-03-16", "spread": (SpreadType.Points, 5.0), **_costless_()}
+    position, = _backtest_(market, *steps, **kwargs)[0].book.SellPositions
+    entry, opened = position.EntryPrice.Price, position.EntryTimestamp.DateTime
+    with PostgresDatabaseAPI(database="Quant") as db: tape = TapeAPI.read(db, market["EURUSD"].UID, opened, datetime(2023, 3, 17))
+    late = tape.Stamps > datetime_to_epoch(opened)
+    stamps, equity, raw = tape.Stamps[late], 10000.0 + (entry - tape.Bids[late] - spread) * volume, 10000.0 + (entry - tape.Asks[late]) * volume
+    ends = np.flatnonzero(np.diff(stamps // 3600000))
+    end = next(int(place) for place in ends if raw[place] < equity[:place + 2].min() - 2.0)
+    level = (float(raw[end]) + float(equity[:end + 2].min())) / 2.0
+    system, _ = _backtest_(market, *steps, section={"TotalLoss": [(1.0 - level / 10000.0) * 100.0, "Close"]}, **kwargs)
+    trade, = _traded_(system)
+    assert trade.ExitTimestamp.DateTime == epoch_to_datetime(int(stamps[np.flatnonzero(equity <= level + 1e-6)[0]]))
+
+@pytest.mark.parametrize("other", ["idle", "acts", "holds"])
+def test_a_day_another_security_begins_moves_the_level_of_all(market, other):
+    """The balance won on Monday raises the level at Tuesday's first tick, whichever security has it: one that does nothing, makes the run act there or holds too. No earlier price counts against the new level."""
+    midnight, bars = datetime(2023, 1, 16, 18, 30), {}
+    def closed(update) -> list:
+        """Win with a sell, then buy and hold; the other security waits for the first tick of the new day."""
+        ticker = update.Security.Ticker.UID
+        bars[ticker] = bars.get(ticker, 0) + 1
+        if ticker == "GBPUSD": return {("acts", 17): [AskBelowTargetActionAPI(Ask=9.0)], ("holds", 17): [_bare_("Buy", 1000.0)]}.get((other, bars[ticker]), [])
+        if bars[ticker] == 2: return [_bare_("Sell", 100000.0)]
+        if bars[ticker] == 10: return [CloseSellPositionActionAPI(PositionID=update.Book.SellPositions[0].UID)]
+        return [_bare_("Buy", 100000.0)] if bars[ticker] == 11 else []
+    def reached(update) -> list:
+        """Wait on until the new day has begun."""
+        return [AskBelowTargetActionAPI(Ask=9.0 if update.Tick.Timestamp.DateTime < midnight else None)]
+    system, _ = _backtest_(market, tickers=("GBPUSD", "EURUSD"), section={"DailyLoss": [1.457, "Close"], "Zone": "Asia/Kolkata"}, start="2023-01-16", stop="2023-01-16", answers={UpdateID.BarClosed: closed, UpdateID.AskBelowTarget: reached}, **_costless_())
+    assert abs(max(trade.ExitTimestamp.DateTime for trade in _traded_(system)) - datetime(2023, 1, 16, 18, 53, 22, 976000)) < (timedelta(minutes=2) if other == "holds" else timedelta(milliseconds=1))
+
+@pytest.mark.parametrize("resolution", ["Auto", "T1"])
+def test_a_loss_in_another_currency_than_the_accounts_is_never_skipped(market, resolution):
+    """The rate that turns yen into dollars moves with the price itself, so a level reached days into one long bar is still met at its tick."""
+    system, _ = _backtest_(market, "1 Buy 200000", tickers=("USDJPY",), section={"TotalLoss": [12.64, "Close"]}, start="2023-08-15", stop="2023-08-18", timeframe=market["D1"], resolution=resolution, account=("USD", 10000.0, 100.0, None, "Hedged"), **_costless_())
+    trade, = _traded_(system)
+    assert trade.ExitTimestamp.DateTime == _reached_(market, [trade], 8736.0, datetime(2023, 8, 19))
+
+def test_an_increase_below_the_held_volume_frees_no_room(market):
+    """An increase to less than what is held changes nothing, so it leaves no room for an order that would pass the limit."""
+    system, refused = _backtest_(market, "2 Buy 10000", "2 Buy 10000", "4 Increase P1 1000", "4 Buy 5000", section={"Exposure": [220.0]}, **_costless_())
+    assert [position.Volume for position in system.book.BuyPositions] == [10000.0, 10000.0] and [reason[:13] for _, reason in refused] == ["Exposure EUR "]
+
+@pytest.mark.parametrize("section", [{"Positions": [2]}, {"Exposure": [220.0]}, {"Margin": [7.5]}], ids=["positions", "exposure", "margin"])
+def test_an_order_let_through_counts_until_it_is_answered(market, section):
+    """Of two buys sent together the first is told as opened while the second is still on its way; a third sent in answer finds no room."""
+    told = []
+    opened = lambda update: told.append(update) or ([_bare_("Buy", 10000.0)] if len(told) == 1 else [])
+    system, refused = _backtest_(market, "2 Buy 10000", "2 Buy 10000", section=section, answers={UpdateID.OpenedBuyPosition: opened}, **_costless_())
+    assert len(told) == len(system.book.BuyPositions) == 2 and len(refused) == 1
+
+def test_an_order_that_fills_keeps_its_place(market):
+    """A waiting order is told as filled before its position is told as opened; an order sent in between finds the place taken."""
+    system, refused = _backtest_(market, "2 BuyLimit 10000 1", section={"Positions": [1]}, answers={UpdateID.FilledBuyLimitOrder: lambda update: [_bare_("Buy", 10000.0)]}, **_costless_())
+    assert len(system.book.BuyPositions) == 1 and refused == [("OpenBuyPosition", "Positions 1 at 1")]
+
+def test_a_refused_order_gives_its_place_back(market):
+    """An order the broker refuses holds nothing from then on, and one that never was answered holds nothing after the next bar."""
+    system, refused = _backtest_(market, "2 Buy 900000", "3 Buy 10000", section={"Positions": [1]}, **_costless_())
+    assert refused == [("OpenBuyPosition", "NoMoney")] and len(system.book.BuyPositions) == 1
+
+def test_a_net_order_counts_every_request_it_sends(market):
+    """A `Net` buy against two sells sends two closes, which with the opening after it are three requests of the minute."""
+    netting = lambda update: [_bare_("Buy", 3000.0, Net=True), _bare_("Buy", 1000.0), _bare_("Buy", 1000.0)] if len(update.Book.SellPositions) == 2 else []
+    system, refused = _backtest_(market, "2 Sell 1000", "3 Sell 2000", section={"Requests": [3]}, mode="Hybrid", answers={UpdateID.BarClosed: netting}, **_costless_())
+    assert not system.book.SellPositions and len(system.book.BuyPositions) == 1 and refused == [("OpenBuyPosition", "Requests 3 at 3 a minute")]
+
+@pytest.mark.parametrize("section", [{"Positions": [1]}, {"Exposure": [250.0]}, {"TotalLoss": [0.01]}], ids=["positions", "exposure", "loss"])
+@pytest.mark.parametrize("volume,left", [(5000.0, [15000.0]), (20000.0, [])], ids=["reduced", "flat"])
+@pytest.mark.parametrize("netted", [True, False], ids=["netted", "net"])
+def test_an_order_that_only_takes_away_always_goes(market, section, volume, left, netted):
+    """An opposite order on a netted account, and a `Net` one on a hedged account, reduce or close what is held whatever limit is reached."""
+    bars = []
+    closed = lambda update: bars.append(update) or {2: [_bare_("Buy", 20000.0)], 4: [_bare_("Sell", volume, Net=not netted)]}.get(len(bars), [])
+    kwargs = {"account": ("USD", 10000.0, 30.0, None, "Netted")} if netted else {"mode": "Hybrid"}
+    system, refused = _backtest_(market, section=section, answers={UpdateID.BarClosed: closed}, **kwargs, **_costless_())
+    assert refused == [] and [position.Volume for position in system.book.BuyPositions] == left and not system.book.SellPositions
+
+def test_an_order_that_turns_a_netted_position_around_opens(market):
+    """An opposite order larger than the position ends on the other side, so a reached loss refuses it, while the place it takes is the one it leaves."""
+    bars = []
+    closed = lambda update: bars.append(update) or {2: [_bare_("Buy", 10000.0)], 4: [_bare_("Sell", 15000.0)]}.get(len(bars), [])
+    for section, held, reasons in (({"TotalLoss": [0.01]}, [("Buy", 10000.0)], ["Total Loss 0.01% reached"]), ({"Positions": [1], "Exposure": [110.0]}, [("Sell", 5000.0)], [])):
+        bars.clear()
+        system, refused = _backtest_(market, section=section, answers={UpdateID.BarClosed: closed}, account=("USD", 10000.0, 30.0, None, "Netted"), **_costless_())
+        assert [(position.Direction.name, position.Volume) for position in (*system.book.BuyPositions, *system.book.SellPositions)] == held and [reason for _, reason in refused] == reasons
+
+def test_an_order_refused_here_frees_no_place_and_an_endless_answer_ends(market):
+    """The refusal of a third order leaves the two on their way counted, so another order sent in answer is refused too; the same one sent again is not told a second time, so the run goes on."""
+    system, refused = _backtest_(market, "2 Buy 10000", "2 Buy 10000", "2 Buy 10000", section={"Positions": [2]}, answers={UpdateID.Denied: lambda update: [_bare_("Buy", 5000.0)]}, **_costless_())
+    assert len(system.book.BuyPositions) == 2 and refused == [("OpenBuyPosition", "Positions 2 at 2")] * 2
+
+def test_every_order_of_a_cycle_is_told_its_refusal_even_when_two_are_the_same(market):
+    """Two equal orders sent together are refused one by one, and so are the equal answers to each."""
+    system, refused = _backtest_(market, "2 Buy 10000", "2 Buy 10000", "2 Buy 10000", section={"Positions": [1]}, answers={UpdateID.Denied: lambda update: [_bare_("Sell", 5000.0)]}, **_costless_())
+    assert [name for name, _ in refused] == ["OpenBuyPosition"] * 2 + ["OpenSellPosition"] * 2 and not system.book.SellPositions

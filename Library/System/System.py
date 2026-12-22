@@ -33,10 +33,9 @@ from Library.Book.Order import OrderAPI, OrderType
 from Library.Book.PnL import PnLAPI
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
-from Library.Book.Sizing import calculate_conversion_rate
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
-from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, ShutdownActionAPI, Stream
+from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI, ShutdownActionAPI, Stream
 from Library.Protocol.Update import (
     UpdateID,
     CompleteUpdateAPI,
@@ -267,6 +266,10 @@ class SystemAPI(ServiceAPI, ABC):
         self._released_: Union[datetime, None] = None
         self._frontier_: list = []
         self._closures_: list = []
+        self._underway_: list = []
+        self._outgoing_: list = []
+        self._refused_: list = []
+        self._answered_: tuple = ()
         self._event_: Union[UpdateID, None] = None
         self.statistics = None
         self.benchmarks = None
@@ -1322,6 +1325,7 @@ class SystemAPI(ServiceAPI, ABC):
             if self._event_ is None: self._event_ = update_id
             # Updates of the whole account name no mandate; the others are routed to the mandate they belong to
             if self._several_ and not self._wide_(update_id): self._enter_(self._receive_update_mandate_())
+            if self._underway_: self._heard_(update_id)
             match update_id:
                 case UpdateID.Init:
                     actions += self._everyone_(engine, update_id, self._receive_update_init_())
@@ -1349,6 +1353,8 @@ class SystemAPI(ServiceAPI, ABC):
                 case UpdateID.BarClosed:
                     closed = []
                     while update_id is UpdateID.BarClosed:
+                        # The answers to a mandate's orders come before its next bar, so what none came for is on its way no more
+                        if self._underway_: self._underway_ = [order for order in self._underway_ if order[0] != self._mandate_]
                         closed.append(self._bar_update_(True))
                         if self._reviewing_ and closed[-1].Market.Name == self._markets_[0].Name: self._closures_.append((self._mandate_, closed[-1].Bar.Timestamp.DateTime))
                         update_id = self.receive_update_id()
@@ -1540,6 +1546,7 @@ class SystemAPI(ServiceAPI, ABC):
                     actions += engine.perform(update_id, ModifiedSellStopLimitOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.Denied:
                     action_id, reason = self.receive_update_denied()
+                    if self._underway_: self._heard_(update_id, action_id)
                     self._log_.debug(lambda action_id=action_id, reason=reason: f"Action Operation: Denied ({action_id.name} · {self._where_()} · {reason})")
                     actions += engine.perform(update_id, DeniedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ActionID=action_id, Reason=reason))
                 case UpdateID.Exception:
@@ -1724,7 +1731,7 @@ class SystemAPI(ServiceAPI, ABC):
         return received
 
     def _traced_order_(self, update_id: UpdateID, order: OrderAPI) -> OrderAPI:
-        """Logs an order update at the debug level.
+        """Logs an order update at the debug level and, for the limits, follows an order that filled until its position is told.
 
         Args:
             update_id: The update.
@@ -1734,6 +1741,7 @@ class SystemAPI(ServiceAPI, ABC):
             The order.
         """
         self._log_.debug(lambda: self._order_line_(update_id, order))
+        if self._limit_ and update_id.name.startswith("Filled"): self._fill_(order)
         return order
 
     def _hit_(self, update_id: UpdateID, tick: TickAPI) -> TickAPI:
@@ -1899,6 +1907,14 @@ class SystemAPI(ServiceAPI, ABC):
         """
         raise NotImplementedError
 
+    def _worth_(self) -> float:
+        """Returns the account's equity at the moment of the running cycle, for the limits."""
+        return self.portfolio.Book.Equity
+
+    def _even_(self) -> bool:
+        """Tells whether the prices behind that equity are all of one moment, without which a loss limit is not judged."""
+        return True
+
     def _blocked_(self) -> Union[str, None]:
         """Tells why every action that raises exposure is refused at this moment; `None` when nothing holds them back."""
         return None
@@ -1922,7 +1938,7 @@ class SystemAPI(ServiceAPI, ABC):
             Whether what the run holds must close.
         """
         self._limit_.track(self.account.Balance, now)
-        reached = self._limit_.breach(equity)
+        reached = self._limit_.breach(equity) if self._even_() else None
         if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({reached} · Equity {equity:.2f})")
         return self._limit_.Closing
 
@@ -1954,19 +1970,24 @@ class SystemAPI(ServiceAPI, ABC):
             volume: The volume.
 
         Returns:
-            Its value and its margin, neither a number while no quote was seen.
+            Its value and its margin, neither a number while no quote or no rate was seen.
         """
         quote = self._quote_of_(mandate)
-        if quote is None: return math.nan, math.nan
-        rate = calculate_conversion_rate(quote.BidBaseConversion)
+        rate = getattr(quote.BidBaseConversion, "Price", None) if quote is not None else None
+        if not rate: return math.nan, math.nan
         return volume * rate, mandate.Security.Contract.margin(volume, rate, self.account.Leverage)
 
-    def _standing_(self) -> StandingAPI:
-        """Sums up what the account holds for the limits; the exposure and the waiting orders' margin only when a limit needs them."""
+    def _standing_(self, equity: float) -> StandingAPI:
+        """Sums up what the account holds for the limits, with the orders let through that no answer has come for yet; the exposure and the waiting orders' margin only when a limit needs them.
+
+        Args:
+            equity: The account's equity.
+        """
         book = self.portfolio.Book
-        standing = StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders), Equity=book.Equity)
+        standing = StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders), Equity=equity)
+        for _, _, weight, opening in self._underway_: standing.grow(weight, opening)
         if not self._limit_.Weighing: return standing
-        standing.Margin = self.account.MarginUsed or 0.0
+        standing.Margin += self.account.MarginUsed or 0.0
         for mandate in self.mandates:
             ticker, orders = mandate.Security.Ticker, (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)
             for item in (*mandate.Book.BuyPositions, *mandate.Book.SellPositions, *orders):
@@ -1987,10 +2008,71 @@ class SystemAPI(ServiceAPI, ABC):
         mandate = self._mandate_at_(action.Security) if self._several_ else self.mandates[0]
         quote = self._quote_of_(mandate)
         if quote is None: return None
-        held, ticker = LimitAPI.held(action, mandate.Book), mandate.Security.Ticker
-        value, margin = self._appraise_(mandate, action.Volume - (held.Volume if held is not None else 0.0))
+        (before, after), ticker = LimitAPI.moves(action, mandate.Book), mandate.Security.Ticker
+        # A position turned around may end smaller than it was, which frees nothing: what an action gives back counts once it is told
+        value, margin = self._appraise_(mandate, max(abs(after) - before, 0.0))
         return WeightAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=value, Margin=margin, Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
                          Age=(now - quote.Timestamp.DateTime).total_seconds())
+
+    @staticmethod
+    def _confirms_(update_id: UpdateID, action_id: ActionID) -> bool:
+        """Tells whether an update is what the broker answers an action that raises exposure with.
+
+        Args:
+            update_id: The update.
+            action_id: The action.
+        """
+        told, asked = update_id.name, action_id.name
+        if "Order" in asked: return told == asked.replace("Open", "Opened", 1).replace("Modify", "Modified", 1)
+        # On a netted account a market order raises the position already held
+        if asked.startswith("Open"): return told in (asked.replace("Open", "Opened", 1), f"{asked.replace('Open', 'Increased', 1)}Volume")
+        return told == asked.replace("Increase", "Increased", 1).replace("Modify", "Increased", 1)
+
+    def _await_(self, action: ActionAPI, weight: Union[WeightAPI, None], opening: bool) -> None:
+        """Counts an order let through from now on, though the book does not hold it before its answer comes.
+
+        Args:
+            action: The action.
+            weight: What it adds, or `None` when no limit needs it.
+            opening: Whether it takes a place.
+        """
+        self._underway_.append((self._mandate_at_(action.Security).Index if self._several_ else 0, action.ActionID, weight, opening))
+
+    def _heard_(self, update_id: UpdateID, action_id: Union[ActionID, None] = None) -> None:
+        """Stops awaiting the first order of the running mandate that an update answers, since the book holds it from here on.
+
+        Args:
+            update_id: The update.
+            action_id: The action a refusal names.
+        """
+        for place, (mandate, asked, _, _) in enumerate(self._underway_):
+            if mandate != self._mandate_ or not (asked is action_id if action_id is not None else self._confirms_(update_id, asked)): continue
+            del self._underway_[place]
+            return
+
+    def _fill_(self, order: OrderAPI) -> None:
+        """Awaits the position of a waiting order that filled: the book lets go of the order before it is told of the position.
+
+        Args:
+            order: The order.
+        """
+        action = (OpenBuyPositionActionAPI if order.Direction == Direction.Buy else OpenSellPositionActionAPI)(PositionType=PositionType.Normal, Volume=order.Volume, StopLoss=None, TakeProfit=None, Security=self.mandates[self._mandate_].Ticker)
+        if LimitAPI.adds(action, self.book): self._await_(action, self._weight_(action, self._now_()) if self._limit_.Weighing else None, LimitAPI.opens(action, self.book))
+
+    def _refuse_order_(self, action: ActionAPI, reason: str) -> None:
+        """Refuses an action before it is sent and tells its strategy, unless it is the order whose refusal the strategy is answering: it would be refused and answered without end.
+
+        Args:
+            action: The action.
+            reason: Why.
+        """
+        if action in self._answered_:
+            self._log_.warning(lambda: f"Limit Operation: Refused Again · The same order was refused at this instant ({action.ActionID.name} · {reason})")
+            return
+        self._refused_.append((*self._answered_, action))
+        # Its refusal is told before the answers to the orders on their way, so it is the first one a refusal of the same kind settles
+        self._underway_.insert(0, (self._mandate_at_(action.Security).Index if self._several_ else 0, action.ActionID, None, False))
+        self._answer_(action, reason)
 
     def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Refuses the actions that raise exposure while the run is blocked or a limit would be broken, and every one but an exit once the minute's requests are spent.
@@ -2002,25 +2084,31 @@ class SystemAPI(ServiceAPI, ABC):
             The actions that may go.
         """
         kept, blocked, now = [], self._blocked_(), self._now_()
+        # The refusals decided here are told first and in their order, so this cycle answers the oldest
+        self._answered_ = self._refused_.pop(0) if self._event_ is UpdateID.Denied and self._refused_ else ()
+        equity = self._worth_() if self._limit_.Watching or self._limit_.Weighing else 0.0
         # The limits follow the account on every cycle, so a loss booked while nothing opens still counts in its day
-        if self.account is not None: self._watch_(self.portfolio.Book.Equity, now)
+        if self.account is not None: self._watch_(equity, now)
         if not actions: return kept
-        standing = self._standing_()
-        for action in actions:
+        standing = self._standing_(equity)
+        # A `Net` order goes out as several requests, and only what it leaves to open adds anything
+        for action in self._offset_(actions):
             if not self._trading_(action):
                 kept.append(action)
                 continue
             reason, weight, book = None, None, self._book_of_(action)
-            adds = LimitAPI.adds(action, book)
+            adds, opening = LimitAPI.adds(action, book), LimitAPI.opens(action, book)
             if adds and blocked is None and self._limit_.Weighing: weight = self._weight_(action, now)
-            if adds: reason = blocked or self._limit_.refuse(action, standing, weight)
+            if adds: reason = blocked or self._limit_.refuse(action, standing, opening, weight)
             if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now)
             if reason is not None:
-                self._answer_(action, reason)
+                self._refuse_order_(action, reason)
                 continue
             kept.append(action)
             self._limit_.count(now)
-            if adds: standing.grow(weight, action.ActionID.name.startswith("Open"))
+            if not adds: continue
+            standing.grow(weight, opening)
+            self._await_(action, weight, opening)
         return kept
 
     def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
@@ -2311,7 +2399,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._engine_ = engine
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
-        self._limit_ = LimitAPI(self._limits_)
+        self._limit_, self._underway_ = LimitAPI(self._limits_), []
         self._shutdown_ = False
         while not self._engine_.IsTerminated:
             engine = self._engine_
