@@ -142,6 +142,7 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._digits_, engine._account_digits_ = 5, 2
     engine._orders_, engine._relative_, engine._account_stop_out_, engine._trailing_, engine._armed_, engine._margin_calls_ = {}, {}, 0.0, {}, [], ()
     engine._limit_ = LimitAPI({})
+    engine._ticking_, engine._openings_, engine._built_ = False, deque(), (None, None)
     return engine
 
 def test_spread_points():

@@ -192,6 +192,9 @@ class BacktestingAPI(SystemAPI):
         self._auto_: bool = False
         self._descended_: int = 0
         self._skipped_: int = 0
+        self._ticking_: bool = False
+        self._openings_: deque = deque()
+        self._built_: tuple = (None, None)
         self._arm_version_: int = 0
         self._spread_seed_: Union[int, None] = spread_seed[0] if spread_seed and isinstance(spread_seed[0], int) else None
         self._rng_: np.random.Generator = np.random.default_rng(self._spread_seed_)
@@ -259,7 +262,7 @@ class BacktestingAPI(SystemAPI):
         the mode cannot run on it. A failure closes the database before it propagates.
 
         Raises:
-            ValueError: If the resolution is coarser than the execution timeframe or cuts bricks, or the account digits are neither given nor stored.
+            ValueError: If the resolution is coarser than the execution timeframe, cuts bricks or leaves out ticks a machine waits for, or the account digits are neither given nor stored.
         """
         # A run that fans out publishes its tapes first, so the parent holds no private copy and workers attach to the shared ones
         if self._spawns_(): self._shelve_()
@@ -280,6 +283,8 @@ class BacktestingAPI(SystemAPI):
                 self._resolution_ = TimeframeAPI(UID="T1" if self._auto_ else uid, db=self._db_)
             if self._resolution_ > self._timeframe_:
                 raise ValueError(f"Resolution {self._resolution_.UID}: Failed · Due to source coarser than execution timeframe {self._timeframe_.UID}")
+            waiting = [] if self._walks_ticks_() else self._waiting_(UpdateID.Tick)
+            if waiting: raise ValueError(f"Resolution {self._resolution_.UID}: Refused · {' · '.join(machine.Name for machine in waiting)} waits for every tick · Use Auto or T1")
             if self._finer_() and self._resolution_.IsRenko: raise ValueError(f"Resolution {self._resolution_.UID}: Failed · Due to brick prices being levels nothing traded at")
             if self._account_digits_ is MISSING: self._account_digits_ = self._stored_digits_()
             self.account = self._build_account_()
@@ -318,11 +323,14 @@ class BacktestingAPI(SystemAPI):
     def _reset_(self) -> None:
         """Returns the run's state to its beginning, so the same engine can replay a window again.
 
-        Clears the positions, orders, margin, armed levels and the walk's cursors, and seeds the spread generator again.
+        Clears the positions, orders, margin, armed levels and the walk's cursors, seeds the spread generator again and lists what the
+        machines wait for besides closed bars.
         """
         self._rng_ = np.random.default_rng(self._spread_seed_)
         self._quote_ = None
         self._descended_, self._skipped_ = 0, 0
+        self._ticking_, self._openings_ = bool(self._waiting_(UpdateID.Tick)), self._listed_openings_()
+        self._built_ = None, None
         self._positions_ = {}
         self._orders_ = {}
         self._relative_ = {}
@@ -449,12 +457,27 @@ class BacktestingAPI(SystemAPI):
         """
         others = {timeframe.UID for timeframe in self._timeframes_.values()} - {self._timeframe_.UID}
         if not others: return frozenset()
-        reviewing = self.portfolio.portfolio_management() if self.portfolio is not None else None
-        machines = [machine for machine in (self.strategy.signal_management(), self.strategy.risk_management(), reviewing) if machine is not None]
-        wired = [sources for machine in machines for _, sources in machine.wiring(UpdateID.BarClosed)]
-        heard = {timeframe.UID for name, timeframe in self._timeframes_.items() if any(sources is None or name in sources for sources in wired)}
-        if reviewing is not None: heard.add(self._timeframes_[self._markets_[0].Name].UID)
-        return frozenset(others - heard)
+        names = self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened)
+        if self.portfolio is not None and self.portfolio.portfolio_management() is not None: names.add(self._markets_[0].Name)
+        return frozenset(others - {self._timeframes_[name].UID for name in names})
+
+    def _waiting_(self, event: UpdateID) -> list[MachineAPI]:
+        """Lists the machines of the strategy and of the portfolio that wait for an event.
+
+        Args:
+            event: The event.
+        """
+        machines = (self.strategy.signal_management(), self.strategy.risk_management(), self.portfolio.portfolio_management() if self.portfolio is not None else None)
+        return [machine for machine in machines if machine is not None and machine.wiring(event)]
+
+    def _awaited_(self, event: UpdateID) -> set[str]:
+        """Lists the markets whose bars some machine waits for; a machine that names no market waits for them all.
+
+        Args:
+            event: `BarClosed` or `BarOpened`.
+        """
+        wired = [sources for machine in self._waiting_(event) for _, sources in machine.wiring(event)]
+        return {name for name in self._timeframes_ if any(sources is None or name in sources for sources in wired)}
 
     def _pip_(self) -> Union[float, Missing]:
         """Returns the pip size of the security, which sizes a Renko box; `MISSING` without a contract."""
@@ -1709,17 +1732,55 @@ class BacktestingAPI(SystemAPI):
                 self.markets[name].Bar = bars[count - 1]
             feed[3] = count
 
-    def _enqueue_closes_(self, closes: list) -> None:
-        """Queues the bars that closed as a step ended, then `Complete`.
+    def _listed_openings_(self) -> deque:
+        """Lists the openings the run tells of, in time order: those of the markets some machine waits for, from the first bar told closed on.
+
+        A bar of time or ticks opens at the tick that made the one before it known, a brick one tick later. One that opens and closes at
+        the same tick is only told closed.
+
+        Returns:
+            Each opening's instant, its market's place in the run and its row in the market's bars.
+        """
+        names, clock, openings = self._awaited_(UpdateID.BarOpened), self._dataset_.Clock, []
+        if clock.Moments.size < 2: return deque()
+        for place, (name, timeframe) in enumerate(self._timeframes_.items()):
+            if name not in names: continue
+            stamps, known = self._dataset_.MarketBars[timeframe.UID].Stamps[1], clock.Known[timeframe.UID][clock.known(timeframe.UID):]
+            openings.extend((int(stamps[row]), place, int(row)) for row in np.flatnonzero((stamps >= clock.Moments[1]) & (stamps < known)))
+        return deque(sorted(openings))
+
+    def _opened_by_(self, stamp: int, first: TickAPI) -> list:
+        """Takes the bars that have opened by an instant and were not told yet.
 
         Args:
-            closes: The `(market name, bar)` pairs.
+            stamp: The instant.
+            first: The tick that opened them, as the tape holds it.
+
+        Returns:
+            Their `(market name, bar)` pairs; each bar holds its first tick alone.
         """
-        for name, bar in closes:
-            self._uid_queue_.append(UpdateID.BarClosed)
-            if self._tag_ is not None: self._arg_queue_.append(self._tag_)
-            self._arg_queue_.append(name)
-            self._arg_queue_.append(bar)
+        opened, markets = [], list(self._timeframes_.items())
+        while self._openings_ and self._openings_[0][0] <= stamp:
+            _, place, row = self._openings_.popleft()
+            name, timeframe = markets[place]
+            opened.append((name, self._dataset_.MarketBars[timeframe.UID].opening(row, first)))
+        # The next opening is an instant the walk must stop at, so it is looked for again
+        if opened: self._arm_version_ += 1
+        return opened
+
+    def _enqueue_bars_(self, closes: list, opens: list) -> None:
+        """Queues the bars that closed and those that opened at one instant, then `Complete`.
+
+        Args:
+            closes: The `(market name, bar)` pairs that closed.
+            opens: Those that opened.
+        """
+        for update_id, bars in ((UpdateID.BarClosed, closes), (UpdateID.BarOpened, opens)):
+            for name, bar in bars:
+                self._uid_queue_.append(update_id)
+                if self._tag_ is not None: self._arg_queue_.append(self._tag_)
+                self._arg_queue_.append(name)
+                self._arg_queue_.append(bar)
         self._uid_queue_.append(UpdateID.Complete)
 
     def _enqueue_(self, update_id: UpdateID, *args: Any) -> None:
@@ -2123,7 +2184,9 @@ class BacktestingAPI(SystemAPI):
         moments = [order.ExpirationTimestamp.DateTime for order in self._orders_.values() if order.ExpirationTimestamp is not None]
         rolled = self._limit_.roll() if self._positions_ else None
         if rolled is not None: moments.append(rolled)
-        return datetime_to_epoch(min(moments)) if moments else None
+        instants = [datetime_to_epoch(moment) for moment in moments]
+        if self._openings_: instants.append(self._openings_[0][0])
+        return min(instants, default=None)
 
     def _expire_(self, order: OrderAPI, timestamp: Union[int, datetime]) -> None:
         """Expires a pending order.
@@ -2357,7 +2420,7 @@ class BacktestingAPI(SystemAPI):
         return 1.0, 1.0, 1.0, 1.0
 
     def _synth_tick_(self, timestamp: Union[int, datetime], ask: float, bid: float, raw_ask: float, raw_bid: float) -> TickAPI:
-        """Builds a tick from walked prices.
+        """Builds a tick from walked prices, once for all that ask for it at the same instant.
 
         Args:
             timestamp: The tick's time.
@@ -2366,8 +2429,12 @@ class BacktestingAPI(SystemAPI):
             raw_ask: The tape's ask, which prices the conversions.
             raw_bid: The tape's bid, which prices the conversions.
         """
+        prices = (timestamp, ask, bid, raw_ask, raw_bid)
+        if prices == self._built_[0]: return self._built_[1]
         ask_base, bid_base, ask_quote, bid_quote = self._tick_conversions_(timestamp, raw_ask, raw_bid)
-        return TickAPI(Security=self._security_, Timestamp=self._datetime_(timestamp), Ask=ask, Bid=bid, AskBaseConversion=ask_base, BidBaseConversion=bid_base, AskQuoteConversion=ask_quote, BidQuoteConversion=bid_quote, Volume=1.0)
+        tick = TickAPI(Security=self._security_, Timestamp=self._datetime_(timestamp), Ask=ask, Bid=bid, AskBaseConversion=ask_base, BidBaseConversion=bid_base, AskQuoteConversion=ask_quote, BidQuoteConversion=bid_quote, Volume=1.0)
+        self._built_ = prices, tick
+        return tick
 
     def _span_(self, bar: BarAPI) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Returns the points a bar is walked over.
@@ -2445,7 +2512,7 @@ class BacktestingAPI(SystemAPI):
         else: self._accrue_(stamp)
 
     def _walk_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float) -> Iterator:
-        """Processes one walked tick: moves trailing stops, closes positions at their levels, expires and fills orders, raises margin calls and stop-outs, checks the loss limits and fires price targets.
+        """Processes one walked tick: tells of the bricks it opens, moves trailing stops, closes positions at their levels, expires and fills orders, raises margin calls and stop-outs, checks the loss limits, sends the tick and fires price targets.
 
         Each event cuts the walked bar at the tick first, so the book sees the bar up to it.
 
@@ -2460,6 +2527,9 @@ class BacktestingAPI(SystemAPI):
         ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
         spread = (raw_ask - raw_bid) if self._spread_type_ == SpreadType.Accurate else self._spread_value_amount_(raw_ask, raw_bid)
         stamp = self._epoch_(timestamp)
+        if self._openings_ and stamp >= self._openings_[0][0]:
+            self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
+            self._enqueue_bars_([], self._opened_by_(stamp, self._synth_tick_(timestamp, raw_ask, raw_bid, raw_ask, raw_bid))); yield
         if self._trailing_: yield from self._trail_(ask, bid)
         for position in list(self._positions_.values()):
             if position.UID not in self._positions_: continue
@@ -2482,6 +2552,9 @@ class BacktestingAPI(SystemAPI):
         if self._positions_ and self._armed_: yield from self._alarm_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._positions_ and self._account_stop_out_: yield from self._liquidate_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._limit_.Watching and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid)
+        if self._ticking_:
+            self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
+            self._enqueue_(UpdateID.Tick, self._tick_); yield
         if self._ask_above_ is not None and ask >= self._ask_above_:
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_(UpdateID.AskAboveTarget, self._tick_); yield
@@ -2538,7 +2611,7 @@ class BacktestingAPI(SystemAPI):
                 return raw_bid, raw_ask, raw_ask
 
     def _reachable_(self, bid_low: Union[float, np.ndarray], bid_high: Union[float, np.ndarray], ask_low: Union[float, np.ndarray], ask_high: Union[float, np.ndarray]) -> Union[bool, np.ndarray]:
-        """Tells which prices could reach something armed.
+        """Tells which prices could reach something armed; all of them when a machine waits for every tick.
 
         The levels are the price targets, the pending orders, the trailing stops, the stop-out and margin-call floor and every
         position's stop loss and take profit, each with a margin of one point of the digits.
@@ -2552,6 +2625,7 @@ class BacktestingAPI(SystemAPI):
         Returns:
             A boolean, or an array of them, true where an armed level can be reached.
         """
+        if self._ticking_: return np.ones(np.shape(bid_low), dtype=bool)
         pad, reach = 10.0 ** -self._digits_, False
         # Each armed level is tested with a margin of one price digit, so rounding can only add ticks to walk, never drop one
         if self._ask_above_ is not None: reach = reach | (ask_high >= self._ask_above_ - pad)
@@ -2633,7 +2707,8 @@ class BacktestingAPI(SystemAPI):
             if paced:
                 received = yield int(times[index])
                 if received is not None:
-                    cursor, version = max(cursor, int(np.searchsorted(times, received, side="right"))), None
+                    # Ticks of the very instant that were not walked yet come after the action
+                    cursor, version = max(cursor, int(np.searchsorted(times, received, side="left"))), None
                     continue
                 if version != self._arm_version_: continue
             pointer += 1
@@ -2783,8 +2858,8 @@ class BacktestingAPI(SystemAPI):
     def _traverse_(self, tracker: ProgressAPI, paced: bool) -> Iterator[Union[int, None]]:
         """Walks the run step by step.
 
-        At the end of each step it settles it into the book and queues the closes of every market whose bar became known; it then walks the
-        next step's ticks, which can queue updates of their own.
+        At the end of each step it settles it into the book and queues the closes of every market whose bar became known, and the bars that
+        opened at that tick; it then walks the next step's ticks, which can queue updates of their own.
 
         Args:
             tracker: The progress of the run.
@@ -2819,7 +2894,7 @@ class BacktestingAPI(SystemAPI):
             # An action taken at the close is priced at the next bar's open
             self._quote_ = (bar, "ClosePoint") if following is MISSING else (following, "OpenPoint")
             if self._margin_calls_: self._rearm_()
-            closes = []
+            closes, opens = [], []
             if following is not MISSING:
                 # The book is marked with real prices here, so the bars that follow only tell the strategy what closed
                 self.book.update_data(bar)
@@ -2828,8 +2903,13 @@ class BacktestingAPI(SystemAPI):
                     for place in range(counts[index], counts[index + 1]):
                         closed = bar if table is bars else table[place]
                         closes.extend((name, closed) for name in markets)
-            self._enqueue_closes_(closes)
+                if self._openings_: opens = self._opened_by_(following.marks().Opened, following.OpenPoint.BidTick)
+            # As the Connector sends them: what closes and opens at one tick shares a cycle when the run has several timeframes, and takes two when it has one
+            self._enqueue_bars_(closes, opens if len(names) > 1 else [])
             yield
+            if opens and len(names) == 1:
+                self._enqueue_bars_([], opens)
+                yield
             if following is MISSING: continue
             self._walked_, self._mark_, self._walking_ = following, following.marks().Opened, True
             if paced: yield from self._paced_walk_(following)

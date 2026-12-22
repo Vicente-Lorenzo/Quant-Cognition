@@ -247,6 +247,17 @@ class BarsAPI:
         ask_tick = bid_tick if ask_stamp == bid_stamp else self._tick_(ask, index)
         return PointAPI(AskTick=ask_tick, MidTick=bid_tick if mid_stamp == bid_stamp else ask_tick if mid_stamp == ask_stamp else self._tick_(mid, index), BidTick=bid_tick)
 
+    def opening(self, index: int, first: TickAPI) -> BarAPI:
+        """Builds a bar as it stands when it opens: its first tick alone, with no volume yet.
+
+        Args:
+            index: The row.
+            first: The tick. The row's own open will not do: a brick's is a level that depends on the side it goes on to take.
+        """
+        point = PointAPI(AskTick=first, MidTick=first, BidTick=first)
+        return BarAPI(Security=self.Security, Timeframe=self.Timeframe, Timestamp=epoch_to_datetime(int(self.Labels[index])), GapPoint=self.point("GapPoint", index),
+                      OpenPoint=point, HighPoint=point, LowPoint=point, ClosePoint=point, Volume=0.0)
+
     def marks(self, index: int) -> MarkAPI:
         """Reads the plain numbers the engine and the book need of a bar.
 
