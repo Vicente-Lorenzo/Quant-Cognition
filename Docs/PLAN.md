@@ -136,7 +136,7 @@ On every path, so first. Measured in September (`ARCHITECTURE.md`, "Logging perf
 
 ### 3.2 The engine
 
-Measured 2026-09-29, before several securities: offline 6.7-35× faster than cTrader end to end, 33-730× in the trading loop; eleven years of EURUSD H1 about 23 s at `Auto`, 13 s on a dataset in memory. Re-measure first, with a many-lane run (Golden 36's 28) beside single-security ones.
+Measured 2026-09-29, before several securities: offline 6.7-35× faster than cTrader end to end, 33-730× in the trading loop; eleven years of EURUSD H1 about 23 s at `Auto`, 13 s on a dataset in memory. Re-measure first, with a many-mandate run (Golden 36's 28) beside single-security ones.
 
 - **Indicator streaming:** `Technical.update_data` builds a one-row Polars frame per indicator per bar — about 39 of 90 s under cProfile on the DDPG golden. Update on numpy scalars; keep the frame path for the warmup.
 - **`MarketAPI.update_data`** is linear in its 154 columns, 42 µs a bar; build only the series a strategy reads.
@@ -257,7 +257,7 @@ Settle before any code: one command or two over one core; how the space marks wh
 
 A strategy tuned on one pair may only fit that pair's past. Run one parameter set across many securities (the 28 tracked pairs, then other asset classes) and periods; report the whole distribution, never the best case. Per-security results feed the deflated metrics of 4.2, and an Optimization may score a candidate on a universe.
 
-- **Several securities in Optimization and Learning.** Both refuse them by name today. Decided 2026-10-05: a lane's sections resolve down to its own security, `PortfolioManagement` down to the deepest level every lane shares (category, provider or global); an Optimization writes its winner at the level it tuned, jointly across lanes at the shared level and per lane at each security; a more specific file still wins; `Run.json` records which file each section came from.
+- **Several securities in Optimization and Learning.** Both refuse them by name today. Decided 2026-10-05: a mandate's sections resolve down to its own security, `PortfolioManagement` down to the deepest level every mandate shares (category, provider or global); an Optimization writes its winner at the level it tuned, jointly across mandates at the shared level and per mandate at each security; a more specific file still wins; `Run.json` records which file each section came from.
 - **Done when:** one command runs a strategy over a universe and reports, per security and pooled, the distribution of its results.
 
 ---
@@ -338,7 +338,7 @@ Once 5.0 is verified end to end.
 
 ### 5.8 A portfolio view
 
-A run of several securities exports every lane's tables and series and the account's (`Account/Net`, `Account/Margin`, `Account/Equity`), but the plot draws only the chart lane's prices beside the account curve. Add each security's curve, the exposure per currency, the margin track and the portfolio strategy's rejections to `Result.json`, and a page that reads them.
+A run of several securities exports every mandate's tables and series and the account's (`Account/Net`, `Account/Margin`, `Account/Equity`), but the plot draws only the chart mandate's prices beside the account curve. Add each security's curve, the exposure per currency, the margin track and the portfolio strategy's rejections to `Result.json`, and a page that reads them.
 
 ### 5.9 The launch form takes every argument (2026-10-20)
 
@@ -516,15 +516,15 @@ Each waited on a date or an event.
 
 ### 11.8 What the cBot's `Timeframe (Text)` and `Timeframe (Picker)` mean
 
-A lane per symbol and timeframe, or markets the strategy names. Until decided, the cBot refuses any timeframe but the chart's (placed 2026-10-13).
+A mandate per symbol and timeframe, or markets the strategy names. Until decided, the cBot refuses any timeframe but the chart's (placed 2026-10-13).
 
 ### 11.9 Markets on securities of their own
 
-`Index: [US500, D1]` in `MarketManagement`: context every lane reads and none trades. Today a market naming its own securities is refused by name. Offline it needs its own tape on the run's clock; live, the cBot subscribes to a symbol no lane trades.
+`Index: [US500, D1]` in `MarketManagement`: context every mandate reads and none trades. Today a market naming its own securities is refused by name. Offline it needs its own tape on the run's clock; live, the cBot subscribes to a symbol no mandate trades.
 
 ### 11.10 Several accounts offline — future work (decided 2026-10-15)
 
-Live already runs several accounts at once, one cTrader instance each, nothing shared on the Python side (four demo accounts together on 2026-10-09, each run's orders only on its own account, the twins opening all 140 closed positions as the broker did). Offline, independent accounts are several runs over one window sharing the tape through `ShareAPI`, plus one combined report in a common currency. One strategy allocating across accounts needs several books in one engine, the lanes' mechanism one level up. **Wanted 2026-12-18, after the strategy and portfolio work:** one portfolio over several accounts and account currencies, its exposure measured in one common currency; live, each account needs its own cTrader instance, so one Python run must serve several. **Done when** an offline run over two accounts equals the two single-account runs trade for trade, with a combined report.
+Live already runs several accounts at once, one cTrader instance each, nothing shared on the Python side (four demo accounts together on 2026-10-09, each run's orders only on its own account, the twins opening all 140 closed positions as the broker did). Offline, independent accounts are several runs over one window sharing the tape through `ShareAPI`, plus one combined report in a common currency. One strategy allocating across accounts needs several books in one engine, the mandates' mechanism one level up. **Wanted 2026-12-18, after the strategy and portfolio work:** one portfolio over several accounts and account currencies, its exposure measured in one common currency; live, each account needs its own cTrader instance, so one Python run must serve several. **Done when** an offline run over two accounts equals the two single-account runs trade for trade, with a combined report.
 
 ### 11.11 This machine as the host
 
@@ -559,7 +559,7 @@ Mapped 2026-09-24 (every `ActionID` and `UpdateID` against its Open API message)
 
 Excluded by design: the `Init`, `Execution`, `Complete` and `Batch` messages, the shared-memory framing, delay mode and the PID watchdog. What the Open API offers beyond the Protocol — real rejections for `Denied`, `Expired`, partial fills, mid-run balance events (the cBot sends Account once), margin-call warnings, native trailing and guaranteed stops — is each added to the Protocol deliberately, never slipped in.
 
-Several securities and the portfolio strategy run through it as through the cBot: every update and action carries its lane, held proposals are reviewed at the same boundary, a rejected action is never sent.
+Several securities and the portfolio strategy run through it as through the cBot: every update and action carries its mandate, held proposals are reviewed at the same boundary, a rejected action is never sent.
 
 - **Done when:** one strategy runs `Live` through the cBot and the Open API side by side, and the two update streams agree event by event — order, position, trade and bar — with every difference named.
 
@@ -638,8 +638,8 @@ In `ARCHITECTURE.md`, not repeated here: logging cost ("Logging performance"; 12
 | Several accounts offline is future work | 2026-10-15: live already runs several accounts at once; offline it waits for a strategy allocating across accounts (11.10) |
 | The portfolio strategy approves or rejects; a rejected action is never sent | 2026-10-20: plain words for what the review does (`ARCHITECTURE.md`, `Library/System`) |
 | `Limits` checks every proposal that adds risk or margin | 2026-10-20 (`ARCHITECTURE.md`, `Library/System`) |
-| `Rotation` passes the lanes' protective actions | 2026-10-20: as a portfolio construction model leaves risk management to the lanes (`ARCHITECTURE.md`, `Library/System`) |
-| A position belongs to its security's lane, whoever opened it | 2026-10-20 (`ARCHITECTURE.md`, `Library/System`) |
+| `Rotation` passes the mandates' protective actions | 2026-10-20: as a portfolio construction model leaves risk management to the mandates (`ARCHITECTURE.md`, `Library/System`) |
+| A position belongs to its security's mandate, whoever opened it | 2026-10-20 (`ARCHITECTURE.md`, `Library/System`) |
 | Engine arguments keep their short names | 2026-10-20: only `--account-margin-mode`, `--account-stop-out-level` and `--gradient-frequency` were renamed, `Auto` left the three cost types (it was `Accurate`), and `--help` lists identity, period, resolution, inputs, account, costs, walk-forward, scoring, learning, resources, output and logging, in that order |
 | No `Win` stop-out mode | 2026-10-20: closing a winner frees no more margin than closing a loser of the same size and leaves the positions that drain the account; no broker does it |
 | Each cost can be switched off with `Off` | 2026-10-20: `--spread-type Off` fills both sides at the bid, `--commission-type Off` and `--swap-type Off` charge nothing |

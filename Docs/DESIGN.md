@@ -10,7 +10,7 @@ How several strategies run together under one portfolio on one account, and how 
 | `LaneAPI` | `MandateAPI` | One strategy at work on its products and timeframes, with its own machines, memory and book |
 | `BookAPI` · `LedgerAPI` | `BookAPI` | Positions, orders, trades and equity. A book can also add up other books, so no second class is needed |
 | `PortfolioAPI` | unchanged, with `Mandates` and `Book` | The strategy above the others, written like one: settings, markets, indicators, a state machine, the total book, the last say |
-| `LimitsPortfolioAPI` | `ExposurePortfolioAPI` | A ready-made portfolio strategy that caps currency risk and margin, renamed so it is not mistaken for `LimitAPI` |
+| `LimitsPortfolioAPI`, `RotationPortfolioAPI` | `ExposureAPI`, `RotationAPI` | The ready-made portfolio strategies: one caps currency risk and margin, the other rotates by momentum. One word before `API` |
 | `GuardAPI` | `LimitAPI` | The hard limits, in both engines |
 | `LifecycleAPI` | `DispatcherAPI` | Brings every event to the right machines, and their messages to each other |
 | `SystemAPI` · `RealtimeAPI` · `BacktestingAPI` · `OptimizationAPI` · `LearningAPI` | unchanged | What drives it all: live, or history |
@@ -59,7 +59,7 @@ Every bar is a slice of the tick tape, so every kind of bar is one more way to c
 |---|---|---|---|
 | Time | `M1`, `M7`, `M30`, `M45`, `H1`, `H4`, `D1`, `W1`, `MN1` (monthly), any count | At its boundary | The New York 17:00 day, as today |
 | Tick | `T10`, `T40`, `T1000`, any count | After N ticks | Again at each 17:00 New York |
-| Renko | `R5`, `R10`, any size in pips | When the bid has moved one box, or two boxes to turn | Box levels are multiples of the box, so any start gives the same bricks after the first (checked on six) |
+| Renko | `R5`, `R10`, any size in pips | When the bid has moved one box, or two boxes to turn | Box levels are multiples of the box. A read follows every state the past could have left and gives bricks only once they agree, about three bricks in, so any start gives the same ones (300 starts, none wrong; dropping only the first brick was wrong on 21) |
 
 - **The start must not depend on where the reading starts,** or a warm-up, a fold, a restart and a live run each see other bars. Today's tick bars fail this: read 7 ticks later, a year's first 20,000 `T10` bars share none.
 - **One clock, made of every market's bars.** The moments of a run are all the ticks at which some market's bar becomes known, merged. At each one the engine applies every bar that ended, then lets the machines decide once. `_nests_`, "the run's timeframe is the finest" and "a tick market runs alone" go away, and so does the difference between the executed market and the others.
@@ -245,7 +245,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **Two identical mandates are refused:** same strategy, same parameters once the ladder is resolved, same products and timeframes. The same strategy with any other parameter is another mandate (2026-12-21).
 - Each mandate sizes from the account's starting balance plus its own result, as today, times its weight (2026-12-21).
 - **Netted accounts** hold one position per product, so two mandates on one product are refused there until step 12 (2026-12-21).
-- `LimitsPortfolioAPI` becomes `ExposurePortfolioAPI` (2026-12-21).
+- `LimitsPortfolioAPI` becomes `ExposureAPI` and `RotationPortfolioAPI` becomes `RotationAPI` (2026-12-22).
 - Tick bars start again at each 17:00 New York (2026-12-22).
 - Every mandate has its own share of the soft limits, set by its weight; the portfolio favors by size, never by who gets in, and closes no position to make room (2026-12-22, section 5).
 - Strategies order, the portfolio approves or refuses, for every order and at once, and tells the answer, yes or no, as an event of its own. No number of rounds is built in (2026-12-22, section 5).

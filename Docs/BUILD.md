@@ -74,16 +74,14 @@ The words "lane", "ledger" and "guard" leave the framework's code, texts and tes
 - [ ] Rename. `grep -rn "GuardAPI\|LifecycleAPI" Library Script Tests` finds nothing.
 - [ ] Gate. Commit `[Library][System] Renamed the Guard to Limit and the Lifecycle to Dispatcher`.
 
-### Task 4: The portfolio classes
-
-The names below are open since 2026-12-22: the user prefers one word before `API`. This task waits for the decision; nothing after it does.
+### Task 4: `ExposureAPI` and `RotationAPI`
 
 **Files:** `Library/Strategy/Portfolio/Limits.py` → `Exposure.py`, `Portfolio/__init__.py`, `Library/Strategy/Catalog.py`, `Tests/Strategy/test_Portfolio.py`, `Tests/Golden/RESIDUALS.md`, and the 57 pinned parameter files of Golden 36 (`Portfolio: - Limits` → `- Exposure`, `Ranking: - Lane` → `- Mandate`). Only inputs change, no recorded output.
 
-- [ ] Tests in `test_Portfolio.py`: `CatalogAPI.portfolio` returns `ExposurePortfolioAPI` for `Exposure`, and `Limits` raises `ValueError` naming `Exposure` among the known. Watch them fail.
+- [ ] Tests in `test_Portfolio.py`: `CatalogAPI.portfolio` returns `ExposureAPI` for `Exposure`, and `Limits` raises `ValueError` naming `Exposure` among the known. Watch them fail.
 - [ ] Rename the class, the file, its key and `Ranking.Lane` → `Ranking.Mandate`.
 - [ ] `ARCHITECTURE.md` and `PLAN.md` take the new names of tasks 1 to 4. They add about 250 bytes, so compress first.
-- [ ] Gate. Commit `[Library][Strategy] Renamed the Limits Portfolio to Exposure`.
+- [ ] Gate. Commit `[Library][Strategy] Renamed the Limits Portfolio to Exposure and Shortened the Portfolio Names`.
 
 **Going live after step 1** is the first restart on a snapshot saved with the old names. Check that it recovered, then nothing needs `_renamed_` and step 6 deletes it.
 
@@ -121,9 +119,9 @@ The names below are open since 2026-12-22: the user prefers one word before `API
 
 - Built on the bid in whole points; levels are multiples of the box; two boxes to turn. Only ticks whose box differs from the previous tick's are visited.
 - A brick's ticks run from the one after the previous brick's last to its own completing tick; one completed on the same tick as the previous holds that tick alone.
-- The first brick of a read is dropped, since only it can depend on where the read starts.
+- What came before a read leaves at most six states (level and side) that fit its first price. All are followed until they agree; the bricks count from there, less the first, whose opening tick lies before.
 
-- [ ] `test_bricks_equal_a_plain_loop` for 2 and 10 pips on a random walk with jumps of ten boxes; `test_bricks_do_not_depend_on_where_the_read_starts` for six starts; `test_a_turn_takes_two_boxes`; `test_a_bricks_high_and_low_really_traded`.
+- [ ] `test_bricks_equal_a_plain_loop` for 2 and 10 pips on a random walk with jumps of ten boxes; `test_bricks_do_not_depend_on_where_the_read_starts` for 100 random starts and one inside a pullback; `test_a_turn_takes_two_boxes`; `test_a_bricks_high_and_low_really_traded`.
 - [ ] In `test_Timeframe.py`, `Renko10` moves from the refused names to `R10`; `Range10` stays refused.
 - [ ] Watch them fail, implement, gate. Commit `[Library][Market] Added Renko Bars`.
 
