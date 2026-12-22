@@ -241,6 +241,7 @@ class RealtimeAPI(SystemAPI):
             self._assemble_()
             self._db_ = self._stack_.enter_context(PostgresDatabaseAPI(database=self._database_))
             if self._deployment_: self._load_deployment_()
+            self._check_limits_()
         except Exception:
             if self._transport_ is not None: self._refuse_()
             self._stack_.__exit__(None, None, None)
@@ -825,6 +826,15 @@ class RealtimeAPI(SystemAPI):
         """
         names = {"Lanes": "Mandates", "Guard": "Limits"}
         return {names.get(key, key): value for key, value in state.items()}
+
+    def _check_limits_(self) -> None:
+        """Refuses a limit that a live run cannot respect.
+
+        Raises:
+            ValueError: If a loss limit must close, since the system sees the equity once a cycle and not at every tick.
+        """
+        closing = [key for key, limit in self._limits_.items() if isinstance(limit, list)]
+        if closing: raise ValueError(f"Limit {closing[0]}: Refused · Close works only offline, a live run stops new exposure")
 
     def _load_deployment_(self) -> None:
         """Loads the deployment's task, limits and last snapshot, and prunes its old snapshots."""

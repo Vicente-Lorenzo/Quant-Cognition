@@ -222,6 +222,8 @@ class BacktestingAPI(SystemAPI):
         self._trailing_: dict[int, float] = {}
         self._oids_: count = count(start=-1, step=-1)
         self._held_: float = 0.0
+        self._stale_: bool = False
+        self._bound_: Union[tuple, None] = None
         self._priced_: dict[int, float] = {}
         self._ask_above_: Union[float, None] = None
         self._ask_below_: Union[float, None] = None
@@ -316,6 +318,7 @@ class BacktestingAPI(SystemAPI):
         Clears the positions, orders, margin, armed levels and the walk's cursors, and seeds the spread generator again.
         """
         self._rng_ = np.random.default_rng(self._spread_seed_)
+        self._quote_ = None
         self._descended_, self._skipped_ = 0, 0
         self._positions_ = {}
         self._orders_ = {}
@@ -1280,6 +1283,10 @@ class BacktestingAPI(SystemAPI):
             if position.Direction != direction: continue
             self._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
             position.UsedMargin = truncate(self._priced_[position.UID], self._account_digits_)
+        # What the equity allows the other mandates to skip was worked out with this side's old volume
+        self._bound_ = None
+        for sibling in self._siblings_:
+            if sibling is not self and sibling._positions_: sibling._stale_ = True
         self._held_ = self._combined_([(position.Direction, self._priced_.get(position.UID, 0.0)) for position in self._positions_.values()])
         account = self.account
         account.MarginUsed = truncate(sum(executor._held_ for executor in self._siblings_ or [self]), self._account_digits_)
@@ -1312,45 +1319,97 @@ class BacktestingAPI(SystemAPI):
         quote = self._conversions_(tick)[1]
         return sum(self._pnl_at_(position, tick, quote) for position in self._positions_.values())
 
-    def _settled_(self) -> float:
-        """Returns the account's equity without this mandate's floating P&L, where the other mandates count at their own latest tick."""
-        others = sum(sibling._floating_(sibling._tick_) for sibling in self._siblings_ if sibling is not self and sibling._positions_)
-        return self.portfolio.Book.Equity - self.portfolio.Book.UnrealizedPnL + others
+    def _booked_(self) -> float:
+        """Returns the account's equity without any floating P&L."""
+        return self.portfolio.Book.Equity - self.portfolio.Book.UnrealizedPnL
 
-    def _exposure_(self) -> Union[tuple[float, float, float, float], None]:
-        """Bounds the account's equity linearly in the current bid and ask, for the tick filter.
+    def _settled_(self, stamp: Union[int, None] = None) -> float:
+        """Returns the account's equity without this mandate's floating P&L.
+
+        Args:
+            stamp: The instant at which the other mandates are priced; without one each counts at the last tick it walked.
+        """
+        others = [sibling for sibling in self._siblings_ if sibling is not self and sibling._positions_]
+        # A price of the same instant counts, whichever mandate's comes first
+        return self._booked_() + sum(sibling._floating_(sibling._tick_ if stamp is None else sibling._tick_at_(stamp + 1)) for sibling in others)
+
+    def _line_(self) -> tuple[float, float, float, float]:
+        """Writes the net P&L of this mandate's positions as a line in its bid and ask, at the current conversion.
 
         Returns:
-            `(constant, long units, short units, floor)` so that equity is `constant + long * bid - short * ask`, and `floor` is the equity at which a stop-out or an armed margin call can fire, widened by 5% of the gross exposure and the account's last digit so the filter never misses a tick; `None` when nothing can fire.
+            `(constant, long units, short units, gross)`: the P&L is `constant + long * bid - short * ask`, and `gross` is its price part at the current tick.
         """
-        if not self._positions_ or not (self._account_stop_out_ or self._armed_): return None
-        used = self.account.MarginUsed or 0.0
-        if used <= EPSILON: return None
         quote, longs, shorts, cost, fees = self._conversions_(self._tick_)[1], 0.0, 0.0, 0.0, 0.0
         for position in self._positions_.values():
             entry = position._average_price_ or position.EntryPrice.Price
             if position.Direction == Direction.Buy: longs, cost = longs + position.Volume, cost + position.Volume * entry
             else: shorts, cost = shorts + position.Volume, cost - position.Volume * entry
             fees += (position.CommissionPnL.PnL if position.CommissionPnL else 0.0) + (position.SwapPnL.PnL if position.SwapPnL else 0.0)
-        gross = quote * (longs * self._tick_.Bid.Price - shorts * self._tick_.Ask.Price - cost)
-        floor = max(self._account_stop_out_, self._armed_[0] if self._armed_ else 0.0) / 100.0 * used + 0.05 * abs(gross) + 10.0 ** -self._account_digits_
-        return self._settled_() + fees - quote * cost, quote * longs, quote * shorts, floor
+        return fees - quote * cost, quote * longs, quote * shorts, quote * (longs * self._tick_.Bid.Price - shorts * self._tick_.Ask.Price - cost)
 
-    def _equity_at_(self, tick: TickAPI) -> float:
+    def _lowest_(self, first: int, last: int) -> float:
+        """Bounds from below the net P&L this mandate's positions have between two instants, for the tick filter of another mandate.
+
+        Args:
+            first: The first instant.
+            last: The last instant.
+
+        Returns:
+            The P&L at the worst bid and the worst ask of the time, less a margin for the conversion's own move.
+        """
+        # Whole minutes, so the bound is worked out once for all the mandates that ask about the same bar
+        key = (first // 60_000, last // 60_000 + 1, self._roll_index_)
+        if self._bound_ is not None and self._bound_[0] == key: return self._bound_[1]
+        first, last = key[0] * 60_000, key[1] * 60_000
+        source = self._dataset_.Ticks if self._walks_ticks_() else self._dataset_.Points
+        # The price in force at the first instant is the last one before it
+        start = max(int(np.searchsorted(source.Stamps, first, side="right")) - 1, 0)
+        stop = max(int(np.searchsorted(source.Stamps, last, side="right")), start + 1)
+        bid, _, ask = self._effective_bounds_(source.Asks[start:stop], source.Bids[start:stop])
+        constant, longs, shorts, _ = self._line_()
+        lowest = constant + longs * float(np.min(bid)) - shorts * float(np.max(ask))
+        self._bound_ = key, lowest - 0.05 * abs(lowest)
+        return self._bound_[1]
+
+    def _exposure_(self) -> Union[tuple[float, float, float, float], None]:
+        """Bounds the account's equity linearly in the current bid and ask, for the tick filter.
+
+        The other mandates count at the worst their prices make them within the walked bar, so no tick where the account reaches a level is missed.
+
+        Returns:
+            `(constant, long units, short units, floor)` so that equity is at least `constant + long * bid - short * ask`, and `floor` is
+            the equity at which a stop-out, an armed margin call or a loss limit can fire, widened by a margin for the conversion; `None`
+            when nothing can.
+        """
+        level = self._limit_.level() if self._limit_.Watching and (self._positions_ or self._orders_) else None
+        used = (self.account.MarginUsed or 0.0) if self._positions_ and (self._account_stop_out_ or self._armed_) else 0.0
+        if used <= EPSILON and level is None: return None
+        constant, longs, shorts, gross = self._line_()
+        others = [sibling for sibling in self._siblings_ if sibling is not self and sibling._positions_]
+        if others:
+            marks = self._walked_.marks()
+            constant += sum(sibling._lowest_(marks.Opened, marks.Closed) for sibling in others)
+        floor = max(self._account_stop_out_, self._armed_[0] if self._armed_ else 0.0) / 100.0 * used if used > EPSILON else -math.inf
+        if level is not None: floor = max(floor, level)
+        return self._booked_() + constant, longs, shorts, floor + 0.05 * abs(gross) + 10.0 ** -self._account_digits_
+
+    def _equity_at_(self, tick: TickAPI, stamp: Union[int, None] = None) -> float:
         """Returns the account's equity at a tick.
 
         Args:
             tick: The tick.
+            stamp: Its instant, at which the other mandates are priced too; without one each counts at the last tick it walked.
         """
-        return self._settled_() + self._floating_(tick)
+        return self._settled_(stamp) + self._floating_(tick)
 
-    def _level_at_(self, tick: TickAPI) -> float:
+    def _level_at_(self, tick: TickAPI, stamp: Union[int, None] = None) -> float:
         """Returns the margin level, in percent, at a tick.
 
         Args:
             tick: The tick.
+            stamp: Its instant, at which the other mandates are priced too; without one each counts at the last tick it walked.
         """
-        return self._equity_at_(tick) / self.account.MarginUsed * 100.0
+        return self._equity_at_(tick, stamp) / self.account.MarginUsed * 100.0
 
     def _restores_(self, executor: BacktestingAPI, position: PositionAPI, volume: float, equity: float) -> bool:
         """Tells whether closing a volume of a position lifts the margin level above the stop-out level.
@@ -1419,7 +1478,7 @@ class BacktestingAPI(SystemAPI):
         """
         while (self.account.MarginUsed or 0.0) > EPSILON:
             tick = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
-            equity = self._equity_at_(tick)
+            equity = self._equity_at_(tick, self._epoch_(timestamp))
             level = equity / self.account.MarginUsed * 100.0
             if level > self._account_stop_out_ + EPSILON: return
             held = [(executor, position) for executor in self._siblings_ or [self] for position in executor._positions_.values()]
@@ -1440,6 +1499,41 @@ class BacktestingAPI(SystemAPI):
                 yield
             if self._stop_out_mode_ is StopOutMode.All: return
 
+    def _breach_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> Iterator:
+        """Has the loss limits follow the equity and, when one that closes is reached, cancels every waiting order and closes every position of every mandate.
+
+        Args:
+            timestamp: The tick's time.
+            raw_ask: The tape's ask.
+            raw_bid: The tape's bid.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+
+        Yields:
+            After each cancellation and close, so the caller can process its updates before the next one.
+        """
+        tick, stamp, before = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid), self._epoch_(timestamp), (self._limit_.level(), self._limit_.roll())
+        closing, executors = self._watch_(self._equity_at_(tick, stamp), tick.Timestamp.DateTime), self._siblings_ or [self]
+        # A level that moved changes the ticks that matter to every mandate
+        if (self._limit_.level(), self._limit_.roll()) != before:
+            for executor in executors: executor._arm_version_ += 1
+        if not closing: return
+        self._cut_(stamp)
+        self._tick_ = tick
+        for executor in executors:
+            if executor is self or not (executor._positions_ or executor._orders_): continue
+            executor._catch_up_(stamp)
+            self._resend_[executor._mandate_] = stamp
+        # The waiting orders go first, so none fills while the positions close
+        for executor, order in [(executor, order) for executor in executors for order in executor._orders_.values()]:
+            if order.UID not in executor._orders_: continue
+            executor._withdraw_(order)
+            yield
+        for executor, position in [(executor, position) for executor in executors for position in executor._positions_.values()]:
+            if position.UID not in executor._positions_: continue
+            executor._emit_close_(position, executor._tick_, UpdateID.ClosedBuyPosition if position.Direction == Direction.Buy else UpdateID.ClosedSellPosition)
+            yield
+
     def _alarm_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> Iterator:
         """Raises a margin call for every armed level the margin level has fallen to.
 
@@ -1457,7 +1551,7 @@ class BacktestingAPI(SystemAPI):
         """
         if (self.account.MarginUsed or 0.0) <= EPSILON: return
         tick = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
-        level = self._level_at_(tick)
+        level = self._level_at_(tick, self._epoch_(timestamp))
         crossed = [threshold for threshold in self._armed_ if level <= threshold + EPSILON]
         if not crossed: return
         self._cut_(self._epoch_(timestamp))
@@ -1975,16 +2069,28 @@ class BacktestingAPI(SystemAPI):
         Args:
             action: The action naming the order.
         """
-        order = self._orders_.pop(action.OrderID, None)
+        order = self._orders_.get(action.OrderID)
         if order is None: self._log_.error(lambda: "Action Cancel Order: Failed · Due to Order not found"); return
+        self._withdraw_(order)
+
+    def _withdraw_(self, order: OrderAPI) -> None:
+        """Takes a pending order back at the current tick.
+
+        Args:
+            order: The order.
+        """
+        del self._orders_[order.UID]
         self._relative_.pop(order.UID, None)
         order.OrderStatus, order.LastUpdateTimestamp = OrderStatus.Cancelled, self._tick_.Timestamp.DateTime
         self._arm_version_ += 1
         self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
 
     def _expiry_(self) -> Union[int, None]:
-        """Returns the earliest expiration among the pending orders, or `None`."""
-        return min((datetime_to_epoch(order.ExpirationTimestamp.DateTime) for order in self._orders_.values() if order.ExpirationTimestamp is not None), default=None)
+        """Returns the first instant that must be walked whatever the prices do: the earliest expiration among the pending orders or, with positions open, the end of a daily loss's day; `None` without either."""
+        moments = [order.ExpirationTimestamp.DateTime for order in self._orders_.values() if order.ExpirationTimestamp is not None]
+        rolled = self._limit_.roll() if self._positions_ else None
+        if rolled is not None: moments.append(rolled)
+        return datetime_to_epoch(min(moments)) if moments else None
 
     def _expire_(self, order: OrderAPI, timestamp: Union[int, datetime]) -> None:
         """Expires a pending order.
@@ -2306,7 +2412,7 @@ class BacktestingAPI(SystemAPI):
         else: self._accrue_(stamp)
 
     def _walk_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float) -> Iterator:
-        """Processes one walked tick: moves trailing stops, closes positions at their levels, expires and fills orders, raises margin calls and stop-outs and fires price targets.
+        """Processes one walked tick: moves trailing stops, closes positions at their levels, expires and fills orders, raises margin calls and stop-outs, checks the loss limits and fires price targets.
 
         Each event cuts the walked bar at the tick first, so the book sees the bar up to it.
 
@@ -2342,6 +2448,7 @@ class BacktestingAPI(SystemAPI):
             yield
         if self._positions_ and self._armed_: yield from self._alarm_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._positions_ and self._account_stop_out_: yield from self._liquidate_(timestamp, raw_ask, raw_bid, ask, bid)
+        if self._limit_.Watching and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._ask_above_ is not None and ask >= self._ask_above_:
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_(UpdateID.AskAboveTarget, self._tick_); yield
@@ -2601,18 +2708,31 @@ class BacktestingAPI(SystemAPI):
         self._walking_ = False
         return (yield close)
 
+    def _tick_at_(self, stamp: int) -> TickAPI:
+        """Returns the quote in force at an instant of the walked bar, stamped at that instant.
+
+        Args:
+            stamp: The instant.
+
+        Returns:
+            The last quote before the instant, or the mandate's current tick when none came since.
+        """
+        stamps, asks, bids = self._span_(self._walked_)
+        index = int(np.searchsorted(stamps, stamp, side="left")) - 1
+        if index < 0 or stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime): return self._tick_
+        raw_ask, raw_bid = float(asks[index]), float(bids[index])
+        ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
+        return self._synth_tick_(stamp, ask, bid, raw_ask, raw_bid)
+
     def _catch_up_(self, stamp: int) -> None:
         """Brings the mandate's tick and book to an instant that another mandate has reached.
 
         Args:
             stamp: The instant.
         """
-        stamps, asks, bids = self._span_(self._walked_)
-        index = int(np.searchsorted(stamps, stamp, side="left")) - 1
-        if index < 0 or stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime): return
-        raw_ask, raw_bid = float(asks[index]), float(bids[index])
-        ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
-        self._tick_ = self._synth_tick_(stamp, ask, bid, raw_ask, raw_bid)
+        tick = self._tick_at_(stamp)
+        if tick is self._tick_: return
+        self._tick_ = tick
         self._cut_(stamp)
 
     def _generate_(self) -> Iterator:
@@ -2687,6 +2807,17 @@ class BacktestingAPI(SystemAPI):
                         yield
             self._walking_ = False
 
+    def _refilter_(self) -> None:
+        """Has the mandates that hold positions look again for the ticks that matter to them, after another one's volume changed.
+
+        The running mandate does it as it goes on; the others announce their next event again from this moment, itself included.
+        """
+        for executor in self._executors_:
+            if not executor._stale_: continue
+            executor._stale_ = False
+            if executor._mandate_ == self._running_: executor._arm_version_ += 1
+            else: self._resend_.setdefault(executor._mandate_, datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime) - 1)
+
     def _merge_(self) -> Iterator:
         """Generates the updates of a run of several securities on one clock.
 
@@ -2701,6 +2832,7 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(UpdateID.Execution)
         yield
         tracker = ProgressAPI(sum(len(executor._dataset_.ExecutionBars) for executor in self._executors_), label=self._identity_(), unit="bars")
+        for executor in self._executors_: executor._limit_ = self._limit_
         feeds = [executor._traverse_(tracker, True) for executor in self._executors_]
         times = [next(feed, None) for feed in feeds]
         while True:
@@ -2710,6 +2842,7 @@ class BacktestingAPI(SystemAPI):
             for value in feeds[mandate]:
                 if value is None:
                     yield
+                    self._refilter_()
                     for other, stamp in list(self._resend_.items()): times[other] = self._advance_(feeds[other], stamp)
                     self._resend_.clear()
                 else:

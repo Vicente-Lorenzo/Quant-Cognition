@@ -16,6 +16,7 @@ from Library.Book.Position import PositionType
 from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.System.Backtesting import BacktestingAPI
+from Library.System.Limit import LimitAPI
 from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SpreadType, SwapType
 from Library.Utility.Datetime import Weekday
 from Library.Utility.Math import quantize
@@ -111,6 +112,7 @@ def _engine_(commission=(CommissionType.Points, 3.5)):
     engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=1_000_000.0))
     engine._account_leverage_, engine._held_, engine._account_stop_out_, engine._siblings_, engine._priced_ = 100.0, 0.0, 0.0, [], {}
     engine._stop_out_mode_, engine._margin_calls_, engine._armed_ = StopOutMode.Fair, (), []
+    engine._limit_ = LimitAPI({})
     engine._log_ = LoggingAPI()
     engine._security_ = None
     engine._bar_ = None

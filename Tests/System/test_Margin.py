@@ -234,7 +234,7 @@ def test_a_stop_out_closes_the_position_holding_most_margin_on_any_mandate():
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
     engine._resend_ = sibling._resend_ = {}
     sibling._mandate_, caught = 1, []
-    sibling._catch_up_ = caught.append
+    sibling._catch_up_, sibling._tick_at_ = caught.append, lambda stamp: sibling._tick_
     big = _open_(sibling, Direction.Buy, 50_000.0, ask=1.06618, bid=1.06616)
     _open_(engine, Direction.Sell, 40_000.0, ask=1.06618, bid=1.06616)
     sibling._tick_ = _Tick_(1.0400, 1.0398, datetime(2024, 1, 2))

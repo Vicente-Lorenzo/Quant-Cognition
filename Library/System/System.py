@@ -1908,6 +1908,21 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return self._trading_(action) and LimitAPI.adds(action, self._book_of_(action))
 
+    def _watch_(self, equity: float, now: datetime) -> bool:
+        """Has the limits follow the account, and logs the loss limits its equity has reached.
+
+        Args:
+            equity: The account's equity.
+            now: The moment of that equity, naive and in UTC.
+
+        Returns:
+            Whether what the run holds must close.
+        """
+        self._limit_.track(self.account.Balance, now)
+        reached = self._limit_.breach(equity)
+        if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({reached} · Equity {equity:.2f})")
+        return self._limit_.Closing
+
     def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Refuses the actions that raise exposure while the run is blocked or a limit would be broken.
 
@@ -1923,7 +1938,7 @@ class SystemAPI(ServiceAPI, ABC):
         balance = self.account.Balance if self.account is not None else 0.0
         equity = book.Equity
         # The limits follow the balance on every cycle, so a loss booked while nothing opens still counts in its day
-        if self.account is not None: self._limit_.track(balance, now)
+        if self.account is not None: self._watch_(equity, now)
         for action in actions:
             reason = (blocked or self._limit_.refuse(action, positions, balance, equity, now)) if self._adds_(action) else None
             if reason is not None:

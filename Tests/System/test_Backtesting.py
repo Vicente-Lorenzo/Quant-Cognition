@@ -17,6 +17,7 @@ from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.System.Backtesting import BacktestingAPI, DatasetAPI
+from Library.System.Limit import LimitAPI
 from Library.System.Learning import LearningAPI
 from Library.System.Optimization import OptimizationAPI
 from Library.System.System import SystemAPI
@@ -140,6 +141,7 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
     engine._digits_, engine._account_digits_ = 5, 2
     engine._orders_, engine._relative_, engine._account_stop_out_, engine._trailing_, engine._armed_, engine._margin_calls_ = {}, {}, 0.0, {}, [], ()
+    engine._limit_ = LimitAPI({})
     return engine
 
 def test_spread_points():

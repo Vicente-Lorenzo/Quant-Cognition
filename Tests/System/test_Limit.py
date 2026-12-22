@@ -2,12 +2,14 @@
 
 The backtests need the `Quant` tape and skip when it is unavailable.
 """
+import json
 from argparse import ArgumentParser, Namespace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import numpy as np
 import pytest
 
 from Library.Book.Book import BookAPI
@@ -22,6 +24,7 @@ from Library.System.System import SystemAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
 from Library.Protocol.Action import (
@@ -110,6 +113,66 @@ def test_a_snapshot_saved_before_the_last_balance_was_kept_is_still_read():
     assert limit.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 21, 12)).startswith("Daily Loss")
     assert limit.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 22, 12)) is None
 
+def test_a_loss_limit_tells_the_equity_it_acts_at_and_when_its_day_ends():
+    """The highest loss limit not yet reached is the one to watch, and the day ends at the midnight of its zone."""
+    limit = LimitAPI({"DailyLoss": 5.0, "TotalLoss": 10.0, "Zone": "Europe/Prague"})
+    assert limit.level() is None
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    assert limit.level() == pytest.approx(9500.0) and limit.roll() == datetime(2026, 10, 21, 22)
+    assert limit.breach(9500.01) is None and limit.breach(9500.0) == "Daily Loss 5%" and not limit.Closing
+    assert limit.level() == pytest.approx(9000.0) and limit.breach(9400.0) is None
+    limit.track(9800.0, datetime(2026, 10, 21, 21))
+    limit.track(9800.0, datetime(2026, 10, 21, 22))
+    assert limit.roll() == datetime(2026, 10, 22, 22) and limit.level() == pytest.approx(9310.0)
+    assert LimitAPI({"Volume": 1.0}).level() is None and LimitAPI({"TotalLoss": 1.0}).roll() is None
+
+def test_a_recovered_equity_does_not_lift_a_breach():
+    """Once reached, a daily loss refuses until the next day and a total loss for good, whatever the equity does since."""
+    limit = LimitAPI({"DailyLoss": 5.0})
+    assert limit.refuse(_open_(), 0, 10000.0, 9500.0, datetime(2026, 10, 21, 12)) == "Daily Loss 5% reached"
+    assert limit.refuse(_open_(), 0, 10000.0, 10200.0, datetime(2026, 10, 21, 13)) == "Daily Loss 5% reached"
+    assert limit.refuse(_open_(), 0, 10000.0, 10200.0, datetime(2026, 10, 22, 0)) is None
+    limit = LimitAPI({"TotalLoss": 10.0})
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    assert limit.refuse(_open_(), 0, 10000.0, 9000.0, datetime(2026, 10, 21, 13)) == "Total Loss 10% reached"
+    assert limit.refuse(_open_(), 0, 10000.0, 12000.0, datetime(2026, 10, 28, 13)) == "Total Loss 10% reached"
+
+def test_a_loss_limit_that_closes_keeps_asking_until_nothing_is_held():
+    """A limit written with `Close` asks to close from the moment it is reached, and any equity is then at or below its level."""
+    limit = LimitAPI({"TotalLoss": [10.0, "Close"]})
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    assert not limit.Closing and limit.level() == pytest.approx(9000.0)
+    assert limit.breach(8990.0) == "Total Loss 10%" and limit.Closing and limit.level() == float("inf")
+    limit = LimitAPI({"DailyLoss": [5.0, "Close"]})
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    assert limit.breach(9400.0) == "Daily Loss 5%" and limit.Closing
+    limit.track(9400.0, datetime(2026, 10, 21, 13))
+    limit.track(9400.0, datetime(2026, 10, 22, 0))
+    assert not limit.Closing and limit.level() == pytest.approx(9400.0 * 0.95)
+
+def test_a_total_loss_stays_through_a_restart_until_a_person_lifts_it():
+    """A restart keeps a reached total loss; a new limit or a new starting balance lifts it, and the balance it counts from stays otherwise."""
+    limit = LimitAPI({"TotalLoss": 10.0})
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    limit.breach(8900.0)
+    memory = json.loads(json.dumps(limit.memory()))
+    answers = {}
+    for name, limits in (("Same", {"TotalLoss": 10.0}), ("Raised", {"TotalLoss": 20.0}), ("Lowered", {"TotalLoss": 5.0}), ("Started", {"TotalLoss": 10.0, "StartBalance": 8900.0})):
+        restored = LimitAPI(limits)
+        restored.recall(memory)
+        answers[name] = restored.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 25, 12)), restored.memory()["Start"]
+    assert answers == {"Same": ("Total Loss 10% reached", 10000.0), "Raised": (None, 10000.0), "Lowered": (None, 10000.0), "Started": (None, 8900.0)}
+
+def test_a_reached_daily_loss_stays_through_a_restart_on_the_same_day():
+    """A restart on the day the daily loss was reached keeps it, and the next day lifts it."""
+    limit = LimitAPI({"DailyLoss": 5.0})
+    limit.track(10000.0, datetime(2026, 10, 21, 12))
+    limit.breach(9400.0)
+    restored = LimitAPI({"DailyLoss": 5.0})
+    restored.recall(limit.memory())
+    assert restored.refuse(_open_(), 0, 10000.0, 10000.0, datetime(2026, 10, 21, 15)) == "Daily Loss 5% reached"
+    assert restored.refuse(_open_(), 0, 10000.0, 10000.0, datetime(2026, 10, 22, 15)) is None
+
 def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tuple = ()) -> SimpleNamespace:
     """Build a minimal stand-in for a realtime engine that records the answers given to refused actions.
 
@@ -135,6 +198,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
+    engine._watch_, engine._log_ = partial(RealtimeAPI._watch_, engine), Mock()
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._answer_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
@@ -265,8 +329,8 @@ def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section:
 
     securities = [market[ticker] for ticker in tickers]
     parameters = {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"]}, **({"LimitManagement": section} if section else {})}
-    system = BacktestingAPI(strategy=Listener, security=securities if len(securities) > 1 else securities[0], timeframe=market["H1"], resolution=MISSING, start=start, stop=stop,
-                            **{"parameters": Parameter(parameters, "Limit.yml"), "account": ("USD", 10000.0, 30.0, None, "Hedged"), "spread": (SpreadType.Accurate, MISSING), "commission": (CommissionType.Accurate, MISSING), "swap": (SwapType.Accurate, MISSING, MISSING), "report": False, "export": False, **kwargs})
+    system = BacktestingAPI(strategy=Listener, security=securities if len(securities) > 1 else securities[0], timeframe=market["H1"], start=start, stop=stop,
+                            **{"resolution": MISSING, "parameters": Parameter(parameters, "Limit.yml"), "account": ("USD", 10000.0, 30.0, None, "Hedged"), "spread": (SpreadType.Accurate, MISSING), "commission": (CommissionType.Accurate, MISSING), "swap": (SwapType.Accurate, MISSING, MISSING), "report": False, "export": False, **kwargs})
     with system: system.run()
     system.Refusers = refusers
     return system, refused
@@ -312,3 +376,93 @@ def test_the_flags_of_a_deployment_can_be_given_to_another_command():
     settings = parser.parse_args(["--max-positions", "2", "--daily-loss", "2.5", "--zone", "Europe/Prague"])
     assert LimitAPI.collect(parser.parse_args(LimitAPI.flags(settings))) == LimitAPI.collect(settings) == {"Positions": 2, "DailyLoss": 2.5, "Zone": "Europe/Prague"}
     assert LimitAPI.flags(Namespace()) == []
+
+def test_a_loss_limit_says_whether_it_closes_in_the_file_and_in_its_flag():
+    """`Close` after the percentage asks to close what is held; `Stop` or nothing only stops new exposure, and another word is refused by name."""
+    parser = ArgumentParser()
+    LimitAPI.declare(parser)
+    settings = parser.parse_args(["--total-loss", "10", "Close", "--daily-loss", "3"])
+    assert LimitAPI.collect(settings) == {"DailyLoss": 3.0, "TotalLoss": [10.0, "Close"]}
+    assert LimitAPI.collect(parser.parse_args(LimitAPI.flags(settings))) == LimitAPI.collect(settings)
+    assert LimitAPI.collect(None, Parameter({"TotalLoss": [10.0, "Close"], "DailyLoss": [3.0, "Stop"]}, "Limit.yml")) == {"DailyLoss": 3.0, "TotalLoss": [10.0, "Close"]}
+    with pytest.raises(ValueError, match="TotalLoss.*Shut"): LimitAPI.collect(None, Parameter({"TotalLoss": [10.0, "Shut"]}, "Limit.yml"))
+
+def test_closing_is_refused_live_by_name():
+    """A live run refuses at its start a limit that must close, since a late close would not respect it."""
+    engine = SimpleNamespace(_limits_={"Positions": 2, "TotalLoss": [10.0, "Close"]})
+    with pytest.raises(ValueError, match="TotalLoss"): RealtimeAPI._check_limits_(engine)
+    engine._limits_ = {"TotalLoss": 10.0, "DailyLoss": 3.0}
+    RealtimeAPI._check_limits_(engine)
+
+def _costless_() -> dict:
+    """Return the engine arguments that charge nothing, so the equity follows the prices alone."""
+    return {"commission": (CommissionType.Points, 0.0), "swap": (SwapType.Points, 0.0, 0.0)}
+
+def _traded_(system) -> list:
+    """Return the closed trades of every security of a run."""
+    return [trade for mandate in system.mandates for trade in (*mandate.Book.BuyTrades, *mandate.Book.SellTrades)]
+
+def _reached_(market: dict, trades: list, level: float, stop: datetime) -> datetime:
+    """Work out from the raw prices alone when the equity of some closed buys first stood at or below a level.
+
+    Args:
+        market: The securities.
+        trades: The trades, one per security, opened before the level was reached.
+        level: The equity to reach.
+        stop: The end of the search.
+
+    Returns:
+        The time of that tick.
+    """
+    start = max(trade.EntryTimestamp.DateTime for trade in trades)
+    with PostgresDatabaseAPI(database="Quant") as db: tapes = [TapeAPI.read(db, trade.Security.UID, start - timedelta(hours=1), stop) for trade in trades]
+    stamps = np.unique(np.concatenate([tape.Stamps for tape in tapes]))
+    stamps = stamps[stamps > datetime_to_epoch(start)]
+    equity = 10000.0 + sum((tape.Bids[np.searchsorted(tape.Stamps, stamps, side="right") - 1] - trade.EntryPrice.Price) * trade.Volume for tape, trade in zip(tapes, trades))
+    return epoch_to_datetime(int(stamps[np.flatnonzero(equity <= level + 1e-6)[0]]))
+
+@pytest.mark.parametrize("resolution", ["Auto", "T1"])
+@pytest.mark.parametrize("tickers,volume", [(("EURUSD",), 200000), (("EURUSD", "GBPUSD"), 100000)], ids=["one", "two"])
+def test_a_loss_limit_fires_at_the_same_tick_whatever_the_resolution(market, tickers, volume, resolution):
+    """The run closes everything at the first tick of any of its securities where the equity stands at or below the level, as worked out from the raw prices."""
+    system, _ = _backtest_(market, f"2 Buy {volume}", tickers=tickers, section={"TotalLoss": [10.0, "Close"]}, resolution=resolution, **_costless_())
+    trades = _traded_(system)
+    assert len(trades) == len(tickers) and not system.portfolio.Book.BuyPositions
+    assert {trade.ExitTimestamp.DateTime for trade in trades} == {_reached_(market, trades, 9000.0, datetime(2023, 1, 6))}
+
+def test_a_breach_closes_every_product_and_cancels_every_waiting_order(market):
+    """At that tick every position closes, every waiting order is cancelled and what is asked afterwards is refused, on both securities."""
+    system, refused = _backtest_(market, "2 Buy 100000", "2 BuyLimit 10000 300", "40 Buy 10000", tickers=("EURUSD", "GBPUSD"), section={"TotalLoss": [10.0, "Close"]}, **_costless_())
+    book = system.portfolio.Book
+    trades = _traded_(system)
+    assert len(trades) == 2 and not (book.BuyPositions or book.BuyOrders)
+    assert refused == [("OpenBuyPosition", "Total Loss 10% reached")] * 2
+    assert len({trade.ExitTimestamp.DateTime for trade in trades}) == 1
+
+def test_a_gap_beyond_the_level_closes_at_the_first_price_after_it(market):
+    """When the weekend jumps over the level the position closes at the first price after it, beyond the level."""
+    system, _ = _backtest_(market, "20 Sell 200000", section={"TotalLoss": [5.0, "Close"]}, start="2023-03-10", stop="2023-03-14", **_costless_())
+    trade, = _traded_(system)
+    assert trade.ExitTimestamp.DateTime == datetime(2023, 3, 12, 21, 5, 0, 4000) and trade.NetPnL.PnL < -500.0
+
+def test_a_stop_only_loss_refuses_after_the_dip_and_keeps_the_position(market):
+    """A dip inside a bar reaches the limit at its tick; the position stays and new ones are refused, though the bars close above the level."""
+    steps = ("2 Buy 100000", "19 Buy 10000")
+    system, refused = _backtest_(market, *steps, section={"TotalLoss": [3.0]}, start="2023-01-06", stop="2023-01-07", **_costless_())
+    assert refused == [("OpenBuyPosition", "Total Loss 3% reached")] and len(system.book.BuyPositions) == 1 and system.portfolio.Book.Equity > 10500.0
+    system, refused = _backtest_(market, *steps, section={"TotalLoss": [30.0]}, start="2023-01-06", stop="2023-01-07", **_costless_())
+    assert refused == [] and len(system.book.BuyPositions) == 2
+
+def test_the_daily_limit_lifts_at_the_next_day_over_a_weekend_too(market):
+    """A daily loss reached on Friday refuses for the rest of Friday, and the first bars of Sunday may open again."""
+    system, refused = _backtest_(market, "2 Buy 100000", "19 Buy 10000", "24 Buy 10000", section={"DailyLoss": [3.0]}, start="2023-01-06", stop="2023-01-10", **_costless_())
+    assert refused == [("OpenBuyPosition", "Daily Loss 3% reached")] and sorted(position.Volume for position in system.book.BuyPositions) == [10000.0, 100000.0]
+
+def test_a_day_that_begins_inside_a_bar_moves_the_level_at_its_first_tick(market):
+    """In a zone whose midnight falls inside a bar, the balance won the day before raises the level at the first tick of the new day, which closes the position there."""
+    with PostgresDatabaseAPI(database="Quant") as db: tape = TapeAPI.read(db, market["EURUSD"].UID, datetime(2023, 1, 3, 18, 30), datetime(2023, 1, 3, 19))
+    for resolution in ("Auto", "T1"):
+        system, _ = _backtest_(market, "2 Sell 50000", "10 Close P1", "11 Sell 100000", section={"DailyLoss": [1.0, "Close"], "Zone": "Asia/Kolkata"}, resolution=resolution, **_costless_())
+        won, lost = sorted(_traded_(system), key=lambda trade: trade.ExitTimestamp.DateTime)
+        opening, equity = 10000.0 + won.NetPnL.PnL, 10000.0 + won.NetPnL.PnL + lost.NetPnL.PnL
+        assert 9900.0 < equity <= opening * 0.99 and lost.ExitTimestamp.DateTime == epoch_to_datetime(int(tape.Stamps[0]))
