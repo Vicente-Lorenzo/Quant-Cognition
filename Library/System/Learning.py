@@ -30,7 +30,6 @@ from Library.Statistic.Label import (
 )
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
 from Library.Strategy.Model.Reward import RewardType
-from Library.Strategy.Markets import MarketsAPI
 from Library.System.Backtesting import BacktestingAPI, DatasetAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, elect, select
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -180,15 +179,6 @@ class LearningAPI(BacktestingAPI):
         self._threads_: Union[int, None] = threads
         self._weights_: Path = self._weights_directory_()
         self._tapes_: dict = {}
-
-    def _connect_(self) -> None:
-        """Connects the backtest.
-
-        Raises:
-            ValueError: If the strategy has several markets.
-        """
-        if len(MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)) > 1: raise ValueError("Learning: Refused · Several markets in one strategy are not supported in Learning yet")
-        super()._connect_()
 
     def _weights_directory_(self) -> Path:
         """Creates the folder the weights are kept in.

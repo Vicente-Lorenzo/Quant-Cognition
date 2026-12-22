@@ -113,6 +113,14 @@ def _update_(open=1.10, high=1.13, low=1.09, close=1.11, volume=5000.0, atr=0.01
     )
     return SimpleNamespace(Bar=bar, Technical=technical, Book=book)
 
+def test_an_indicator_of_another_market_gives_the_features_it_would_give_on_the_first():
+    """A momentum or an average named `Market.Name` is read from that market's indicators and gives the same features as one of the first market."""
+    own, other = _update_(extra={"Pace": (0.02, 4), "Average": (1.10, 1, 1.09)}), _update_()
+    other.Technical.Brick = SimpleNamespace(Pace=_indicator_(0.02, 4), Average=_indicator_(1.10, 1, 1.09))
+    here = _encoder_(momentum_features=("Pace",), overlap_features=("Average",))._features_(own)
+    there = _encoder_(momentum_features=("Brick.Pace",), overlap_features=("Brick.Average",))._features_(other)
+    assert here == there and all(value != 0.0 for value, _ in there[-3:])
+
 def test_shape_essential_and_with_moving_averages():
     """The frame size is 30 with the default features and grows with each overlap and momentum feature."""
     assert _encoder_().shape() == 30

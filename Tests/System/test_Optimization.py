@@ -259,6 +259,12 @@ def test_ordering_groups_candidates_sharing_technical_parameters():
     assert keys == sorted(keys)
     assert len(set(keys)) == 4
 
+def test_ordering_keeps_the_candidates_of_one_market_together():
+    """Candidates on the same bars run one after the other, since each change of bars loads them again, and inside them those sharing technical parameters sit together."""
+    grid = SpaceAPI.build_grid(SpaceAPI.unpack_section({"MarketManagement": {"Signal": [SweepAPI("M30", "R10")]}, "TechnicalManagement": {"Baseline": ["SMA", SweepAPI(10, 20)]}, "MoneyManagement": {"RiskPercentage": [SweepAPI(0.5, 1.0)]}}))
+    ordered = [(candidate.overrides["MarketManagement"]["Signal"][0], candidate.overrides["TechnicalManagement"]["Baseline"][1]) for candidate in OptimizationAPI._ordered_(grid)]
+    assert ordered == [("M30", 10), ("M30", 10), ("M30", 20), ("M30", 20), ("R10", 10), ("R10", 10), ("R10", 20), ("R10", 20)]
+
 def test_score_runs_in_a_spawned_worker_before_the_worker_is_prepared():
     """The scoring function runs in a spawned worker and returns no score before the worker is prepared."""
     with ProcessPoolExecutor(max_workers=2) as pool:

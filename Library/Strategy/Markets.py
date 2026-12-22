@@ -78,7 +78,7 @@ class MarketsAPI:
         Builds the market specs of a strategy from its declaration.
 
         Args:
-            section: The market parameter section mapping a name to one timeframe or to `[securities, timeframes]`; empty for no declaration.
+            section: The market parameter section mapping a name to one timeframe, alone or in a list, or to `[securities, timeframes]`; empty for no declaration.
             timeframe: The run's timeframe, used for the default market.
 
         Returns:
@@ -91,6 +91,8 @@ class MarketsAPI:
         specs = []
         for name, value in section.items():
             if not isinstance(name, str) or not name.isidentifier(): raise ValueError(f"Market {name!r}: Refused · A market name must read as an attribute")
+            # One value in a list is a timeframe written as every other parameter is, which is how a search writes it
+            if isinstance(value, (list, tuple)) and len(value) == 1 and not isinstance(value[0], (list, tuple)): value = value[0]
             if isinstance(value, (list, tuple)):
                 if len(value) != 2: raise ValueError(f"Market {name}: Refused · Expected [securities, timeframes] or one timeframe")
                 specs.append(MarketSpecAPI(Name=name, Securities=cls._terms_(name, value[0]), Timeframes=cls._timeframes_(name, value[1])))

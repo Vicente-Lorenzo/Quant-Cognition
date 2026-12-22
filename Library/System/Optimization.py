@@ -202,12 +202,12 @@ class OptimizationAPI(BacktestingAPI):
 
     @staticmethod
     def _ordered_(grid: list) -> list:
-        """Orders candidates by their technical parameters, so the ones sharing an indicator setup run consecutively and its rebuild is reused.
+        """Orders candidates by their markets and then their technical parameters, so the ones sharing bars and an indicator setup run consecutively and reuse them.
 
         Args:
             grid: The candidates.
         """
-        return sorted(grid, key=lambda candidate: repr(sorted(candidate.overrides.get("TechnicalManagement", {}).items())))
+        return sorted(grid, key=lambda candidate: tuple(repr(sorted(candidate.overrides.get(section, {}).items())) for section in ("MarketManagement", "TechnicalManagement")))
 
     def _serial_(self, grid: list, start, stop, tracker) -> list:
         """Scores a grid in this process.

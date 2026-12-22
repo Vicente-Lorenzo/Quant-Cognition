@@ -179,10 +179,11 @@ The words "lane", "ledger" and "guard" leave the framework's code, texts and tes
 
 ### Task 11: Any bar, everywhere offline
 
-**Files:** `Library/System/{Main,Backtesting,Optimization,Learning}.py`, `Library/Strategy/Portfolio/Rotation.py`, `Script/Setup/Golden.py`, `Tests/Golden/test_Modes.py`.
+**Files:** `Library/System/{Optimization,Learning}.py`, `Library/Strategy/{Markets,Hybrid/DDPG,Portfolio/Rotation}.py`, `Tests/System/test_Mixes.py`.
 
-- [ ] In `test_Modes.py`: a backtest on `T100`, on `R10` and on `M30` with `M45` runs, reports and repeats itself; an optimization searches `M30` against `R10` and its winner equals a backtest of it; a learning run trains on `H1` with `R10`.
+- [ ] In `test_Mixes.py`, part of every run of the suite: a backtest on `T100`, on `R10` and on `M30` with `M45` runs, reports and repeats itself; an optimization searches `M30` against `R10` and its winner equals a backtest of it; a learning run trains on `H1` with `R10`.
 - [ ] `test_a_window_without_a_bar_ends_normally`: `R500` over one day gives a report with no trades.
+- [ ] A learning strategy decides on its first market and observes the others; candidates on the same bars run together.
 - [ ] `Rotation` counts by a duration, so it refuses a run on bars without one; live refuses `R` with "Renko runs offline only for now".
 - [ ] Watch them fail, implement, gate. Commit `[Library][System] Ran Backtests, Optimization and Learning on Any Bar`.
 

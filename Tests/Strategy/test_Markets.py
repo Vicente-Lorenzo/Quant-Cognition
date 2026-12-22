@@ -46,6 +46,10 @@ def test_a_selector_matching_no_market_is_refused_naming_the_markets():
     with pytest.raises(ValueError, match="No market matches 'Weekly' · Markets Signal · Daily · Context · Basket"):
         MarketsAPI.select(_specs_(), "Weekly")
 
+def test_a_timeframe_in_a_list_of_its_own_reads_as_the_timeframe():
+    """A market written as every other parameter is, a list with one value, reads as that timeframe; a search writes it so."""
+    assert MarketsAPI.declare({"Signal": ["R10"], "Slow": ["M30"]}, "H1") == MarketsAPI.declare({"Signal": "R10", "Slow": "M30"}, "H1")
+
 def test_a_strategy_machine_routes_by_market_and_falls_back_to_every_market():
     """A market machine runs the handlers registered for the source market and falls back to the any-market handler otherwise."""
     machine = MarketMachineAPI(Name="Signal Management", Events=len(UpdateID), Markets=_specs_())

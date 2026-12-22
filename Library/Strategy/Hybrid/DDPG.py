@@ -16,6 +16,7 @@ from Library.Book import PositionType
 from Library.Book.Sizing import calculate_conversion_rate, calculate_fixed_fractional_volume, calculate_normalized_volume
 from Library.Protocol.Action import Stream, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID, BarUpdateAPI
+from Library.Strategy.Markets import MarketsAPI
 from Library.Strategy.Model.Normalizer import NormalizerAPI
 from Library.Strategy.Model.Observation import ObservationAPI
 from Library.Strategy.Model.Reward import RewardAPI, RewardType
@@ -23,6 +24,7 @@ from Library.Strategy.Strategy import StrategyAPI
 from Library.Utility.IO import read_json, write_json
 from Library.Utility.Math import EPSILON
 from Library.Utility.Path import inspect_persistent
+from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
@@ -193,18 +195,33 @@ class DDPGObservationAPI(ObservationAPI):
         return 8 + (4 if self._account_state_ else 0) + (5 if self._account_state_ else 1) + 6 + 4 + len(self._momentum_features_) + 2 * len(self._overlap_features_)
 
     @staticmethod
-    def _indicator_(update: BarUpdateAPI, name: str):
+    def _technical_(update: BarUpdateAPI, name: str):
+        """
+        Finds a technical indicator.
+
+        Args:
+            update: The bar update carrying the technicals.
+            name: The indicator's name, or `Market.Name` for one of another market.
+
+        Returns:
+            The indicator, or None when it is absent.
+        """
+        market, _, inner = name.rpartition(".")
+        return getattr(getattr(update.Technical, market) if market else update.Technical, inner, None)
+
+    @classmethod
+    def _indicator_(cls, update: BarUpdateAPI, name: str):
         """
         Reads the latest value of a technical indicator.
 
         Args:
             update: The bar update carrying the technicals.
-            name: The indicator's name.
+            name: The indicator's name, as `_technical_` reads it.
 
         Returns:
             The latest result, or None when the indicator is absent.
         """
-        indicator = getattr(update.Technical, name, None)
+        indicator = cls._technical_(update, name)
         return indicator.Result.last() if indicator is not None else None
 
     @staticmethod
@@ -345,12 +362,12 @@ class DDPGObservationAPI(ObservationAPI):
         efficiency = self._indicator_(update, self._EFFICIENCY_)
         features.append((efficiency if efficiency is not None else 0.0, False))
         for name in self._momentum_features_:
-            indicator = getattr(update.Technical, name, None)
+            indicator = self._technical_(update, name)
             momentum = indicator.Result.last() if indicator is not None else None
             span = (getattr(indicator, "Window", 1) or 1) if indicator is not None else 1
             features.append((momentum / (sigma * math.sqrt(span)) if momentum is not None and math.isfinite(momentum) else 0.0, False))
         for name in self._overlap_features_:
-            indicator = getattr(update.Technical, name, None)
+            indicator = self._technical_(update, name)
             average = indicator.Result.last() if indicator is not None else None
             previous = indicator.Result.last(1) if indicator is not None else None
             valid = average is not None and math.isfinite(average) and scale
@@ -569,15 +586,19 @@ class DDPGStrategyAPI(StrategyAPI):
         Finds the momentum and overlap indicators among the technical parameters.
 
         Returns:
-            The names of the momentum indicators and of the overlap and baseline indicators.
+            The names of the momentum indicators and of the overlap and baseline indicators; one of a market after the first is named `Market.Name`.
         """
-        technical = IndicatorAPI.parse_technical(self.TechnicalManagement.data)
-        momentum, overlap = [], []
-        for name in self.TechnicalManagement.data:
-            indicator = getattr(technical, name, None)
-            if indicator is None: continue
-            if indicator.Type == TechnicalType.Momentum: momentum.append(name)
-            elif indicator.Type in (TechnicalType.Overlap, TechnicalType.Baseline): overlap.append(name)
+        data, momentum, overlap = self.TechnicalManagement.data, [], []
+        nested = any(isinstance(section, dict) for section in data.values())
+        first = next(iter(self.MarketManagement.data)) if self.MarketManagement else MarketsAPI.DEFAULT
+        for market, section in (data.items() if nested else ((first, data),)):
+            technical = IndicatorAPI.parse_technical(section)
+            for name in section or ():
+                indicator = getattr(technical, name, None)
+                if indicator is None: continue
+                label = name if market == first else f"{market}.{name}"
+                if indicator.Type == TechnicalType.Momentum: momentum.append(label)
+                elif indicator.Type in (TechnicalType.Overlap, TechnicalType.Baseline): overlap.append(label)
         return tuple(momentum), tuple(overlap)
 
     def _create_agent_(self, observation_shape: tuple, action_shape: int) -> AgentAPI:
@@ -919,7 +940,7 @@ class DDPGStrategyAPI(StrategyAPI):
 
     def signal_management(self) -> MachineAPI:
         """
-        Builds the signal machine, which decides on every closed bar after the agent and encoder are reset.
+        Builds the signal machine, which decides on every closed bar of the first market after the agent and encoder are reset.
 
         Returns:
             The signal machine.
@@ -933,7 +954,7 @@ class DDPGStrategyAPI(StrategyAPI):
         initialization.on(event=UpdateID.Execution, action=self._initialize_, to=waiting_signal, reason="Initialized")
         initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
 
-        waiting_signal.on(event=UpdateID.BarClosed, action=self._step_)
+        waiting_signal.on(event=UpdateID.BarClosed, market=next(iter(self.Markets), MISSING), action=self._step_)
         waiting_signal.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
         return signal_engine

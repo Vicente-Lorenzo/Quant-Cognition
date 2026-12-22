@@ -13,6 +13,7 @@ from Library.Market.Price import Direction
 from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Portfolio.Portfolio import PortfolioAPI
+from Library.Universe.Timeframe import TimeframeAPI
 
 if TYPE_CHECKING:
     from Library.Engine import MachineAPI
@@ -117,7 +118,13 @@ class RotationAPI(PortfolioAPI):
 
         Returns:
             The portfolio machine.
+
+        Raises:
+            ValueError: If the bars it would count its period by last no fixed time, as tick and Renko bars.
         """
+        market = next(iter(self.Markets.values()), None)
+        timeframe = TimeframeAPI(UID=market.Timeframes[0]) if market is not None else None
+        if timeframe is not None and timeframe.Minutes is None: raise ValueError(f"Portfolio Rotation: Refused · Counts its period by time and {timeframe.UID} bars last no fixed time")
         return self._reviewer_()
 
 __all__ = ["RotationAPI"]
