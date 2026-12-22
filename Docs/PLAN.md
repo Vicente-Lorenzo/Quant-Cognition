@@ -14,7 +14,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 
 | Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| now | **Design** | Strategies, mandates and the portfolio — steps 3 to 12 of `DESIGN.md` (section 10), step 3's tasks in `BUILD.md`: the backtest as the mirror of live, several strategies at once, then the same live; step 7 closes 2.3 | — |
+| now | **Design** | Strategies, mandates and the portfolio — steps 4 to 12 of `DESIGN.md` (section 10), step 4's tasks in `BUILD.md`: several strategies at once, then the same live; step 7 closes 2.3 | — |
 | 1 | **1** | Live trading — built 2026-10-21; what remains: notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
 | 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | — |
 | 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
@@ -29,7 +29,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 | 12 | **9** | Option strategy pricer and backtester | 8 (chain data) |
 | between | **11** | Remaining — small items, each taken on its own | — |
 
-**Next:** step 3 of the design; after its last step, 2.1 from the demo recording, then 2.2.
+**Next:** step 4 of the design; after its last step, 2.1 from the demo recording, then 2.2.
 
 **Five rules bind the order.**
 
@@ -144,8 +144,7 @@ Measured 2026-09-29, before several securities: offline 6.7-35× faster than cTr
 - **`MarketAPI.update_data`** is linear in its 154 columns, 42 µs a bar; build only the series a strategy reads.
 - **The strategy layer and the state machines**, measured on the `Test` and `Trend` strategies.
 - **A run of several securities reads its tapes one after another (measured 2026-12-17).** Half a year of seven majors takes 30 s, 22 of them reading: 19 reads of 13 tapes, EURUSD seven times as the conversion pair. Read each tape once and all of them together.
-- **An event shows its position after the whole cycle (found 2026-12-17).** The offline engine queues the position object itself, so when one cycle holds two changes of the same position (25 000 units down to 12 000, then up to 37 000) the first event already reads 37 000 and the later entry price. Live, each event carries the position as it was then. Queue what the position was; goldens whose strategy changes a position twice in a cycle would move.
-- **A strategy that handles `Tick` gets none offline (found 2026-12-17).** Live its `Subscription` brings every tick; offline only bars, targets and fills reach it, with no warning. Deliver them, or refuse the run by name.
+- **A price read that loses its connection ends the whole run (seen 2026-12-22):** with six suites reading at once, Windows ran out of socket buffers (`WSAENOBUFS`) and one golden died; alone it passed. The reads change nothing, so `TapeAPI` can try one once more.
 - **An exact tie is decided by rounding noise (found 2026-12-17).** `SMA.stream` adds the new close and drops the oldest, so its last digit depends on the bar the run started at. On EURUSD H1, 2023-06-07 04:00, the close and the 20-bar average are both 1.06904, and the average comes out as 1.06904 or 1.0690400000000002: no signal or a sell. A restart, a replay or a backtest that starts elsewhere can so differ by a trade from the run it copies. Computing each bar from its own window makes it exact; goldens that hold such a tie would move.
 - **Done when:** each change is measured on the goldens' runs with every golden byte-identical, and the `ARCHITECTURE.md` speed table is re-measured.
 

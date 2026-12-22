@@ -132,23 +132,18 @@ What it can do:
 
 ## 6. The limit: hard limits
 
+The account's limits work in both engines (`ARCHITECTURE.md`, "Hard limits"). Still to come:
+
 | Limit | Scope |
 |---|---|
-| Volume of one order · open positions | Account, and optionally one mandate |
-| Daily loss · total loss, as a percentage | Account, and optionally one mandate |
-| Gross exposure per currency · margin used | Account |
-| Spread and age of the quote | Account: no opening on a stale price or an abnormal spread |
-| Requests per minute | Account and each mandate. Openings, changes and cancellations count, with a reserve kept for exits: cTrader stops all trading for a minute, closes included, once a demo account passes 500 new orders, 100 changes or 100 cancellations in one |
+| Volume of one order · open positions · daily loss · total loss · requests per minute | One mandate, beside the account's |
 | News windows (section 9) | Account |
 | Rounds per instant (`RoundsPerInstant`): how often orders or messages may go back and forth in one instant; past it the rest is refused, with a warning | Account. No limit unless set |
 
-- **The same class and rules in both engines.** A backtest takes them from the file or from the flags a deployment uses today; with none given, nothing changes.
-- **Checked last,** after the portfolio. Closing and reducing are always allowed.
-- **Counted at approval:** an order counts against every limit from the moment it is let through, before the broker confirms it.
-- **On a breach,** each limit either stops new exposure (`Stop`, the default and today's behavior) or also closes what its scope holds (`Close`): `TotalLoss: [10.0, Close]`. A daily limit lifts at the next day; a total one stays until a person lifts it.
-- **A loss limit is a level of equity, armed like a price target:** live the Connector watches it on every tick, offline it joins the levels the tick filter already tests, so it fires at the exact tick in both and costs nothing while far away.
+- **A loss limit live is still checked once a cycle, and `Close` is refused there** (step 6): the Connector then watches its level of equity on every tick, as the backtest does.
+- **`Spread` and `Age` read the last price the run has seen:** the last tick it was told, or the last closed bar of any market. At step 6 the Connector checks both again at the moment the order goes out.
+- **cTrader's own cap:** a demo account that passes 500 new orders, 100 changes or 100 cancellations in a minute stops trading for a minute, closes included, so `Requests` keeps room for exits.
 - **People keep their buttons, live:** pausing a deployment, and the kill switch (`Script/Trading/Kill.py`), which flattens everything. A person can also suspend one mandate.
-- **Waiting entries count as positions,** those of every product included, and a change that raises a volume is checked like an opening, as live today.
 
 ## 7. Records
 
@@ -160,16 +155,11 @@ What it can do:
 
 | Today | Change |
 |---|---|
-| Hard limits only live | Section 6 |
-| One clock: timeframes must nest, tick bars do not run | Section 3 |
-| The order of things at one instant is written nowhere | Always, at the tick that ends a bar: bars that ended are applied, mandates decide in the file's order, the portfolio answers, the limits check, orders go out, refusals return to their mandates. Only then does that tick fill orders, as in cTrader's own runs, and the strategy hears of the tick itself, its price targets and its margin calls |
-| Tick and bar-open events never arrive offline | They arrive whenever a machine is wired to them, so a run that does not use them costs nothing more |
-| When a position changes twice in one cycle, both events show the final state | Each event shows the position as it was at that event |
 | Perfect fills: exact price, no delay | Delay and slippage, off by default; the first model uses the demo's measurements |
 | Costs chosen from fixed lists | Spread, commission, swap and slippage become one small class each, so a new model is one class. Today's choices keep their names and results |
 | Only the first leverage tier | Every tier of the contract |
 
-- **So it cannot happen again:** a test lists every event and every control, and fails when one exists live and not in the backtest, unless it is named there with its reason (a person's button, a lost connection).
+- **`Tests/System/test_Mirror.py` compares both engines** and lists what stands in one alone, with its reason (`APART`); each step empties what it closes: bricks at step 6.
 - **Speed:** each product's prices are read once, shared by every mandate and the portfolio, and read in parallel. Seven pairs over half a year take 30 s today, 22 of them reading; the aim is under 12 s, measured.
 
 ## 9. Later steps, designed now
@@ -193,7 +183,6 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 
 | Step | What | Proof |
 |---|---|---|
-| 3 | The mirror: hard limits offline with the new ones, ticks and bar opens, each event's own state, the test that compares both engines, the demo difference | The same sequence gives the same answers in both engines |
 | 4 | Several strategies in one backtest: the file, read products, the portfolio's own markets, prices read once | One mandate equals today's run byte for byte; mandates that do not interact equal their single runs, trade for trade; the books add up to the cent |
 | 5 | Talking and control: the view, messages, answers told, weights, suspend, the decision log, the mandate report | Random runs with fixed seeds: two runs are identical, and nothing leaves without the portfolio and the limits |
 | 6 | The same live, with the Connector's tick and Renko bars, the equity watched on every tick so a loss limit can `Close`, and `mandate` where it still says `lane`: orders carry their mandate, restarts find it, a person can suspend one mandate | Crash laboratory, then a demo against its twin |
@@ -220,7 +209,10 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - The portfolio can read every message; mandates read only those sent to them.
 - A total loss limit, once breached, stays until a person lifts it.
 - An opening stop inside the spread is left out by the broker, which says nothing: 8 positions of the demo ran without one, all in the hour after the daily rollover. Both engines do the same, and the strategy sees a position without a stop; the `Spread` limit of section 6 is what prevents it. The other way would be to refuse such an order.
-
+- **Margin** counts an order at the margin it would hold alone, though a hedge may need less (`Max`), so the limit is on the safe side.
+- **A refusal of a hard limit is answered before the cycle's other orders leave,** in both engines, so the answers leave together with them. The same order sent again in answer to its refusal is logged and not told a second time, since nothing changed and the run would never go on.
+- **The requests of the last minute are forgotten at a restart.**
+- **A bar that opens and closes on one tick is only told closed,** and when one tick completes several bricks, only the last one is decided on. An opened brick shows the real tick and volume 0; step 6's Connector does the same.
 - Range bars would be one more way to cut the tape, not planned unless asked.
 - The equity curve keeps one point per bar of the run's timeframe, whatever other bars are used.
 
