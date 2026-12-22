@@ -2,7 +2,8 @@
 
 The `_*_` constants are the expected baseline output of the point helpers over `BARS` and `SERIES`.
 """
-from datetime import datetime
+import random
+from datetime import datetime, timedelta
 
 from Library.Statistic import (
     BENCHMARK_BETA,
@@ -14,6 +15,7 @@ from Library.Statistic import (
     SHARPERATIOANN,
     STATISTICS_METRICS_LABEL,
     TOTALTRADESVALUE,
+    backtest,
     compare,
     covariant,
     distribution,
@@ -103,47 +105,71 @@ def test_cell_formats_timestamps():
     """Cell formats timestamps."""
     assert PointAPI.cell(datetime(2024, 5, 4, 13, 30, 15)) == "2024-05-04 13:30:15"
 
-def test_decimate_preserves_bounds():
-    """Decimate preserves bounds."""
-    points = PointAPI.line(SERIES)
-    reduced = PointAPI.decimate(points, 4)
-    assert len(reduced) <= 4
-    assert reduced[0]["time"] == points[0]["time"]
-    assert PointAPI.decimate(points, 0) == points
-    assert PointAPI.decimate(points, 99) == points
+def _walk_(count: int) -> list:
+    """Builds a random walk, one value a minute.
 
-def test_decimate_keeps_candle_extremes():
-    """Decimate keeps candle extremes."""
-    candles = PointAPI.candles(BARS)
-    reduced = PointAPI.decimate(candles, 3)
-    assert max(point["high"] for point in reduced) == max(point["high"] for point in candles)
-    assert min(point["low"] for point in reduced) == min(point["low"] for point in candles)
+    Args:
+        count: The number of values.
+    """
+    chance, value, walk = random.Random(7), 0.0, []
+    for index in range(count):
+        value += chance.gauss(0.0, 1.0)
+        walk.append((index * 60, value))
+    return walk
 
-def test_thin_rebuilds_timeline():
-    """Thin rebuilds timeline."""
-    workspace = WorkspaceAPI(panes=[PaneAPI(id="p", series=[SeriesAPI(key="s", name="S", data=PointAPI.line(SERIES))])])
-    payload = PointAPI.thin(workspace.payload(), 4)
-    assert len(payload["panes"][0]["series"][0]["data"]) <= 4
-    assert len(payload["timeline"]) == len(payload["panes"][0]["series"][0]["data"])
+def _candled_(count: int) -> list:
+    """Builds bar rows `(time, open, high, low, close, open time, volume)` around a random walk.
 
-def test_thin_aligns_series_on_one_grid():
-    """Thin aligns series on one grid."""
-    early = PointAPI.candles(BARS)
-    late = PointAPI.line(SERIES[4:])
-    workspace = WorkspaceAPI(panes=[PaneAPI(id="a", series=[SeriesAPI(key="c", name="C", kind="Candlestick", data=early)]),
-                                    PaneAPI(id="b", series=[SeriesAPI(key="l", name="L", data=late)])])
-    payload = PointAPI.thin(workspace.payload(), 5)
-    grid = {point["time"] for point in payload["timeline"]}
-    for pane in payload["panes"]:
-        for series in pane["series"]:
-            assert {point["time"] for point in series["data"]} <= grid
+    Args:
+        count: The number of bars.
+    """
+    walk = _walk_(count + 1)
+    return [(stamp, value, max(value, following) + 0.5, min(value, following) - 0.5, following, stamp, 10 + stamp % 7) for (stamp, value), (_, following) in zip(walk, walk[1:])]
 
-def test_regrid_stamps_bucket_start():
-    """Regrid stamps bucket start."""
-    points = PointAPI.line(SERIES)
-    grid = [points[0]["time"], points[6]["time"]]
-    reduced = PointAPI.regrid(points, grid)
-    assert [point["time"] for point in reduced] == grid
+def test_a_thinned_chart_keeps_every_peak_and_trough():
+    """A million points thinned to the budget keep both ends, the highest and the lowest value, and the two extremes of every stretch between the ends."""
+    walk = _walk_(1_000_000)
+    thinned = PointAPI.thin(walk, 20_000)
+    assert len(thinned) == 20_000 and thinned[0] == walk[0] and thinned[-1] == walk[-1]
+    stamps, values = [stamp for stamp, _ in thinned], [value for _, value in thinned]
+    assert stamps == sorted(set(stamps)) and max(values) == max(value for _, value in walk) and min(values) == min(value for _, value in walk)
+    for first, second, following in list(zip(thinned[1::2], thinned[2::2], [*thinned[3::2]]))[::997]:
+        stretch = [value for _, value in walk[first[0] // 60:following[0] // 60]]
+        assert sorted((first[1], second[1])) == [min(stretch), max(stretch)]
+
+def test_thinned_bars_are_the_bars_of_the_minutes_they_cover():
+    """Thinned bars open with the first, close with the last, reach the highest and the lowest, and add up the volume of the bars they cover."""
+    bars = _candled_(1_000)
+    thinned = PointAPI.bunch(bars, 100)
+    assert len(thinned) == 100 and thinned[0] == bars[0] and thinned[-1] == bars[-1]
+    assert sum(bar[6] for bar in thinned) == sum(bar[6] for bar in bars)
+    for bar, following in zip(thinned, thinned[1:]):
+        covered = bars[bar[0] // 60:following[0] // 60]
+        assert bar == (covered[0][0], covered[0][1], max(row[2] for row in covered), min(row[3] for row in covered), covered[-1][4], covered[0][5], sum(row[6] for row in covered))
+
+def test_a_series_within_the_budget_is_left_as_it_is():
+    """A series and bars no longer than the budget are returned unchanged."""
+    walk, bars = _walk_(100), _candled_(100)
+    assert PointAPI.thin(walk, 100) is walk and PointAPI.bunch(bars, 100) is bars and PointAPI.thin([], 100) == []
+
+def test_a_stretch_without_a_value_stays_empty():
+    """The moments before a series begins have no value once thinned, so the line begins where the series does."""
+    rows = [(stamp, None if index < 500 else value) for index, (stamp, value) in enumerate(_walk_(1_000))]
+    thinned = PointAPI.thin(rows, 100)
+    assert all(value is None for stamp, value in thinned if stamp < 480 * 60) and all(value is not None for stamp, value in thinned if stamp >= 500 * 60)
+
+def test_a_backtest_draws_every_pane_on_the_same_moments_and_keeps_its_tables_whole():
+    """A long backtest draws at most the given number of moments, the same ones in every pane, while its tables count every trade."""
+    bars = [(datetime(2024, 1, 1) + timedelta(seconds=bar[0]), *bar[1:5], datetime(2024, 1, 1) + timedelta(seconds=bar[0]), bar[6]) for bar in _candled_(5_000)]
+    equity = [(bar[0], 10_000.0 + bar[4]) for bar in bars]
+    trades = [(index, "Buy", bars[index * 10][0], bars[index * 10 + 5][0], 1.0, 2.0, 1.0) for index in range(450)]
+    drawn = backtest(title="T", bars=bars, equity=equity, balance=equity[:1], trades=trades, points=200)
+    series = {each.key: each.data for pane in drawn.panes for each in pane.series}
+    moments = {point["time"] for point in series["candles"]}
+    assert len(moments) == 200 and {"candles", "close", "traded", "balance", "equity", "underwater", "strategy", "rsharpe"} <= set(series)
+    assert all({point["time"] for point in data} <= moments for data in series.values())
+    assert max(point["value"] for point in series["equity"]) == max(value for _, value in equity) and min(point["value"] for point in series["equity"]) == min(value for _, value in equity)
+    assert next(sheet for sheet in drawn.sheets if sheet.name == "Excursion").height == 450
 
 def test_series_payload_resolves_enums():
     """Series payload resolves enums."""

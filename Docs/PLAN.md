@@ -292,7 +292,7 @@ Target: results in a `Research` schema, weights as rows, one `Run` row tying the
 
 **Measured gotchas**
 
-- **Payload size binds.** A full 11-year H1 run is roughly 34 MB of JSON across about ten series, some 68k points each. Thin to about 2k points a series (roughly 4 MB) before shipping to a browser; over 8 MB wedges the Dash dev server. **Decimation must use one shared time grid** or cross-pane crosshair lookups break (5.4).
+- **Payload size binds.** A full 11-year H1 run is roughly 34 MB of JSON across about ten series, some 68k points each. Over 8 MB wedges the Dash dev server; a report is thinned to about 6 MB, on one shared time grid, or cross-pane crosshair lookups break (`PointAPI.thin`).
 - `Net.csv` is 90 metric rows by 6 value columns, label column `Statistical Metrics`, and historical files drift (`Annualised` against `Annualized`). **Key by normalised label, never row index.**
 - Cancel and finish race: the Runner must reload before writing terminal state.
 - PID reuse: guard reaping with `psutil.Process(pid).create_time() <= StartedAt + grace`. Never kill on a reap, only mark.
@@ -314,10 +314,6 @@ A DB read once 5.0 lands, never re-parsing each run's stored artifacts.
 ### 5.3 Signal and plot refactor
 
 Direction and Volume signal on the Strategy **base** class; thresholds default **off** and one-sided capable; eight toggleable lines; `Parameter` returns None for a missing key; a `--plot` hardcode audit; optional markers and a deal map. **Land it as a no-op first, prove the suite and the goldens, then tune the bounds.**
-
-### 5.4 Payload thinning on one shared time grid
-
-5.0's payload gotcha; what makes an 11-year H1 run openable in a browser at all.
 
 ### 5.5 iPad pass
 

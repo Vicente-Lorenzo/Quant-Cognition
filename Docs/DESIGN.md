@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, names decided 2026-12-18, approved 2026-12-21, reviewed against the code, measurements and other systems on 2026-12-22 (sections 3, 5, 6, 8 and 10 changed). **Status: nothing here is built.** Once built, its facts move to `ARCHITECTURE.md` and this file is deleted.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, names decided 2026-12-18, approved 2026-12-21, reviewed against the code, measurements and other systems on 2026-12-22 (sections 3, 5, 6, 8 and 10 changed). **Status: steps 1 and 2 are built** (section 10). What is built moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted at the end.
 
 ## 1. The classes
 
@@ -53,49 +53,12 @@ Mandates:
 
 ## 3. Any bar, any mix
 
-Every bar is a slice of the tick tape, so every kind of bar is one more way to cut it. Nothing else in the engine knows which kind it is.
+Offline every bar and every mix run, in a backtest, an optimization and a learning run (`ARCHITECTURE.md`: `Library/Market`, the strategy definition). Left for live:
 
-| Kind | Names | A bar ends | Where the count starts |
-|---|---|---|---|
-| Time | `M1`, `M7`, `M30`, `M45`, `H1`, `H4`, `D1`, `W1`, `MN1` (monthly), any count | At its boundary | The New York 17:00 day, as today |
-| Tick | `T10`, `T40`, `T1000`, any count | After N ticks | Again at each 17:00 New York |
-| Renko | `R5`, `R10`, any size in pips | When the bid has moved one box, or two boxes to turn | Box levels are multiples of the box. A read follows every state the past could have left and gives bricks only once they agree, about three bricks in, so any start gives the same ones (300 starts, none wrong; dropping only the first brick was wrong on 21) |
-
-- **The start must not depend on where the reading starts,** or a warm-up, a fold, a restart and a live run each see other bars. Today's tick bars fail this: read 7 ticks later, a year's first 20,000 `T10` bars share none.
-- **One clock, made of every market's bars.** The moments of a run are all the ticks at which some market's bar becomes known, merged. At each one the engine applies every bar that ended, then lets the machines decide once. `_nests_`, "the run's timeframe is the finest" and "a tick market runs alone" go away, and so does the difference between the executed market and the others.
-- **When a bar becomes known,** the same live and offline: a time or tick bar at the first tick after it, as cTrader does; a Renko brick at the tick that completes it. The decision is filled at that tick's real price. One jump may complete several bricks: all are applied, then one decision.
-- **What the strategy reads and what the engine uses are separate.** A brick's open and close are its box levels, its high and low the prices really traded. Fills, stops, marks and equity always use real ticks, so a Renko backtest cannot earn prices that never traded, the usual trap of Renko results.
 - **Live:** time bars come from cTrader, checked equal to ours; one cTrader does not offer (`M90`) is made from its `M1` bars. Tick and Renko bars are built by our own rule in the Connector, seeded from the warm-up, because users report that cTrader's live and backtest bricks differ. `M7`, `D2` and `D3` are compared with cTrader's before they are allowed.
-- **To measure on demo:** the live feed may count ticks differently from the stored tape. Restarting tick bars each day keeps such a difference within one day; Renko does not depend on the count.
-- **Optimization** can search the bar itself (`M30` against `R10`), since the markets are already a searched section; each kind tried counts as a trial. **Learning** gains several markets.
-
-### Computed once, revealed by a cursor
-
-Today every closed bar copies a row of 154 columns, streams each indicator, and holds each bar as objects. A backtest knows the whole tape, so instead:
-
-- **Columns** are cut from the tape only when something reads them, once, and shared by every mandate, the portfolio and every candidate of an optimization.
-- **Indicators** are computed over the whole run in one pass, once per market, indicator and settings. An indicator without a fast pass is streamed once, as today, so a new one works at once.
-- **One cursor per market** moves forward; every series and indicator reads up to it and nothing after it, so the future cannot be read, not even through a whole frame. Live keeps streaming.
-- **The engine and the book read plain numbers.** A bar becomes an object only when a strategy asks for one: a first try that built objects on demand was slower than today.
-- **A market no machine listens to sends no event,** and is still up to date when read.
-- **Charts are thinned** to what a screen can show; tables, exports and statistics keep every bar.
-
-This replaces Learning's own frozen indicators, so the two ways become one and that code goes.
-
-| Measured 2026-12-22, exports byte-identical | Today | Prototype |
-|---|---|---|
-| EURUSD H1, 2023: the trading loop | 2.70 s | 1.48 s |
-| EURUSD M1, a month: loading | 6.1 s | 0.8 s |
-| EURUSD M1, a month: the trading loop | 204 µs a bar | 142 µs, 40 of them the test strategy's own |
-| One indicator, one bar (SMA, EMA, ATR: identical to the last bit) | 59-123 µs | 0.1-0.3 µs |
-| Cutting a year (22.4 M ticks) into bars, from `D1` to `T10` | 0.2-1.0 s | the same code |
-| Cutting a year into Renko, 1 to 20 pips | none | 0.8-2.5 s, equal to a plain loop over every tick on the two sizes compared |
-| The merged clock of a year: `M30` with `M45` · `H1` with `T10` | refused | 0.7 s · 2.9 s |
-| `T10` as the run's timeframe | refused | 2.2 M bars a year, estimated at about 4 minutes plus the strategy's own time |
-
-- One market's clock is exactly its own bars, and a nested mix's exactly the finest timeframe's, both checked, which is why the goldens should not move.
-- Memory today is about 25 KB a bar, so a year of `T10` would need more than 50 GB; the aim is under 1 KB.
-- **No compiled code and no new package:** the measured gains come from doing the work once.
+- **When a bar becomes known** is the same as offline, and the order fills at that tick's real price. One jump may complete several bricks: all are applied, then one decision.
+- **The refusals left in `RealtimeAPI._declare_` go,** and with them `_nests_`.
+- **To measure on demo:** the live feed may count ticks differently from the stored tape. Tick bars start again each day, which keeps such a difference within one day; Renko does not depend on the count.
 
 ## 4. Talking
 
@@ -227,8 +190,6 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 
 | Step | What | Proof |
 |---|---|---|
-| 1 | The names | Goldens identical |
-| 2 | The core of section 3 for one strategy: columns, cursor, indicators in one pass, the merged clock, tick and Renko bars, thinned charts | Goldens identical; every indicator's pass equals its stream to the last bit; a tape cut at any moment gives the same bars; reading past the cursor is impossible; the slow full walk gives the same fills; the speeds above |
 | 3 | The mirror: hard limits offline with the new ones, ticks and bar opens, each event's own state, the test that compares both engines, the demo difference | The same sequence gives the same answers in both engines |
 | 4 | Several strategies in one backtest: the file, read products, the portfolio's own markets, prices read once | One mandate equals today's run byte for byte; mandates that do not interact equal their single runs, trade for trade; the books add up to the cent |
 | 5 | Talking and control: the view, messages, answers told, weights, suspend, the decision log, the mandate report | Random runs with fixed seeds: two runs are identical, and nothing leaves without the portfolio and the limits |

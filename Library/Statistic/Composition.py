@@ -124,10 +124,10 @@ def walkforward(folds: list, elected: list = MISSING) -> tuple[list, list]:
     """
     curve, marks = stitch(folds)
     if not curve: return [], []
-    series = [SeriesAPI(key="rolling", name="Rolling Refit", color="equity", width=2, data=PointAPI.line(curve))]
+    series = [SeriesAPI(key="rolling", name="Rolling Refit", color="equity", width=2, data=PointAPI.line(PointAPI.thin(curve)))]
     opening, closing = PointAPI.epoch(curve[0][0]), PointAPI.epoch(curve[-1][0])
     held = [(stamp, value) for stamp, value in (elected or []) if opening <= PointAPI.epoch(stamp) <= closing]
-    if held: series.append(SeriesAPI(key="elected", name="Elected Model", color="band", width=2, data=PointAPI.line(PointAPI.rebase(held))))
+    if held: series.append(SeriesAPI(key="elected", name="Elected Model", color="band", width=2, data=PointAPI.line(PointAPI.thin(PointAPI.rebase(held)))))
     pane = PaneAPI(id="walkforward", title="Walk-Forward · Each Fold Out of Sample (rebased 100)", flex=20, format=FormatType.Value, datum=100.0, series=series)
     return [pane], [SheetAPI.records("Folds", marks, key="Fold")]
 
@@ -406,7 +406,7 @@ def searchspace(*, workspace: WorkspaceAPI, journal: list, folds: list, elected:
 def backtest(*, title: str, description: str = None, currency: str = "", anchor=MISSING,
              bars: list, equity: list, balance: list, signals=(), trades=(),
              benchmarks: dict = MISSING, directional: tuple = MISSING, volumetric: tuple = MISSING, sheets: dict = MISSING, excursions: list = MISSING,
-             markers: bool = False, dealmap: bool = True, deals: int = 400, rows: int = 500) -> WorkspaceAPI:
+             markers: bool = False, dealmap: bool = True, deals: int = 400, rows: int = 500, points: int = 10_000) -> WorkspaceAPI:
     """Builds the workspace of one backtest: price with trade markers, signals, balance and equity, drawdown, growth against benchmarks, rolling statistics and the tables.
 
     Args:
@@ -428,11 +428,17 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
         dealmap: Whether the deal lines are shown by default.
         deals: The most deals drawn.
         rows: The most rows kept per sheet.
+        points: The most moments drawn; the charts of a longer run keep the extremes of the moments between them, and the tables stay whole.
 
     Returns:
         The workspace.
     """
-    spine = [bar[0] for bar in bars]
+    spine, drawn = [bar[0] for bar in bars], PointAPI.bunch(bars, points)
+
+    def curve(series: list) -> list:
+        """Builds the line of a series on the spine, at the moments drawn."""
+        return PointAPI.line(PointAPI.thin(PointAPI.conform(series, spine), points))
+
     spans = {str(uid): SpanAPI(direction=direction, entry=entry, exit=exit, entryPrice=entry_price, exitPrice=exit_price, net=net)
              for uid, direction, entry, exit, entry_price, exit_price, net in trades if uid is not None and entry is not None}
     stamps = []
@@ -469,10 +475,10 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
             if lower is not None: lines.append(LineAPI(price=float(lower), title=f"Sell {kind}", color=color))
         return lines
 
-    traded = PointAPI.volumes(bars)
-    price = [SeriesAPI(key="candles", name="Candles", kind=SeriesType.Candlestick, color="up", data=PointAPI.candles(bars), markers=stamps),
+    traded = PointAPI.volumes(drawn)
+    price = [SeriesAPI(key="candles", name="Candles", kind=SeriesType.Candlestick, color="up", data=PointAPI.candles(drawn), markers=stamps),
              SeriesAPI(key="close", name="Close", kind=SeriesType.Line, color="secondary", width=2, visible=False,
-                       data=PointAPI.line([(bar[0], bar[4]) for bar in bars]))]
+                       data=PointAPI.line([(bar[0], bar[4]) for bar in drawn]))]
     if traded:
         price.append(SeriesAPI(key="traded", name="Volume", kind=SeriesType.Histogram, color="traded", axis=AxisType.Left,
                                toggle=True, visible=True, data=traded))
@@ -480,10 +486,10 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
                      underlay={"top": 0.78, "bottom": 0.0} if traded else None, series=price)]
 
     if signals:
-        direction = PointAPI.line(PointAPI.conform([(stamp, signal) for stamp, signal, _, _, _ in signals], spine))
-        delta = PointAPI.line(PointAPI.conform([(stamp, value) for stamp, _, value, _, _ in signals], spine))
-        volume = PointAPI.line(PointAPI.conform([(stamp, value) for stamp, _, _, value, _ in signals], spine))
-        shift = PointAPI.line(PointAPI.conform([(stamp, value) for stamp, _, _, _, value in signals], spine))
+        direction = curve([(stamp, signal) for stamp, signal, _, _, _ in signals])
+        delta = curve([(stamp, value) for stamp, _, value, _, _ in signals])
+        volume = curve([(stamp, value) for stamp, _, _, value, _ in signals])
+        shift = curve([(stamp, value) for stamp, _, _, _, value in signals])
         entries = thresholds(directional)
         panes.append(PaneAPI(id="signal", title="Direction", flex=13, format=FormatType.Signal, bound=PointAPI.bound(direction, entries),
                              margins={"top": 0.16, "bottom": 0.16}, lines=entries, datum=0.0, series=[
@@ -496,8 +502,8 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
             SeriesAPI(key="vdelta", name="Volume Delta", kind=SeriesType.Histogram, color="short", axis=AxisType.Left, toggle=True, visible=True, data=shift)]))
 
     accounts = [series for series in (
-        SeriesAPI(key="balance", name="Balance", color="balance", width=2, data=PointAPI.line(PointAPI.conform(balance, spine))),
-        SeriesAPI(key="equity", name="Equity", color="equity", width=2, data=PointAPI.line(PointAPI.conform(equity, spine)))) if series.data]
+        SeriesAPI(key="balance", name="Balance", color="balance", width=2, data=curve(balance)),
+        SeriesAPI(key="equity", name="Equity", color="equity", width=2, data=curve(equity))) if series.data]
     if accounts:
         opening = balance[0][1] if balance else (equity[0][1] if equity else None)
         panes.append(PaneAPI(id="accounts", title=f"Balance & Equity ({currency})" if currency else "Balance & Equity", flex=17, format=FormatType.Value, datum=opening, series=accounts))
@@ -506,19 +512,19 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
     if depths or rises:
         swings = [series for series in (
             SeriesAPI(key="underwater", name="Drawdown", color="short", width=2,
-                      data=PointAPI.line(PointAPI.conform(depths, spine))),
+                      data=curve(depths)),
             SeriesAPI(key="overwater", name="Runup", color="up", width=2,
-                      data=PointAPI.line(PointAPI.conform(rises, spine)))) if series.data]
+                      data=curve(rises))) if series.data]
         panes.append(PaneAPI(id="underwater", title="Drawdown & Runup (%) · Bar Close", flex=16,
                              format=FormatType.Percent, datum=0.0, series=swings))
 
     growth = []
     if equity: growth.append(SeriesAPI(key="strategy", name="Strategy", color="equity", width=2,
-                                       data=PointAPI.line(PointAPI.conform(PointAPI.rebase(equity, anchor), spine))))
+                                       data=curve(PointAPI.rebase(equity, anchor))))
     for index, (name, series) in enumerate((benchmarks or {}).items()):
         if not series: continue
         growth.append(SeriesAPI(key=f"benchmark{index}", name=name, color=f"benchmark{index % 4}", width=2,
-                                data=PointAPI.line(PointAPI.conform(PointAPI.rebase(series, anchor), spine))))
+                                data=curve(PointAPI.rebase(series, anchor))))
     if growth: panes.append(PaneAPI(id="growth", title="Growth vs Benchmarks (rebased 100)", flex=20, format=FormatType.Value, datum=100.0, series=growth))
 
     tables = []
@@ -540,14 +546,14 @@ def backtest(*, title: str, description: str = None, currency: str = "", anchor=
 
     sharpes, volatilities = rolling(equity)
     if sharpes:
-        trailing = [SeriesAPI(key="rsharpe", name="Rolling Sharpe Ratio", color="equity", width=2, data=PointAPI.line(PointAPI.conform(sharpes, spine))),
+        trailing = [SeriesAPI(key="rsharpe", name="Rolling Sharpe Ratio", color="equity", width=2, data=curve(sharpes)),
                     SeriesAPI(key="rvol", name="Rolling Volatility (%)", color="band", width=2, axis=AxisType.Left,
-                              data=PointAPI.line(PointAPI.conform(volatilities, spine)))]
+                              data=curve(volatilities))]
         for index, (name, series) in enumerate((benchmarks or {}).items()):
             betas = covariant(equity, series)
             if not betas: continue
             trailing.append(SeriesAPI(key=f"rbeta{index}", name=f"Rolling Beta vs {name}", color=f"benchmark{index % 4}", width=2,
-                                      axis=AxisType.Left, data=PointAPI.line(PointAPI.conform(betas, spine))))
+                                      axis=AxisType.Left, data=curve(betas)))
         panes.append(PaneAPI(id="rolling", title="Rolling Sharpe Ratio · Volatility · Beta (63 bar window)", flex=15, format=FormatType.Value, datum=0.0, series=trailing))
 
     spread = distribution(equity)

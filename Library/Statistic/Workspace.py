@@ -6,6 +6,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from operator import itemgetter
 from typing import Any
 from typing_extensions import Self
 
@@ -174,78 +175,61 @@ class PointAPI:
         return max(extremes) or None if extremes else None
 
     @staticmethod
-    def merge(bucket: list, stamp: int) -> dict:
-        """Collapses the points of one bucket to a single point.
+    def _stretches_(total: int, budget: int) -> list:
+        """Cuts the rows between the first and the last into equal stretches of at least two, each drawn as two moments.
 
         Args:
-            bucket: Points that are all candles or all values.
-            stamp: The time of the result.
+            total: The number of rows, more than the budget.
+            budget: The most rows to keep, at least 4.
 
         Returns:
-            A candle covering the bucket (first open, highest high, lowest low, last close), or the value of the largest magnitude.
+            The start, the middle and the end of every stretch.
         """
-        if "close" in bucket[0]:
-            return {"time": stamp, "open": bucket[0]["open"], "high": max(entry["high"] for entry in bucket),
-                    "low": min(entry["low"] for entry in bucket), "close": bucket[-1]["close"]}
-        values = [entry["value"] for entry in bucket if entry.get("value") is not None]
-        return {"time": stamp, "value": max(values, key=abs) if values else None}
+        inner, count = total - 2, (budget - 2) // 2
+        edges = [1 + index * inner // count for index in range(count + 1)]
+        return [(start, (start + stop) // 2, stop) for start, stop in zip(edges, edges[1:])]
 
     @classmethod
-    def regrid(cls, points: list, grid: list) -> list:
-        """Reduces points onto a coarser grid of timestamps.
+    def thin(cls, rows: list, budget: int = 10_000) -> list:
+        """Thins a series to what a screen can show without losing a peak or a trough.
+
+        The first and the last row stay. Every stretch between them keeps its lowest and highest value, in the order they happened, at its start and its middle,
+        so the series sampled on one spine and the bars of `bunch` stay on the same moments.
 
         Args:
-            points: Points sorted by time.
-            grid: The sorted bucket start times.
+            rows: Pairs of timestamp and value (None where there is none), one for each moment of the spine.
+            budget: The most rows to keep, at least 4.
 
         Returns:
-            One merged point per non-empty bucket; the points unchanged when either input is empty.
+            The kept pairs; the rows themselves when they are within the budget.
         """
-        if not points or not grid: return points
-        reduced, index, total = [], 0, len(points)
-        for position, stamp in enumerate(grid):
-            stop = grid[position + 1] if position + 1 < len(grid) else float("inf")
-            bucket = []
-            while index < total and points[index]["time"] < stop:
-                if points[index]["time"] >= stamp: bucket.append(points[index])
-                index += 1
-            if bucket: reduced.append(cls.merge(bucket, stamp))
-        return reduced
+        if len(rows) <= budget: return rows
+        kept = [rows[0]]
+        for start, middle, stop in cls._stretches_(len(rows), budget):
+            valued = [row for row in rows[start:stop] if row[1] is not None]
+            if valued: first, second = sorted((min(valued, key=itemgetter(1)), max(valued, key=itemgetter(1))), key=itemgetter(0))
+            else: first = second = rows[start]
+            kept += (rows[start][0], first[1]), (rows[middle][0], second[1])
+        return [*kept, rows[-1]]
 
     @classmethod
-    def decimate(cls, points: list, budget: int) -> list:
-        """Thins points to about a budget by regridding them on evenly spaced points of their own.
+    def bunch(cls, bars: list, budget: int = 10_000) -> list:
+        """Thins bar rows to what a screen can show, each kept bar covering the ones up to the next.
 
         Args:
-            points: Points sorted by time.
-            budget: The most points to keep; zero or less keeps all.
-        """
-        if budget <= 0 or len(points) <= budget: return points
-        stride = len(points) / float(budget)
-        return cls.regrid(points, [points[int(position * stride)]["time"] for position in range(budget)])
-
-    @classmethod
-    def thin(cls, payload: dict, budget: int) -> dict:
-        """Thins every series of a payload onto one shared grid of at most a budget of timestamps.
-
-        A shared grid keeps the panes aligned on the same timestamps; the payload is changed in place.
-
-        Args:
-            payload: The payload with `panes` (and optionally `timeline`).
-            budget: The most timestamps to keep; zero or less keeps all.
+            bars: Rows of time, open, high, low and close, with the open's time and the volume when present.
+            budget: The most bars to keep, at least 4.
 
         Returns:
-            The same payload.
+            The bars, on the moments `thin` keeps; the rows themselves when they are within the budget.
         """
-        panes = payload.get("panes", [])
-        stamps = sorted({point["time"] for pane in panes for series in pane.get("series", []) for point in series.get("data", [])})
-        if budget <= 0 or len(stamps) <= budget: return payload
-        stride = len(stamps) / float(budget)
-        grid = [stamps[int(position * stride)] for position in range(budget)]
-        for pane in panes:
-            for series in pane.get("series", []): series["data"] = cls.regrid(series.get("data", []), grid)
-        if "timeline" in payload: payload["timeline"] = [{"time": stamp} for stamp in grid]
-        return payload
+        if len(bars) <= budget: return bars
+        def cover(covered: list) -> tuple:
+            """Joins consecutive bars into one."""
+            first = covered[0]
+            return first[0], first[1], max(bar[2] for bar in covered), min(bar[3] for bar in covered), covered[-1][4], *first[5:6], *([sum(bar[6] or 0 for bar in covered)] if len(first) > 6 else ())
+        halves = [half for start, middle, stop in cls._stretches_(len(bars), budget) for half in ((start, middle), (middle, stop))]
+        return [bars[0], *(cover(bars[start:stop]) for start, stop in halves), bars[-1]]
 
     @classmethod
     def decimal(cls, value: float) -> str:
@@ -380,15 +364,6 @@ class SeriesAPI(SpecAPI):
     toggle: bool = False
     visible: bool = True
     markers: list = field(default_factory=list)
-
-    def decimate(self, budget: int) -> Self:
-        """Thins the series' own points to about a budget.
-
-        Returns:
-            The series itself.
-        """
-        self.data = PointAPI.decimate(self.data, budget)
-        return self
 
     def payload(self) -> dict:
         """Renders the series with its type and axis as text and without the unset fields."""
