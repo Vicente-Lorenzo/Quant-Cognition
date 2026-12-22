@@ -46,7 +46,7 @@ def test_a_long_name_with_a_count_reads_in_its_own_unit():
     """cTrader's long names keep their unit: three months are not three minutes."""
     assert [TimeframeAPI.normalize(name) for name in ("Minute30", "Hour4", "Day2", "Tick10", "MONTH3", "3MONTHS", "2 weeks")] == ["M30", "H4", "D2", "T10", "MN3", "MN3", "W2"]
 
-@pytest.mark.parametrize("name", ["MH1", "HM5", "TT5", "Renko10", "Range10", "HeikinHour4", "X9", "H4M", "4H4", "M0", "later"])
+@pytest.mark.parametrize("name", ["MH1", "HM5", "TT5", "Range10", "HeikinHour4", "X9", "H4M", "4H4", "M0", "later"])
 def test_an_unknown_timeframe_is_refused(name):
     """A name that is no timeframe is refused, never read as the nearest unit."""
     assert TimeframeAPI.normalize(name) == name.upper()
@@ -80,6 +80,15 @@ def test_timeframe_tick_inference():
     assert tf.IsTick is True
     assert tf.Minutes is None
     assert tf.Seconds is None
+
+def test_a_renko_timeframe_has_a_box_and_no_duration():
+    """A Renko name reads as unit `R` with its box in pips, has no length in time and sorts between ticks and time."""
+    assert [TimeframeAPI.normalize(name) for name in ("Renko10", "R10", "10R", "renko")] == ["R10", "R10", "R10", "R1"]
+    renko = TimeframeAPI(UID="Renko10")
+    assert (renko.UID, renko.Unit, renko.Value, renko.Name) == ("R10", "R", 10, "Renko10") and renko.IsRenko and not renko.IsTick
+    assert renko.Hours is None and renko.Minutes is None and renko.Seconds is None
+    assert TimeframeAPI(UID="T1000") < TimeframeAPI(UID="R1") < renko < TimeframeAPI(UID="S1")
+    assert not TimeframeAPI(UID="M1").IsRenko
 
 def test_timeframe_comparison():
     """Timeframe comparison."""

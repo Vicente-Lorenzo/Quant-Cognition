@@ -74,7 +74,7 @@ class Timeframe(str, EnumerationAPI):
 
 @dataclass
 class TimeframeAPI(UniverseAPI):
-    """A timeframe row: a unit and a count, such as `H4`, comparable by length.
+    """A timeframe row: a unit and a count, such as `H4`, comparable by length; for Renko (`R10`) the count is the box in pips.
 
     Args:
         UID: The code; spelled in its canonical form.
@@ -83,11 +83,12 @@ class TimeframeAPI(UniverseAPI):
         Value: The count; inferred from the code.
     """
 
-    _UNIT_MAP_ = {"T": "Tick", "S": "Second", "M": "Minute", "H": "Hour", "D": "Day", "W": "Week", "MN": "Month", "Y": "Year"}
+    _UNIT_MAP_ = {"T": "Tick", "R": "Renko", "S": "Second", "M": "Minute", "H": "Hour", "D": "Day", "W": "Week", "MN": "Month", "Y": "Year"}
     _MINUTES_MAP_ = {"S": 1 / 60, "M": 1, "H": 60, "D": 1440, "W": 10080, "MN": 43200, "Y": 525600}
     _NAME_TO_UNIT_ = {v: k for k, v in _UNIT_MAP_.items()}
     _WORDS_ = {
         "T": "T", "TICK": "T", "TICKS": "T",
+        "R": "R", "RENKO": "R",
         "S": "S", "SEC": "S", "SECS": "S", "SECOND": "S", "SECONDS": "S", "SECONDLY": "S",
         "M": "M", "MIN": "M", "MINS": "M", "MINUTE": "M", "MINUTES": "M", "MINUTELY": "M",
         "H": "H", "HR": "H", "HRS": "H", "HOUR": "H", "HOURS": "H", "HOURLY": "H",
@@ -96,7 +97,7 @@ class TimeframeAPI(UniverseAPI):
         "MN": "MN", "MONTH": "MN", "MONTHS": "MN", "MONTHLY": "MN",
         "Y": "Y", "YEAR": "Y", "YEARS": "Y", "YEARLY": "Y"
     }
-    _UID_PATTERN_ = re.compile(r"^(T|S|MN|M|H|D|W|Y)([1-9]\d*)$")
+    _UID_PATTERN_ = re.compile(r"^(T|R|S|MN|M|H|D|W|Y)([1-9]\d*)$")
     _ALIAS_UID_PATTERN_ = re.compile(r"^(\d*)\s*([A-Z]+)\s*(\d*)$")
 
     Table: ClassVar[str] = "Timeframe"
@@ -192,19 +193,19 @@ class TimeframeAPI(UniverseAPI):
 
     @property
     def Hours(self) -> Union[float, None]:
-        """The length in hours, None for ticks."""
+        """The length in hours, None for ticks and Renko."""
         minutes = self.Minutes
         return minutes / 60 if minutes is not None else None
 
     @property
     def Minutes(self) -> Union[float, None]:
-        """The length in minutes, None for ticks or an unknown unit."""
-        if self.Value is None or self.Unit is None or self.Unit == "T": return None
+        """The length in minutes, None for ticks, Renko or an unknown unit."""
+        if self.Value is None or self.Unit is None or self.Unit in ("T", "R"): return None
         return self.Value * TimeframeAPI._MINUTES_MAP_.get(self.Unit, 1)
 
     @property
     def Seconds(self) -> Union[float, None]:
-        """The length in seconds, None for ticks."""
+        """The length in seconds, None for ticks and Renko."""
         minutes = self.Minutes
         return minutes * 60 if minutes is not None else None
 
@@ -213,32 +214,38 @@ class TimeframeAPI(UniverseAPI):
         """True when the unit is the tick."""
         return self.Unit == "T"
 
+    @property
+    def IsRenko(self) -> bool:
+        """True when a bar is a Renko brick, whose count is its box in pips."""
+        return self.Unit == "R"
+
     def _rank_(self) -> tuple[int, float]:
-        """Returns the sort key: ticks first by count, then the other units by length in seconds."""
+        """Returns the sort key: ticks first by count, then Renko by box, then the other units by length in seconds."""
         if self.IsTick: return 0, float(self.Value or 1)
-        return 1, float(self.Seconds or 0.0)
+        if self.IsRenko: return 1, float(self.Value or 1)
+        return 2, float(self.Seconds or 0.0)
 
     def __eq__(self, other: object) -> bool:
-        """Compares by length; ticks come before every timed frame."""
+        """Compares by length; ticks, then Renko, come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() == other._rank_()
 
     def __lt__(self, other: object) -> bool:
-        """Compares by length; ticks come before every timed frame."""
+        """Compares by length; ticks, then Renko, come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() < other._rank_()
 
     def __le__(self, other: object) -> bool:
-        """Compares by length; ticks come before every timed frame."""
+        """Compares by length; ticks, then Renko, come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() <= other._rank_()
 
     def __gt__(self, other: object) -> bool:
-        """Compares by length; ticks come before every timed frame."""
+        """Compares by length; ticks, then Renko, come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() > other._rank_()
 
     def __ge__(self, other: object) -> bool:
-        """Compares by length; ticks come before every timed frame."""
+        """Compares by length; ticks, then Renko, come before every timed frame."""
         if not isinstance(other, TimeframeAPI): return NotImplemented
         return self._rank_() >= other._rank_()

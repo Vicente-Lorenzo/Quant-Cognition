@@ -50,8 +50,52 @@ def _stamped_(tape: TapeAPI, bars) -> list:
         tape: The tape the bars index.
         bars: The bars.
     """
-    indexes = [name for name in bars.columns if name not in ("Timestamp", "Volume", "Gap")]
-    return bars.with_columns([pl.Series(name, tape.Stamps[bars[name].to_numpy()], dtype=pl.Int64) for name in indexes]).drop("Gap").rows()
+    indexes = [name for name in bars.columns if name not in ("Timestamp", "Volume", "Gap", "Known", "OpenLevel", "CloseLevel")]
+    return bars.with_columns([pl.Series(name, tape.Stamps[bars[name].to_numpy()], dtype=pl.Int64) for name in indexes]).drop("Gap", "Known").rows()
+
+def _walk_(size: int = 6000, seed: int = 4) -> TapeAPI:
+    """Builds a tape of one tick a second whose bid wanders in whole points and now and then jumps by up to forty pips.
+
+    Args:
+        size: The ticks.
+        seed: The seed of the walk.
+    """
+    random = np.random.default_rng(seed)
+    points = 110_000 + (random.integers(-6, 7, size) + np.where(random.random(size) < 0.004, random.integers(-400, 401, size), 0)).cumsum()
+    bids, asks = points / 100_000, (points + random.integers(1, 9, size)) / 100_000
+    stamps = datetime_to_epoch(datetime(2024, 3, 5)) + 1000 * np.arange(size, dtype=np.int64)
+    return TapeAPI(Security=1, Stamps=stamps, Asks=asks, Bids=bids, Volumes=np.ones(size), Bounds=(datetime_to_epoch(datetime(2024, 2, 1)), datetime_to_epoch(datetime(2024, 4, 1))))
+
+def _bricks_(tape: TapeAPI, box: int) -> list:
+    """Cuts Renko bricks by a plain loop over every tick: the opening tick, the completing tick and the two levels in points.
+
+    Args:
+        tape: The tape.
+        box: The box in points.
+    """
+    points = [round(bid * 100_000) for bid in tape.Bids.tolist()]
+    level, side, start, bricks = points[0] // box * box, 0, 0, []
+    for index, point in enumerate(points):
+        while True:
+            if side >= 0 and point >= level + box: opening, side = level, 1
+            elif side <= 0 and point <= level - box: opening, side = level, -1
+            elif side > 0 and point <= level - 2 * box: opening, side = level - box, -1
+            elif side < 0 and point >= level + 2 * box: opening, side = level + box, 1
+            else: break
+            level = opening + side * box
+            bricks.append((min(start, index), index, opening, level))
+            start = index + 1
+    return bricks
+
+def _cut_(tape: TapeAPI, uid: str) -> list:
+    """Gives the bricks of a tape as `_bricks_` does.
+
+    Args:
+        tape: The tape.
+        uid: The timeframe.
+    """
+    bars = tape.bars(TimeframeAPI(UID=uid), pip=0.0001)
+    return list(zip(bars["Open"], bars["Close"], [round(level * 100_000) for level in bars["OpenLevel"]], [round(level * 100_000) for level in bars["CloseLevel"]]))
 
 def test_a_read_is_exact_and_ordered_on_one_connection_or_many(stored):
     """A read returns the same ordered ticks on one connection as on several."""
@@ -252,26 +296,82 @@ def test_tick_bars_do_not_depend_on_where_the_read_starts():
     whole, part = (each.bars(TimeframeAPI(UID="T10")).filter(pl.col("Timestamp") >= second) for each in (tape, later))
     assert whole.height > 30 and _stamped_(tape, whole) == _stamped_(later, part)
 
-@pytest.mark.parametrize("uid", ["T10", "H1", "D1"])
+@pytest.mark.parametrize("uid", ["T10", "R1", "H1", "D1"])
 def test_a_tape_cut_at_any_tick_keeps_the_bars_complete_there(uid):
     """The bars complete at a moment are the same whether or not the ticks after it are known."""
     tape, timeframe = _week_(), TimeframeAPI(UID=uid)
-    whole = tape.bars(timeframe)
+    whole = tape.bars(timeframe, pip=0.0001)
     for cut in np.random.default_rng(1).integers(1, tape.Stamps.size, 200).tolist():
         moment = epoch_to_datetime(int(tape.Stamps[cut]))
         known = tape.slice(0, cut - 1)
-        bars = known.bars(timeframe)
+        bars = known.bars(timeframe, pip=0.0001)
         complete = bars.filter(known.settled(bars, timeframe, moment))
         assert complete.rows() == whole.filter(tape.settled(whole, timeframe, moment)).rows() == whole.head(complete.height).rows()
 
-@pytest.mark.parametrize("uid, first", [("T10", 7), ("H1", 8), ("D1", 11)])
+@pytest.mark.parametrize("uid, first", [("T10", 7), ("R1", 7), ("H1", 8), ("D1", 11)])
 def test_a_run_and_the_bars_before_it_meet_without_a_gap_or_a_repeat(uid, first):
     """Whatever moment a run starts at, the bars before it and the bars of the run are the tape's bars, each once."""
     tape, timeframe = _week_(), TimeframeAPI(UID=uid)
-    whole, stop = _stamped_(tape, tape.bars(timeframe)), datetime(2024, 3, 14, 21)
+    whole, stop = _stamped_(tape, tape.bars(timeframe, pip=0.0001)), datetime(2024, 3, 14, 21)
     for start in np.random.default_rng(2).integers(datetime_to_epoch(datetime(2024, 3, first)), datetime_to_epoch(datetime(2024, 3, 14)), 60).tolist():
         start = epoch_to_datetime(start)
-        history, prior = TapeAPI.before(None, 1, timeframe, start, 3, shelf=tape)
-        run, bars = TapeAPI.span(None, 1, timeframe, start, stop, shelf=tape)
+        history, prior = TapeAPI.before(None, 1, timeframe, start, 3, shelf=tape, pip=0.0001)
+        run, bars = TapeAPI.span(None, 1, timeframe, start, stop, shelf=tape, pip=0.0001)
         joined = _stamped_(history, prior) + _stamped_(run, bars)
         assert prior.height == 3 and joined == whole[-len(joined):]
+
+@pytest.mark.parametrize("pips", [2, 10])
+def test_bricks_equal_a_plain_loop(pips):
+    """Bricks have the ticks and the levels of a loop over every tick, through turns and through jumps of several boxes."""
+    tape = _walk_()
+    expected, bricks = _bricks_(tape, pips * 10), _cut_(tape, f"R{pips}")
+    assert len(bricks) >= len(expected) - 6 and bricks == expected[-len(bricks):]
+    assert any(first[1] == second[1] for first, second in zip(bricks, bricks[1:])) and len({close > opening for _, _, opening, close in bricks}) == 2
+
+def test_bricks_do_not_depend_on_where_the_read_starts():
+    """A read that starts at any tick cuts the bricks of the whole tape, less the few it cannot know yet."""
+    tape = _walk_()
+    whole, given = _cut_(tape, "R2"), []
+    for start in np.random.default_rng(6).integers(1, 4000, 100).tolist():
+        part = [(opening + start, close + start, *levels) for opening, close, *levels in _cut_(tape.slice(start, tape.Stamps.size - 1), "R2")]
+        assert part == whole[-len(part):]
+        # Counted in ticks that complete bricks, since one jump completes many
+        given.append(len({close for _, close, *_ in whole if close >= start} - {close for _, close, *_ in part}))
+    assert max(given) <= 6
+
+def test_a_read_that_starts_inside_a_pullback_adds_no_brick():
+    """A price that falls back less than two boxes and rises again draws no brick, and a read that starts at its low draws none either."""
+    path = [0, 10, 20, 30, 40, 50, 60, 45, 50, 60, 70, 80, 90, 100]
+    tape = _tape_(*((datetime(2024, 3, 5, 0, 0, second), 1.1003 + points / 100_000, 1.1 + points / 100_000) for second, points in enumerate(path)))
+    whole, part = _cut_(tape, "R1"), _cut_(tape.slice(7, len(path) - 1), "R1")
+    assert [level for *_, level in whole][-4:] == [110_070, 110_080, 110_090, 110_100] and len(part) > 0
+    assert [(opening + 7, close + 7, *levels) for opening, close, *levels in part] == whole[-len(part):]
+
+def test_a_turn_takes_two_boxes():
+    """After a rise, a fall of one box draws nothing and a fall of two draws the first brick down, one box long."""
+    path = [0, 100, 200, 300, 400, 500, 401, 301, 300]
+    tape = _tape_(*((datetime(2024, 3, 5, 0, 0, second), 1.1003 + points / 100_000, 1.1 + points / 100_000) for second, points in enumerate(path)))
+    assert _cut_(tape, "R10")[-2:] == [(5, 5, 110_400, 110_500), (6, 8, 110_400, 110_300)]
+
+def test_a_brick_reads_its_levels_and_keeps_the_prices_that_traded():
+    """A brick opens and closes on its levels with the spread of the tick, and its high, low and volume are those of its ticks."""
+    tape, timeframe = _walk_(), TimeframeAPI(UID="R2")
+    bars = tape.bars(timeframe, pip=0.0001)
+    frame = tape.materialize(bars, timeframe)
+    for bar, row in list(zip(bars.to_dicts(), frame.to_dicts()))[::7]:
+        opening, close = bar["Open"], bar["Close"]
+        assert row["OpenPoint.BidTick.Bid"] == bar["OpenLevel"] and row["ClosePoint.BidTick.Bid"] == bar["CloseLevel"]
+        assert row["ClosePoint.AskTick.Ask"] - row["ClosePoint.AskTick.Bid"] == pytest.approx(tape.Asks[close] - tape.Bids[close])
+        assert row["HighPoint.BidTick.Bid"] == tape.Bids[opening:close + 1].max() and row["LowPoint.AskTick.Ask"] == tape.Asks[opening:close + 1].min()
+        assert bar["Volume"] == close - opening + 1 and bar["Known"] == close and bar["Timestamp"] == tape.Stamps[opening]
+
+def test_a_bar_of_time_or_ticks_is_known_at_the_first_tick_after_it():
+    """Every bar but a brick is known only when the next one starts."""
+    tape = _week_()
+    for uid in ("T10", "H1"):
+        bars = tape.bars(TimeframeAPI(UID=uid))
+        assert bars["Known"].to_list() == bars["Open"].to_list()[1:] + [tape.Stamps.size]
+
+def test_a_brick_without_a_pip_size_is_refused():
+    """Renko needs the pip size, since its box is a number of pips."""
+    with pytest.raises(ValueError, match="Timeframe R10: Refused · No Pip Size"): _walk_().bars(TimeframeAPI(UID="R10"))

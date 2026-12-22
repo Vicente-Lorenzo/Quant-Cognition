@@ -112,7 +112,11 @@ class TapeAPI:
 
         Returns:
             The timeframe's duration, or one day for a tick timeframe, whose bars never cross a session day.
+
+        Raises:
+            ValueError: If the timeframe is Renko, whose bricks last as long as the price stays between two levels.
         """
+        if timeframe.IsRenko: raise ValueError(f"Timeframe {timeframe.UID}: Refused · A Brick Has No Longest Duration")
         return timedelta(days=1) if timeframe.IsTick else timedelta(seconds=timeframe.Seconds)
 
     @staticmethod
@@ -392,6 +396,72 @@ class TapeAPI:
         groups = -(-np.diff(np.append(days, size)) // count)
         return np.repeat(days - count * (np.cumsum(groups) - groups), groups) + count * np.arange(groups.sum(), dtype=np.int64)
 
+    @staticmethod
+    def _closes_(level: int, side: int, under: int, over: int) -> range:
+        """Gives the levels at which one price closes bricks: every box further on, or, from two boxes back, every box the other way.
+
+        Args:
+            level: The level the last brick closed at, in boxes.
+            side: The last brick's direction, 1 up or -1 down.
+            under: The price in boxes, rounded down.
+            over: The price in boxes, rounded up.
+
+        Returns:
+            The closing levels in order, stepping by the direction; empty when the price closes none.
+        """
+        if under > level and (side > 0 or under > level + 1): return range(level + (1 if side > 0 else 2), under + 1)
+        if over < level and (side < 0 or over < level - 1): return range(level - (1 if side < 0 else 2), over - 1, -1)
+        return range(0)
+
+    def _bricks_(self, pool: ThreadPoolExecutor, box: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Cuts the bids into Renko bricks, the same ones wherever the tape starts.
+
+        What came before the tape leaves a few states that fit its first price. All are followed until they agree, and the bricks count
+        from there, less the first one, which may have opened before the tape.
+
+        Args:
+            pool: The thread pool.
+            box: The box in points.
+
+        Returns:
+            The tick at which each brick opens, the tick that completes it, and its opening and closing levels in points.
+        """
+        def work(piece: tuple) -> tuple:
+            """Finds the ticks of one piece that reach or leave a level, the only ones that can close a brick.
+
+            Args:
+                piece: The `(low, high)` of the piece.
+
+            Returns:
+                Their indexes and their prices in boxes, rounded down and up.
+            """
+            first = max(piece[0] - 1, 0)
+            points = np.rint(self.Bids[first:piece[1]] * 100_000).astype(np.int64)
+            under, over = points // box, -(-points // box)
+            moved = np.flatnonzero((under[1:] != under[:-1]) | (over[1:] != over[:-1])) + 1
+            return first + moved, under[moved], over[moved]
+        origin = round(float(self.Bids[0]) * 100_000)
+        under, over = origin // box, -(-origin // box)
+        states = {(level, 1) for level in range(under, over + 2)} | {(level, -1) for level in range(under - 1, over + 1)}
+        visits = zip(*(np.concatenate(each).tolist() for each in zip(*pool.map(work, self._chunks_(0, self.Bids.size)))))
+        for _, under, over in visits:
+            states = {(closes[-1], closes.step) if (closes := self._closes_(level, side, under, over)) else (level, side) for level, side in states}
+            if len(states) == 1: break
+        ends, levels, sides = [], [], []
+        # The loop above leaves the visits at the tick where the states agreed, so this one starts right after it
+        if len(states) == 1:
+            level, side = states.pop()
+            for index, under, over in visits:
+                closes = self._closes_(level, side, under, over)
+                if not closes: continue
+                level, side = closes[-1], closes.step
+                ends.extend([index] * len(closes))
+                levels.extend(closes)
+                sides.extend([side] * len(closes))
+        ends, levels, sides = (np.array(each, dtype=np.int64) for each in (ends, levels, sides))
+        # A brick opens on the tick after the last one's end; several completed by one tick hold that tick alone
+        return np.minimum(ends[:-1] + 1, ends[1:]), ends[1:], (levels - sides)[1:] * box, levels[1:] * box
+
     def _extremes_(self, pool: ThreadPoolExecutor, starts: np.ndarray) -> dict:
         """Finds each bar's highs, lows and volume.
 
@@ -425,6 +495,25 @@ class TapeAPI:
                 columns[name][first:last] = self._first_(values, reduce, local, lengths) + low
             columns["Volume"][first:last] = np.add.reduceat(self.Volumes[low:high], local)
         list(pool.map(work, range(bounds.size - 1)))
+        return columns
+
+    def _brick_extremes_(self, pool: ThreadPoolExecutor, starts: np.ndarray, ends: np.ndarray) -> dict:
+        """Finds the highs, lows and volume of bricks, of which several can hold one same tick.
+
+        Args:
+            pool: The thread pool.
+            starts: The tick at which each brick opens.
+            ends: The tick that completes each brick.
+
+        Returns:
+            The columns `_extremes_` gives.
+        """
+        columns = {**{name: ends.copy() for name in ("HighAsk", "HighMid", "HighBid", "LowAsk", "LowMid", "LowBid")}, "Volume": self.Volumes[ends]}
+        if not ends.size: return columns
+        # The bricks that end on ticks of their own follow one another without a gap, as bars do; the rest are one tick each
+        first, own = int(starts[0]), np.diff(ends, prepend=-1) > 0
+        found = self.slice(first, int(ends[-1]))._extremes_(pool, starts[own] - first)
+        for name, values in found.items(): columns[name][own] = values if name == "Volume" else values + first
         return columns
 
     def _ticks_(self, index: np.ndarray, base: Union[tuple, None, Missing], quote: Union[tuple, None, Missing]) -> dict:
@@ -875,30 +964,44 @@ class TapeAPI:
         asks, bids = np.where(found, tape.Asks[index], np.nan), np.where(found, tape.Bids[index], np.nan)
         return (1.0 / bids, 1.0 / asks) if inverse else (asks, bids)
 
-    def bars(self, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17, workers: int = 32) -> pl.DataFrame:
+    def bars(self, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17, workers: int = 32, pip: Union[float, Missing] = MISSING) -> pl.DataFrame:
         """Builds the bars of a timeframe as tick indexes.
 
         Bars follow the clock of `zone` shifted so that the session day starts at `roll` o'clock; a bar is labeled by its open in UTC.
         Tick bars count again from the first tick of each session day, so they do not depend on where the tape starts.
+        Renko bricks are built on the bid and turn after two boxes; only completed ones are given.
 
         Args:
             timeframe: The timeframe.
             zone: The time zone of the session clock.
             roll: The hour in that zone at which the session day starts.
             workers: The threads to use.
+            pip: The security's pip size, which only Renko needs: its box is a number of pips.
 
         Returns:
-            One row per bar: `Timestamp` (epoch milliseconds), `Gap` (the tick before the bar, the first tick for the first bar), `Open`, the first highest and lowest `Ask`, `Mid` and `Bid`, `Close` (all tick indexes) and `Volume`; empty for a tape without ticks.
+            One row per bar: `Timestamp` (epoch milliseconds), `Gap` (the tick before the bar, the first tick for the first bar), `Open`, the first highest and lowest `Ask`, `Mid` and `Bid`, `Close`, `Known` (all tick indexes)
+            and `Volume`; empty for a tape without ticks. `Known` is the tick at which the bar is known to be complete: the one that completes a brick, the first one after any other bar (the tape's size when it has none).
+            Bricks add their `OpenLevel` and `CloseLevel`, the prices they are drawn between.
+
+        Raises:
+            ValueError: If the timeframe is Renko and there is no pip size.
         """
-        size = self.Stamps.size
-        if not size: return pl.DataFrame(schema={"Timestamp": pl.Int64, **{name: pl.Int64 for name in ("Gap", "Open", "HighAsk", "HighMid", "HighBid", "LowAsk", "LowMid", "LowBid", "Close")}, "Volume": pl.Float64})
-        shift = (24 - roll) * 3_600_000
+        if timeframe.IsRenko and not pip: raise ValueError(f"Timeframe {timeframe.UID}: Refused · No Pip Size")
+        size, shift, levels = self.Stamps.size, (24 - roll) * 3_600_000, {}
+        indexes = ("Gap", "Open", "HighAsk", "HighMid", "HighBid", "LowAsk", "LowMid", "LowBid", "Close", "Known")
+        if not size: return pl.DataFrame(schema={"Timestamp": pl.Int64, **{name: pl.Int64 for name in indexes}, "Volume": pl.Float64, **({"OpenLevel": pl.Float64, "CloseLevel": pl.Float64} if timeframe.IsRenko else {})})
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            edges, offsets = self._zone_(int(self.Stamps[0]), int(self.Stamps[-1]), zone)
-            starts, heads = self._starts_(pool, edges, offsets + shift, self._day_() if timeframe.IsTick else timeframe)
-            if timeframe.IsTick: starts = self._counted_(starts, size, timeframe.Value or 1)
-            extremes = self._extremes_(pool, starts)
-        if timeframe.IsTick:
+            if timeframe.IsRenko:
+                starts, known, opens, closes = self._bricks_(pool, max(round((timeframe.Value or 1) * pip * 100_000), 1))
+                extremes, levels = self._brick_extremes_(pool, starts, known), {"OpenLevel": opens / 100_000, "CloseLevel": closes / 100_000}
+                ends = known
+            else:
+                edges, offsets = self._zone_(int(self.Stamps[0]), int(self.Stamps[-1]), zone)
+                starts, heads = self._starts_(pool, edges, offsets + shift, self._day_() if timeframe.IsTick else timeframe)
+                if timeframe.IsTick: starts = self._counted_(starts, size, timeframe.Value or 1)
+                extremes, known = self._extremes_(pool, starts), np.append(starts[1:], size)
+                ends = known - 1
+        if timeframe.Seconds is None:
             labels = self.Stamps[starts]
         else:
             origins = self._origins_(heads, timeframe)
@@ -914,13 +1017,15 @@ class TapeAPI:
             "LowAsk": extremes["LowAsk"],
             "LowMid": extremes["LowMid"],
             "LowBid": extremes["LowBid"],
-            "Close": np.append(starts[1:], size) - 1,
-            "Volume": extremes["Volume"]
+            "Close": ends,
+            "Known": known,
+            "Volume": extremes["Volume"],
+            **levels
         })
 
     @classmethod
     def floor(cls, moment: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> datetime:
-        """Gives the open of the bar that contains a moment, or of the session day that does for a tick timeframe.
+        """Gives the open of the bar that contains a moment, or of the session day that does for a tick or Renko timeframe.
 
         Args:
             moment: The moment.
@@ -929,15 +1034,16 @@ class TapeAPI:
             roll: The hour in that zone at which the session day starts.
 
         Returns:
-            The open in UTC, from which a read cuts the same bars as any longer one.
+            The open in UTC; a read from there cuts the same bars of time and ticks as any longer one.
         """
+        frame = cls._day_() if timeframe.Seconds is None else timeframe
         one = cls(Security=0, Stamps=np.array([datetime_to_epoch(moment)], dtype=np.int64), Asks=np.zeros(1), Bids=np.zeros(1), Volumes=np.zeros(1))
-        return epoch_to_datetime(int(one.bars(cls._day_() if timeframe.IsTick else timeframe, zone, roll, workers=1)["Timestamp"][0]))
+        return epoch_to_datetime(int(one.bars(frame, zone, roll, workers=1)["Timestamp"][0]))
 
     def settled(self, bars: pl.DataFrame, timeframe: TimeframeAPI, moment: datetime, zone: str = "America/New_York", roll: int = 17) -> pl.Series:
         """Tells which bars were complete at a moment, from what was known then.
 
-        A bar of time is complete once the clock leaves it. A tick bar is complete once its last tick came, or once its session day ended.
+        A bar of time is complete once the clock leaves it, a brick once its last tick came, and a tick bar once its last tick came or its session day ended.
 
         Args:
             bars: The bars of `bars`.
@@ -949,10 +1055,10 @@ class TapeAPI:
         Returns:
             Whether each bar was complete.
         """
+        ended = pl.Series(self.Stamps[bars["Close"].to_numpy()] < datetime_to_epoch(moment), dtype=pl.Boolean)
+        if timeframe.IsRenko: return ended
         past = bars["Timestamp"] < datetime_to_epoch(self.floor(moment, timeframe, zone, roll))
-        if not timeframe.IsTick: return past
-        full = bars["Close"] - bars["Open"] + 1 == (timeframe.Value or 1)
-        return past | full & pl.Series(self.Stamps[bars["Close"].to_numpy()] < datetime_to_epoch(moment), dtype=pl.Boolean)
+        return past | ended & (bars["Close"] - bars["Open"] + 1 == (timeframe.Value or 1)) if timeframe.IsTick else past
 
     @classmethod
     def reach(cls, start: datetime, stop: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> tuple[datetime, datetime]:
@@ -971,7 +1077,7 @@ class TapeAPI:
         return cls.floor(start, timeframe, zone, roll), stop + cls._length_(timeframe) + timedelta(days=2)
 
     @classmethod
-    def span(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, start: datetime, stop: datetime, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, bars: Union[pl.DataFrame, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
+    def span(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, start: datetime, stop: datetime, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, bars: Union[pl.DataFrame, Missing] = MISSING, pip: Union[float, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
         """Reads the ticks and builds the bars of a period.
 
         Args:
@@ -985,17 +1091,21 @@ class TapeAPI:
             workers: The connections and threads to use.
             shelf: A tape in memory to read from.
             bars: Bars already built for the tape; `MISSING` builds them.
+            pip: The security's pip size, which only Renko needs.
 
         Returns:
             The tape and the bars that open at or before `stop` (including the one containing `start`).
         """
-        tape = cls.read(db, security, *cls.reach(start, stop, timeframe, zone, roll), workers, shelf)
+        # Bricks are known only some way into a read, so theirs starts where the last one before the period was found
+        if timeframe.IsRenko: window = epoch_to_datetime(cls.before(db, security, timeframe, start, 1, zone, roll, workers, shelf, pip)[0].Bounds[0]), stop
+        else: window = cls.reach(start, stop, timeframe, zone, roll)
+        tape = cls.read(db, security, *window, workers, shelf)
         if bars is not MISSING: return tape, bars
-        bars = tape.bars(timeframe, zone, roll, workers)
+        bars = tape.bars(timeframe, zone, roll, workers, pip)
         return tape, bars.filter((pl.col("Timestamp") <= datetime_to_epoch(stop)) & ~tape.settled(bars, timeframe, start, zone, roll))
 
     @classmethod
-    def before(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, stop: datetime, count: int, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
+    def before(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, stop: datetime, count: int, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, pip: Union[float, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
         """Reads the last bars complete at a moment.
 
         The window grows (doubling) until it holds `count` bars or reaches the security's first tick.
@@ -1010,20 +1120,21 @@ class TapeAPI:
             roll: The hour in that zone at which the session day starts.
             workers: The connections and threads to use.
             shelf: A tape in memory to read from.
+            pip: The security's pip size, which only Renko needs.
 
         Returns:
             The tape and up to `count` bars; fewer when the history is shorter, none for a count of zero.
         """
         if count <= 0:
             tape = cls.empty(security)
-            return tape, tape.bars(timeframe, zone, roll)
-        # A tick bar can end anywhere in its day, so its ticks are read up to the moment, and how far back `count` bars go is only known by reading
-        stop, first = stop if timeframe.IsTick else cls.floor(stop, timeframe, zone, roll), MISSING
-        reach = timedelta(days=4) if timeframe.IsTick else cls._length_(timeframe) * count * 1.5 + timedelta(days=4)
+            return tape, tape.bars(timeframe, zone, roll, pip=pip)
+        # A tick bar or a brick can end at any tick, so the ticks are read up to the moment, and how far back `count` bars go is only known by reading
+        stop, first = stop if timeframe.Seconds is None else cls.floor(stop, timeframe, zone, roll), MISSING
+        reach = timedelta(days=4) if timeframe.Seconds is None else cls._length_(timeframe) * count * 1.5 + timedelta(days=4)
         while True:
             begin = cls.floor(stop - reach, timeframe, zone, roll)
             tape = cls.read(db, security, begin, stop - timedelta(milliseconds=1), workers, shelf)
-            bars = tape.bars(timeframe, zone, roll, workers)
+            bars = tape.bars(timeframe, zone, roll, workers, pip)
             bars = bars.filter(tape.settled(bars, timeframe, stop, zone, roll))
             if bars.height >= count: return tape, bars.tail(count)
             if first is MISSING: first = cls.first(db, security)
@@ -1050,6 +1161,11 @@ class TapeAPI:
             for side, source in zip(("AskTick", "MidTick", "BidTick"), sources):
                 if source not in ticks: ticks[source] = self._ticks_(bars[source].to_numpy(), base, quote)
                 columns.update((f"{point}.{side}.{name}", values) for name, values in ticks[source].items())
+        # A brick opens and closes on its levels, with the spread of the tick that reached them
+        for point, source, level in (("OpenPoint", "Open", "OpenLevel"), ("ClosePoint", "Close", "CloseLevel")):
+            if level not in bars.columns: break
+            bids, index = bars[level].to_numpy(), bars[source].to_numpy()
+            for side in ("AskTick", "MidTick", "BidTick"): columns[f"{point}.{side}.Ask"], columns[f"{point}.{side}.Bid"] = bids + (self.Asks[index] - self.Bids[index]), bids
         columns["Volume"] = bars["Volume"]
         columns["Security"] = np.full(bars.height, self.Security, dtype=np.int64)
         columns["Timeframe"] = pl.repeat(timeframe.UID, bars.height, dtype=pl.String, eager=True)
