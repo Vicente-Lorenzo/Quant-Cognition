@@ -138,9 +138,9 @@ class MarketAPI(DatapointAPI):
         return tape.materialize(bars, timeframe)
 
     @property
-    def Cursor(self) -> CursorAPI:
-        """The cursor that reveals an offline market."""
-        return self._data_
+    def Cursor(self) -> Union[CursorAPI, Missing]:
+        """The cursor that reveals an offline market; `MISSING` for one that grows bar by bar."""
+        return self._data_ if isinstance(self._data_, CursorAPI) else MISSING
 
     def dataframe(self, columns: Union[list[str], Missing] = MISSING) -> pl.DataFrame:
         """Gives the market frame.
@@ -193,11 +193,12 @@ class MarketAPI(DatapointAPI):
         self._bind_(str(BarAPI.ID.Timeframe) in data.columns)
 
     def update_data(self, data: Union[TickAPI, BarAPI, pl.DataFrame]) -> None:
-        """Starts the frame from the first data and appends every later one.
+        """Starts the frame from the first data and appends every later one; a market on a cursor already holds its bars, so it reveals the next one.
 
         Args:
             data: A tick, a bar or a frame; a frame is a bar frame when it has a timeframe column.
         """
+        if self.Cursor is not MISSING: return self.advance()
         from Library.Market.Bar import BarAPI
         if isinstance(data, pl.DataFrame):
             df, bar = data, str(BarAPI.ID.Timeframe) in data.columns

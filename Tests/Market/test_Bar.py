@@ -3,6 +3,7 @@ from datetime import datetime
 from Library.Market.Bar import BarAPI
 from Library.Market.Point import PointAPI
 from Library.Market.Tick import TickAPI
+from Library.Utility.Datetime import datetime_to_epoch
 
 AT = datetime(2023, 1, 1, 12)
 
@@ -54,6 +55,37 @@ def test_flattening_names_every_tick_of_every_point():
 def test_a_bar_has_no_identity_of_its_own():
     """A flattened bar carries no UID."""
     assert "UID" not in _bar_().dict(flatten=True)
+
+def test_a_bar_is_marked_by_its_close_and_the_extremes_of_each_side():
+    """The marks of a bar are the ask of its ask extremes and the bid of its bid extremes, each with the rate of its own tick."""
+    bar = _bar_()
+    bar.HighPoint.AskTick.BidQuoteConversion, bar.ClosePoint.BidTick.AskQuoteConversion = 0.9, 0.8
+    marks = bar.marks()
+    assert (marks.Timestamp, marks.Close, marks.Opened, marks.Closed) == (AT, AT.replace(minute=59), datetime_to_epoch(AT.replace(minute=1)), datetime_to_epoch(AT.replace(minute=59)))
+    assert (marks.Ask, marks.Bid, marks.HighAsk, marks.HighBid, marks.LowAsk, marks.LowBid) == (1.0505, 1.0503, 1.0512, 1.0508, 1.0489, 1.0485)
+    assert (marks.Rate, marks.HighAskRate, marks.HighBidRate, marks.LowAskRate, marks.LowBidRate) == (0.8, 0.9, 0.8, 0.8, 0.8)
+    assert marks.AskFirst and marks.BidFirst
+
+def test_a_side_of_a_bar_went_up_first_only_when_its_own_high_came_first():
+    """Each side tells by its own ticks whether its high came before its low."""
+    bar = _bar_()
+    bar.HighPoint.BidTick, bar.LowPoint.BidTick = bar.LowPoint.BidTick, bar.HighPoint.BidTick
+    assert (bar.marks().AskFirst, bar.marks().BidFirst) == (True, False)
+
+def test_a_bar_without_extremes_is_marked_by_its_close():
+    """A bar that only has a close takes it for every extreme."""
+    closed = _tick_(59, 1.0505, 1.0503)
+    marks = BarAPI(5, "H1", AT, ClosePoint=PointAPI(closed, closed, closed)).marks()
+    assert (marks.HighAsk, marks.LowAsk, marks.HighBid, marks.LowBid, marks.Rate) == (1.0505, 1.0505, 1.0503, 1.0503, 1.0)
+    assert not marks.AskFirst and not marks.BidFirst
+
+def test_a_bar_is_walked_through_its_distinct_ticks_in_time():
+    """A bar is walked from its open through the extremes of each side to its close, in time order and each moment once."""
+    bar = _bar_()
+    moment = lambda minute: datetime_to_epoch(AT.replace(minute=minute))
+    assert bar.walk() == [(moment(1), 1.0500, 1.0498), (moment(10), 1.0512, 1.0506), (moment(20), 1.0511, 1.0508), (moment(30), 1.0489, 1.0486), (moment(40), 1.0490, 1.0485), (moment(59), 1.0505, 1.0503)]
+    bar.HighPoint.AskTick, bar.HighPoint.BidTick = bar.OpenPoint.BidTick, bar.OpenPoint.BidTick
+    assert [stamp for stamp, _, _ in bar.walk()] == [moment(1), moment(30), moment(40), moment(59)]
 
 def test_a_row_shares_a_tick_wherever_two_points_of_a_bar_name_the_same_moment():
     """Rebuilding a bar from a row makes one tick of the sides that name the same timestamp."""

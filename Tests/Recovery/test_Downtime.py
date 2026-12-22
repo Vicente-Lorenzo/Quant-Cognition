@@ -8,7 +8,6 @@ import copy
 import json
 import contextlib
 from itertools import count
-from dataclasses import replace
 from types import SimpleNamespace
 from datetime import datetime, timedelta
 from typing import Callable, Union
@@ -16,6 +15,8 @@ from typing import Callable, Union
 import pytest
 
 from Library.Database import PostgresDatabaseAPI
+from Library.Database.Dataframe import pl
+from Library.Market.Bars import BarsAPI
 from Library.Market.Tape import TapeAPI
 from Library.Protocol.Action import CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI
 from Library.Protocol.Update import UpdateID
@@ -209,14 +210,20 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         return {**merged, "History": [row for row in merged["History"] if row["LastUpdateTimestamp"] >= since], "Deals": [row for row in merged["Deals"] if row["ExecutionTimestamp"] >= since]}
 
     def _connect_(self) -> None:
-        """Connects the simulated broker; there is no cBot to bind.
-
-        The markets take each bar they are handed, as in the live engine, not the rows the offline one reads ahead by position.
-        """
+        """Connects the simulated broker; there is no cBot to bind."""
         _BrokerAPI_._connect_(self)
-        for executor in self._executors_ or [self]:
-            contexts = {name: replace(context, Rows=None) for name, context in (executor._dataset_.Contexts or {}).items()}
-            executor._dataset_ = replace(executor._dataset_, ExecutionRows=None, Contexts=contexts)
+
+    def _reveal_(self, name: str, warmup: pl.DataFrame, bars: BarsAPI, results: dict) -> None:
+        """Starts a market from its warmup alone, so it takes each bar it is handed, as in the live engine.
+
+        Args:
+            name: The market.
+            warmup: Its warmup bars.
+            bars: The bars that close during the run.
+            results: The indicator values shared by the runs of one dataset.
+        """
+        self.markets[name].init_data(warmup)
+        self.indicators[name].Technical.init_data(self.markets[name])
 
     def _disconnect_(self) -> None:
         """Disconnects the simulated broker."""

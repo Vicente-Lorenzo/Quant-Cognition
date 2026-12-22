@@ -4,6 +4,7 @@ import pytest
 from datetime import datetime, timedelta
 
 from Library.Database.Dataframe import np, pl
+from Library.Market.Bar import BarAPI
 from Library.Market.Cursor import CursorAPI
 from Library.Market.Market import MarketAPI
 from Library.Market.Point import PointAPI
@@ -251,6 +252,13 @@ def test_a_column_is_built_once_and_only_when_read():
     assert asked == ["ClosePoint.BidTick.Bid"]
     market.HighPoints.BidTick.last()
     assert {name.rpartition(".")[0] for name in asked[1:]} <= {"HighPoint.BidTick", ""} and len(asked) == len(set(asked))
+
+def test_a_bar_given_to_a_market_on_a_cursor_reveals_its_row():
+    """A market on a cursor already holds the bar it is given, so it only reveals the next row."""
+    frame, market = _bars_(), MarketAPI()
+    market.init_data(_cursor_(frame, 10))
+    market.update_data(BarAPI.row(frame.to_dicts()[10], None, None))
+    assert market.dataframe().equals(frame[:11]) and market.Cursor.height == 11
 
 def test_a_cursor_stops_at_its_last_row():
     """A cursor refuses to go past the rows it has."""

@@ -299,17 +299,6 @@ class BookAPI(DatapointAPI):
         self.settle()
 
     @staticmethod
-    def _high_first_(high: Union[TickAPI, None], low: Union[TickAPI, None]) -> bool:
-        """
-        Tells whether the high happened no later than the low, so the bar went up first.
-
-        Args:
-            high: The tick at the high.
-            low: The tick at the low.
-        """
-        return high is not None and low is not None and high.Timestamp is not None and low.Timestamp is not None and high.Timestamp.DateTime <= low.Timestamp.DateTime
-
-    @staticmethod
     def _observe_(curve: CurveAPI, high: float, low: float, close: float, high_first: bool) -> None:
         """
         Feeds a curve the extremes of a bar in the order they happened.
@@ -323,38 +312,6 @@ class BookAPI(DatapointAPI):
         """
         if high_first: curve.observe(high, low, close)
         else: curve.observe(low, high, close)
-
-    @staticmethod
-    def _conversion_(ask: Union[PriceAPI, None], bid: Union[PriceAPI, None], fallback: float = 1.0) -> float:
-        """
-        Finds the rate that converts the quote currency into the account's.
-
-        Args:
-            ask: The ask rate.
-            bid: The bid rate.
-            fallback: The rate when neither is known.
-
-        Returns:
-            The bid, else the ask, else the fallback.
-        """
-        a = ask.Price if ask else None
-        b = bid.Price if bid else None
-        if b is not None: return b
-        return a if a is not None else fallback
-
-    @classmethod
-    def _extreme_(cls, tick: Union[TickAPI, None], side: str, price: float, conversion: float) -> tuple[float, float]:
-        """
-        Reads the price and the conversion rate at a bar's extreme tick.
-
-        Args:
-            tick: The tick at the extreme.
-            side: `Bid` or `Ask`.
-            price: The price to use without a tick.
-            conversion: The rate to use without a tick.
-        """
-        if tick is None: return price, conversion
-        return getattr(tick, side).Price, cls._conversion_(tick.AskQuoteConversion, tick.BidQuoteConversion, conversion)
 
     def charge(self, position: PositionAPI, commission: float = 0.0, swap: float = 0.0) -> None:
         """
@@ -390,21 +347,17 @@ class BookAPI(DatapointAPI):
             # A tick older than the last bar's close was already marked by that bar
             if self._through_ is not None and close < self._through_: return
             bid, ask = data.Bid.Price, data.Ask.Price
-            conversion = self._conversion_(data.AskQuoteConversion, data.BidQuoteConversion)
+            conversion = data.rate()
             high_bid = low_bid = bid
             high_ask = low_ask = ask
             high_bid_rate = low_bid_rate = high_ask_rate = low_ask_rate = conversion
         else:
-            last = data.ClosePoint.BidTick
-            close, timestamp = last.Timestamp.DateTime, data.Timestamp.DateTime
+            marks = data.marks()
+            close, timestamp = marks.Close, marks.Timestamp
             if self._through_ is not None and close <= self._through_: return
-            bid, ask = data.ClosePoint.Bid.Price, data.ClosePoint.Ask.Price
-            conversion = self._conversion_(last.AskQuoteConversion, last.BidQuoteConversion)
-            high, low = data.HighPoint, data.LowPoint
-            high_bid, high_bid_rate = self._extreme_(high.BidTick if high else None, "Bid", bid, conversion)
-            low_bid, low_bid_rate = self._extreme_(low.BidTick if low else None, "Bid", bid, conversion)
-            high_ask, high_ask_rate = self._extreme_(high.AskTick if high else None, "Ask", ask, conversion)
-            low_ask, low_ask_rate = self._extreme_(low.AskTick if low else None, "Ask", ask, conversion)
+            bid, ask, conversion = marks.Bid, marks.Ask, marks.Rate
+            high_bid, high_bid_rate, low_bid, low_bid_rate = marks.HighBid, marks.HighBidRate, marks.LowBid, marks.LowBidRate
+            high_ask, high_ask_rate, low_ask, low_ask_rate = marks.HighAsk, marks.HighAskRate, marks.LowAsk, marks.LowAskRate
             self._through_ = close
         self._last_conversion_ = conversion
         high_pnl = low_pnl = 0.0
@@ -485,8 +438,7 @@ class BookAPI(DatapointAPI):
         self._buy_equity_curve_.record(timestamp, buy_base + buy_pnl)
         self._sell_equity_curve_.record(timestamp, sell_base + sell_pnl)
         base = (self._account_.Balance if (self._account_ and self._account_.Balance is not None) else 0.0) if self._total_ is None else origin + self._buy_realized_ + self._sell_realized_
-        bid_first = self._high_first_(data.HighPoint.BidTick if data.HighPoint else None, data.LowPoint.BidTick if data.LowPoint else None)
-        ask_first = self._high_first_(data.HighPoint.AskTick if data.HighPoint else None, data.LowPoint.AskTick if data.LowPoint else None)
+        bid_first, ask_first = marks.BidFirst, marks.AskFirst
         self._observe_(self._equity_curve_, base + high_pnl, base + low_pnl, equity, bid_first if longs else ask_first)
         if self._total_ is None:
             self._record_margin_(timestamp)

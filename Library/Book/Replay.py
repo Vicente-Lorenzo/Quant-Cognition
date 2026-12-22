@@ -11,7 +11,7 @@ from typing import Union
 
 from Library.Database.Dataframe import np
 from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
-from Library.Market.Bar import BarAPI
+from Library.Market.Bars import BarsAPI
 from Library.Market.Download import DownloadAPI
 from Library.Market.Price import Direction
 from Library.Market.Tape import TapeAPI
@@ -53,7 +53,7 @@ class ReplayAPI:
         self._tape_ = None
         self._sources_ = (None, None)
 
-    def _load_(self, start: datetime, stop: datetime) -> tuple[list[BarAPI], list[tuple[int, int]]]:
+    def _load_(self, start: datetime, stop: datetime) -> tuple[Union[BarsAPI, list], list[tuple[int, int]]]:
         """
         Loads the tape and the bars of a period.
 
@@ -68,8 +68,7 @@ class ReplayAPI:
         if not tape.Stamps.size or not frame.height: return [], []
         quote = TapeAPI.source(self._db_, self._security_, self._security_.Ticker.QuoteAsset, self._asset_, tape, workers=self._readers_)
         self._tape_, self._sources_ = tape, (None, quote)
-        bars = [BarAPI.row(row, self._security_, self._timeframe_) for row in tape.materialize(frame, self._timeframe_, None, quote).to_dicts()]
-        return bars, list(zip(frame["Open"].to_list(), frame["Close"].to_list()))
+        return BarsAPI.cut(tape, frame, self._security_, self._timeframe_, None, quote), list(zip(frame["Open"].to_list(), frame["Close"].to_list()))
 
     def _ticks_(self, first: int, last: int) -> list[TickAPI]:
         """

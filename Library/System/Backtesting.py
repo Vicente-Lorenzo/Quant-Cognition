@@ -27,6 +27,7 @@ from Library.Statistic.Label import (
     STATISTICS_METRICS_LABEL
 )
 from Library.Market.Bar import BarAPI
+from Library.Market.Bars import BarsAPI
 from Library.Market.Cursor import CursorAPI
 from Library.Market.Point import PointAPI
 from Library.Market.Price import Direction, PriceAPI
@@ -59,13 +60,12 @@ if TYPE_CHECKING:
 class ContextAPI:
     """The bars of a coarser timeframe that a strategy's market reads besides the executed one.
 
-    `Warmup` is the history before the first executed bar, `Rows` and `Bars` the bars that close during the run, and `Positions` where
-    each one falls among the executed bars' closes.
+    `Warmup` is the history before the first executed bar, `Bars` the bars that close during the run, and `Positions` where each one
+    falls among the executed bars' closes.
     """
 
     Warmup: pl.DataFrame
-    Rows: pl.DataFrame
-    Bars: list[BarAPI]
+    Bars: BarsAPI
     Positions: np.ndarray
 
 @dataclass(frozen=True, slots=True)
@@ -74,16 +74,15 @@ class DatasetAPI:
 
     `WarmupBars` are the bars before the start, `ExecutionBars` the bars the run executes on, `Ticks` the tape walked and
     `Conversions` the base, quote and minimum-commission rate sources. `Points` holds the points of a finer resolution,
-    `ExecutionRows` the executed bars as rows, `IndicatorResults` the values of every market's indicators by their settings,
-    filled as runs ask for them, and `Contexts` the coarser timeframes' `ContextAPI`.
+    `IndicatorResults` the values of every market's indicators by their settings, filled as runs ask for them, and `Contexts` the
+    coarser timeframes' `ContextAPI`.
     """
 
-    WarmupBars: Union[pl.DataFrame, None]
-    ExecutionBars: list[BarAPI]
+    WarmupBars: pl.DataFrame
+    ExecutionBars: BarsAPI
     Ticks: TapeAPI
     Conversions: tuple
     Points: Union[TapeAPI, None] = None
-    ExecutionRows: Union[pl.DataFrame, None] = None
     IndicatorResults: dict = field(default_factory=dict)
     Contexts: Union[dict, None] = None
 
@@ -109,7 +108,7 @@ class BacktestingAPI(SystemAPI):
     _arg_queue_: deque
     _bar_: BarAPI
     _walked_: BarAPI
-    _tick_: TickAPI
+    _quote_: Union[TickAPI, tuple[BarAPI, str], None]
 
     def __init__(self,
                  strategy: type[StrategyAPI],
@@ -237,6 +236,22 @@ class BacktestingAPI(SystemAPI):
         self._bid_below_: Union[float, None] = None
 
         self._preload_seconds_: float = 0.0
+
+    @property
+    def _tick_(self) -> Union[TickAPI, None]:
+        """The tick that prices an action taken now; after a bar's close it is built when first read, since most bars act on nothing."""
+        if isinstance(self._quote_, tuple):
+            bar, point = self._quote_
+            self._quote_ = getattr(bar, point).BidTick
+        return self._quote_
+    @_tick_.setter
+    def _tick_(self, tick: Union[TickAPI, None]) -> None:
+        """Sets the tick.
+
+        Args:
+            tick: The tick, or `None` before the first.
+        """
+        self._quote_ = tick
 
     def _connect_(self) -> None:
         """Prepares the run: opens the database, builds the account, loads the data and creates the feed.
@@ -393,17 +408,6 @@ class BacktestingAPI(SystemAPI):
             MarginMode=self._account_margin_,
             Number=0
         )
-
-    def _row_to_bar_(self, row: dict) -> BarAPI:
-        """Builds a bar from a materialized row.
-
-        Args:
-            row: The row.
-
-        Returns:
-            The bar of the traded security and the execution timeframe.
-        """
-        return BarAPI.row(row, self._security_, self._timeframe_)
 
     def _source_(self, asset: str, tape: TapeAPI) -> Union[tuple[TapeAPI, bool], None]:
         """Finds the rates that convert an asset into the account's.
@@ -591,14 +595,13 @@ class BacktestingAPI(SystemAPI):
             begin = epoch_to_datetime(int(bars["Timestamp"][0])) if bars.height else self._start_
             prior_tape, prior = TapeAPI.before(self._db_, self._security_.UID, timeframe, begin, window - warmup.height, workers=self._readers_, shelf=self._shelf_.get(self._security_.UID, MISSING))
             warmup = pl.concat([prior_tape.materialize(prior, timeframe), warmup], how="vertical_relaxed")
-        rows = tape.materialize(later, timeframe, *conversions[:2])
-        return ContextAPI(Warmup=warmup.tail(window), Rows=rows, Bars=[BarAPI.row(row, self._security_, timeframe) for row in rows.to_dicts()], Positions=positions)
+        return ContextAPI(Warmup=warmup.tail(window), Bars=BarsAPI.cut(tape, later, self._security_, timeframe, *conversions[:2]), Positions=positions)
 
     def _load_tape_(self) -> tuple:
         """Reads the run's tape and builds everything the walk needs from it.
 
         Returns:
-            The warmup rows, the conversion sources, the executed rows, the executed bars, the tape to walk, the finer resolution's points, the warmup history cell and the coarser timeframes' contexts. A run with fewer than two executed bars gets empty data.
+            The warmup rows, the conversion sources, the executed bars, the tape to walk, the finer resolution's points, the warmup history cell and the coarser timeframes' contexts. A run with fewer than two executed bars gets empty data.
         """
         contexts = self._contexts_()
         tape = self._bounded_(self._db_, self._start_, self._stop_, self._coarsest_() if contexts else self._timeframe_, self._shelf_.get(self._security_.UID, MISSING))
@@ -609,29 +612,28 @@ class BacktestingAPI(SystemAPI):
         # A coarser market's tape reaches further back than the bar that contains the start; those earlier bars come with the history
         early = tape.materialize(bars.filter((pl.col("Timestamp") < start) & ~tape.settled(bars, self._timeframe_, self._start_)), self._timeframe_)
         executed = bars.filter(pl.col("Timestamp") >= start)
-        rows = tape.materialize(executed, self._timeframe_, *conversions[:2]) if executed.height else None
+        table = BarsAPI.cut(tape, executed, self._security_, self._timeframe_, *conversions[:2])
         # At least two executed bars are needed, since each bar is walked through the ticks between its open and the next one's
-        if executed.height < 2: return early, (None, None), rows, [], TapeAPI.empty(tape.Security), None, [None], {}
+        if executed.height < 2: return early, (None, None), table, TapeAPI.empty(tape.Security), None, [None], {}
         closes = executed["Close"].to_numpy()
         loaded = {name: self._load_context_(tape, timeframe, closes, conversions, self._indicator_window_(timeframe.UID)) for name, timeframe in contexts.items()}
         window = tape.slice(int(executed["Open"][1]), int(executed["Close"][-1]))
         points = self._points_(window, window.bars(self._resolution_, workers=self._readers_)) if self._finer_() else None
-        walked = [self._row_to_bar_(row) for row in rows.slice(1).to_dicts()]
-        if self._walks_ticks_(): return early, conversions, rows, walked, window, points, [None], loaded
+        if self._walks_ticks_(): return early, conversions, table, window, points, [None], loaded
         visited = executed.slice(1)
         stamps = points.Stamps if points is not None else tape.Stamps[np.concatenate((visited["Open"].to_numpy(), visited["HighAsk"].to_numpy(), visited["HighBid"].to_numpy(), visited["LowAsk"].to_numpy(), visited["LowBid"].to_numpy(), visited["Close"].to_numpy()))]
         # Swap rolls are kept as instants so the reduced conversion rates can still price them
         stamps = np.unique(np.concatenate((stamps, self._rolls_[0])))
-        return early, tuple(self._reduce_(source, stamps) for source in conversions), rows, walked, TapeAPI.empty(tape.Security), points, [None], loaded
+        return early, tuple(self._reduce_(source, stamps) for source in conversions), table, TapeAPI.empty(tape.Security), points, [None], loaded
 
-    def _load_warmup_(self, early: pl.DataFrame, rows: Union[pl.DataFrame, None], history: list) -> pl.DataFrame:
+    def _load_warmup_(self, early: pl.DataFrame, first: BarsAPI, history: list) -> pl.DataFrame:
         """Builds the warmup rows of the run.
 
         Reads the history before the start once and each window takes its own tail, reading further back only when a longer window needs it.
 
         Args:
             early: The bars before the start that the tape already holds.
-            rows: The executed rows; the first one is appended, as the strategy sees it before the walk.
+            first: The first executed bar, appended as the strategy sees it before the walk; empty when the run has none.
             history: A cell holding the shared history and its length, filled in place.
 
         Returns:
@@ -646,7 +648,7 @@ class BacktestingAPI(SystemAPI):
             prior_tape, prior = TapeAPI.before(self._db_, self._security_.UID, self._timeframe_, self._start_, reach, workers=self._readers_, shelf=self._shelf_.get(self._security_.UID, MISSING))
             history[0] = (prior_tape.materialize(prior, self._timeframe_), reach)
         warmup = pl.concat([history[0][0].tail(count), early]).tail(self._window_)
-        return warmup if rows is None else pl.concat([warmup, rows.head(1)], how="vertical_relaxed")
+        return pl.concat([warmup, first.frame()], how="vertical_relaxed") if len(first) else warmup
 
     def _scope_(self) -> tuple:
         """Builds the key that identifies the data of a run.
@@ -695,15 +697,11 @@ class BacktestingAPI(SystemAPI):
         return self._memoize_(self._TAPE_CACHE_, self._TAPE_LOCK_, self._scope_(), self._load_tape_)[0]
 
     def _build_dataset_(self) -> DatasetAPI:
-        """Builds the dataset of the run from its tape data and its warmup.
-
-        Returns:
-            The dataset; with no executed bars it holds only the warmup.
-        """
-        early, conversions, rows, executed, window, points, history, contexts = self._tape_()
-        warmup = self._load_warmup_(early, rows, history)
-        if not executed: return DatasetAPI(WarmupBars=warmup, ExecutionBars=[], Ticks=window, Conversions=conversions)
-        return DatasetAPI(WarmupBars=warmup, ExecutionBars=executed, Ticks=window, Conversions=conversions, Points=points, ExecutionRows=rows.slice(1), Contexts=contexts or None)
+        """Builds the dataset of the run from its tape data and its warmup."""
+        early, conversions, table, window, points, history, contexts = self._tape_()
+        # The first bar is already closed when the run starts, so the strategy sees it as history and the walk starts at the second
+        warmup, executed = self._load_warmup_(early, table.slice(0, 1), history), table.slice(1)
+        return DatasetAPI(WarmupBars=warmup, ExecutionBars=executed, Ticks=window, Conversions=conversions, Points=points, Contexts=contexts or None)
 
     def _metric_(self, label: str, column: str = NET_TOTAL_AGGREGATED) -> float:
         """Reads a statistic of the run.
@@ -2068,16 +2066,6 @@ class BacktestingAPI(SystemAPI):
             case ActionID.ModifyBuyLimitOrderExpiry | ActionID.ModifySellLimitOrderExpiry | ActionID.ModifyBuyStopOrderExpiry | ActionID.ModifySellStopOrderExpiry | ActionID.ModifyBuyStopLimitOrderExpiry | ActionID.ModifySellStopLimitOrderExpiry: self._emit_amend_(action, "Expiry")
 
     @staticmethod
-    def _intrabar_(bar: BarAPI) -> list[TickAPI]:
-        """Lists a bar's six reference ticks in time order: open, ask and bid high, ask and bid low, close.
-
-        Args:
-            bar: The bar.
-        """
-        ticks = {tick.Timestamp.DateTime: tick for tick in (bar.OpenPoint.BidTick, bar.HighPoint.AskTick, bar.HighPoint.BidTick, bar.LowPoint.AskTick, bar.LowPoint.BidTick, bar.ClosePoint.BidTick)}
-        return [ticks[stamp] for stamp in sorted(ticks)]
-
-    @staticmethod
     def _stop_level_(position: PositionAPI, ask: float, bid: float) -> tuple[Union[float, None], Union[UpdateID, None]]:
         """Checks whether a position's stop loss or take profit is reached.
 
@@ -2209,11 +2197,11 @@ class BacktestingAPI(SystemAPI):
             The times, asks and bids: the tape's ticks, or the finer resolution's points, or the bar's six reference ticks.
         """
         if self._walks_ticks_() or self._finer_():
-            source = self._dataset_.Ticks if self._walks_ticks_() else self._dataset_.Points
-            start, stop = self._bounds_(source.Stamps, bar.OpenPoint.BidTick.Timestamp.DateTime, bar.ClosePoint.BidTick.Timestamp.DateTime)
+            source, marks = self._dataset_.Ticks if self._walks_ticks_() else self._dataset_.Points, bar.marks()
+            start, stop = self._bounds_(source.Stamps, marks.Opened, marks.Closed)
             return source.Stamps[start:stop], source.Asks[start:stop], source.Bids[start:stop]
-        ticks = self._intrabar_(bar)
-        return np.array([datetime_to_epoch(tick.Timestamp.DateTime) for tick in ticks], dtype=np.int64), np.array([tick.Ask.Price for tick in ticks]), np.array([tick.Bid.Price for tick in ticks])
+        stamps, asks, bids = zip(*bar.walk())
+        return np.array(stamps, dtype=np.int64), np.array(asks), np.array(bids)
 
     def _segment_(self, bar: BarAPI, first: int, last: int) -> Union[BarAPI, None]:
         """Builds the bar of the part of a walked bar between two instants.
@@ -2232,7 +2220,7 @@ class BacktestingAPI(SystemAPI):
         stamps, asks, bids = self._span_(bar)
         low, high = int(np.searchsorted(stamps, first, side="left")), int(np.searchsorted(stamps, last, side="right"))
         if high <= low: return None
-        extremes = (bar.HighPoint.AskTick, bar.HighPoint.BidTick, bar.LowPoint.AskTick, bar.LowPoint.BidTick)
+        extremes = (bar.HighPoint.AskTick, bar.HighPoint.BidTick, bar.LowPoint.AskTick, bar.LowPoint.BidTick) if self._positions_ else ()
         covered = all(first <= datetime_to_epoch(tick.Timestamp.DateTime) <= last for tick in extremes)
         if self._positions_ and not covered:
             longs, shorts = any(position.Direction == Direction.Buy for position in self._positions_.values()), any(position.Direction == Direction.Sell for position in self._positions_.values())
@@ -2422,10 +2410,11 @@ class BacktestingAPI(SystemAPI):
         Returns:
             `True` when the bar may reach an armed level or hold an expiry, so its ticks must be walked.
         """
-        bid_low, ask_low, _ = self._effective_bounds_(bar.LowPoint.AskTick.Ask.Price, bar.LowPoint.BidTick.Bid.Price)
-        bid_high, _, ask_high = self._effective_bounds_(bar.HighPoint.AskTick.Ask.Price, bar.HighPoint.BidTick.Bid.Price)
+        marks = bar.marks()
+        bid_low, ask_low, _ = self._effective_bounds_(marks.LowAsk, marks.LowBid)
+        bid_high, _, ask_high = self._effective_bounds_(marks.HighAsk, marks.HighBid)
         expiry = self._expiry_()
-        return bool(self._reachable_(bid_low, bid_high, ask_low, ask_high)) or (expiry is not None and expiry <= datetime_to_epoch(bar.ClosePoint.BidTick.Timestamp.DateTime))
+        return bool(self._reachable_(bid_low, bid_high, ask_low, ask_high)) or (expiry is not None and expiry <= marks.Closed)
 
     def _stream_(self, ticks: TapeAPI, bar: BarAPI, paced: bool = False, since: Union[int, None] = None) -> Iterator[Union[int, tuple[int, float, float]]]:
         """Yields the ticks of a bar that can reach something armed.
@@ -2442,7 +2431,8 @@ class BacktestingAPI(SystemAPI):
         Yields:
             The candidate's time when paced, then its `(time, ask, bid)`.
         """
-        start, stop = self._bounds_(ticks.Stamps, bar.OpenPoint.BidTick.Timestamp.DateTime, bar.ClosePoint.BidTick.Timestamp.DateTime)
+        marks = bar.marks()
+        start, stop = self._bounds_(ticks.Stamps, marks.Opened, marks.Closed)
         if since is not None: start = max(start, int(np.searchsorted(ticks.Stamps, since, side="right")))
         if stop <= start: return
         times, asks, bids = ticks.Stamps[start:stop], ticks.Asks[start:stop], ticks.Bids[start:stop]
@@ -2485,7 +2475,7 @@ class BacktestingAPI(SystemAPI):
         index = rows[distinct]
         return TapeAPI(Security=tape.Security, Stamps=tape.Stamps[index], Asks=tape.Asks[index], Bids=tape.Bids[index], Volumes=tape.Volumes[index])
 
-    def _intrabar_source_(self, bar: BarAPI, paced: bool = False, since: Union[int, None] = None) -> Iterator[Union[int, tuple[Union[int, datetime], float, float]]]:
+    def _intrabar_source_(self, bar: BarAPI, paced: bool = False, since: Union[int, None] = None) -> Iterator[Union[int, tuple[int, float, float]]]:
         """Chooses the ticks of a bar the walk visits.
 
         `Auto` walks the tape's ticks only when the gate says the bar may reach a level; the tick resolution walks them all, a
@@ -2511,14 +2501,13 @@ class BacktestingAPI(SystemAPI):
         elif self._finer_():
             yield from self._stream_(self._dataset_.Points, bar, paced, since)
         else:
-            for t in self._intrabar_(bar):
-                stamp = datetime_to_epoch(t.Timestamp.DateTime)
+            for stamp, ask, bid in bar.walk():
                 while paced and (since is None or stamp > since):
                     received = yield stamp
                     if received is None: break
                     since = received
                 if since is not None and stamp <= since: continue
-                yield t.Timestamp.DateTime, t.Ask.Price, t.Bid.Price
+                yield stamp, ask, bid
 
     @staticmethod
     def _advance_(source: Iterator, received: Union[int, None] = None) -> Union[int, tuple, None]:
@@ -2609,32 +2598,32 @@ class BacktestingAPI(SystemAPI):
         bars = self._dataset_.ExecutionBars
         total = len(bars)
         clock, closing = [name for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID], self._closing_()
-        if total: self._walked_, self._mark_ = bars[0], datetime_to_epoch(bars[0].OpenPoint.BidTick.Timestamp.DateTime)
-        for index, bar in enumerate(bars):
-            tick = bars[index + 1].OpenPoint.BidTick if index + 1 < total else bar.ClosePoint.BidTick
+        following = bars[0] if total else MISSING
+        if total: self._walked_, self._mark_ = following, following.marks().Opened
+        for index in range(total):
+            bar, following = following, bars[index + 1] if index + 1 < total else MISSING
+            close = bar.marks().Closed
             if paced:
-                announced = datetime_to_epoch(tick.Timestamp.DateTime)
+                announced = close if following is MISSING else following.marks().Opened
                 received = yield announced
                 while received is not None: received = yield from self._rewalk_(received, announced)
             tracker.advance()
-            close = datetime_to_epoch(bar.ClosePoint.BidTick.Timestamp.DateTime)
             self._roll_through_(bar, close)
             if self._segmented_:
                 segment = self._segment_(bar, self._mark_, close) if self._positions_ else None
                 if segment is not None: self.book.update_data(segment)
                 self._segmented_ = False
             self._bar_ = bar
-            self._tick_ = tick
+            # An action taken at the close is priced at the next bar's open
+            self._quote_ = (bar, "ClosePoint") if following is MISSING else (following, "OpenPoint")
             if self._margin_calls_: self._rearm_()
-            self._enqueue_closes_([(name, bar) for name in clock] + closing.get(index, []) if index + 1 < total else [])
+            self._enqueue_closes_([(name, bar) for name in clock] + closing.get(index, []) if following is not MISSING else [])
             yield
-            if index + 1 >= total: continue
-            nbar = bars[index + 1]
-            self._walked_ = nbar
-            self._mark_, self._walking_ = datetime_to_epoch(nbar.OpenPoint.BidTick.Timestamp.DateTime), True
-            if paced: yield from self._paced_walk_(nbar)
+            if following is MISSING: continue
+            self._walked_, self._mark_, self._walking_ = following, following.marks().Opened, True
+            if paced: yield from self._paced_walk_(following)
             else:
-                for timestamp, raw_ask, raw_bid in self._intrabar_source_(nbar):
+                for timestamp, raw_ask, raw_bid in self._intrabar_source_(following):
                     for _ in self._walk_(timestamp, raw_ask, raw_bid): yield
             self._walking_ = False
 
@@ -2796,17 +2785,17 @@ class BacktestingAPI(SystemAPI):
         """
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
-    def _reveal_(self, name: str, warmup: pl.DataFrame, rows: pl.DataFrame, results: dict) -> None:
+    def _reveal_(self, name: str, warmup: pl.DataFrame, bars: BarsAPI, results: dict) -> None:
         """Starts a market on its whole run, revealed up to its warmup, with its indicators computed ahead.
 
         Args:
             name: The market.
             warmup: Its warmup bars.
-            rows: The bars that close during the run.
+            bars: The bars that close during the run; a column is built when the strategy or an indicator first reads it.
             results: The indicator values computed so far for this market, shared by the runs of one dataset.
         """
-        size = warmup.height + rows.height
-        whole = CursorAPI(lambda column: pl.concat([warmup[column], rows[column]]), rows.columns, size, size)
+        size = warmup.height + len(bars)
+        whole = CursorAPI(lambda column: pl.concat([warmup[column], bars.column(column)]), bars.columns, size, size)
         self.markets[name].init_data(whole.rewound(warmup.height))
         self.indicators[name].load(self.markets[name], whole, results)
 
@@ -2827,18 +2816,15 @@ class BacktestingAPI(SystemAPI):
             for executor in reversed(self._executors_ or [self]):
                 self._enter_(executor._mandate_)
                 warmup = executor._dataset_.WarmupBars
-                self._log_.debug(lambda warmup=warmup: f"Phase Warmup: Completed · {warmup.height if warmup is not None else 0} Bars{self._mandate_note_()}")
-                tables = {name: (warmup, executor._dataset_.ExecutionRows) for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID}
-                tables.update((name, (context.Warmup, context.Rows)) for name, context in (executor._dataset_.Contexts or {}).items())
-                if executor._dataset_.ExecutionRows is None: self._initialize_({name: table for name, (table, _) in tables.items()})
-                else:
-                    for name, (table, rows) in tables.items(): self._reveal_(name, table, rows, executor._dataset_.IndicatorResults.setdefault(name, {}))
+                self._log_.debug(lambda warmup=warmup: f"Phase Warmup: Completed · {warmup.height} Bars{self._mandate_note_()}")
+                tables = {name: (warmup, executor._dataset_.ExecutionBars) for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID}
+                tables.update((name, (context.Warmup, context.Bars)) for name, context in (executor._dataset_.Contexts or {}).items())
+                for name, (table, bars) in tables.items(): self._reveal_(name, table, bars, executor._dataset_.IndicatorResults.setdefault(name, {}))
             self._transition_(self._initialization_timer_, "Initialization", self._execution_timer_)
 
         def advance(update: BarUpdateAPI):
-            """Reveals the closed bar to its market, or appends it when the dataset holds no rows."""
-            if (self._executors_[self._mandate_] if self._executors_ else self)._dataset_.ExecutionRows is None: update.Market.update_data(update.Bar)
-            else: update.Market.advance()
+            """Gives the closed bar to its market, which already holds it and reveals its row."""
+            update.Market.update_data(update.Bar)
 
         def report(update: CompleteUpdateAPI):
             """Settles the run and reports its results when the strategy shuts down."""

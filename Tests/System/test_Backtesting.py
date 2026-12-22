@@ -2,23 +2,40 @@
 import pytest
 import random
 
+from collections import deque
 from datetime import datetime
 from types import SimpleNamespace
 
 from Library.Database.Dataframe import np, pl
+from Library.Indicator.Indicator import IndicatorAPI
+from Library.Market.Bars import BarsAPI
+from Library.Market.Market import MarketAPI
 from Library.Market.Price import Direction
 from Library.Market.Tape import TapeAPI
+from Library.Market.Tick import TickAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.System.Backtesting import BacktestingAPI, DatasetAPI
 from Library.System.Learning import LearningAPI
 from Library.System.Optimization import OptimizationAPI
 from Library.System.System import SystemAPI
 from Library.Protocol.Update import UpdateID
+from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Universe.Contract import CommissionType, CommissionMode, ContractAPI, SpreadType, SwapType, SwapMode
 from Library.Utility.Datetime import Weekday, datetime_to_epoch, epoch_to_datetime
 from Library.Utility.Math import quantize
+from Library.Utility.Progress import ProgressAPI
 from Library.Utility.Typing import MISSING
+
+def _table_(size: int) -> BarsAPI:
+    """Build a table of minute bars of one tick each.
+
+    Args:
+        size: The bars.
+    """
+    stamps, prices = datetime_to_epoch(datetime(2020, 1, 1)) + 60_000 * np.arange(size, dtype=np.int64), np.linspace(1.1, 1.2, size)
+    tape = TapeAPI(Security=1, Stamps=stamps, Asks=prices + 0.0001, Bids=prices, Volumes=np.ones(size))
+    return BarsAPI.cut(tape, tape.bars(TimeframeAPI(UID="M1")), SecurityAPI(UID=1), TimeframeAPI(UID="M1"), None, None)
 
 def _dataset_(**overrides):
     """Build a dataset with empty defaults.
@@ -30,8 +47,8 @@ def _dataset_(**overrides):
         The dataset.
     """
     fields = dict(
-        WarmupBars=None,
-        ExecutionBars=[],
+        WarmupBars=pl.DataFrame(),
+        ExecutionBars=_table_(0),
         Ticks=TapeAPI.empty(1),
         Conversions=(None, None)
     )
@@ -468,7 +485,7 @@ def test_only_the_ticks_that_reach_a_buy_stop_are_walked():
     assert engine._reachable_(eb, eb, ask_low, ask_high).tolist() == [False, True, False]
 
 def _bar_(asks: np.ndarray, bids: np.ndarray) -> SimpleNamespace:
-    """Build a stub bar whose low and high points hold the extremes of the given prices.
+    """Build a stub bar marked by the extremes of the given prices.
 
     Args:
         asks: Ask prices of the bar's ticks.
@@ -477,8 +494,7 @@ def _bar_(asks: np.ndarray, bids: np.ndarray) -> SimpleNamespace:
     Returns:
         The bar.
     """
-    point = lambda ask, bid: SimpleNamespace(AskTick=SimpleNamespace(Ask=SimpleNamespace(Price=float(ask))), BidTick=SimpleNamespace(Bid=SimpleNamespace(Price=float(bid))))
-    return SimpleNamespace(LowPoint=point(asks.min(), bids.min()), HighPoint=point(asks.max(), bids.max()))
+    return SimpleNamespace(marks=lambda: SimpleNamespace(LowAsk=float(asks.min()), LowBid=float(bids.min()), HighAsk=float(asks.max()), HighBid=float(bids.max())))
 
 @pytest.mark.parametrize("spread", [(SpreadType.Accurate, None), (SpreadType.Points, 7.0), (SpreadType.Percentage, 0.01), (SpreadType.Random, 5.0)])
 def test_the_auto_gate_skips_a_bar_only_when_no_tick_of_it_would_be_walked(spread):
@@ -511,12 +527,45 @@ def test_a_finer_bar_is_walked_open_then_its_extremes_in_time_then_close():
     assert (points.Stamps // 1000).tolist() == [0, 1, 2, 3, 4, 5, 6, 7, 9]
     assert points.Asks.tolist() == tape.Asks[[0, 1, 2, 3, 4, 5, 6, 7, 9]].tolist()
 
-def test_a_bar_is_walked_through_its_distinct_ticks_in_time():
-    """A bar is walked through its distinct ticks in time order."""
-    tick = lambda second: SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime(2024, 1, 2, 10, 0, second)))
-    first, low, high, last = tick(0), tick(20), tick(40), tick(59)
-    bar = SimpleNamespace(OpenPoint=SimpleNamespace(BidTick=first), HighPoint=SimpleNamespace(AskTick=high, BidTick=first), LowPoint=SimpleNamespace(AskTick=low, BidTick=low), ClosePoint=SimpleNamespace(BidTick=last))
-    assert BacktestingAPI._intrabar_(bar) == [first, low, high, last]
+def test_a_run_with_nothing_open_builds_no_tick_until_one_is_read(monkeypatch):
+    """Walking bars with nothing open builds no tick; the tick that prices an action is the next bar's open, and the last bar's close at the end.
+
+    Args:
+        monkeypatch: Pytest fixture that counts the ticks built.
+    """
+    built, build = [], TickAPI.__post_init__
+    monkeypatch.setattr(TickAPI, "__post_init__", lambda self, *args: built.append(1) or build(self, *args))
+    engine, bars = _walk_engine_(), _table_(30)
+    engine._dataset_, engine._timeframe_ = _dataset_(ExecutionBars=bars), TimeframeAPI(UID="M1")
+    engine._timeframes_, engine._auto_, engine._resolution_, engine._tag_ = {"Market": engine._timeframe_}, False, engine._timeframe_, None
+    engine._roll_index_, engine._segmented_, engine._uid_queue_, engine._arg_queue_ = engine._rolls_[0].size, False, deque(), deque()
+    walk, seen = engine._traverse_(ProgressAPI(30, label="Test", unit="bars"), False), []
+    for index, _ in enumerate(walk):
+        if index in (3, 29): seen.append((len(built), engine._tick_.Bid.Price, engine._tick_ is engine._tick_, len(built)))
+    assert index == 29 and seen == [(0, bars[4].marks().Bid, True, 1), (1, bars[29].marks().Bid, True, 2)]
+
+def test_a_run_builds_only_the_columns_its_strategy_reads(monkeypatch):
+    """A run whose strategy reads closes and an average builds the close of its bars and no other column.
+
+    Args:
+        monkeypatch: Pytest fixture that records the columns built.
+    """
+    built, column = [], BarsAPI.column
+    monkeypatch.setattr(BarsAPI, "column", lambda self, name: built.append(name) or column(self, name))
+    stamps = datetime_to_epoch(datetime(2024, 3, 5)) + 5000 * np.arange(3000, dtype=np.int64)
+    bids = 1.1 + np.random.default_rng(3).integers(-5, 6, 3000).cumsum() / 100_000
+    tape, timeframe = TapeAPI(Security=1, Stamps=stamps, Asks=bids + 0.0001, Bids=bids, Volumes=np.ones(3000)), TimeframeAPI(UID="M1")
+    indexes = tape.bars(timeframe)
+    bars = BarsAPI.cut(tape, indexes[50:], SecurityAPI(UID=1), timeframe, None, None)
+    engine = _engine_()
+    engine.markets, engine.indicators = {"Market": MarketAPI()}, {"Market": IndicatorAPI(technical={"Average": ["SMA", 10]})}
+    engine._reveal_("Market", tape.materialize(indexes[:50], timeframe, None, None), bars, {})
+    built.clear()
+    market, average, closes = engine.markets["Market"], engine.indicators["Market"].Technical.Average.Result, tape.Bids[indexes["Close"].to_numpy()]
+    for index, bar in enumerate(bars):
+        market.update_data(bar)
+        assert market.ClosePoints.BidTick.Bid.last() == bar.marks().Bid and average.last() == pytest.approx(closes[index + 41:index + 51].mean())
+    assert set(built) <= {"ClosePoint.BidTick.Bid"} and index == len(bars) - 1 > 150
 
 def test_auto_walks_nothing_in_a_bar_the_gate_closes(monkeypatch):
     """In auto resolution a bar the gate closes is skipped and counted.
@@ -570,16 +619,16 @@ def _preload_stub_(window: int = 20):
     engine._log_ = _LogStub_()
     return engine
 
-def _loaded_(bars: list) -> tuple:
+def _loaded_(bars: BarsAPI) -> tuple:
     """Build the result of a tape load.
 
     Args:
-        bars: Execution bars.
+        bars: The bar before the walk and the execution bars.
 
     Returns:
         The tuple that `_load_tape_` returns.
     """
-    return pl.DataFrame(), (None, None), pl.DataFrame({"Row": [0, 1]}), bars, TapeAPI.empty(1), None, [None], {}
+    return pl.DataFrame(), (None, None), bars, TapeAPI.empty(1), None, [None], {}
 
 def test_preload_cache_reuses_across_instances(monkeypatch):
     """Engines with the same range and window share one preloaded dataset, and a different range loads again.
@@ -589,8 +638,8 @@ def test_preload_cache_reuses_across_instances(monkeypatch):
     """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     BacktestingAPI._TAPE_CACHE_.clear()
-    bars = [object()]
-    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, rows, history: None)
+    bars = _table_(3)
+    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, first, history: None)
     calls = []
     monkeypatch.setattr(BacktestingAPI, "_load_tape_", lambda self: (calls.append(1), _loaded_(bars))[1])
     first, second = _preload_stub_(), _preload_stub_()
@@ -598,7 +647,7 @@ def test_preload_cache_reuses_across_instances(monkeypatch):
     second._preload_()
     assert len(calls) == 1
     assert first._dataset_ is second._dataset_
-    assert first._dataset_.ExecutionBars is second._dataset_.ExecutionBars
+    assert len(first._dataset_.ExecutionBars) == 2 and first._dataset_.ExecutionBars[0].marks().Bid == bars[1].marks().Bid
     third = _preload_stub_()
     third._start_ = datetime(2022, 1, 1)
     third._preload_()
@@ -613,9 +662,9 @@ def test_preload_rebuilds_per_window_but_loads_the_tape_once(monkeypatch):
     """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     BacktestingAPI._TAPE_CACHE_.clear()
-    bars = [object()]
+    bars = _table_(3)
     windows = []
-    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, rows, history: windows.append(self._window_))
+    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, first, history: windows.append(self._window_))
     tapes = []
     monkeypatch.setattr(BacktestingAPI, "_load_tape_", lambda self: (tapes.append(1), _loaded_(bars))[1])
     narrow, wide = _preload_stub_(20), _preload_stub_(30)
@@ -624,7 +673,7 @@ def test_preload_rebuilds_per_window_but_loads_the_tape_once(monkeypatch):
     assert windows == [20, 30]
     assert narrow._dataset_ is not wide._dataset_
     assert len(tapes) == 1
-    assert narrow._dataset_.Ticks is wide._dataset_.Ticks and narrow._dataset_.ExecutionBars is wide._dataset_.ExecutionBars
+    assert narrow._dataset_.Ticks is wide._dataset_.Ticks and np.shares_memory(narrow._dataset_.ExecutionBars.Bids, wide._dataset_.ExecutionBars.Bids)
     BacktestingAPI._PRELOAD_CACHE_.clear()
     BacktestingAPI._TAPE_CACHE_.clear()
 
@@ -636,10 +685,10 @@ def test_preload_injects_dataset_without_loading(monkeypatch):
     """
     BacktestingAPI._PRELOAD_CACHE_.clear()
     calls = []
-    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, rows, history: calls.append("bars"))
+    monkeypatch.setattr(BacktestingAPI, "_load_warmup_", lambda self, early, first, history: calls.append("bars"))
     monkeypatch.setattr(BacktestingAPI, "_load_tape_", lambda self: calls.append("tape"))
     ticks = TapeAPI.empty(1)
-    bars = [object()]
+    bars = _table_(3)
     dataset = _dataset_(ExecutionBars=bars, Ticks=ticks)
     engine = _preload_stub_()
     engine._injected_ = dataset
@@ -709,9 +758,9 @@ def test_a_published_history_serves_every_window_without_a_read(monkeypatch):
     monkeypatch.setattr(TapeAPI, "before", classmethod(lambda cls, *args, **kwargs: pytest.fail("Read the database")))
     engine, cell = _preload_stub_(3), [None]
     engine._history_ = {engine._start_: (history, 5)}
-    assert engine._load_warmup_(early, None, cell)["Close"].to_list() == [4.0, 5.0, 6.0]
+    assert engine._load_warmup_(early, _table_(0), cell)["Close"].to_list() == [4.0, 5.0, 6.0]
     engine._window_ = 5
-    assert engine._load_warmup_(early, None, cell)["Close"].to_list() == [2.0, 3.0, 4.0, 5.0, 6.0]
+    assert engine._load_warmup_(early, _table_(0), cell)["Close"].to_list() == [2.0, 3.0, 4.0, 5.0, 6.0]
     assert cell[0][0] is history
 
 def test_a_start_without_a_published_history_reads_its_own(monkeypatch):
@@ -742,13 +791,13 @@ def test_a_start_without_a_published_history_reads_its_own(monkeypatch):
     monkeypatch.setattr(TapeAPI, "before", classmethod(before))
     engine = _preload_stub_(3)
     engine._history_, engine._db_, engine._readers_, engine._shelf_ = {datetime(2020, 1, 1): (history, 5)}, None, 1, {}
-    assert engine._load_warmup_(pl.DataFrame({"Timestamp": [6], "Close": [6.0]}), None, [None])["Close"].to_list() == [4.0, 5.0, 6.0]
+    assert engine._load_warmup_(pl.DataFrame({"Timestamp": [6], "Close": [6.0]}), _table_(0), [None])["Close"].to_list() == [4.0, 5.0, 6.0]
     assert reads == [(engine._start_, 2)]
 
 def test_extract_inject_round_trips_state():
     """A dataset extracted from one engine and injected into another is used as is."""
     ticks = TapeAPI.empty(1)
-    bars = [object()]
+    bars = _table_(3)
     source = _preload_stub_()
     source._dataset_ = _dataset_(ExecutionBars=bars, Ticks=ticks)
     target = _preload_stub_()

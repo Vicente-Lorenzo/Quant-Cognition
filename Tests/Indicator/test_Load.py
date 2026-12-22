@@ -71,6 +71,13 @@ def test_an_indicator_computed_ahead_equals_the_streamed_one_to_the_last_bit(acr
     assert len(_series_(first)) == len(_series_(second)) > 0
     for one, other in zip(_series_(first), _series_(second)): assert _bits_(one.tail().to_list()) == _bits_(other.tail().to_list())
 
+@pytest.mark.parametrize("acronym", list(IndicatorAPI.catalog()))
+def test_a_run_without_bars_has_no_value(acronym):
+    """An indicator loads on a run without a single bar and has no values."""
+    _, indicators = _loaded_(_bars_(200).head(0), 0, {"Probe": [acronym]}, {})
+    series = _series_(indicators.Technical.Probe)
+    assert series and all(one.last() is None for one in series)
+
 def test_an_indicator_without_a_pass_of_its_own_is_streamed_once(monkeypatch):
     """An indicator that only streams runs its stream once a bar, however many candidates use it."""
     calls, average = [], IndicatorAPI.resolve_technical("WMA")

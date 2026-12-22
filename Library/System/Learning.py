@@ -15,6 +15,7 @@ from typing import Union, TYPE_CHECKING
 
 from Library.Database.Dataframe import pl
 from Library.Market.Bar import BarAPI
+from Library.Market.Bars import BarsAPI
 from Library.Market.Tape import ShareAPI
 from Library.Statistic.Label import (
     CALMARRATIOANN,
@@ -283,17 +284,14 @@ class LearningAPI(BacktestingAPI):
         Returns:
             The mirrored dataset, without indicator values.
         """
-        rows = dataset.ExecutionRows if dataset.ExecutionRows is not None else None
-        warmup = dataset.WarmupBars
-        source = warmup if warmup is not None and warmup.height else rows
-        anchor_price = source[str(BarAPI.OID.ClosePoint.BidTick.Bid)][0] if source is not None and source.height else 1.0
+        warmup, rows = dataset.WarmupBars, dataset.ExecutionBars.frame()
+        source = warmup if warmup.height else rows
+        anchor_price = source[str(BarAPI.OID.ClosePoint.BidTick.Bid)][0] if source.height else 1.0
         # Mirroring prices as anchor / price keeps the first close at the same level, so only the direction of the moves flips
         anchor = anchor_price * anchor_price
         base, quote = self._account_asset_ == self._quote_asset_, self._account_asset_ == self._base_asset_
-        mirrored_warmup = self._mirror_frame_(warmup, anchor, base, quote)
-        mirrored_rows = self._mirror_frame_(rows, anchor, base, quote)
-        bars = [self._row_to_bar_(row) for row in mirrored_rows.iter_rows(named=True)] if mirrored_rows is not None else list(dataset.ExecutionBars)
-        return replace(dataset, WarmupBars=mirrored_warmup, ExecutionRows=mirrored_rows, ExecutionBars=bars, IndicatorResults={})
+        bars = BarsAPI.of(self._mirror_frame_(rows, anchor, base, quote), self._security_, self._timeframe_)
+        return replace(dataset, WarmupBars=self._mirror_frame_(warmup, anchor, base, quote), ExecutionBars=bars, IndicatorResults={})
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
         """Sets the strategy up for training.

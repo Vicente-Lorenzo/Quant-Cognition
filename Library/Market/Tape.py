@@ -516,33 +516,6 @@ class TapeAPI:
         for name, values in found.items(): columns[name][own] = values if name == "Volume" else values + first
         return columns
 
-    def _ticks_(self, index: np.ndarray, base: Union[tuple, None, Missing], quote: Union[tuple, None, Missing]) -> dict:
-        """Gathers the columns of the ticks at some indexes.
-
-        Args:
-            index: The tick indexes.
-            base: The conversion source of the base currency, `None` for rates of 1, or `MISSING` for no rates.
-            quote: The conversion source of the quote currency, with the same meaning.
-
-        Returns:
-            The columns `UID`, `Volume`, `Security`, `Timestamp`, `Ask`, `Bid` and the four conversions; conversions are null when their source is `MISSING`.
-        """
-        stamps = self.Stamps[index]
-        columns = {
-            "UID": (self.Security << TickAPI.bits()) | stamps,
-            "Volume": self.Volumes[index],
-            "Security": np.full(index.size, self.Security, dtype=np.int64),
-            "Timestamp": self._moments_(stamps),
-            "Ask": self.Asks[index],
-            "Bid": self.Bids[index]
-        }
-        for side, source in (("Base", base), ("Quote", quote)):
-            if source is MISSING:
-                columns[f"Ask{side}Conversion"] = columns[f"Bid{side}Conversion"] = pl.repeat(None, index.size, dtype=pl.Float64, eager=True)
-            else:
-                columns[f"Ask{side}Conversion"], columns[f"Bid{side}Conversion"] = self.rates(stamps, source)
-        return columns
-
     @classmethod
     def empty(cls, security: int) -> TapeAPI:
         """Creates a tape without ticks.
@@ -1156,21 +1129,8 @@ class TapeAPI:
         Returns:
             The frame with the point columns, `Volume`, `Security`, `Timeframe` and `Timestamp`.
         """
-        ticks, columns = {}, {}
-        for point, sources in (("GapPoint", ("Gap", "Gap", "Gap")), ("OpenPoint", ("Open", "Open", "Open")), ("HighPoint", ("HighAsk", "HighMid", "HighBid")), ("LowPoint", ("LowAsk", "LowMid", "LowBid")), ("ClosePoint", ("Close", "Close", "Close"))):
-            for side, source in zip(("AskTick", "MidTick", "BidTick"), sources):
-                if source not in ticks: ticks[source] = self._ticks_(bars[source].to_numpy(), base, quote)
-                columns.update((f"{point}.{side}.{name}", values) for name, values in ticks[source].items())
-        # A brick opens and closes on its levels, with the spread of the tick that reached them
-        for point, source, level in (("OpenPoint", "Open", "OpenLevel"), ("ClosePoint", "Close", "CloseLevel")):
-            if level not in bars.columns: break
-            bids, index = bars[level].to_numpy(), bars[source].to_numpy()
-            for side in ("AskTick", "MidTick", "BidTick"): columns[f"{point}.{side}.Ask"], columns[f"{point}.{side}.Bid"] = bids + (self.Asks[index] - self.Bids[index]), bids
-        columns["Volume"] = bars["Volume"]
-        columns["Security"] = np.full(bars.height, self.Security, dtype=np.int64)
-        columns["Timeframe"] = pl.repeat(timeframe.UID, bars.height, dtype=pl.String, eager=True)
-        columns["Timestamp"] = self._moments_(bars["Timestamp"].to_numpy())
-        return pl.DataFrame(columns)
+        from Library.Market.Bars import BarsAPI
+        return BarsAPI.cut(self, bars, SecurityAPI(UID=self.Security), timeframe, base, quote).frame()
 
 class ShareAPI:
     """Owns the shared blocks a parent publishes to its workers and frees them."""

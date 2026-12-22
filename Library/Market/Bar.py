@@ -1,6 +1,7 @@
 """One bar of a timeframe: five points (gap, open, high, low, close) and a volume.
 
-`BarAPI` is a plain dataclass built from a flattened row of the materialized bar frame (`BarAPI.row`) or by hand.
+`BarAPI` is a plain dataclass built from a flattened row of the materialized bar frame (`BarAPI.row`), from a table of bars (`BarsAPI`) or by hand.
+`MarkAPI` holds the plain numbers of a bar that the engine walks and the book marks positions with.
 """
 from datetime import datetime
 from typing import Union, ClassVar
@@ -13,7 +14,35 @@ from Library.Market.Point import PointAPI
 from Library.Market.Tick import TickAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Datetime import datetime_to_epoch
 from Library.Utility.Typing import MISSING
+
+@dataclass(slots=True)
+class MarkAPI:
+    """The numbers of a bar that move a position: its close, and the highs and lows of each side with the rate that converts them.
+
+    `Timestamp` is the bar's open and `Close` the time of its last tick; `Opened` and `Closed` are its first and last ticks in epoch
+    milliseconds. A rate converts the quote currency into the account's. `AskFirst` and `BidFirst` tell whether that side's high came
+    no later than its low.
+    """
+
+    Timestamp: datetime
+    Opened: int
+    Closed: int
+    Close: datetime
+    Ask: float
+    Bid: float
+    Rate: float
+    HighAsk: float
+    HighAskRate: float
+    HighBid: float
+    HighBidRate: float
+    LowAsk: float
+    LowAskRate: float
+    LowBid: float
+    LowBidRate: float
+    AskFirst: bool
+    BidFirst: bool
 
 @dataclass
 class BarAPI(DataclassAPI):
@@ -64,6 +93,47 @@ class BarAPI(DataclassAPI):
             The ticks in point order (gap, open, high, low, close), each point's ask, mid and bid; a tick shared by two sides repeats.
         """
         return [tick for point in (self.GapPoint, self.OpenPoint, self.HighPoint, self.LowPoint, self.ClosePoint) if point is not None for tick in (point.AskTick, point.MidTick, point.BidTick) if tick is not None]
+
+    @staticmethod
+    def _rose_(high: Union[TickAPI, None], low: Union[TickAPI, None]) -> bool:
+        """Tells whether a high came no later than a low, so the bar went up first.
+
+        Args:
+            high: The tick at the high.
+            low: The tick at the low.
+        """
+        return high is not None and low is not None and high.Timestamp is not None and low.Timestamp is not None and high.Timestamp.DateTime <= low.Timestamp.DateTime
+
+    def marks(self) -> MarkAPI:
+        """Reads the numbers that mark a position to the bar; a side without a high or a low takes its close, and a missing rate the close's or 1."""
+        last, high, low, opened = self.ClosePoint.BidTick, self.HighPoint, self.LowPoint, self.OpenPoint
+        ask, bid, rate, close = self.ClosePoint.Ask.Price, self.ClosePoint.Bid.Price, last.rate(), last.Timestamp.DateTime
+        high_ask, high_bid = (high.AskTick, high.BidTick) if high else (None, None)
+        low_ask, low_bid = (low.AskTick, low.BidTick) if low else (None, None)
+        return MarkAPI(
+            Timestamp=self.Timestamp.DateTime,
+            Opened=datetime_to_epoch(opened.BidTick.Timestamp.DateTime if opened else close),
+            Closed=datetime_to_epoch(close),
+            Close=close,
+            Ask=ask,
+            Bid=bid,
+            Rate=rate,
+            HighAsk=high_ask.Ask.Price if high_ask else ask,
+            HighAskRate=high_ask.rate(rate) if high_ask else rate,
+            HighBid=high_bid.Bid.Price if high_bid else bid,
+            HighBidRate=high_bid.rate(rate) if high_bid else rate,
+            LowAsk=low_ask.Ask.Price if low_ask else ask,
+            LowAskRate=low_ask.rate(rate) if low_ask else rate,
+            LowBid=low_bid.Bid.Price if low_bid else bid,
+            LowBidRate=low_bid.rate(rate) if low_bid else rate,
+            AskFirst=self._rose_(high_ask, low_ask),
+            BidFirst=self._rose_(high_bid, low_bid)
+        )
+
+    def walk(self) -> list[tuple[int, float, float]]:
+        """Lists the ticks a walk of the bar visits, as `(epoch milliseconds, ask, bid)`: its open, the extremes of each side and its close, in time order and each moment once."""
+        ticks = {tick.Timestamp.DateTime: tick for tick in (self.OpenPoint.BidTick, self.HighPoint.AskTick, self.HighPoint.BidTick, self.LowPoint.AskTick, self.LowPoint.BidTick, self.ClosePoint.BidTick)}
+        return [(datetime_to_epoch(stamp), ticks[stamp].Ask.Price, ticks[stamp].Bid.Price) for stamp in sorted(ticks)]
 
     @property
     @overridefield

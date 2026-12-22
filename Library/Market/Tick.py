@@ -111,6 +111,19 @@ class TickAPI(DataclassAPI):
         """
         return (security << cls.bits()) | datetime_to_epoch(timestamp)
 
+    def rate(self, fallback: float = 1.0) -> float:
+        """Finds the rate that converts the quote currency into the account's.
+
+        Args:
+            fallback: The rate when neither side is known.
+
+        Returns:
+            The bid, else the ask, else the fallback.
+        """
+        for side in (self._bid_quote_conversion_, self._ask_quote_conversion_):
+            if side and side.Price is not None: return side.Price
+        return fallback
+
     def _encode_uid_(self) -> None:
         """Sets the UID once both the security and the timestamp are known; otherwise leaves it unchanged."""
         if self._security_ is not None and self._security_.UID is not None and self._timestamp_ is not None and self._timestamp_.DateTime is not None:

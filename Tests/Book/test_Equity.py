@@ -137,10 +137,8 @@ def test_statistics_before_any_bar_are_empty():
     """The statistics report is empty before any bar is recorded."""
     assert _book_(10000.0).calculate_statistics().is_empty()
 
-def test_each_side_is_ordered_by_the_extremes_it_is_marked_on():
-    """The side extremes are observed low first or high first according to which tick came first."""
-    tick = lambda hour: SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime(2024, 1, 2, hour)))
-    assert BookAPI._high_first_(tick(10), tick(12)) and not BookAPI._high_first_(tick(12), tick(10))
+def test_a_curve_sees_the_extremes_of_a_bar_in_the_order_they_came():
+    """A curve is fed the low before the high when the low came first."""
     seen = []
     BookAPI._observe_(SimpleNamespace(observe=lambda *points: seen.append(points)), 2.0, 1.0, 1.5, False)
     assert seen == [(1.0, 2.0, 1.5)]
