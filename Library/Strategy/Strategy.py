@@ -501,14 +501,14 @@ class StrategyAPI(ABC):
             update.Book.Account = update.Account
             update.Order.OrderStatus = update.Order.OrderStatus or OrderStatus.Accepted
             update.Book.open_order(update.Order)
-            self._log_.alert(lambda: f"Opened {update.Order.Type.name} {update.Order.Direction.name} Order")
+            self._log_.alert(lambda: f"Opened {update.Order.OrderType.name} {update.Order.Direction.name} Order")
 
         def update_modified_order(update: Any):
             """Books the modified order and logs it."""
             update.Book.update_data(update.Bar)
             update.Book.Account = update.Account
             update.Book.modify_order(update.Order)
-            self._log_.alert(lambda: f"Modified {update.Order.Type.name} {update.Order.Direction.name} Order")
+            self._log_.alert(lambda: f"Modified {update.Order.OrderType.name} {update.Order.Direction.name} Order")
 
         def update_closed_order(update: Any):
             """Books the closed order as rejected when it was, canceled otherwise, and logs it."""
@@ -516,7 +516,7 @@ class StrategyAPI(ABC):
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Rejected if update.Order.OrderStatus == OrderStatus.Rejected else OrderStatus.Cancelled
             update.Book.close_order(update.Order)
-            self._log_.alert(lambda: f"Closed {update.Order.Type.name} {update.Order.Direction.name} Order")
+            self._log_.alert(lambda: f"Closed {update.Order.OrderType.name} {update.Order.Direction.name} Order")
 
         def update_filled_order(update: Any):
             """Books the filled order and logs it."""
@@ -524,7 +524,7 @@ class StrategyAPI(ABC):
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Filled
             update.Book.close_order(update.Order)
-            self._log_.alert(lambda: f"Filled {update.Order.Type.name} {update.Order.Direction.name} Order")
+            self._log_.alert(lambda: f"Filled {update.Order.OrderType.name} {update.Order.Direction.name} Order")
 
         def update_expired_order(update: Any):
             """Books the expired order and logs it."""
@@ -532,7 +532,7 @@ class StrategyAPI(ABC):
             update.Book.Account = update.Account
             update.Order.OrderStatus = OrderStatus.Expired
             update.Book.close_order(update.Order)
-            self._log_.alert(lambda: f"Expired {update.Order.Type.name} {update.Order.Direction.name} Order")
+            self._log_.alert(lambda: f"Expired {update.Order.OrderType.name} {update.Order.Direction.name} Order")
 
         initialization.on(event=UpdateID.Account, action=init_account, reason="Account Initialized")
         initialization.on(event=UpdateID.Security, action=init_security, reason="Security Initialized")
