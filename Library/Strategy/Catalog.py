@@ -9,7 +9,7 @@ from Library.Strategy.Rule.Test import TestStrategyAPI
 from Library.Strategy.Rule.Context import ContextStrategyAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
-from Library.Strategy.Portfolio import LimitsPortfolioAPI, PortfolioAPI, RotationPortfolioAPI
+from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
 from Library.Utility.Typing import MISSING
 
 class CatalogAPI:
@@ -23,7 +23,7 @@ class CatalogAPI:
     STRATEGIES: tuple[type[StrategyAPI], ...] = (NNFXStrategyAPI, TrendStrategyAPI, TestStrategyAPI, ContextStrategyAPI, ScriptStrategyAPI, DDPGStrategyAPI)
     CATALOG: dict[str, type[StrategyAPI]] = {entry.key(): entry for entry in STRATEGIES}
     DEFAULT: type[StrategyAPI] = TrendStrategyAPI
-    PORTFOLIOS: tuple[type[PortfolioAPI], ...] = (LimitsPortfolioAPI, RotationPortfolioAPI)
+    PORTFOLIOS: tuple[type[PortfolioAPI], ...] = (ExposureAPI, RotationAPI)
 
     @classmethod
     def resolve(cls, key: str) -> type[StrategyAPI]:

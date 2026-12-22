@@ -1432,9 +1432,9 @@ same (`_catch_up_`), and the mandate announces its next event again from that mo
 walked. The `Script` strategy names the security with `On` (`3 Buy 10000 On GBPUSD Stop 15 Target 30`).
 
 **The portfolio strategy** reviews every mandate's actions before they are sent. Actions from a bar close wait until every
-active mandate has closed that boundary, then go out together (`UpdateID.Proposals`). `LimitsPortfolioAPI` caps the
+active mandate has closed that boundary, then go out together (`UpdateID.Proposals`). `ExposureAPI` caps the
 positions, the risk to the stop per currency and side (as % of the balance) and the margin usage (as % of equity),
-approving opens in `Ranking` order. `RotationPortfolioAPI` holds the strongest and weakest securities by return,
+approving opens in `Ranking` order. `RotationAPI` holds the strongest and weakest securities by return,
 rebalancing on a fixed calendar.
 
 | Golden | What | Opens and closes | Difference |
@@ -1472,7 +1472,7 @@ warm on different bars; the matrix windows start on an ordinary day.
 
 ## `Limits` counts risk from the entry — Golden 36 recorded again, 2026-10-20
 
-`LimitsPortfolioAPI` now checks every proposal that adds risk or margin, not only opens: a larger volume and a wider
+`ExposureAPI` now checks every proposal that adds risk or margin, not only opens: a larger volume and a wider
 or removed stop count what they add. That needs the risk to a stop measured from the entry, on the losing side only, so
 a stop moved beyond its entry risks nothing. Before, the distance counted on either side: a trailing stop in profit
 counted as risk, and with the new check every later trailing move would have been rejected (20 190 in Golden 36). The

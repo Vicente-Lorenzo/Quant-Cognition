@@ -1,6 +1,6 @@
 """The rotation portfolio: holds the strongest momentum securities long and the weakest short.
 
-Main class: `RotationPortfolioAPI`.
+Main class: `RotationAPI`.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from Library.Protocol.Update import ProposalsUpdateAPI
     from Library.Utility.Parameter import Parameter
 
-class RotationPortfolioAPI(PortfolioAPI):
+class RotationAPI(PortfolioAPI):
     """
     A portfolio that periodically ranks the securities by momentum and rotates into the top and bottom of the ranking.
 
@@ -120,4 +120,4 @@ class RotationPortfolioAPI(PortfolioAPI):
         """
         return self._reviewer_()
 
-__all__ = ["RotationPortfolioAPI"]
+__all__ = ["RotationAPI"]

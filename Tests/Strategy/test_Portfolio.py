@@ -1,4 +1,4 @@
-"""Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Limits` and `Rotation` reviews and the system's holding of mandate proposals."""
+"""Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Exposure` and `Rotation` reviews and the system's holding of mandate proposals."""
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -10,7 +10,7 @@ from Library.Market.Price import Direction
 from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI, UpdateID
 from Library.Strategy.Catalog import CatalogAPI
-from Library.Strategy.Portfolio import LimitsPortfolioAPI, PortfolioAPI, RotationPortfolioAPI
+from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
@@ -39,10 +39,12 @@ def test_a_run_without_a_portfolio_strategy_takes_the_base_one_which_adds_no_mac
 
 def test_an_unknown_portfolio_strategy_is_refused_by_name_and_the_known_ones_resolve():
     """An unknown portfolio name raises a `ValueError` listing the known ones, and the known names resolve to their classes."""
-    with pytest.raises(ValueError, match="Portfolio Momentum: Refused · Unknown · Known Limits · Rotation"):
+    with pytest.raises(ValueError, match="Portfolio Momentum: Refused · Unknown · Known Exposure · Rotation"):
         CatalogAPI.portfolio(Parameter({"Portfolio": ["Momentum"]}, "test.yml"))
-    assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Limits"]}, "test.yml")) is LimitsPortfolioAPI
-    assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Rotation"]}, "test.yml")) is RotationPortfolioAPI
+    with pytest.raises(ValueError, match="Portfolio Limits: Refused · Unknown · Known Exposure · Rotation"):
+        CatalogAPI.portfolio(Parameter({"Portfolio": ["Limits"]}, "test.yml"))
+    assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Exposure"]}, "test.yml")) is ExposureAPI
+    assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Rotation"]}, "test.yml")) is RotationAPI
 
 def test_a_portfolio_strategy_with_a_machine_runs_beside_the_mandates(monkeypatch):
     """A portfolio strategy with a machine adds a fifth machine to the dispatcher, and that machine answers a bar update."""
@@ -140,8 +142,8 @@ def _open_(mandate: int, ticker: str, direction: Direction = Direction.Buy, stop
     builder = OpenBuyPositionActionAPI if direction == Direction.Buy else OpenSellPositionActionAPI
     return ProposalAPI(Mandate=mandate, Ticker=ticker, Action=builder(PositionType=PositionType.Normal, Volume=volume, StopLoss=stop, TakeProfit=None, Security=ticker), Signal=signal)
 
-def _limits_(**settings) -> LimitsPortfolioAPI:
-    """Builds a `Limits` portfolio from the given settings.
+def _exposure_(**settings) -> ExposureAPI:
+    """Builds an `Exposure` portfolio from the given settings.
 
     Args:
         **settings: The limit settings by name, each given as a single value.
@@ -149,35 +151,35 @@ def _limits_(**settings) -> LimitsPortfolioAPI:
     Returns:
         The portfolio strategy.
     """
-    return LimitsPortfolioAPI(Parameter({"Portfolio": ["Limits"], **{key: [value] for key, value in settings.items()}}, "test.yml"))
+    return ExposureAPI(Parameter({"Portfolio": ["Exposure"], **{key: [value] for key, value in settings.items()}}, "test.yml"))
 
-def test_limits_cap_the_open_positions_and_rank_the_proposals_that_compete_for_a_slot():
-    """`Limits` caps the number of positions and ranks the competing proposals by order, signal or risk."""
+def test_exposure_caps_the_open_positions_and_ranks_the_proposals_that_compete_for_a_slot():
+    """`Exposure` caps the number of positions and ranks the competing proposals by order, signal or risk."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0950))}
     proposals = [_open_(1, "EURJPY", signal=0.2), _open_(2, "GBPUSD", signal=-0.9)]
-    assert [action.Security for action in _limits_(MaxPositions=2).review(_update_(proposals, held))] == ["EURJPY"]
-    assert [action.Security for action in _limits_(MaxPositions=2, Ranking="Signal").review(_update_(proposals, held))] == ["GBPUSD"]
-    assert [action.Security for action in _limits_(MaxPositions=2, Ranking="Risk").review(_update_([_open_(1, "EURJPY", stop=60.0), _open_(2, "GBPUSD", stop=40.0)], held))] == ["GBPUSD"]
+    assert [action.Security for action in _exposure_(MaxPositions=2).review(_update_(proposals, held))] == ["EURJPY"]
+    assert [action.Security for action in _exposure_(MaxPositions=2, Ranking="Signal").review(_update_(proposals, held))] == ["GBPUSD"]
+    assert [action.Security for action in _exposure_(MaxPositions=2, Ranking="Risk").review(_update_([_open_(1, "EURJPY", stop=60.0), _open_(2, "GBPUSD", stop=40.0)], held))] == ["GBPUSD"]
 
 def test_a_close_passes_and_frees_its_slot_in_the_same_review():
     """A close proposal always passes and frees its slot for an open in the same review."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0950))}
     close = ProposalAPI(Mandate=0, Ticker="EURUSD", Action=CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"))
-    assert [action.ActionID for action in _limits_(MaxPositions=1).review(_update_([close, _open_(2, "GBPUSD")], held))] == [ActionID.CloseBuyPosition, ActionID.OpenBuyPosition]
+    assert [action.ActionID for action in _exposure_(MaxPositions=1).review(_update_([close, _open_(2, "GBPUSD")], held))] == [ActionID.CloseBuyPosition, ActionID.OpenBuyPosition]
 
 def test_the_currency_risk_adds_up_by_currency_and_side():
     """Currency risk sums over the positions of the same currency and side and rejects an open that would exceed the limit."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
-    limits = _limits_(MaxCurrencyRisk=1.0)
-    assert limits.review(_update_([_open_(1, "EURJPY", stop=50.0)], held)) == []
-    assert [action.Security for action in limits.review(_update_([_open_(2, "GBPUSD", direction=Direction.Sell, stop=50.0)], held))] == ["GBPUSD"]
-    assert [action.Security for action in limits.review(_update_([_open_(1, "EURJPY", stop=30.0)], held))] == ["EURJPY"]
+    exposure = _exposure_(MaxCurrencyRisk=1.0)
+    assert exposure.review(_update_([_open_(1, "EURJPY", stop=50.0)], held)) == []
+    assert [action.Security for action in exposure.review(_update_([_open_(2, "GBPUSD", direction=Direction.Sell, stop=50.0)], held))] == ["GBPUSD"]
+    assert [action.Security for action in exposure.review(_update_([_open_(1, "EURJPY", stop=30.0)], held))] == ["EURJPY"]
 
 def test_the_margin_usage_counts_what_the_open_would_hold():
     """An open is rejected when the margin in use plus the margin it would hold exceeds the limit."""
-    limits = _limits_(MaxMarginUsage=50.0)
-    assert limits.review(_update_([_open_(0, "EURUSD", volume=45_000.0)], used=4_000.0)) == []
-    assert len(limits.review(_update_([_open_(0, "EURUSD", volume=15_000.0)], used=4_000.0))) == 1
+    exposure = _exposure_(MaxMarginUsage=50.0)
+    assert exposure.review(_update_([_open_(0, "EURUSD", volume=45_000.0)], used=4_000.0)) == []
+    assert len(exposure.review(_update_([_open_(0, "EURUSD", volume=15_000.0)], used=4_000.0))) == 1
 
 def _change_(ticker: str, action) -> ProposalAPI:
     """Builds a proposal that changes an existing position.
@@ -194,39 +196,39 @@ def _change_(ticker: str, action) -> ProposalAPI:
 def test_a_larger_volume_counts_in_the_currency_risk_and_a_smaller_one_passes():
     """A volume increase counts toward the currency risk and a volume decrease passes."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
-    limits = _limits_(MaxCurrencyRisk=1.0)
-    assert limits.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=20_000.0, Security="EURUSD"))], held)) == []
-    assert len(limits.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=15_000.0, Security="EURUSD"))], held))) == 1
-    assert len(_limits_(MaxCurrencyRisk=0.1).review(_update_([_change_("EURUSD", DecreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=5_000.0, Security="EURUSD"))], held))) == 1
+    exposure = _exposure_(MaxCurrencyRisk=1.0)
+    assert exposure.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=20_000.0, Security="EURUSD"))], held)) == []
+    assert len(exposure.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=15_000.0, Security="EURUSD"))], held))) == 1
+    assert len(_exposure_(MaxCurrencyRisk=0.1).review(_update_([_change_("EURUSD", DecreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=5_000.0, Security="EURUSD"))], held))) == 1
 
 def test_a_larger_volume_counts_in_the_margin_usage_but_not_in_the_position_count():
     """A volume increase counts toward the margin usage but takes no position slot."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
-    assert len(_limits_(MaxMarginUsage=50.0, MaxPositions=1).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=40_000.0, Security="EURUSD"))], held, used=4_000.0))) == 1
-    assert _limits_(MaxMarginUsage=50.0).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=45_000.0, Security="EURUSD"))], held, used=4_000.0)) == []
+    assert len(_exposure_(MaxMarginUsage=50.0, MaxPositions=1).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=40_000.0, Security="EURUSD"))], held, used=4_000.0))) == 1
+    assert _exposure_(MaxMarginUsage=50.0).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=45_000.0, Security="EURUSD"))], held, used=4_000.0)) == []
 
 def test_a_wider_or_removed_stop_counts_in_the_currency_risk_and_a_tighter_one_passes():
     """A wider or removed stop counts toward the currency risk and a tighter one passes."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
-    limits = _limits_(MaxCurrencyRisk=1.0)
-    assert limits.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0890, Security="EURUSD"))], held)) == []
-    assert limits.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=None, Security="EURUSD"))], held)) == []
-    assert len(limits.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0960, Security="EURUSD"))], held))) == 1
+    exposure = _exposure_(MaxCurrencyRisk=1.0)
+    assert exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0890, Security="EURUSD"))], held)) == []
+    assert exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=None, Security="EURUSD"))], held)) == []
+    assert len(exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0960, Security="EURUSD"))], held))) == 1
 
 def test_a_stop_beyond_the_entry_risks_nothing():
     """A position whose stop is beyond its entry price adds no currency risk."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.1020))}
-    assert [action.Security for action in _limits_(MaxCurrencyRisk=0.6).review(_update_([_open_(1, "EURJPY", stop=50.0)], held))] == ["EURJPY"]
+    assert [action.Security for action in _exposure_(MaxCurrencyRisk=0.6).review(_update_([_open_(1, "EURJPY", stop=50.0)], held))] == ["EURJPY"]
 
 def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the_mandates_opens():
     """`Rotation` opens the strongest and shorts the weakest instruments, closes the held ones outside them, ignores the mandates' own opens, and rebalances only on its period."""
-    rotation = RotationPortfolioAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1], "Volume": [20_000.0]}, "test.yml"))
+    rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1], "Volume": [20_000.0]}, "test.yml"))
     held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
     closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
     actions = rotation.review(_update_([_open_(0, "EURUSD")], held, closes=closes))
     assert [(action.ActionID, action.Security) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD"), (ActionID.CloseBuyPosition, "EURJPY"), (ActionID.OpenSellPosition, "GBPUSD")]
     assert actions[0].Volume == 20_000.0 and rotation.review(_update_([_open_(0, "EURUSD")], held, event=UpdateID.Tick, closes=closes)) == []
-    daily = RotationPortfolioAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Period": [24]}, "test.yml"))
+    daily = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Period": [24]}, "test.yml"))
     update = _update_([], held, closes=closes)
     assert daily.review(update)
     update.Markets["EURUSD"].Bar.Timestamp.DateTime = datetime(2024, 1, 2, 5)
@@ -234,7 +236,7 @@ def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the
 
 def test_a_rotation_passes_the_mandates_protective_actions_unless_it_closes_their_position():
     """`Rotation` passes the mandates' protective actions between rebalances, except those on a position it closes, and drops volume increases and opens."""
-    rotation = RotationPortfolioAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1]}, "test.yml"))
+    rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1]}, "test.yml"))
     held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
     closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
     tighten = _change_("EURJPY", ModifyBuyPositionStopLossActionAPI(PositionID=7, StopLoss=149.5, Security="EURJPY"))

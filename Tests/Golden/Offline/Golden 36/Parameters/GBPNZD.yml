@@ -11,7 +11,7 @@ MoneyManagement:
   - Risk
 PortfolioManagement:
   Portfolio:
-  - Limits
+  - Exposure
   MaxPositions:
   - 5
   MaxCurrencyRisk:

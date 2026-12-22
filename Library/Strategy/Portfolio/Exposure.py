@@ -1,6 +1,6 @@
-"""The limits portfolio: approves proposals within caps on positions, currency risk and margin usage.
+"""The exposure portfolio: approves proposals within caps on positions, currency risk and margin usage.
 
-Main classes: `Ranking` (the order proposals compete in) and `LimitsPortfolioAPI`.
+Main classes: `Ranking` (the order proposals compete in) and `ExposureAPI`.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class Ranking(EnumerationAPI):
     Signal = 1
     Risk = 2
 
-class LimitsPortfolioAPI(PortfolioAPI):
+class ExposureAPI(PortfolioAPI):
     """
     A portfolio that rejects the proposals that would breach a limit.
 
@@ -284,4 +284,4 @@ class LimitsPortfolioAPI(PortfolioAPI):
         """
         return self._reviewer_()
 
-__all__ = ["Ranking", "LimitsPortfolioAPI"]
+__all__ = ["Ranking", "ExposureAPI"]

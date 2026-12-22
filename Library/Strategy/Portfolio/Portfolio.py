@@ -35,9 +35,9 @@ class PortfolioAPI:
         Returns the portfolio's key.
 
         Returns:
-            The class name without its `PortfolioAPI` suffix.
+            The class name without its `API` suffix.
         """
-        return cls.__name__.removesuffix("PortfolioAPI")
+        return cls.__name__.removesuffix("API")
 
     def __init__(self, portfolio_management: Union[Parameter, None] = None) -> None:
         """
