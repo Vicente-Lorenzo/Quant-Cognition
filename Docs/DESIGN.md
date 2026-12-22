@@ -196,7 +196,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 | 3 | The mirror: hard limits offline with the new ones, ticks and bar opens, each event's own state, the test that compares both engines, the demo difference | The same sequence gives the same answers in both engines |
 | 4 | Several strategies in one backtest: the file, read products, the portfolio's own markets, prices read once | One mandate equals today's run byte for byte; mandates that do not interact equal their single runs, trade for trade; the books add up to the cent |
 | 5 | Talking and control: the view, messages, answers told, weights, suspend, the decision log, the mandate report | Random runs with fixed seeds: two runs are identical, and nothing leaves without the portfolio and the limits |
-| 6 | The same live, with the Connector's tick and Renko bars: orders carry their mandate, restarts find it, a person can suspend one mandate | Crash laboratory, then a demo against its twin |
+| 6 | The same live, with the Connector's tick and Renko bars, the equity watched on every tick so a loss limit can `Close`, and `mandate` where it still says `lane`: orders carry their mandate, restarts find it, a person can suspend one mandate | Crash laboratory, then a demo against its twin |
 | 7 | Costs as classes, delay and slippage, leverage tiers | The demo's fills reproduced within what was measured |
 | 8 | Risk measures, then news windows | Against an independent calculation; the news window against a calendar case by hand |
 | 9 | Weights by optimization | The chosen weights, run in full, give what the proposal promised within a named margin |
