@@ -1,19 +1,19 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, names decided 2026-12-18, approved 2026-12-21, reviewed against the code, measurements and other systems on 2026-12-22 (sections 3, 5, 6, 8 and 10 changed). **Status: steps 1 and 2 are built** (section 10). What is built moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted at the end.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 and 2 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
-| Today | Becomes | What it is |
-|---|---|---|
-| `StrategyAPI` | unchanged | The logic: settings sections that feed state machines. Generic, it fits many products |
-| `LaneAPI` | `MandateAPI` | One strategy at work on its products and timeframes, with its own machines, memory and book |
-| `BookAPI` · `LedgerAPI` | `BookAPI` | Positions, orders, trades and equity. A book can also add up other books, so no second class is needed |
-| `PortfolioAPI` | unchanged, with `Mandates` and `Book` | The strategy above the others, written like one: settings, markets, indicators, a state machine, the total book, the last say |
-| `LimitsPortfolioAPI`, `RotationPortfolioAPI` | `ExposureAPI`, `RotationAPI` | The ready-made portfolio strategies: one caps currency risk and margin, the other rotates by momentum. One word before `API` |
-| `GuardAPI` | `LimitAPI` | The hard limits, in both engines |
-| `LifecycleAPI` | `DispatcherAPI` | Brings every event to the right machines, and their messages to each other |
-| `SystemAPI` · `RealtimeAPI` · `BacktestingAPI` · `OptimizationAPI` · `LearningAPI` | unchanged | What drives it all: live, or history |
+| Class | What it is |
+|---|---|
+| `StrategyAPI` | The logic: settings sections that feed state machines. Generic, it fits many products |
+| `MandateAPI` | One strategy at work on its products and timeframes, with its own machines, memory and book |
+| `BookAPI` | Positions, orders, trades and equity. A book can also add up other books |
+| `PortfolioAPI` | With `Mandates` and `Book`. The strategy above the others, written like one: settings, markets, indicators, a state machine, the total book, the last say |
+| `ExposureAPI`, `RotationAPI` | The ready-made portfolio strategies: one caps currency risk and margin, the other rotates by momentum |
+| `LimitAPI` | The hard limits, in both engines |
+| `DispatcherAPI` | Brings every event to the right machines, and their messages to each other |
+| `SystemAPI` · `RealtimeAPI` · `BacktestingAPI` · `OptimizationAPI` · `LearningAPI` | What drives it all: live, or history |
 
 ```
  market ──> Dispatcher ──> Mandate (Strategy + products + Book) ──┐
@@ -186,7 +186,10 @@ What it can do:
 
 ## 10. Order of work
 
-Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself.
+Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
+
+- **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
+- **The first restart of a deployment on the new names** reads a snapshot saved with the old ones. Once it has recovered, step 6 deletes `RealtimeAPI._renamed_`.
 
 | Step | What | Proof |
 |---|---|---|
@@ -206,8 +209,6 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **Two identical mandates are refused:** same strategy, same parameters once the ladder is resolved, same products and timeframes. The same strategy with any other parameter is another mandate (2026-12-21).
 - Each mandate sizes from the account's starting balance plus its own result, as today, times its weight (2026-12-21).
 - **Netted accounts** hold one position per product, so two mandates on one product are refused there until step 12 (2026-12-21).
-- `LimitsPortfolioAPI` becomes `ExposureAPI` and `RotationPortfolioAPI` becomes `RotationAPI` (2026-12-22).
-- Tick bars start again at each 17:00 New York (2026-12-22).
 - Every mandate has its own share of the soft limits, set by its weight; the portfolio favors by size, never by who gets in, and closes no position to make room (2026-12-22, section 5).
 - Strategies order, the portfolio approves or refuses, for every order and at once, and tells the answer, yes or no, as an event of its own. No number of rounds is built in (2026-12-22, section 5).
 - One portfolio is one account; several accounts are `PLAN.md`, 11.10.
@@ -219,7 +220,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - The portfolio can read every message; mandates read only those sent to them.
 - A total loss limit, once breached, stays until a person lifts it.
 
-- Renko is built on the bid, turns after two boxes and keeps real highs and lows. Range bars would be one more way to cut the tape, not planned unless asked.
+- Range bars would be one more way to cut the tape, not planned unless asked.
 - The equity curve keeps one point per bar of the run's timeframe, whatever other bars are used.
 
 **How others do it** (checked 2026-12-22): applying every bar of an instant before deciding is stricter than NautilusTrader and LEAN, which call one handler at a time, and is what backtrader does; indicators in one pass under an event-driven strategy is backtrader's `runonce`; reserving approved orders, a state where only reductions pass, and a book per strategy are NautilusTrader's; the checks of section 6 are drawn from the European (RTS 6) and American (15c3-5) rules for automated trading. LEAN's models may not talk to each other; here they may, in bounded, logged messages that never move a limit.

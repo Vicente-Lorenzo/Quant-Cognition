@@ -28,7 +28,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 | 12 | **9** | Option strategy pricer and backtester | 8 (chain data) |
 | between | **11** | Remaining — small items, each taken on its own | — |
 
-**Next:** `DESIGN.md` (strategies, mandates and the portfolio), built task by task from `BUILD.md`; then 2.1 from the demo recording, then 2.2.
+**Next:** `DESIGN.md` (strategies, mandates and the portfolio), built step by step (its section 10); then 2.1 from the demo recording, then 2.2.
 
 **Five rules bind the order.**
 
