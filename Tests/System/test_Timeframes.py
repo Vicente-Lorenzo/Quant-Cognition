@@ -63,6 +63,35 @@ class _Recorder_(StrategyAPI):
         trend = update.Technical.Daily.Trend
         self.Filters.append((trend.filter_buy(), trend.filter_buy(update.Market.Daily), trend.signal_sell(), trend.signal_sell(update.Market.Daily)))
 
+class _Averager_(StrategyAPI):
+    """Strategy that records the hourly average at every hourly close."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        """Create the strategy with no value recorded.
+
+        Args:
+            *args: Positional arguments of the strategy.
+            **kwargs: Keyword arguments of the strategy.
+        """
+        super().__init__(*args, **kwargs)
+        self.Values = []
+
+    def risk_management(self) -> None:
+        """Declare no risk management."""
+        return None
+
+    def signal_management(self):
+        """Build the signal machine that records the average and ends on shutdown.
+
+        Returns:
+            The machine.
+        """
+        machine = self.machine("Signal Management")
+        watching, termination = machine.state(name="Watching"), machine.state(name="Termination", end=True)
+        watching.on(event=UpdateID.BarClosed, market="Signal", action=lambda update: self.Values.append((update.Bar.Timestamp.DateTime, update.Technical.Signal.Trend.Result.last(0))))
+        watching.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
+        return machine
+
 def _close_(bar):
     """Read the closing moment of a bar.
 
@@ -143,3 +172,15 @@ def test_an_indicator_reads_its_own_market_without_being_told(recorded):
     filters = recorded[2]
     assert filters and all(bare == told and bare_cross == told_cross for bare, told, bare_cross, told_cross in filters)
     assert any(bare for bare, _, _, _ in filters) and not all(bare for bare, _, _, _ in filters)
+
+def test_a_bigger_timeframe_beside_a_run_leaves_its_warm_up_as_it_is(recorded):
+    """An hourly average starts from the same bars whether or not a daily market is read beside it."""
+    values = []
+    with PostgresDatabaseAPI(database="Quant") as db: timeframe = TimeframeAPI(UID="H1", db=db, autoload=True)
+    for markets in ({"Signal": "H1"}, {"Signal": "H1", "Daily": "D1"}):
+        system = BacktestingAPI(strategy=_Averager_, security=recorded[1], timeframe=timeframe, resolution=MISSING, parameters=Parameter({"MarketManagement": markets, "TechnicalManagement": {"Signal": {"Trend": ["SMA", 20]}}}, "test.yml"),
+                                start="2024-03-06 09:00:00", stop="2024-03-07", account=("USD", 10000.0, 30.0, None), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
+                                swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False)
+        with system: system.run()
+        values.append(system.strategy.Values)
+    assert len(values[0]) > 5 and values[0] == values[1]

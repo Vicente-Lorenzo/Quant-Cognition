@@ -607,7 +607,9 @@ class BacktestingAPI(SystemAPI):
         minimum = self._minimum_asset_(self._contract_)
         conversions = (self._source_(self._base_asset_, tape), self._source_(self._quote_asset_, tape), self._source_(minimum, tape) if minimum else None) if tape.Stamps.size else (None, None, None)
         start = datetime_to_epoch(self._start_)
-        early = tape.materialize(bars.filter(pl.col("Timestamp") < start), self._timeframe_)
+        # A coarser market's tape reaches further back than the bar that contains the start; those earlier bars come with the history
+        begin = datetime_to_epoch(TapeAPI.floor(self._start_, self._timeframe_))
+        early = tape.materialize(bars.filter(pl.col("Timestamp").is_between(begin, start, closed="left")), self._timeframe_)
         executed = bars.filter(pl.col("Timestamp") >= start)
         rows = tape.materialize(executed, self._timeframe_, *conversions[:2]) if executed.height else None
         # At least two executed bars are needed, since each bar is walked through the ticks between its open and the next one's
