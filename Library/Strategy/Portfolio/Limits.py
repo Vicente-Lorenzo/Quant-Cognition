@@ -25,10 +25,10 @@ class Ranking(EnumerationAPI):
     """
     The order in which competing proposals are checked against the limits.
 
-    `Lane` follows the lane order, `Signal` the strongest signal first and `Risk` the smallest risk first.
+    `Mandate` follows the mandate order, `Signal` the strongest signal first and `Risk` the smallest risk first.
     """
 
-    Lane = 0
+    Mandate = 0
     Signal = 1
     Risk = 2
 
@@ -51,7 +51,7 @@ class LimitsPortfolioAPI(PortfolioAPI):
         self.MaxPositions: Union[int, None] = self._setting_("MaxPositions", None)
         self.MaxCurrencyRisk: Union[float, None] = self._setting_("MaxCurrencyRisk", None)
         self.MaxMarginUsage: Union[float, None] = self._setting_("MaxMarginUsage", None)
-        self.Ranking: Ranking = Ranking.parse(self._setting_("Ranking", Ranking.Lane.name))
+        self.Ranking: Ranking = Ranking.parse(self._setting_("Ranking", Ranking.Mandate.name))
         self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
 
     @staticmethod
@@ -209,12 +209,12 @@ class LimitsPortfolioAPI(PortfolioAPI):
             costs: The `(proposal, (risk, margin, added))` pairs.
 
         Returns:
-            The pairs ordered by `Ranking`, ties broken by lane.
+            The pairs ordered by `Ranking`, ties broken by mandate.
         """
         match self.Ranking:
-            case Ranking.Signal: return sorted(costs, key=lambda each: (-abs(each[0].Signal or 0.0), each[0].Lane))
-            case Ranking.Risk: return sorted(costs, key=lambda each: (each[1][0], each[0].Lane))
-        return sorted(costs, key=lambda each: each[0].Lane)
+            case Ranking.Signal: return sorted(costs, key=lambda each: (-abs(each[0].Signal or 0.0), each[0].Mandate))
+            case Ranking.Risk: return sorted(costs, key=lambda each: (each[1][0], each[0].Mandate))
+        return sorted(costs, key=lambda each: each[0].Mandate)
 
     def _breach_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI, count: int, adds: int, risks: dict, margin: float, risk: float) -> Union[str, None]:
         """

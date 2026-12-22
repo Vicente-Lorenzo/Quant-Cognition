@@ -1,4 +1,4 @@
-"""The base portfolio strategy: reviews the proposals the lanes make before they become actions.
+"""The base portfolio strategy: reviews the proposals the mandates make before they become actions.
 
 Main class: `PortfolioAPI`, which passes every proposal through; subclasses restrict or replace them.
 """
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 class PortfolioAPI:
     """
-    Reviews the proposals of all lanes together, the pass-through base of the portfolio strategies.
+    Reviews the proposals of all mandates together, the pass-through base of the portfolio strategies.
 
     `PortfolioManagement` holds the portfolio parameters and `Markets` the strategy's market table.
     """

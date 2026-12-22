@@ -146,8 +146,8 @@ def test_the_gate_walks_a_bar_whose_worst_price_reaches_the_stop_out():
     assert not engine._reachable_(1.0700, 1.0710, 1.0701, 1.0711)
     assert engine._reachable_(1.0700, 1.0760, 1.0701, 1.0761)
 
-def test_a_stop_out_counts_the_other_lanes_at_their_own_latest_tick():
-    """The margin level counts the other lanes' floating PnL at each lane's own latest tick."""
+def test_a_stop_out_counts_the_other_mandates_at_their_own_latest_tick():
+    """The margin level counts the other mandates' floating PnL at each mandate's own latest tick."""
     engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
     engine.account = sibling.account
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
@@ -227,13 +227,13 @@ def test_an_all_stop_out_closes_every_position_at_once():
     list(engine._liquidate_(datetime(2024, 1, 2), 1.0810, 1.0809, 1.0810, 1.0809))
     assert _calls_(engine) == [UpdateID.MarginCallSellPosition, UpdateID.MarginCallSellPosition] and not engine._positions_
 
-def test_a_stop_out_closes_the_position_holding_most_margin_on_any_lane():
-    """A stop-out closes the position holding the most margin on any lane, and the other lane is caught up to that moment."""
+def test_a_stop_out_closes_the_position_holding_most_margin_on_any_mandate():
+    """A stop-out closes the position holding the most margin on any mandate, and the other mandate is caught up to that moment."""
     engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
     engine.account = sibling.account
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
     engine._resend_ = sibling._resend_ = {}
-    sibling._lane_, caught = 1, []
+    sibling._mandate_, caught = 1, []
     sibling._catch_up_ = caught.append
     big = _open_(sibling, Direction.Buy, 50_000.0, ask=1.06618, bid=1.06616)
     _open_(engine, Direction.Sell, 40_000.0, ask=1.06618, bid=1.06616)

@@ -1063,21 +1063,21 @@ The closes are those of the last record; Golden 2 gained one. Goldens 5 and 8 ma
 the minimum commission (residual 3).
 
 **Golden 16** is the first golden of several securities: `Test` on EURUSD, USDJPY and AUDUSD, H1, 2023, one EUR account
-at 10 000, chart EURUSD. Every lane opens every position as cTrader did, and closes as often alike as a single golden
+at 10 000, chart EURUSD. Every mandate opens every position as cTrader did, and closes as often alike as a single golden
 does. The one AUDUSD position the twin lacks closed in cTrader at 23:48 on 1 January 2024, after the twin's end at the
 chart's closing tick (23:00:00.167); the twin keeps it open.
 
 **cTrader's backtester charges each night's swap to one symbol only.** In Golden 16 cTrader charged 483 EUR of swap
-where the twin charges 1 381. On the 118 nights where two or more lanes held a position over one night, cTrader charged
-exactly one lane on 90 and none on 28, never two; where it charges, the amount equals the twin's (per unit, a ratio of
+where the twin charges 1 381. On the 118 nights where two or more mandates held a position over one night, cTrader charged
+exactly one mandate on 90 and none on 28, never two; where it charges, the amount equals the twin's (per unit, a ratio of
 1.000). In Golden 1, the same EURUSD positions alone, it charges every night. The live server charges every position
 at the rollover, so the engine keeps the live rule: a residual we accept, to confirm with two demo positions on two
-symbols held over one night. The shared balance then moves the lanes' volumes apart, which is why so few positions
+symbols held over one night. The shared balance then moves the mandates' volumes apart, which is why so few positions
 match to the cent. In cTrader's History of Golden 16, the EURUSD buy opened 2023-01-10 17:00 UTC and closed 22:05
 shows no swap, where Golden 1 charges it 9.11.
 
-**`Lanes Live 1` did not finish.** The two-lane live demo (EURUSD and GBPUSD m1) hung at 15:59 UTC, its first trade
-that met the other lane's bar close in the same second, and cTrader terminated the cBot as not responding. It is a
+**`Lanes Live 1` did not finish.** The two-mandate live demo (EURUSD and GBPUSD m1) hung at 15:59 UTC, its first trade
+that met the other mandate's bar close in the same second, and cTrader terminated the cBot as not responding. It is a
 defect in the Connector, fixed that day (Phase 18); the run is to repeat on the rebuilt Connector.
 
 
@@ -1106,7 +1106,7 @@ report too. `pytest Tests/Golden --ctrader` now repeats this.
 | 16 EURUSD · USDJPY · AUDUSD H1 EUR | identical | 124 |
 
 **Goldens 5 and 8 found a defect first.** Both stopped at their first bar: Python returned the run's tickers in the
-init action as the Universe names them (`US500`, `GERMANY40`), the cBot found no lane by that name and stopped. Every
+init action as the Universe names them (`US500`, `GERMANY40`), the cBot found no mandate by that name and stopped. Every
 run on a symbol whose name holds a space failed this way since the merged ticker list went back to the cBot
 (2026-10-12), in cTrader's window as well. Python now sends back the cBot's own spelling (ARCHITECTURE, "The run's
 tickers"); both goldens then ran identically.
@@ -1117,13 +1117,13 @@ tickers"); both goldens then ran identically.
 |---|---|---|
 | Context 1-5 (`Context`, M1 or M15 with H1/H4 and D1) | their cTrader runs of 2026-10-12/13 | identical on every export |
 | Chart 1 (three benchmarks) | its cTrader run of 2026-10-13 | identical on every export |
-| Text 1 (`GBPUSD, AUDUSD; NZDUSD,USDJPY`) and Picker 1 (the same four picked) | each other | byte-identical; lanes EURUSD · GBPUSD · AUDUSD · NZDUSD · USDJPY |
+| Text 1 (`GBPUSD, AUDUSD; NZDUSD,USDJPY`) and Picker 1 (the same four picked) | each other | byte-identical; mandates EURUSD · GBPUSD · AUDUSD · NZDUSD · USDJPY |
 | Typo 1 (`GBPUSD, EURUSDX`) | — | refused by name before Python started |
 | A watchlist name the account lacks | — | refused by name: the command line reads watchlists |
 | Golden 1 Optimization (`Profile` swept, two passes) | Golden 1 | both passes identical |
 | Layout 1 (`Context`, EURUSD M1 and GBPUSD, two benchmarks, USD, January 2024) | — | `EURUSD/`, `GBPUSD/` with `Prices/Signal·Daily·Minute`, `Account/Net·Benchmark·Equity` |
 
-Text 1 and Defaults 1 now trade the chart's EURUSD beside their other lanes, so they no longer match their runs of
+Text 1 and Defaults 1 now trade the chart's EURUSD beside their other mandates, so they no longer match their runs of
 2026-10-13, which did not; both still meet cTrader's margin refusals (`NoMoney`), so their twins part after the first
 one (Phase 18's margin model).
 
@@ -1140,7 +1140,7 @@ last:
 **The live rows.** `Lanes Live 1` (EURUSD and GBPUSD m1 on the EUR hedged demo) and `Netted Live 3` (EURUSD m1 on the
 EUR netted demo) ran at once from 18:15 to 18:50 UTC, two command-line instances on two accounts, and ended through the
 cBot's stop event: no error, no `Late`, Python's reports written. Against the broker's mirror, every position the runs
-opened appears in their twins at the same second, side and volume: 19 of 19 on two lanes and 8 of 8. All of them close
+opened appears in their twins at the same second, side and volume: 19 of 19 on two mandates and 8 of 8. All of them close
 alike within three seconds but one GBPUSD buy, whose first half both closed at 18:43:00 and whose second half was still
 open at the stop. The positions still open at the stop were closed afterwards by their label; in the twins they stay
 open.
@@ -1254,7 +1254,7 @@ and ask (`_exposure_`). Equity is the ledger's balance with each position's gros
 commission and swap. Both scripts stop out **at cTrader's tick, at cTrader's price, with cTrader's gross and swap to the
 cent**; the commission differs by the truncation above (8.10 against 8.06). After that the hedged twin keeps the 40 000
 sell and the buy open, as the live rule does, where cTrader's backtester closed them and ended the run. In a run of
-several securities, each other lane's positions count at that lane's latest tick.
+several securities, each other mandate's positions count at that mandate's latest tick.
 
 ## The server's conversion chain — Golden 6 re-based, 2026-10-13
 
@@ -1306,7 +1306,7 @@ in one step; `pytest Tests/Golden --ctrader` re-runs them from the same spec (24
 | 31 | `Context` EURUSD M1 with H1, H4, D1 · USD | 7 / 7 | 4 | 0 | levels a fraction of a point apart (rounded live, unrounded in the backtester) |
 | 32 | trailing stops · EURUSD M30 · EUR | 3 / 3 | 3 | 1 | commission truncation (added 2026-10-14) |
 | 33 | an order's expiry moved, removed, extended · EURUSD M30 · EUR | 2 / 2 | 2 | 2 | — (added 2026-10-14) |
-| 34 | actions on another lane's security · EURUSD and GBPUSD M30 · EUR | 3 / 3 | 3 | 3 | — (added 2026-10-14) |
+| 34 | actions on another mandate's security · EURUSD and GBPUSD M30 · EUR | 3 / 3 | 3 | 3 | — (added 2026-10-14) |
 | 35 | the rotation portfolio strategy · four majors H1 · EUR | 29 / 29 | 29 | 8 | swap on one symbol only in cTrader's multi-symbol backtest; commission (added 2026-10-14) |
 | 36 | `Trend` on the 28 pairs under `Limits` · H1 · EUR | 263 opens / 262 | 44 opens identical | — | the first night's swap uncharged by cTrader moves the balance, then the volumes and decisions (added 2026-10-14) |
 
@@ -1398,7 +1398,7 @@ values keep their numbers; no stored task or run used it, and the command line r
 ## Stop-out modes and margin calls — 2026-10-14
 
 **Stop-out modes** (`--account-stop-out-mode`, asked 2026-10-14; the broker's setting, so the online engine only
-observes it). Each mode looks across every lane of the account.
+observes it). Each mode looks across every mandate of the account.
 
 | Mode | At the first tick at or below the stop-out level | Source |
 |---|---|---|
@@ -1424,22 +1424,22 @@ raise the same ten calls at the same levels (99.79 %, 99.98 %, … 59.06 %). `Ma
 **Leverage tiers** (decided 2026-10-14): the engine applies one tier, the first, capped by the account's leverage.
 Volumes beyond a symbol's first boundary are left unmodelled.
 
-## Actions on another lane, and the portfolio strategy — Goldens 34-36, 2026-10-14
+## Actions on another mandate, and the portfolio strategy — Goldens 34-36, 2026-10-14
 
-**Another lane's action.** cTrader fills an action on another symbol at the moment of the event that sent it, at that
+**Another mandate's action.** cTrader fills an action on another symbol at the moment of the event that sent it, at that
 symbol's latest quote; a tick of that symbol in the same millisecond has not arrived yet. The engine now does the
-same (`_catch_up_`), and the lane announces its next event again from that moment, so a stop set by the late open is
+same (`_catch_up_`), and the mandate announces its next event again from that moment, so a stop set by the late open is
 walked. The `Script` strategy names the security with `On` (`3 Buy 10000 On GBPUSD Stop 15 Target 30`).
 
-**The portfolio strategy** reviews every lane's actions before they are sent. Actions from a bar close wait until every
-active lane has closed that boundary, then go out together (`UpdateID.Proposals`). `LimitsPortfolioAPI` caps the
+**The portfolio strategy** reviews every mandate's actions before they are sent. Actions from a bar close wait until every
+active mandate has closed that boundary, then go out together (`UpdateID.Proposals`). `LimitsPortfolioAPI` caps the
 positions, the risk to the stop per currency and side (as % of the balance) and the margin usage (as % of equity),
 approving opens in `Ranking` order. `RotationPortfolioAPI` holds the strongest and weakest securities by return,
 rebalancing on a fixed calendar.
 
 | Golden | What | Opens and closes | Difference |
 |---|---|---|---|
-| 34 | EURUSD lane trades GBPUSD; GBPUSD lane closes | 3 / 3, every price and net to the cent | — |
+| 34 | EURUSD mandate trades GBPUSD; GBPUSD mandate closes | 3 / 3, every price and net to the cent | — |
 | 35 | Rotation on EURUSD, GBPUSD, USDJPY, AUDUSD, H1, January 2023 | 29 / 29 open and close at the same tick and price, gross identical | swap (cTrader's backtester charges at most one symbol a night, and some nights none); commission truncation on 3 |
 | 36 | `Trend` on the 28 pairs, `Limits` (5 positions, 2 % per currency), H1, 10-21 January 2023 | the first 44 opens identical in time, side and volume, the rejections identical | from 11 January 01:00: cTrader charged no swap on the first night (the twin 23.09 EUR) and truncated 0.73 EUR of commission; the balance gap moves one risk-sized volume a step (EURAUD 20 000 against 19 000), the currency risk with it, and every later decision |
 
@@ -1458,16 +1458,16 @@ and on 2023-01-11 neither of the two. The live server charges every position, as
 
 **Found on the way, and fixed.**
 
-- **Warm-up history.** The online engine warmed a lane from the 20 database bars before its first cTrader bar, then
-  added cTrader's bars. A lane given two cTrader bars before trading started (CADCHF, NZDCHF on a Monday) began its ATR a
-  bar earlier than the twin, so its stop and volume differed. Each lane now keeps the last window plus one bar,
-  as a lane with one cTrader bar and the offline engine do.
-- **The twin's start.** With several lanes, the recorder starts the twin one bar before cTrader's first trading bar,
-  since cTrader starts trading when every lane is warm and lanes prime at different times.
+- **Warm-up history.** The online engine warmed a mandate from the 20 database bars before its first cTrader bar, then
+  added cTrader's bars. A mandate given two cTrader bars before trading started (CADCHF, NZDCHF on a Monday) began its ATR a
+  bar earlier than the twin, so its stop and volume differed. Each mandate now keeps the last window plus one bar,
+  as a mandate with one cTrader bar and the offline engine do.
+- **The twin's start.** With several mandates, the recorder starts the twin one bar before cTrader's first trading bar,
+  since cTrader starts trading when every mandate is warm and mandates prime at different times.
 - **The rotation's calendar.** Rebalancing every `Period` bars counted from the first review made the schedule depend
   on the start; it now counts bars since the epoch.
 
-**Not to be judged on a holiday.** On 2 January 2023 cTrader's data starts hours apart across the pairs, so lanes
+**Not to be judged on a holiday.** On 2 January 2023 cTrader's data starts hours apart across the pairs, so mandates
 warm on different bars; the matrix windows start on an ordinary day.
 
 ## `Limits` counts risk from the entry — Golden 36 recorded again, 2026-10-20

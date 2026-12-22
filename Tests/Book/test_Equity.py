@@ -163,16 +163,16 @@ def test_the_book_gauges_its_margin_and_records_it_at_each_bar():
     assert book.MarginTrack == [(datetime(2021, 1, 1), 0.0), (datetime(2021, 1, 2), 0.0)]
     assert book.UsedMarginPeak == 900.0 and book.MarginLevelTrough == 270.0 / 900.0 * 100.0
 
-def test_a_lane_leaves_the_margin_to_its_account():
-    """A lane joined to a ledger leaves the margin gauges to the ledger, which also reports the lane's stop-outs."""
+def test_a_mandate_leaves_the_margin_to_its_account():
+    """A mandate joined to a ledger leaves the margin gauges to the ledger, which also reports the mandate's stop-outs."""
     from Library.Book.Ledger import LedgerAPI
-    ledger, lane = LedgerAPI(db=None, migrate=False, autoload=False, autooverload=False), _book_(1000.0)
-    ledger.init_data(account=lane.Account)
-    ledger.join("EURUSD", lane)
-    lane.Account.MarginUsed = 500.0
-    lane._positions_[1] = _position_(-100.0)
-    lane._watch_margin_()
-    assert lane.UsedMarginPeak == 0.0 and lane.FreeMarginTrough is None
+    ledger, mandate = LedgerAPI(db=None, migrate=False, autoload=False, autooverload=False), _book_(1000.0)
+    ledger.init_data(account=mandate.Account)
+    ledger.join("EURUSD", mandate)
+    mandate.Account.MarginUsed = 500.0
+    mandate._positions_[1] = _position_(-100.0)
+    mandate._watch_margin_()
+    assert mandate.UsedMarginPeak == 0.0 and mandate.FreeMarginTrough is None
     assert ledger.UsedMarginPeak == 500.0 and ledger.FreeMarginTrough == 400.0 and ledger.MarginLevelTrough == 180.0
-    lane._stop_outs_ = 2
+    mandate._stop_outs_ = 2
     assert ledger.StopOuts == 2

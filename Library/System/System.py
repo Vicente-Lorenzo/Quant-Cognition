@@ -1,4 +1,4 @@
-"""The base of every engine: `SystemAPI` builds a run's lanes (strategy, markets, indicators and book per security), routes updates to the machines through `LifecycleAPI`, enforces the account and position-mode rules and produces the reports, exports and plots; `SystemType` names the kinds of run.
+"""The base of every engine: `SystemAPI` builds a run's mandates (strategy, markets, indicators and book per security), routes updates to the machines through `LifecycleAPI`, enforces the account and position-mode rules and produces the reports, exports and plots; `SystemType` names the kinds of run.
 
 `RealtimeAPI` and `BacktestingAPI` are its siblings: they supply the updates and execute the actions.
 """
@@ -128,7 +128,7 @@ from Library.Protocol.Update import (
     ExceptionUpdateAPI
 )
 from Library.Strategy.Markets import MarketsAPI
-from Library.System.Lane import LaneAPI
+from Library.System.Mandate import MandateAPI
 from Library.System.Lifecycle import LifecycleAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -162,7 +162,7 @@ class SystemType(EnumerationAPI):
     Learning = 6
 
 class SystemAPI(ServiceAPI, ABC):
-    """The engine shared by live and offline runs: it assembles the lanes, drives the strategy through its updates and writes the run's results.
+    """The engine shared by live and offline runs: it assembles the mandates, drives the strategy through its updates and writes the run's results.
 
     A subclass supplies the updates (`receive_update_*`), executes the actions (`send_action`) and the system machine
     (`system_management`). The run folder constants name where a run writes its manifest, inputs and outputs.
@@ -196,7 +196,7 @@ class SystemAPI(ServiceAPI, ABC):
 
         Args:
             strategy: The strategy class.
-            security: The traded security, or the list of them for a run of several (lane 0 is the first).
+            security: The traded security, or the list of them for a run of several (mandate 0 is the first).
             timeframe: The run's timeframe, the finest of its markets.
             parameters: The resolved parameters, or one set per security.
             risk_free: The annual risk-free rate the ratios use.
@@ -227,11 +227,11 @@ class SystemAPI(ServiceAPI, ABC):
         self._strategy_: type[StrategyAPI] = strategy
         self._securities_: tuple = tuple(security) if isinstance(security, (list, tuple)) else (security,)
         self._several_: bool = len(self._securities_) > 1
-        self._lane_parameters_: tuple = tuple(parameters) if isinstance(parameters, (list, tuple)) else (parameters,) * len(self._securities_)
-        if len(self._lane_parameters_) != len(self._securities_): raise ValueError(f"Lanes: Refused · {len(self._securities_)} securities but {len(self._lane_parameters_)} parameter sets")
+        self._mandate_parameters_: tuple = tuple(parameters) if isinstance(parameters, (list, tuple)) else (parameters,) * len(self._securities_)
+        if len(self._mandate_parameters_) != len(self._securities_): raise ValueError(f"Mandates: Refused · {len(self._securities_)} securities but {len(self._mandate_parameters_)} parameter sets")
         self._security_: SecurityAPI = self._securities_[0]
         self._timeframe_: TimeframeAPI = timeframe
-        self._parameters_: Parameter = self._lane_parameters_[0]
+        self._parameters_: Parameter = self._mandate_parameters_[0]
         self._contract_snapshot_: Union[dict, None] = None
         self._markets_: tuple = ()
         self._shutdown_: bool = False
@@ -242,9 +242,9 @@ class SystemAPI(ServiceAPI, ABC):
 
         self.account: Union[AccountAPI, None] = None
         self.security: SecurityAPI = self._security_
-        self.lanes: list[LaneAPI] = []
+        self.mandates: list[MandateAPI] = []
         self.ledger: Union[BookAPI, None] = None
-        self._lane_: int = 0
+        self._mandate_: int = 0
         self._engine_: Union[LifecycleAPI, None] = None
         self.markets: dict = {}
         self.indicators: dict = {}
@@ -298,7 +298,7 @@ class SystemAPI(ServiceAPI, ABC):
         """Reads the strategy's markets and checks they can run together.
 
         Raises:
-            ValueError: If a market names several securities or one that the run does not trade, spans several timeframes, differs between lanes, does not nest in the finest timeframe, or the run's timeframe is not the finest.
+            ValueError: If a market names several securities or one that the run does not trade, spans several timeframes, differs between mandates, does not nest in the finest timeframe, or the run's timeframe is not the finest.
         """
         self._markets_ = MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)
         ticker = self._security_.Ticker.UID if self._security_ is not None and self._security_.Ticker else None
@@ -307,7 +307,7 @@ class SystemAPI(ServiceAPI, ABC):
             if market.Securities and self._several_: raise ValueError(f"Market {market.Name}: Refused · Names {market.Securities[0]} in a run of several securities · a market follows the run's securities")
             if market.Securities and market.Securities[0] != ticker: raise ValueError(f"Market {market.Name}: Refused · Declares {market.Securities[0]} but the run trades {ticker}")
             if len(market.Timeframes) > 1: raise ValueError(f"Market {market.Name}: Refused · One market on several timeframes is not supported yet · declare one market per timeframe")
-        for parameters in self._lane_parameters_[1:]:
+        for parameters in self._mandate_parameters_[1:]:
             if MarketsAPI.declare(parameters.MarketManagement, self._timeframe_.UID) != self._markets_: raise ValueError("Market Management: Refused · Every security of a run declares the same markets")
         timeframes = {market.Name: TimeframeAPI(UID=market.Timeframes[0]) for market in self._markets_}
         finest = min(timeframes.values())
@@ -370,11 +370,11 @@ class SystemAPI(ServiceAPI, ABC):
         from Library.Strategy.Catalog import CatalogAPI
         return CatalogAPI.portfolio(section)
 
-    def _lane_of_(self, index: int, security: SecurityAPI, parameters: Parameter) -> LaneAPI:
-        """Builds one security's lane: its strategy, markets, indicators and book.
+    def _mandate_of_(self, index: int, security: SecurityAPI, parameters: Parameter) -> MandateAPI:
+        """Builds one security's mandate: its strategy, markets, indicators and book.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
             security: The security.
             parameters: The security's parameters.
         """
@@ -386,49 +386,49 @@ class SystemAPI(ServiceAPI, ABC):
         book = BookAPI()
         book.RiskFree = self._risk_free_
         first = self._markets_[0].Name
-        return LaneAPI(Index=index, Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
+        return MandateAPI(Index=index, Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
 
     def _assemble_(self) -> None:
-        """Builds the lanes and the portfolio, and makes lane 0 the run's own.
+        """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
 
-        A run of several securities also gets a ledger that joins every lane's book.
+        A run of several securities also gets a ledger that joins every mandate's book.
         """
         self._declare_()
-        parameters = self._lane_parameters_ if self._several_ else (self._parameters_,)
-        self.lanes = [self._lane_of_(index, security, each) for index, (security, each) in enumerate(zip(self._securities_, parameters))]
-        lane, self._lane_ = self.lanes[0], 0
-        self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = lane.Security, lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator, lane.Book
+        parameters = self._mandate_parameters_ if self._several_ else (self._parameters_,)
+        self.mandates = [self._mandate_of_(index, security, each) for index, (security, each) in enumerate(zip(self._securities_, parameters))]
+        mandate, self._mandate_ = self.mandates[0], 0
+        self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
         self.portfolio = self._portfolio_(self._parameters_.PortfolioManagement)(portfolio_management=self._parameters_.PortfolioManagement)
         self.portfolio.Markets = self.strategy.Markets
         self.ledger = self.book
         if self._several_:
             self.ledger = LedgerAPI()
             self.ledger.RiskFree = self._risk_free_
-            for each in self.lanes: self.ledger.join(each.Ticker, each.Book)
+            for each in self.mandates: self.ledger.join(each.Ticker, each.Book)
 
     def _connect_(self) -> None:
-        """Takes each lane's indicators, names its markets and marks the system connected."""
-        # Reversed, so the run ends on lane 0 and its attributes stay the run's own
-        for lane in reversed(self.lanes):
-            self._enter_(lane.Index)
+        """Takes each mandate's indicators, names its markets and marks the system connected."""
+        # Reversed, so the run ends on mandate 0 and its attributes stay the run's own
+        for mandate in reversed(self.mandates):
+            self._enter_(mandate.Index)
             if self.indicator is not None:
-                self.technical = lane.Technical = self.indicator.Technical
-                self.fundamental = lane.Fundamental = self.indicator.Fundamental
-                self.sentimental = lane.Sentimental = self.indicator.Sentimental
+                self.technical = mandate.Technical = self.indicator.Technical
+                self.fundamental = mandate.Fundamental = self.indicator.Fundamental
+                self.sentimental = mandate.Sentimental = self.indicator.Sentimental
             self._name_markets_()
         self._connected_ = True
 
     def _enter_(self, index: int) -> None:
-        """Switches the run's current lane, which the engine's routing and the attributes of the system then follow.
+        """Switches the run's current mandate, which the engine's routing and the attributes of the system then follow.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
         """
-        if index == self._lane_: return
-        lane = self.lanes[index]
-        self._lane_ = index
-        self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator = lane.Security, lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator
-        self.technical, self.fundamental, self.sentimental, self.book = lane.Technical, lane.Fundamental, lane.Sentimental, lane.Book
+        if index == self._mandate_: return
+        mandate = self.mandates[index]
+        self._mandate_ = index
+        self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator
+        self.technical, self.fundamental, self.sentimental, self.book = mandate.Technical, mandate.Fundamental, mandate.Sentimental, mandate.Book
         if self._engine_ is not None: self._engine_.focus(index)
 
     def _disconnect_(self) -> None:
@@ -790,7 +790,7 @@ class SystemAPI(ServiceAPI, ABC):
         Args:
             start: The first day.
             stop: The last day.
-            holds: The `(security, bars)` of each lane.
+            holds: The `(security, bars)` of each mandate.
 
         Returns:
             The closes by time, by benchmark label.
@@ -866,7 +866,7 @@ class SystemAPI(ServiceAPI, ABC):
             travels: The trades' excursions.
         """
         equity, balance = self._curves_(book, trades)
-        ticker = " · ".join(lane.Ticker for lane in self.lanes) if self._several_ else self._ticker_(self._security_)
+        ticker = " · ".join(mandate.Ticker for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
         title = f"{self.__class__.__name__} · {self._strategy_.__name__} · {ticker} {self._timeframe_.UID} · {start} → {stop}"
         workspace = backtest(
             title=title,
@@ -989,8 +989,8 @@ class SystemAPI(ServiceAPI, ABC):
             if table.is_empty(): continue
             self._log_.info(lambda n=name, t=table: f"Report {n}: {self._render_(t)}")
 
-    def _report_lanes_(self, account: Union[AccountAPI, None], start, stop) -> None:
-        """Reports a run of several securities: each lane's tables and series, then the account's.
+    def _report_mandates_(self, account: Union[AccountAPI, None], start, stop) -> None:
+        """Reports a run of several securities: each mandate's tables and series, then the account's.
 
         The account's tables (net, margin, benchmark and equity) come last, so the terminal report ends on its totals.
 
@@ -1005,16 +1005,16 @@ class SystemAPI(ServiceAPI, ABC):
         if not (self._reporting_ or self._exporting_ or self._plotting_): return
         currency = getattr(account, "Asset", None) or None
         tables, series, holds, marks, travels, benchmarks = {}, {}, [], {}, [], {}
-        for lane in self.lanes:
-            book, units, prices = lane.Book, self._units_(account, lane.Security), self._prices_(lane.Markets)
+        for mandate in self.mandates:
+            book, units, prices = mandate.Book, self._units_(account, mandate.Security), self._prices_(mandate.Markets)
             bars = next(iter(prices.values()), [])
             trades = book.Trades
-            holds.append((lane.Security, bars))
-            marks[lane.Ticker] = self._markers_(trade_view(trades), bars)
-            travels.extend(self._travels_(lane.Ticker, bars, marks[lane.Ticker], currency or ""))
-            lane_net = generate_net_report(book.Positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
-            for name, table in self._tables_(book, trades, lane_net, lane.Ticker, units).items(): tables[f"{lane.Ticker}/{name}"] = table
-            for name, frame in self._series_(book, prices, lane.Strategy).items(): series[f"{lane.Ticker}/{name}"] = denominate(frame, *units)
+            holds.append((mandate.Security, bars))
+            marks[mandate.Ticker] = self._markers_(trade_view(trades), bars)
+            travels.extend(self._travels_(mandate.Ticker, bars, marks[mandate.Ticker], currency or ""))
+            mandate_net = generate_net_report(book.Positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
+            for name, table in self._tables_(book, trades, mandate_net, mandate.Ticker, units).items(): tables[f"{mandate.Ticker}/{name}"] = table
+            for name, frame in self._series_(book, prices, mandate.Strategy).items(): series[f"{mandate.Ticker}/{name}"] = denominate(frame, *units)
         if self._benchmarking_:
             try: benchmarks = self._benchmarks_(start, stop, holds)
             except Exception as error: self._log_.error(lambda error=error: f"Benchmark Operation: Failed · {error}")
@@ -1023,7 +1023,7 @@ class SystemAPI(ServiceAPI, ABC):
         tables[f"{ACCOUNT_LABEL}/Margin"] = unitize(generate_margin_report(ledger), currency)
         if self.benchmarks is not None and not self.benchmarks.is_empty(): tables[f"{ACCOUNT_LABEL}/{BENCHMARK_LABEL}"] = self.benchmarks
         series[f"{ACCOUNT_LABEL}/Equity"] = denominate(self._equity_(ledger), currency)
-        chart = self.lanes[0]
+        chart = self.mandates[0]
         self._plot_(ledger, account, start, stop, benchmarks, tables, holds[0][1], ledger.Trades, chart.Strategy, marks[chart.Ticker], travels)
         if self._reporting_: self._announce_(tables)
         if self._exporting_: self._export_({**tables, **series})
@@ -1044,7 +1044,7 @@ class SystemAPI(ServiceAPI, ABC):
             RuntimeError: If an output failed.
         """
         if book is None: return
-        if self._several_: return self._report_lanes_(account, start, stop)
+        if self._several_: return self._report_mandates_(account, start, stop)
         positions, trades = book.Positions, book.Trades
         net = generate_net_report(positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
         self.statistics = net
@@ -1091,7 +1091,7 @@ class SystemAPI(ServiceAPI, ABC):
 
     def _identity_(self) -> str:
         """Names the run for logs and progress: its tickers and timeframe."""
-        ticker = " · ".join(lane.Ticker for lane in self.lanes) if self._several_ else self._ticker_(self._security_)
+        ticker = " · ".join(mandate.Ticker for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
         frame = getattr(self._timeframe_, "UID", None)
         return f"{ticker} {frame}" if frame else ticker
 
@@ -1314,7 +1314,7 @@ class SystemAPI(ServiceAPI, ABC):
     def _process_updates_(self, engine: LifecycleAPI) -> list[ActionAPI]:
         """Receives updates and hands them to the machines until a cycle ends.
 
-        A cycle ends at `Complete` or `Shutdown`. Updates bound to a security are routed to its lane, the others reach every lane.
+        A cycle ends at `Complete` or `Shutdown`. Updates bound to a security are routed to its mandate, the others reach every mandate.
         Several bars that close together are handed over as one: settled in timeframe order, then decided in the markets' order.
 
         Args:
@@ -1329,8 +1329,8 @@ class SystemAPI(ServiceAPI, ABC):
             update_id = pending if pending is not None else self.receive_update_id()
             pending = None
             if self._event_ is None: self._event_ = update_id
-            # Updates of the whole account name no lane; the others are routed to the lane they belong to
-            if self._several_ and not self._wide_(update_id): self._enter_(self._receive_update_lane_())
+            # Updates of the whole account name no mandate; the others are routed to the mandate they belong to
+            if self._several_ and not self._wide_(update_id): self._enter_(self._receive_update_mandate_())
             match update_id:
                 case UpdateID.Init:
                     actions += self._everyone_(engine, update_id, self._receive_update_init_())
@@ -1346,7 +1346,7 @@ class SystemAPI(ServiceAPI, ABC):
                     if self._several_: self.ledger.Account = self.account
                     actions += self._everyone_(engine, update_id, AccountUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                 case UpdateID.Security:
-                    self.security = self.lanes[self._lane_].Security = self._receive_update_security_()
+                    self.security = self.mandates[self._mandate_].Security = self._receive_update_security_()
                     actions += engine.perform(update_id, SecurityUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
                 case UpdateID.Execution:
                     actions += self._everyone_(engine, update_id, ExecutionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
@@ -1359,9 +1359,9 @@ class SystemAPI(ServiceAPI, ABC):
                     closed = []
                     while update_id is UpdateID.BarClosed:
                         closed.append(self._bar_update_(True))
-                        if self._reviewing_ and closed[-1].Market.Name == self._markets_[0].Name: self._closures_.append((self._lane_, closed[-1].Bar.Timestamp.DateTime))
+                        if self._reviewing_ and closed[-1].Market.Name == self._markets_[0].Name: self._closures_.append((self._mandate_, closed[-1].Bar.Timestamp.DateTime))
                         update_id = self.receive_update_id()
-                        if self._several_ and update_id is UpdateID.BarClosed: self._enter_(self._receive_update_lane_())
+                        if self._several_ and update_id is UpdateID.BarClosed: self._enter_(self._receive_update_mandate_())
                     # The update that ended the group of closed bars is handled on the next turn
                     pending = update_id
                     if len(closed) == 1: actions += engine.perform(UpdateID.BarClosed, closed[0], closed[0].Market.Name)
@@ -1555,30 +1555,30 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _wide_(update_id: UpdateID) -> bool:
-        """Tells whether an update concerns the whole account rather than one security, so it does not name a lane.
+        """Tells whether an update concerns the whole account rather than one security, so it does not name a mandate.
 
         Args:
             update_id: The update.
         """
         return update_id in (UpdateID.Complete, UpdateID.Account, UpdateID.Execution, UpdateID.Shutdown, UpdateID.Init, UpdateID.Exception)
 
-    def _receive_update_lane_(self) -> int:
-        """Reads the lane the next update belongs to; the base has one lane."""
+    def _receive_update_mandate_(self) -> int:
+        """Reads the mandate the next update belongs to; the base has one mandate."""
         return 0
 
     def _everyone_(self, engine: LifecycleAPI, update_id: UpdateID, update) -> list[ActionAPI]:
-        """Hands an update to every lane, each with its own security, market, indicators and book.
+        """Hands an update to every mandate, each with its own security, market, indicators and book.
 
         Args:
             engine: The lifecycle engine.
             update_id: The update.
-            update: The update's payload, for lane 0.
+            update: The update's payload, for mandate 0.
 
         Returns:
             The actions produced.
         """
         if not self._several_: return engine.perform(update_id, update)
-        return engine.broadcast(update_id, [replace(update, Security=lane.Security, Market=lane.Market, Technical=lane.Technical, Fundamental=lane.Fundamental, Sentimental=lane.Sentimental, Book=lane.Book) for lane in self.lanes])
+        return engine.broadcast(update_id, [replace(update, Security=mandate.Security, Market=mandate.Market, Technical=mandate.Technical, Fundamental=mandate.Fundamental, Sentimental=mandate.Sentimental, Book=mandate.Book) for mandate in self.mandates])
 
     @staticmethod
     def _plain_(value):
@@ -1649,7 +1649,7 @@ class SystemAPI(ServiceAPI, ABC):
         """Names the security the current update concerns."""
         return self._ticker_(self.security)
 
-    def _lane_note_(self) -> str:
+    def _mandate_note_(self) -> str:
         """Returns the security as a suffix for a log line when the run has several, otherwise nothing."""
         return f" · {self._where_()}" if self._several_ else ""
 
@@ -1697,7 +1697,7 @@ class SystemAPI(ServiceAPI, ABC):
         Args:
             action: The action.
         """
-        security = next((lane.Security for lane in self.lanes if lane.Ticker == action.Security), self.security)
+        security = next((mandate.Security for mandate in self.mandates if mandate.Ticker == action.Security), self.security)
         digits = self._decimals_(security)
         details = " · ".join(f"{each.name} {self._shown_(getattr(action, each.name), digits)}" for each in fields(action) if each.name != "Security" and getattr(action, each.name) is not MISSING)
         name, outcome = action.ActionID.name, "Armed" if "Target" in action.ActionID.name else "Requested"
@@ -1768,7 +1768,7 @@ class SystemAPI(ServiceAPI, ABC):
         return value if isinstance(value, PositionMode) else PositionMode[str(value)]
 
     def _admit_(self, account: AccountType) -> None:
-        """Refuses the run when a lane's position mode does not accept the account's type.
+        """Refuses the run when a mandate's position mode does not accept the account's type.
 
         Args:
             account: The account's type.
@@ -1776,7 +1776,7 @@ class SystemAPI(ServiceAPI, ABC):
         Raises:
             ValueError: If a mode needs another account type.
         """
-        for parameters in (self._lane_parameters_ if self._several_ else (self._parameters_,)):
+        for parameters in (self._mandate_parameters_ if self._several_ else (self._parameters_,)):
             mode = self._position_mode_(parameters)
             if not mode.accepts(account): raise ValueError(f"Position Mode {mode.name}: Refused · Needs a {mode.account().name} account · Got {account.name}")
 
@@ -1807,8 +1807,8 @@ class SystemAPI(ServiceAPI, ABC):
             if left > EPSILON: offset.append(replace(action, Volume=left, Net=False))
         return offset
 
-    def _lane_at_(self, ticker: Union[str, None]) -> LaneAPI:
-        """Finds the lane of a ticker.
+    def _mandate_at_(self, ticker: Union[str, None]) -> MandateAPI:
+        """Finds the mandate of a ticker.
 
         Args:
             ticker: The ticker.
@@ -1816,25 +1816,25 @@ class SystemAPI(ServiceAPI, ABC):
         Raises:
             ValueError: If the ticker is not one of the run's securities.
         """
-        lane = next((lane for lane in self.lanes if lane.Ticker == ticker), None)
-        if lane is None: raise ValueError(f"Action Routing: Refused · {ticker} is not one of the run's securities · {' · '.join(lane.Ticker for lane in self.lanes)}")
-        return lane
+        mandate = next((mandate for mandate in self.mandates if mandate.Ticker == ticker), None)
+        if mandate is None: raise ValueError(f"Action Routing: Refused · {ticker} is not one of the run's securities · {' · '.join(mandate.Ticker for mandate in self.mandates)}")
+        return mandate
 
     def _parameters_of_(self, action: ActionAPI) -> Parameter:
-        """Returns the parameters of the lane an action belongs to.
+        """Returns the parameters of the mandate an action belongs to.
 
         Args:
             action: The action.
         """
-        return self._lane_at_(action.Security).Parameters if self._several_ else self._parameters_
+        return self._mandate_at_(action.Security).Parameters if self._several_ else self._parameters_
 
     def _book_of_(self, action: ActionAPI) -> BookAPI:
-        """Returns the book of the lane an action belongs to.
+        """Returns the book of the mandate an action belongs to.
 
         Args:
             action: The action.
         """
-        return self._lane_at_(action.Security).Book if self._several_ else self.book
+        return self._mandate_at_(action.Security).Book if self._several_ else self.book
 
     def _judge_(self, engine: LifecycleAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
         """Submits the proposed actions to the portfolio machine for review.
@@ -1847,10 +1847,10 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions the portfolio lets through.
         """
-        lanes = [self._lane_at_(action.Security) if self._several_ else self.lanes[0] for action in actions]
-        proposals = [ProposalAPI(Lane=lane.Index, Ticker=lane.Ticker, Action=action, Signal=lane.Strategy.Signal) for lane, action in zip(lanes, actions)]
+        mandates = [self._mandate_at_(action.Security) if self._several_ else self.mandates[0] for action in actions]
+        proposals = [ProposalAPI(Mandate=mandate.Index, Ticker=mandate.Ticker, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in zip(mandates, actions)]
         update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.ledger, Event=event, Proposals=proposals,
-                                    Books={lane.Ticker: lane.Book for lane in self.lanes}, Markets={lane.Ticker: lane.Market for lane in self.lanes}, Securities={lane.Ticker: lane.Security for lane in self.lanes})
+                                    Books={mandate.Ticker: mandate.Book for mandate in self.mandates}, Markets={mandate.Ticker: mandate.Market for mandate in self.mandates}, Securities={mandate.Ticker: mandate.Security for mandate in self.mandates})
         return engine.review(UpdateID.Proposals, update)
 
     @staticmethod
@@ -1865,7 +1865,7 @@ class SystemAPI(ServiceAPI, ABC):
     def _review_(self, engine: LifecycleAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Passes the trading actions of a run with a portfolio machine through its review.
 
-        Actions proposed as bars close are held until every lane has reached that bar, then reviewed together.
+        Actions proposed as bars close are held until every mandate has reached that bar, then reviewed together.
 
         Args:
             engine: The lifecycle engine.
@@ -1877,13 +1877,13 @@ class SystemAPI(ServiceAPI, ABC):
         reviewed = [action for action in actions if not self._trading_(action)]
         trading = [action for action in actions if self._trading_(action)]
         if not self._closures_: return reviewed + (self._judge_(engine, trading, self._event_) if trading else [])
-        for lane, stamp in self._closures_:
+        for mandate, stamp in self._closures_:
             if self._boundary_ is not None and stamp > self._boundary_:
                 reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
                 self._proposed_, self._released_ = [], self._boundary_
-            self._boundary_, self._frontier_[lane] = stamp, stamp
+            self._boundary_, self._frontier_[mandate] = stamp, stamp
         self._proposed_ += trading
-        # The review waits until every lane has closed the boundary bar, so the portfolio judges the lanes' proposals together
+        # The review waits until every mandate has closed the boundary bar, so the portfolio judges the mandates' proposals together
         if all((closed is not None and closed >= self._boundary_) or (self._released_ is not None and (closed is None or closed < self._released_)) for closed in self._frontier_):
             reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
             self._proposed_, self._released_, self._boundary_ = [], self._boundary_, None
@@ -1914,7 +1914,7 @@ class SystemAPI(ServiceAPI, ABC):
         """
         # One subscription serves the run; the bookkeeping machine is left out, as it books whatever the strategy chose to hear
         unheard = [event for event in UpdateID if (stream := Stream.of(event.name)) is not None and not stream & self.strategy.Subscription]
-        for machine in (*(machine for lane in self.lanes for machine in engine.lane(lane.Index)[1:]), *((engine.Portfolio,) if engine.Portfolio is not None else ())):
+        for machine in (*(machine for mandate in self.mandates for machine in engine.mandate(mandate.Index)[1:]), *((engine.Portfolio,) if engine.Portfolio is not None else ())):
             waiting = [event.name for event in unheard if machine.wiring(event)]
             if waiting: raise ValueError(f"Strategy Wiring: Refused · {machine.Name} waits for {' · '.join(waiting)} · Add the stream to the Subscription of {type(self.strategy).__name__}")
         markets = list(self.markets)
@@ -1950,17 +1950,17 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return datetime.fromisoformat(value) if value else None
 
-    def _position_of_(self, lane: LaneAPI, record: dict) -> PositionAPI:
+    def _position_of_(self, mandate: MandateAPI, record: dict) -> PositionAPI:
         """Rebuilds an open position from its record.
 
         Args:
-            lane: The position's lane.
-            record: The record `_lane_state_` wrote.
+            mandate: The position's mandate.
+            record: The record `_mandate_state_` wrote.
         """
         return PositionAPI(
             UID=record["UID"],
             Account=self.account,
-            Security=lane.Security,
+            Security=mandate.Security,
             Status=PositionStatus.Opened,
             Type=PositionType[record["Type"]],
             Direction=Direction[record["Direction"]],
@@ -1980,17 +1980,17 @@ class SystemAPI(ServiceAPI, ABC):
             Comment=record["Comment"]
         )
 
-    def _order_of_(self, lane: LaneAPI, record: dict) -> OrderAPI:
+    def _order_of_(self, mandate: MandateAPI, record: dict) -> OrderAPI:
         """Rebuilds a pending order from its record.
 
         Args:
-            lane: The order's lane.
-            record: The record `_lane_state_` wrote.
+            mandate: The order's mandate.
+            record: The record `_mandate_state_` wrote.
         """
         return OrderAPI(
             UID=record["UID"],
             Account=self.account,
-            Security=lane.Security,
+            Security=mandate.Security,
             Direction=Direction[record["Direction"]],
             OrderType=OrderType[record["OrderType"]],
             Volume=record["Volume"],
@@ -2015,26 +2015,26 @@ class SystemAPI(ServiceAPI, ABC):
         frame, column = market.dataframe(), str(BarAPI.ID.Timestamp)
         return frame[column][-1].isoformat() if frame.height and column in frame.columns else None
 
-    def _lane_state_(self, lane: LaneAPI) -> dict:
-        """Captures a lane's state: its machines' states, its strategy's memory, its open positions and orders and the last bar of each market.
+    def _mandate_state_(self, mandate: MandateAPI) -> dict:
+        """Captures a mandate's state: its machines' states, its strategy's memory, its open positions and orders and the last bar of each market.
 
         Args:
-            lane: The lane.
+            mandate: The mandate.
         """
-        book = lane.Book
+        book = mandate.Book
         positions = sorted(book.BuyPositions + book.SellPositions, key=lambda position: position.UID)
         orders = sorted(book.BuyOrders + book.SellOrders, key=lambda order: order.UID)
         return {
-            "Ticker": lane.Ticker,
-            "Machines": [machine.At.Name for machine in self._engine_.lane(lane.Index)],
-            "Memory": lane.Strategy.memory(),
+            "Ticker": mandate.Ticker,
+            "Machines": [machine.At.Name for machine in self._engine_.mandate(mandate.Index)],
+            "Memory": mandate.Strategy.memory(),
             "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
             "Orders": [self._plain_record_(order, ("UID", "Direction", "OrderType", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp", "Label")) for order in orders],
-            "Bars": {name: self._last_bar_time_(market) for name, market in lane.Markets.items()}
+            "Bars": {name: self._last_bar_time_(market) for name, market in mandate.Markets.items()}
         }
 
     def _lifecycle_(self, system: MachineAPI) -> LifecycleAPI:
-        """Builds the engine that runs the machines of every lane's strategy and of the portfolio.
+        """Builds the engine that runs the machines of every mandate's strategy and of the portfolio.
 
         Args:
             system: The system machine, a new one or the one of the engine being replaced.
@@ -2042,26 +2042,26 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The engine, its strategy machines at their first states.
         """
-        first = self.lanes[0].Strategy
+        first = self.mandates[0].Strategy
         return LifecycleAPI(
             system_machine=system,
             strategy_machine=first.strategy_management(),
             signal_machine=first.signal_management(),
             risk_machine=first.risk_management(),
             portfolio_machine=self.portfolio.portfolio_management() if self.portfolio is not None else None,
-            lanes=[(lane.Strategy.strategy_management(), lane.Strategy.signal_management(), lane.Strategy.risk_management()) for lane in self.lanes[1:]],
-            tags=[lane.Ticker for lane in self.lanes] if self._several_ else ()
+            mandates=[(mandate.Strategy.strategy_management(), mandate.Strategy.signal_management(), mandate.Strategy.risk_management()) for mandate in self.mandates[1:]],
+            tags=[mandate.Ticker for mandate in self.mandates] if self._several_ else ()
         )
 
     def capture(self) -> dict:
         """Captures the state of the run, from which `restore` can bring it back.
 
         Returns:
-            Every lane's state, the portfolio machine's state and the proposals held for review.
+            Every mandate's state, the portfolio machine's state and the proposals held for review.
         """
         portfolio = self._engine_.Portfolio
         return {
-            "Lanes": [self._lane_state_(lane) for lane in self.lanes],
+            "Mandates": [self._mandate_state_(mandate) for mandate in self.mandates],
             "Portfolio": portfolio.At.Name if portfolio is not None else None,
             "Proposed": [action.record() for action in self._proposed_],
             "Boundary": self._boundary_.isoformat() if self._boundary_ is not None else None,
@@ -2074,13 +2074,13 @@ class SystemAPI(ServiceAPI, ABC):
 
         Args:
             state: What `capture` returned.
-            book: Whether to rebuild each lane's positions and orders; false keeps the book as it is.
+            book: Whether to rebuild each mandate's positions and orders; false keeps the book as it is.
         """
-        for lane, record in zip(self.lanes, state["Lanes"]):
-            if self.account is not None: lane.Book.Account = self.account
-            for machine, name in zip(self._engine_.lane(lane.Index), record["Machines"]): machine.restore(name)
-            lane.Strategy.recall(record["Memory"])
-            if book: lane.Book.restore([self._position_of_(lane, each) for each in record["Positions"]], [self._order_of_(lane, each) for each in record["Orders"]])
+        for mandate, record in zip(self.mandates, state["Mandates"]):
+            if self.account is not None: mandate.Book.Account = self.account
+            for machine, name in zip(self._engine_.mandate(mandate.Index), record["Machines"]): machine.restore(name)
+            mandate.Strategy.recall(record["Memory"])
+            if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]])
         portfolio = self._engine_.Portfolio
         if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
         self._proposed_ = [ActionAPI.parse(each) for each in state["Proposed"]]
@@ -2109,7 +2109,7 @@ class SystemAPI(ServiceAPI, ABC):
         return json.loads(json.dumps(self.capture(), default=self._jsonable_))
 
     def revive(self) -> None:
-        """Replaces each lane's strategy with a new one restored from the captured state, as a restart would.
+        """Replaces each mandate's strategy with a new one restored from the captured state, as a restart would.
 
         The crash laboratory: nothing but the captured state survives.
 
@@ -2117,16 +2117,16 @@ class SystemAPI(ServiceAPI, ABC):
             RuntimeError: If the restored state differs from the saved one.
         """
         state = self._saved_state_()
-        for lane in self.lanes:
-            parameters, old = lane.Parameters, lane.Strategy
+        for mandate in self.mandates:
+            parameters, old = mandate.Parameters, mandate.Strategy
             strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
             strategy.Markets = old.Markets
-            if self._several_: strategy.tag(lane.Ticker)
+            if self._several_: strategy.tag(mandate.Ticker)
             strategy.Recording, strategy.Signals = old.Recording, old.Signals
-            lane.Strategy = strategy
-        self.strategy = self.lanes[self._lane_].Strategy
+            mandate.Strategy = strategy
+        self.strategy = self.mandates[self._mandate_].Strategy
         engine = self._lifecycle_(self._engine_.System)
-        engine.focus(self._lane_)
+        engine.focus(self._mandate_)
         self._engine_ = engine
         self.restore(state, book=False)
         # A round trip through the snapshot must reproduce the state exactly, or a real restart would resume somewhere else
@@ -2140,7 +2140,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             A short hash.
         """
-        parts = [f"{type(lane.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.lane(lane.Index)) + ":" + ",".join(lane.Strategy.memory()) for lane in self.lanes]
+        parts = [f"{type(mandate.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.mandate(mandate.Index)) + ":" + ",".join(mandate.Strategy.memory()) for mandate in self.mandates]
         portfolio = self._engine_.Portfolio
         if portfolio is not None: parts.append(f"{portfolio.Name}={','.join(portfolio.states())}")
         # The layout names every machine state and memory field, so a snapshot is never restored into a strategy whose structure changed
@@ -2155,13 +2155,13 @@ class SystemAPI(ServiceAPI, ABC):
             RuntimeError: If the system shuts down while a machine has not reached its end state.
         """
         if self.strategy is None: return
-        for lane in self.lanes:
-            lane.Strategy.Recording = self._plotting_ or self._exporting_
-            lane.Strategy.Signals = []
-            lane.Strategy._long_bars_ = 0
-            lane.Strategy._short_bars_ = 0
+        for mandate in self.mandates:
+            mandate.Strategy.Recording = self._plotting_ or self._exporting_
+            mandate.Strategy.Signals = []
+            mandate.Strategy._long_bars_ = 0
+            mandate.Strategy._short_bars_ = 0
         engine = self._lifecycle_(self.system_management())
-        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, [], None, None, [None] * len(self.lanes)
+        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, [], None, None, [None] * len(self.mandates)
         self._engine_ = engine
         self._wire_(engine)
         self._shutdown_ = False

@@ -349,7 +349,7 @@ def test_the_chart_is_always_traded(tmp_path):
     assert LoggingAPI._shared_tags_ == ("Spotware", "EURUSD (Single)", "Hour (Single)")
 
 def test_a_run_of_several_tickers_ends_its_report_with_the_account_totals_and_benchmarks(tmp_path):
-    """A multi-ticker run exports one set of files per lane plus the account's net, margin, benchmark and equity, in that order in the report."""
+    """A multi-ticker run exports one set of files per mandate plus the account's net, margin, benchmark and equity, in that order in the report."""
     from Library.Database.Dataframe import pl
     from Library.Statistic.Label import BENCHMARK_LABEL
     assert Main.SystemCommandAPI().main(_backtest_(tmp_path, "--ticker", "EURUSD,USDJPY", "--benchmark", "GBPUSD", "--export")) == 0
@@ -361,8 +361,8 @@ def test_a_run_of_several_tickers_ends_its_report_with_the_account_totals_and_be
     excursion = next(sheet for sheet in result["sheets"] if sheet["name"] == "Excursion")
     assert excursion["columns"][0]["name"] == "Security" and {row[0] for row in excursion["rows"]} == {"EURUSD", "USDJPY"}
     export = tmp_path / "Run" / "Output" / "Export"
-    lanes = [f"{ticker}/{name}.csv" for ticker in ("EURUSD", "USDJPY") for name in ("Orders", "Positions", "Trades", "Deals", "Net", "Equity", "Prices", "Signals")]
-    assert sorted(path.relative_to(export).as_posix() for path in export.rglob("*.csv")) == sorted([*lanes, "Account/Net.csv", "Account/Margin.csv", "Account/Benchmark.csv", "Account/Equity.csv"])
+    mandates = [f"{ticker}/{name}.csv" for ticker in ("EURUSD", "USDJPY") for name in ("Orders", "Positions", "Trades", "Deals", "Net", "Equity", "Prices", "Signals")]
+    assert sorted(path.relative_to(export).as_posix() for path in export.rglob("*.csv")) == sorted([*mandates, "Account/Net.csv", "Account/Margin.csv", "Account/Benchmark.csv", "Account/Equity.csv"])
 
 def test_a_run_of_several_timeframes_exports_the_bars_of_each_market(tmp_path):
     """A run with several markets exports one prices file per market."""

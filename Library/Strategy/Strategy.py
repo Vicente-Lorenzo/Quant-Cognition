@@ -166,7 +166,7 @@ class StrategyAPI(ABC):
         self.PortfolioManagement: Parameter = portfolio_management
         self.MarketManagement: Union[Parameter, None] = market_management
         self.Markets: dict = {}
-        self.Lane: Union[str, Missing] = MISSING
+        self.Mandate: Union[str, Missing] = MISSING
         self.DirectionalEntryThreshold: Threshold = self._threshold_("DirectionalEntryThreshold")
         self.DirectionalExitThreshold: Threshold = self._threshold_("DirectionalExitThreshold")
         self.VolumeEntryThreshold: Threshold = self._threshold_("VolumeEntryThreshold")
@@ -348,15 +348,15 @@ class StrategyAPI(ABC):
         self._long_bars_ = memory["LongBars"]
         self._short_bars_ = memory["ShortBars"]
 
-    def tag(self, lane: str) -> None:
+    def tag(self, mandate: str) -> None:
         """
-        Tags the strategy with its lane and logs under it.
+        Tags the strategy with its mandate and logs under it.
 
         Args:
-            lane: The lane the strategy trades on.
+            mandate: The mandate the strategy trades on.
         """
-        self.Lane = lane
-        self._log_ = LoggingAPI(lane, "Strategy Management")
+        self.Mandate = mandate
+        self._log_ = LoggingAPI(mandate, "Strategy Management")
 
     def machine(self, name: str) -> MarketMachineAPI:
         """
@@ -366,9 +366,9 @@ class StrategyAPI(ABC):
             name: The machine's name.
 
         Returns:
-            An empty machine with one event slot per update, sharing the strategy's markets and lane.
+            An empty machine with one event slot per update, sharing the strategy's markets and mandate.
         """
-        return MarketMachineAPI(Name=name, Events=len(UpdateID), Markets=self.Markets, Lane=self.Lane)
+        return MarketMachineAPI(Name=name, Events=len(UpdateID), Markets=self.Markets, Mandate=self.Mandate)
 
     @abstractmethod
     def risk_management(self) -> Union[MachineAPI, None]:

@@ -6,12 +6,12 @@ from datetime import datetime
 from typing import Union
 
 class ReconcileAPI:
-    """Turns the difference between a snapshot and the broker's current picture into the missed events, lane by lane.
+    """Turns the difference between a snapshot and the broker's current picture into the missed events, mandate by mandate.
 
     Only the positions and orders carrying the deployment's label, on its symbols, are considered. Problems found while reconciling (an unexplained volume or a vanished order) are listed in `Problems`.
 
     Args:
-        state: The snapshot's state, with its lanes.
+        state: The snapshot's state, with its mandates.
         outbox: The actions the strategy was about to send.
         positions: The broker's open positions.
         orders: The broker's pending orders.
@@ -252,7 +252,7 @@ class ReconcileAPI:
         """Tells whether a position or an order holds the value an action gives it; a price may differ by less than a point, since the broker rounds it.
 
         Args:
-            ticker: The lane's ticker.
+            ticker: The mandate's ticker.
             name: The action's name.
             current: The position or order as the broker has it.
             record: The action record.
@@ -270,7 +270,7 @@ class ReconcileAPI:
         They are dated at the snapshot, since the strategy would have been answered at once.
 
         Args:
-            ticker: The lane's ticker.
+            ticker: The mandate's ticker.
             kind: `Position` or `Order`.
             record: The record in the snapshot.
             current: The position or order as the broker has it, or had it last.
@@ -302,7 +302,7 @@ class ReconcileAPI:
         They are recovered from the order history: filled opening orders with the deployment's label on the ticker, whose first deal came after the snapshot or whose action was in the outbox.
 
         Args:
-            ticker: The lane's ticker.
+            ticker: The mandate's ticker.
             known: The snapshot's positions by id.
             live: The broker's open positions by id.
             created: When the snapshot was written.
@@ -340,7 +340,7 @@ class ReconcileAPI:
         """Builds the events of a pending order that opened a position while down.
 
         Args:
-            ticker: The lane's ticker.
+            ticker: The mandate's ticker.
             uid: The position id.
             known_orders: The snapshot's orders by id.
             created: When the snapshot was written.
@@ -355,20 +355,20 @@ class ReconcileAPI:
         else: record, events = self._order_(order), [self._placed_(ticker, order)]
         return events + [self._event_(opening["ExecutionTimestamp"], ticker, f"Filled{record['Direction']}{record['OrderType']}Order", order=record, deal=opening["DealID"])]
 
-    def _lane_positions_(self, ticker: str, lane: dict, created: datetime) -> tuple[list[dict], set]:
-        """Builds the position events of a lane: opens, closes, decreases, increases and stop loss and take profit changes.
+    def _mandate_positions_(self, ticker: str, mandate: dict, created: datetime) -> tuple[list[dict], set]:
+        """Builds the position events of a mandate: opens, closes, decreases, increases and stop loss and take profit changes.
 
         Args:
-            ticker: The lane's ticker.
-            lane: The lane's snapshot.
+            ticker: The mandate's ticker.
+            mandate: The mandate's snapshot.
             created: When the snapshot was written.
 
         Returns:
             The events and the ids of the pending orders that were filled.
         """
         events, filled = [], set()
-        known = {record["UID"]: record for record in lane["Positions"]}
-        known_orders = {record["UID"]: record for record in lane["Orders"]}
+        known = {record["UID"]: record for record in mandate["Positions"]}
+        known_orders = {record["UID"]: record for record in mandate["Orders"]}
         live = {uid: row for uid, row in self._positions_.items() if self._ticker_(row["Symbol"]) == ticker}
         orphans = self._orphans_(ticker, known, live, created)
         for uid in sorted(set(known) | set(live) | set(orphans)):
@@ -402,12 +402,12 @@ class ReconcileAPI:
             if not self._same_(record["TakeProfitPrice"], row["TakeProfitPrice"]): events.append(self._event_(self._moment_, ticker, f"Modified{record['Direction']}PositionTakeProfit", current))
         return events, filled
 
-    def _lane_orders_(self, ticker: str, lane: dict, filled: set, created: datetime) -> list[dict]:
-        """Builds the order events of a lane: opens, cancellations, expirations and modifications.
+    def _mandate_orders_(self, ticker: str, mandate: dict, filled: set, created: datetime) -> list[dict]:
+        """Builds the order events of a mandate: opens, cancellations, expirations and modifications.
 
         Args:
-            ticker: The lane's ticker.
-            lane: The lane's snapshot.
+            ticker: The mandate's ticker.
+            mandate: The mandate's snapshot.
             filled: The ids of the orders already reported as filled.
             created: When the snapshot was written.
 
@@ -415,7 +415,7 @@ class ReconcileAPI:
             The events; an order that vanished without a cancellation or expiry is added to `Problems`.
         """
         events = []
-        known = {record["UID"]: record for record in lane["Orders"]}
+        known = {record["UID"]: record for record in mandate["Orders"]}
         live = {uid: row for uid, row in self._orders_.items() if self._ticker_(row["Symbol"]) == ticker}
         # An order the outbox was sending may have been placed and gone while down, which only the history shows
         gone = {uid: row for uid, row in self._history_.items() if row["OrderType"] in self._pending_() and not row["ClosingOrder"] and row.get("Label") == self._label_ and self._symbols_.get(row["Symbol"]) == ticker and uid not in known and uid not in live and self._sent_(row)}
@@ -449,7 +449,7 @@ class ReconcileAPI:
         Args:
             kind: `Position` or `Order`.
             uid: The identifier.
-            events: The events of the lanes.
+            events: The events of the mandates.
         """
         return next((event for event in events if event[kind] is not None and event[kind]["UID"] == uid and event["Update"].endswith(kind) and not event["Update"].startswith("Opened")), None)
 
@@ -458,7 +458,7 @@ class ReconcileAPI:
 
         Args:
             reference: The reference the opening action gave it.
-            events: The events of the lanes.
+            events: The events of the mandates.
         """
         orders = {row["OrderID"] for row in (*self._orders_.values(), *self._history_.values()) if row["OrderType"] in self._pending_() and self._reference_(row.get("Comment")) == reference}
         for event in events:
@@ -474,7 +474,7 @@ class ReconcileAPI:
         Args:
             ticker: The action's security.
             record: The action record.
-            events: The events of the lanes.
+            events: The events of the mandates.
         """
         name, kind = record["ActionID"], "Order" if record.get("OrderID") is not None else "Position"
         if name.startswith("Open"): return self._placement_(record["Reference"], events) if record.get("Reference") else None
@@ -492,7 +492,7 @@ class ReconcileAPI:
         Args:
             ticker: The action's security.
             record: The action record from the outbox.
-            events: The events of the lanes.
+            events: The events of the mandates.
 
         Returns:
             True when an open's reference exists, when the target of a close is gone and nothing else ended it, and when the broker's current value is the one a change asked for.
@@ -510,12 +510,12 @@ class ReconcileAPI:
 
         Args:
             created: The time given to the denials.
-            happened: The events of the lanes.
+            happened: The events of the mandates.
 
         Returns:
             A denial for every action whose effect the broker does not show, so the strategy learns it never took place.
         """
-        events, default = [], self._state_["Lanes"][0]["Ticker"]
+        events, default = [], self._state_["Mandates"][0]["Ticker"]
         for index, record in enumerate(self._outbox_, -len(self._outbox_)):
             if not record["ActionID"].startswith(("Open", "Modify", "Close", "Increase", "Decrease")): continue
             ticker = record.get("Security") or default
@@ -536,7 +536,7 @@ class ReconcileAPI:
         Returns:
             The same events.
         """
-        held = {record["UID"]: record for lane in self._state_["Lanes"] for record in lane["Positions"]}
+        held = {record["UID"]: record for mandate in self._state_["Mandates"] for record in mandate["Positions"]}
         for event in events:
             position = event["Position"]
             if position is None: continue
@@ -555,10 +555,10 @@ class ReconcileAPI:
             created: When the snapshot was written.
 
         Returns:
-            The denials first, then the lane events in time order.
+            The denials first, then the mandate events in time order.
         """
         events = []
-        for lane in self._state_["Lanes"]:
-            moved, filled = self._lane_positions_(lane["Ticker"], lane, created)
-            events += moved + self._lane_orders_(lane["Ticker"], lane, filled, created)
+        for mandate in self._state_["Mandates"]:
+            moved, filled = self._mandate_positions_(mandate["Ticker"], mandate, created)
+            events += moved + self._mandate_orders_(mandate["Ticker"], mandate, filled, created)
         return self._settle_(created, events) + self._threaded_(sorted(events, key=lambda event: (event["Time"], event["Deal"])))

@@ -43,8 +43,8 @@ def test_lifecycle_api_with_custom_machines():
     engine.perform(UpdateID.Complete, _complete_update_())
     assert engine.IsTerminated is True
 
-@pytest.mark.parametrize("place", ["system_machine", "strategy_machine", "signal_machine", "risk_machine", "portfolio_machine", "lanes"])
+@pytest.mark.parametrize("place", ["system_machine", "strategy_machine", "signal_machine", "risk_machine", "portfolio_machine", "mandates"])
 def test_a_machine_that_ignores_the_shutdown_is_refused_wherever_it_sits(place):
-    """Every machine of a run, those of the further lanes included, must end on a shutdown, or the lifecycle is not built."""
+    """Every machine of a run, those of the further mandates included, must end on a shutdown, or the lifecycle is not built."""
     deaf = _machine_("Deaf", deaf=True)
-    with pytest.raises(ValueError, match=r"Machine Deaf: Refused.*\[Running\] Shutdown"): LifecycleAPI(**{place: [(None, None, deaf)] if place == "lanes" else deaf})
+    with pytest.raises(ValueError, match=r"Machine Deaf: Refused.*\[Running\] Shutdown"): LifecycleAPI(**{place: [(None, None, deaf)] if place == "mandates" else deaf})

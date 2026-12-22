@@ -6,10 +6,10 @@ from Library.Protocol.Update import UpdateID
 from Library.Utility.Typing import MISSING
 
 class LifecycleAPI(EngineAPI):
-    """Routes a run's updates to its machines, one route per lane.
+    """Routes a run's updates to its machines, one route per mandate.
 
-    Lane 0 is the run's own machines; each further lane brings its own strategy, signal and risk machines and shares the
-    system and portfolio machines. `focus` selects the lane an update belongs to, and every action a lane's machines
+    Mandate 0 is the run's own machines; each further mandate brings its own strategy, signal and risk machines and shares the
+    system and portfolio machines. `focus` selects the mandate an update belongs to, and every action a mandate's machines
     return is tagged with its security.
     """
 
@@ -21,18 +21,18 @@ class LifecycleAPI(EngineAPI):
                  signal_machine: Union[MachineAPI, None] = None,
                  risk_machine: Union[MachineAPI, None] = None,
                  portfolio_machine: Union[MachineAPI, None] = None,
-                 lanes: Sequence[tuple] = (),
+                 mandates: Sequence[tuple] = (),
                  tags: Sequence[str] = ()) -> None:
-        """Builds the engine and the route of every lane.
+        """Builds the engine and the route of every mandate.
 
         Args:
             system_machine: The run's system machine; a dummy that only terminates when absent.
-            strategy_machine: Lane 0's strategy machine, or a dummy.
-            signal_machine: Lane 0's signal machine, or a dummy.
-            risk_machine: Lane 0's risk machine, or a dummy.
+            strategy_machine: Mandate 0's strategy machine, or a dummy.
+            signal_machine: Mandate 0's signal machine, or a dummy.
+            risk_machine: Mandate 0's risk machine, or a dummy.
             portfolio_machine: The portfolio machine, when the run has one.
-            lanes: The `(strategy, signal, risk)` machines of every lane after the first; a missing machine becomes a dummy.
-            tags: The security of each lane, lane 0 first; empty leaves the actions untagged.
+            mandates: The `(strategy, signal, risk)` machines of every mandate after the first; a missing machine becomes a dummy.
+            tags: The security of each mandate, mandate 0 first; empty leaves the actions untagged.
 
         Raises:
             ValueError: If the logic of a machine is badly defined.
@@ -40,7 +40,7 @@ class LifecycleAPI(EngineAPI):
         system = system_machine or self._dummy_()
         portfolio = (portfolio_machine,) if portfolio_machine is not None else ()
         # A run ends by shutting every machine down, so one that ignores the shutdown in any state is refused before the run starts
-        for machine in (system, strategy_machine, signal_machine, risk_machine, *portfolio, *(machine for lane in lanes for machine in lane)):
+        for machine in (system, strategy_machine, signal_machine, risk_machine, *portfolio, *(machine for mandate in mandates for machine in mandate)):
             if machine is not None: machine.compile(finish=UpdateID.Shutdown)
         super().__init__(machines=[
             system,
@@ -49,16 +49,16 @@ class LifecycleAPI(EngineAPI):
             risk_machine or self._dummy_(),
             *portfolio
         ])
-        self._routes_ = [self._machines_, *([system, strategy or self._dummy_(), signal or self._dummy_(), risk or self._dummy_(), *portfolio] for strategy, signal, risk in lanes)]
+        self._routes_ = [self._machines_, *([system, strategy or self._dummy_(), signal or self._dummy_(), risk or self._dummy_(), *portfolio] for strategy, signal, risk in mandates)]
         self._route_ = self._machines_
-        # Termination looks at every machine of every lane, not only the focused route
+        # Termination looks at every machine of every mandate, not only the focused route
         self._every_ = self._machines_ if len(self._routes_) == 1 else [*self._machines_, *(machine for route in self._routes_[1:] for machine in route[1:4])]
         self._tags_ = tuple(tags) if tags else (None,)
         self._tag_ = self._tags_[0]
 
     @property
     def Deciders(self) -> list[MachineAPI]:
-        """The machines that decide: signal, risk and the portfolio's, of lane 0."""
+        """The machines that decide: signal, risk and the portfolio's, of mandate 0."""
         return self._machines_[2:]
 
     @property
@@ -71,25 +71,25 @@ class LifecycleAPI(EngineAPI):
         """The portfolio machine, or `None` when the run has none."""
         return self._machines_[4] if len(self._machines_) > 4 else None
 
-    def lane(self, index: int) -> list[MachineAPI]:
-        """Returns the strategy, signal and risk machines of a lane.
+    def mandate(self, index: int) -> list[MachineAPI]:
+        """Returns the strategy, signal and risk machines of a mandate.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
         """
         return self._routes_[index][1:4]
 
     @property
     def IsTerminated(self) -> bool:
-        """Whether every machine of every lane has reached its end state."""
+        """Whether every machine of every mandate has reached its end state."""
         return all(machine.At.End for machine in self._every_)
 
     def _mark_(self, actions: list, tag: Union[str, None]) -> list:
-        """Tags the actions that name no security with the lane's.
+        """Tags the actions that name no security with the mandate's.
 
         Args:
-            actions: The actions a lane produced.
-            tag: The lane's security, or `None` to leave them as they are.
+            actions: The actions a mandate produced.
+            tag: The mandate's security, or `None` to leave them as they are.
 
         Returns:
             The same list.
@@ -99,17 +99,17 @@ class LifecycleAPI(EngineAPI):
                 if action.Security is None: action.Security = tag
         return actions
 
-    def focus(self, lane: int) -> None:
-        """Selects the lane that the next `perform`, `settle` and `decide` calls address.
+    def focus(self, mandate: int) -> None:
+        """Selects the mandate that the next `perform`, `settle` and `decide` calls address.
 
         Args:
-            lane: The lane's position.
+            mandate: The mandate's position.
         """
-        self._route_ = self._routes_[lane]
-        self._tag_ = self._tags_[lane]
+        self._route_ = self._routes_[mandate]
+        self._tag_ = self._tags_[mandate]
 
     def perform(self, event: Any, args: Any, source: Any = MISSING) -> list:
-        """Hands an event to every machine of the focused lane.
+        """Hands an event to every machine of the focused mandate.
 
         Args:
             event: The event.
@@ -117,7 +117,7 @@ class LifecycleAPI(EngineAPI):
             source: Who raised the event, when it matters.
 
         Returns:
-            The actions the machines produced, tagged with the lane's security.
+            The actions the machines produced, tagged with the mandate's security.
         """
         actions = []
         for machine in self._route_:
@@ -126,23 +126,23 @@ class LifecycleAPI(EngineAPI):
         return self._mark_(actions, self._tag_) if self._tag_ is not None else actions
 
     def broadcast(self, event: Any, updates: list) -> list:
-        """Hands an event to every lane at once, each with its own update.
+        """Hands an event to every mandate at once, each with its own update.
 
         Args:
             event: The event.
-            updates: One update per lane; the system and portfolio machines take lane 0's.
+            updates: One update per mandate; the system and portfolio machines take mandate 0's.
 
         Returns:
-            Every action produced, those of a lane tagged with its security.
+            Every action produced, those of a mandate tagged with its security.
         """
         actions = list(self._machines_[0].perform(event, updates[0]))
-        for lane, route in enumerate(self._routes_):
-            for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[lane])), self._tags_[lane]))
+        for mandate, route in enumerate(self._routes_):
+            for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[mandate])), self._tags_[mandate]))
         for machine in self._machines_[4:]: actions.extend(machine.perform(event, updates[0]))
         return actions
 
     def settle(self, event: Any, args: Any, source: Any = MISSING) -> list:
-        """Hands an event to the system and strategy machines of the focused lane.
+        """Hands an event to the system and strategy machines of the focused mandate.
 
         Args:
             event: The event.
@@ -150,14 +150,14 @@ class LifecycleAPI(EngineAPI):
             source: Who raised the event, when it matters.
 
         Returns:
-            The actions produced, tagged with the lane's security.
+            The actions produced, tagged with the mandate's security.
         """
         actions = []
         for machine in self._route_[:2]: actions.extend(machine.perform(event, args, source))
         return self._mark_(actions, self._tag_)
 
     def review(self, event: Any, args: Any) -> list:
-        """Lets the portfolio machine review the proposals of the lanes.
+        """Lets the portfolio machine review the proposals of the mandates.
 
         Args:
             event: The event.
@@ -170,7 +170,7 @@ class LifecycleAPI(EngineAPI):
         return list(self._machines_[4].perform(event, args))
 
     def decide(self, event: Any, args: Any, source: Any = MISSING) -> list:
-        """Hands an event to the signal, risk and portfolio machines of the focused lane.
+        """Hands an event to the signal, risk and portfolio machines of the focused mandate.
 
         Args:
             event: The event.
@@ -178,7 +178,7 @@ class LifecycleAPI(EngineAPI):
             source: Who raised the event, when it matters.
 
         Returns:
-            The actions produced, tagged with the lane's security.
+            The actions produced, tagged with the mandate's security.
         """
         actions = []
         for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))

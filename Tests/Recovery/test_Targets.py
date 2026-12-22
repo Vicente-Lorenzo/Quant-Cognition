@@ -12,10 +12,10 @@ from Library.Utility.Datetime import datetime_to_epoch
 START, STOP = datetime(2026, 10, 21, 12, 0), datetime(2026, 10, 21, 13, 0)
 
 def _system_(targets: dict) -> SimpleNamespace:
-    """Build a stand-in for the real time system with one EURUSD lane and the given targets."""
+    """Build a stand-in for the real time system with one EURUSD mandate and the given targets."""
     security = SecurityAPI(UID=1, Ticker=TickerAPI(UID="EURUSD", BaseAsset="EUR", QuoteAsset="USD"))
-    system = SimpleNamespace(lanes=[SimpleNamespace(Ticker="EURUSD", Index=0, Security=security)], _targets_={"EURUSD": targets}, _db_=None, account=SimpleNamespace(Asset="EUR"), _live_rates_={}, _tapes_={}, _reached_=START, _horizon_=STOP, _fired_={}, _target_price_=RealtimeAPI._target_price_)
-    system._lane_tape_ = lambda lane: RealtimeAPI._lane_tape_(system, lane)
+    system = SimpleNamespace(mandates=[SimpleNamespace(Ticker="EURUSD", Index=0, Security=security)], _targets_={"EURUSD": targets}, _db_=None, account=SimpleNamespace(Asset="EUR"), _live_rates_={}, _tapes_={}, _reached_=START, _horizon_=STOP, _fired_={}, _target_price_=RealtimeAPI._target_price_)
+    system._mandate_tape_ = lambda mandate: RealtimeAPI._mandate_tape_(system, mandate)
     system._rate_ = lambda index, tick: RealtimeAPI._rate_(system, index, tick)
     return system
 
@@ -61,5 +61,5 @@ def test_a_bar_closes_with_the_first_tick_after_it(monkeypatch):
     assert RealtimeAPI._closes_at_(system, 0, datetime(2026, 10, 21, 12, 20)) == stamps[1]
     assert RealtimeAPI._closes_at_(system, 0, stamps[0]) == stamps[0]
     assert RealtimeAPI._closes_at_(system, 0, datetime(2026, 10, 21, 12, 30)) == datetime(2026, 10, 21, 12, 30)
-    system.lanes[0].Security = None
+    system.mandates[0].Security = None
     assert RealtimeAPI._closes_at_(system, 0, stamps[0]) == stamps[0]

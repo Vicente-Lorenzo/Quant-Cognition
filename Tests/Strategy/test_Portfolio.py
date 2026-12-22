@@ -1,4 +1,4 @@
-"""Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Limits` and `Rotation` reviews and the system's holding of lane proposals."""
+"""Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Limits` and `Rotation` reviews and the system's holding of mandate proposals."""
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -44,7 +44,7 @@ def test_an_unknown_portfolio_strategy_is_refused_by_name_and_the_known_ones_res
     assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Limits"]}, "test.yml")) is LimitsPortfolioAPI
     assert CatalogAPI.portfolio(Parameter({"Portfolio": ["Rotation"]}, "test.yml")) is RotationPortfolioAPI
 
-def test_a_portfolio_strategy_with_a_machine_runs_beside_the_lanes(monkeypatch):
+def test_a_portfolio_strategy_with_a_machine_runs_beside_the_mandates(monkeypatch):
     """A portfolio strategy with a machine adds a fifth machine to the lifecycle, and that machine answers a bar update."""
     monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (_Weekly_,))
     portfolio = CatalogAPI.portfolio(Parameter({"Portfolio": ["_Weekly_"]}, "test.yml"))
@@ -109,7 +109,7 @@ def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, u
     """Builds a proposals update for the three `PAIRS` with an account, books, markets and securities.
 
     Args:
-        proposals: The lane proposals under review.
+        proposals: The mandate proposals under review.
         books: The books by ticker; a ticker without one gets an empty book.
         equity: The account equity and balance.
         used: The margin in use.
@@ -123,11 +123,11 @@ def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, u
     return ProposalsUpdateAPI(Account=SimpleNamespace(MarginUsed=used, Leverage=30.0, Balance=equity), Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=SimpleNamespace(Equity=equity), Event=event, Proposals=proposals,
                               Books={ticker: books.get(ticker, _book_()) for ticker in PAIRS}, Markets={ticker: _market_(closes.get(ticker, (1.0,))) for ticker in PAIRS}, Securities={ticker: _security_(ticker) for ticker in PAIRS})
 
-def _open_(lane: int, ticker: str, direction: Direction = Direction.Buy, stop: float = 50.0, volume: float = 10_000.0, signal: float = 1.0) -> ProposalAPI:
+def _open_(mandate: int, ticker: str, direction: Direction = Direction.Buy, stop: float = 50.0, volume: float = 10_000.0, signal: float = 1.0) -> ProposalAPI:
     """Builds a proposal that opens a normal position.
 
     Args:
-        lane: The proposing lane.
+        mandate: The proposing mandate.
         ticker: The pair ticker.
         direction: The side to open.
         stop: The stop loss.
@@ -138,7 +138,7 @@ def _open_(lane: int, ticker: str, direction: Direction = Direction.Buy, stop: f
         The proposal.
     """
     builder = OpenBuyPositionActionAPI if direction == Direction.Buy else OpenSellPositionActionAPI
-    return ProposalAPI(Lane=lane, Ticker=ticker, Action=builder(PositionType=PositionType.Normal, Volume=volume, StopLoss=stop, TakeProfit=None, Security=ticker), Signal=signal)
+    return ProposalAPI(Mandate=mandate, Ticker=ticker, Action=builder(PositionType=PositionType.Normal, Volume=volume, StopLoss=stop, TakeProfit=None, Security=ticker), Signal=signal)
 
 def _limits_(**settings) -> LimitsPortfolioAPI:
     """Builds a `Limits` portfolio from the given settings.
@@ -162,7 +162,7 @@ def test_limits_cap_the_open_positions_and_rank_the_proposals_that_compete_for_a
 def test_a_close_passes_and_frees_its_slot_in_the_same_review():
     """A close proposal always passes and frees its slot for an open in the same review."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0950))}
-    close = ProposalAPI(Lane=0, Ticker="EURUSD", Action=CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"))
+    close = ProposalAPI(Mandate=0, Ticker="EURUSD", Action=CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"))
     assert [action.ActionID for action in _limits_(MaxPositions=1).review(_update_([close, _open_(2, "GBPUSD")], held))] == [ActionID.CloseBuyPosition, ActionID.OpenBuyPosition]
 
 def test_the_currency_risk_adds_up_by_currency_and_side():
@@ -187,9 +187,9 @@ def _change_(ticker: str, action) -> ProposalAPI:
         action: The change action.
 
     Returns:
-        The proposal, on lane 0 with a unit signal.
+        The proposal, on mandate 0 with a unit signal.
     """
-    return ProposalAPI(Lane=0, Ticker=ticker, Action=action, Signal=1.0)
+    return ProposalAPI(Mandate=0, Ticker=ticker, Action=action, Signal=1.0)
 
 def test_a_larger_volume_counts_in_the_currency_risk_and_a_smaller_one_passes():
     """A volume increase counts toward the currency risk and a volume decrease passes."""
@@ -218,8 +218,8 @@ def test_a_stop_beyond_the_entry_risks_nothing():
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.1020))}
     assert [action.Security for action in _limits_(MaxCurrencyRisk=0.6).review(_update_([_open_(1, "EURJPY", stop=50.0)], held))] == ["EURJPY"]
 
-def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the_lanes_opens():
-    """`Rotation` opens the strongest and shorts the weakest instruments, closes the held ones outside them, ignores the lanes' own opens, and rebalances only on its period."""
+def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the_mandates_opens():
+    """`Rotation` opens the strongest and shorts the weakest instruments, closes the held ones outside them, ignores the mandates' own opens, and rebalances only on its period."""
     rotation = RotationPortfolioAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1], "Volume": [20_000.0]}, "test.yml"))
     held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
     closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
@@ -232,8 +232,8 @@ def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the
     update.Markets["EURUSD"].Bar.Timestamp.DateTime = datetime(2024, 1, 2, 5)
     assert daily.review(update) == []
 
-def test_a_rotation_passes_the_lanes_protective_actions_unless_it_closes_their_position():
-    """`Rotation` passes the lanes' protective actions between rebalances, except those on a position it closes, and drops volume increases and opens."""
+def test_a_rotation_passes_the_mandates_protective_actions_unless_it_closes_their_position():
+    """`Rotation` passes the mandates' protective actions between rebalances, except those on a position it closes, and drops volume increases and opens."""
     rotation = RotationPortfolioAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1]}, "test.yml"))
     held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
     closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
@@ -244,26 +244,26 @@ def test_a_rotation_passes_the_lanes_protective_actions_unless_it_closes_their_p
     actions = rotation.review(_update_([tighten, close], held, closes=closes))
     assert [(action.ActionID, action.Security) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD"), (ActionID.CloseBuyPosition, "EURJPY"), (ActionID.OpenSellPosition, "GBPUSD")]
 
-def test_the_system_holds_bar_proposals_until_every_active_lane_has_closed_the_boundary():
-    """The system holds closed-bar proposals until every active lane has closed the boundary and releases proposals of other events at once."""
+def test_the_system_holds_bar_proposals_until_every_active_mandate_has_closed_the_boundary():
+    """The system holds closed-bar proposals until every active mandate has closed the boundary and releases proposals of other events at once."""
     from Library.System.Backtesting import BacktestingAPI
     system = object.__new__(BacktestingAPI)
     judged = []
     system._judge_ = lambda engine, actions, event: judged.append((list(actions), event)) or list(actions)
     system._proposed_, system._boundary_, system._released_, system._frontier_ = [], None, None, [None, None, None]
     first, second, third, fourth = (datetime(2024, 1, 1, hour) for hour in (10, 11, 12, 13))
-    def exchange(lane: int, stamp: datetime, actions: list) -> list:
-        """Runs one lane's closed bar through the system review and returns the proposals the system releases.
+    def exchange(mandate: int, stamp: datetime, actions: list) -> list:
+        """Runs one mandate's closed bar through the system review and returns the proposals the system releases.
 
         Args:
-            lane: The lane that closed the bar.
+            mandate: The mandate that closed the bar.
             stamp: The bar boundary.
-            actions: The names of the actions that lane proposes.
+            actions: The names of the actions that mandate proposes.
 
         Returns:
             The released actions.
         """
-        system._closures_, system._event_ = [(lane, stamp)], UpdateID.BarClosed
+        system._closures_, system._event_ = [(mandate, stamp)], UpdateID.BarClosed
         return system._review_(None, [SimpleNamespace(ActionID=ActionID.OpenBuyPosition, Name=name) for name in actions])
     names = lambda actions: [action.Name for action in actions]
     assert exchange(0, first, ["a"]) == [] and exchange(1, first, ["b"]) == []

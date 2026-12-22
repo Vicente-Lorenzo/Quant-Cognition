@@ -52,7 +52,7 @@ from Library.System.System import SystemAPI
 if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
     from Library.Strategy.Strategy import StrategyAPI
-    from Library.System.Lane import LaneAPI
+    from Library.System.Mandate import MandateAPI
 
 @dataclass(frozen=True, slots=True)
 class ContextAPI:
@@ -273,9 +273,9 @@ class BacktestingAPI(SystemAPI):
             self._uid_queue_ = deque()
             self._arg_queue_ = deque()
             self._executors_ = []
-            if self._several_: self._executors_ = [self._executor_(lane) for lane in self.lanes]
+            if self._several_: self._executors_ = [self._executor_(mandate) for mandate in self.mandates]
             else: self._preload_()
-            # Lanes share one list of armed margin-call levels, so a level fired by one lane is not fired again by another
+            # Mandates share one list of armed margin-call levels, so a level fired by one mandate is not fired again by another
             for executor in self._executors_: executor._siblings_, executor._armed_ = self._executors_, self._executors_[0]._armed_
         except Exception:
             self._hangup_()
@@ -324,24 +324,24 @@ class BacktestingAPI(SystemAPI):
         self._roll_index_, self._mark_, self._segmented_, self._walking_ = 0, 0, False, False
         self._roll_rates_ = TapeAPI.rates(self._rolls_[0], self._dataset_.Conversions[1])[1] if self._dataset_.Conversions else np.ones(self._rolls_[0].size)
 
-    def _executor_(self, lane: LaneAPI) -> BacktestingAPI:
-        """Builds the executor of one lane of a run of several securities.
+    def _executor_(self, mandate: MandateAPI) -> BacktestingAPI:
+        """Builds the executor of one mandate of a run of several securities.
 
         The executor is a shallow copy of the system that shares its account, queues and counters and carries its own security,
         strategy, book and data.
 
         Args:
-            lane: The lane.
+            mandate: The mandate.
 
         Returns:
             The executor, loaded and reset.
         """
         executor = object.__new__(BacktestingAPI)
-        # A shallow copy shares the account, the queues and the counters, so every lane draws from one clock and one set of identifiers
+        # A shallow copy shares the account, the queues and the counters, so every mandate draws from one clock and one set of identifiers
         executor.__dict__.update(self.__dict__)
-        executor._tag_, executor._lane_, executor._contract_snapshot_ = lane.Index, lane.Index, None
-        executor._security_ = executor.security = lane.Security
-        executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator, lane.Book
+        executor._tag_, executor._mandate_, executor._contract_snapshot_ = mandate.Index, mandate.Index, None
+        executor._security_ = executor.security = mandate.Security
+        executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
         executor._ready_()
         executor._preload_()
         executor._reset_()
@@ -1262,7 +1262,7 @@ class BacktestingAPI(SystemAPI):
         """Prices the margin of one side's positions at the current tick and updates the account.
 
         The other side keeps its price. Each position shows its margin truncated and the account holds the unrounded sum
-        truncated once, summed over the lanes, as cTrader does.
+        truncated once, summed over the mandates, as cTrader does.
 
         Args:
             direction: The side whose volume changed.
@@ -1304,7 +1304,7 @@ class BacktestingAPI(SystemAPI):
         return sum(self._pnl_at_(position, tick, quote) for position in self._positions_.values())
 
     def _settled_(self) -> float:
-        """Returns the account's equity without this lane's floating P&L, where the other lanes count at their own latest tick."""
+        """Returns the account's equity without this mandate's floating P&L, where the other mandates count at their own latest tick."""
         others = sum(sibling._floating_(sibling._tick_) for sibling in self._siblings_ if sibling is not self and sibling._positions_)
         return self.ledger.Equity - self.ledger.UnrealizedPnL + others
 
@@ -1347,7 +1347,7 @@ class BacktestingAPI(SystemAPI):
         """Tells whether closing a volume of a position lifts the margin level above the stop-out level.
 
         Args:
-            executor: The position's lane.
+            executor: The position's mandate.
             position: The position.
             volume: The volume to close.
             equity: The equity before the close.
@@ -1363,7 +1363,7 @@ class BacktestingAPI(SystemAPI):
         Searches in steps of the contract's volume step; a remainder below the minimum volume closes the whole position.
 
         Args:
-            executor: The position's lane.
+            executor: The position's mandate.
             position: The position.
             equity: The equity before the close.
 
@@ -1395,7 +1395,7 @@ class BacktestingAPI(SystemAPI):
         """Closes positions while the margin level is at or below the stop-out level.
 
         The stop-out mode chooses what closes: every position, the one with the largest loss, or the one holding the most margin
-        (`Smart` also finds the least volume that lifts the level). Positions of other lanes are caught up to the same moment
+        (`Smart` also finds the least volume that lifts the level). Positions of other mandates are caught up to the same moment
         first.
 
         Args:
@@ -1424,7 +1424,7 @@ class BacktestingAPI(SystemAPI):
             for executor, position in chosen:
                 if executor is not self:
                     executor._catch_up_(self._epoch_(timestamp))
-                    self._resend_[executor._lane_] = self._epoch_(timestamp)
+                    self._resend_[executor._mandate_] = self._epoch_(timestamp)
                 volume = self._smart_volume_(executor, position, equity) if self._stop_out_mode_ is StopOutMode.Smart else position.Volume
                 self._log_.debug(lambda level=level, position=position, volume=volume: f"Margin Operation: Stopped Out ({self._stop_out_mode_.name} · Position {position.UID} · Volume {volume:g} of {position.Volume:g} · Margin {position.UsedMargin}) · Level {level:.2f}%")
                 executor._stop_out_(position, volume)
@@ -1593,7 +1593,7 @@ class BacktestingAPI(SystemAPI):
 
         Args:
             update_id: The update.
-            *args: Its arguments; a lane's tag goes first.
+            *args: Its arguments; a mandate's tag goes first.
         """
         self._uid_queue_.append(update_id)
         if self._tag_ is not None: self._arg_queue_.append(self._tag_)
@@ -2021,17 +2021,17 @@ class BacktestingAPI(SystemAPI):
     def send_action(self, action: ActionAPI) -> None:
         """Executes an action of the strategy.
 
-        An action for another lane goes to that lane's executor, which first catches up to the moment of the running one.
+        An action for another mandate goes to that mandate's executor, which first catches up to the moment of the running one.
 
         Args:
             action: The action.
         """
         if self._executors_ and action.ActionID not in (ActionID.Complete, ActionID.Init, ActionID.Execution, ActionID.Shutdown):
-            executor = self._executors_[self._lane_at_(action.Security).Index]
-            if executor._lane_ != self._running_:
+            executor = self._executors_[self._mandate_at_(action.Security).Index]
+            if executor._mandate_ != self._running_:
                 now = datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime)
                 executor._catch_up_(now)
-                self._resend_[executor._lane_] = now
+                self._resend_[executor._mandate_] = now
             executor.send_action(action)
             return
         match action.ActionID:
@@ -2535,7 +2535,7 @@ class BacktestingAPI(SystemAPI):
         except StopIteration: return None
 
     def _paced_walk_(self, bar: BarAPI, since: Union[int, None] = None) -> Iterator:
-        """Walks a bar, announcing each tick's time first so the clock of the lanes can interleave.
+        """Walks a bar, announcing each tick's time first so the clock of the mandates can interleave.
 
         Args:
             bar: The bar.
@@ -2553,7 +2553,7 @@ class BacktestingAPI(SystemAPI):
                 item = self._advance_(source)
 
     def _rewalk_(self, since: int, close: int) -> Iterator:
-        """Walks the current bar again from an instant, when another lane's action may have changed what is armed.
+        """Walks the current bar again from an instant, when another mandate's action may have changed what is armed.
 
         Args:
             since: The instant to walk from.
@@ -2568,7 +2568,7 @@ class BacktestingAPI(SystemAPI):
         return (yield close)
 
     def _catch_up_(self, stamp: int) -> None:
-        """Brings the lane's tick and book to an instant that another lane has reached.
+        """Brings the mandate's tick and book to an instant that another mandate has reached.
 
         Args:
             stamp: The instant.
@@ -2601,7 +2601,7 @@ class BacktestingAPI(SystemAPI):
 
         Args:
             tracker: The progress of the run.
-            paced: Whether to announce the time of the next event before taking it, so several lanes can be merged on one clock.
+            paced: Whether to announce the time of the next event before taking it, so several mandates can be merged on one clock.
 
         Yields:
             The time of the next event when paced, otherwise `None` after each update.
@@ -2641,7 +2641,7 @@ class BacktestingAPI(SystemAPI):
     def _merge_(self) -> Iterator:
         """Generates the updates of a run of several securities on one clock.
 
-        Each lane announces the time of its next event, the earliest goes first and ties go in run order. A lane that another's
+        Each mandate announces the time of its next event, the earliest goes first and ties go in run order. A mandate that another's
         action reached is asked to announce again.
         """
         self._enqueue_(UpdateID.Account, self.account)
@@ -2655,16 +2655,16 @@ class BacktestingAPI(SystemAPI):
         feeds = [executor._traverse_(tracker, True) for executor in self._executors_]
         times = [next(feed, None) for feed in feeds]
         while True:
-            lane = min((index for index, time in enumerate(times) if time is not None), key=times.__getitem__, default=None)
-            if lane is None: break
-            times[lane], self._running_ = None, lane
-            for value in feeds[lane]:
+            mandate = min((index for index, time in enumerate(times) if time is not None), key=times.__getitem__, default=None)
+            if mandate is None: break
+            times[mandate], self._running_ = None, mandate
+            for value in feeds[mandate]:
                 if value is None:
                     yield
                     for other, stamp in list(self._resend_.items()): times[other] = self._advance_(feeds[other], stamp)
                     self._resend_.clear()
                 else:
-                    times[lane] = value
+                    times[mandate] = value
                     break
         tracker.close()
 
@@ -2692,8 +2692,8 @@ class BacktestingAPI(SystemAPI):
             except StopIteration: return UpdateID.Shutdown
         return self._uid_queue_.popleft() if self._uid_queue_ else UpdateID.Shutdown
 
-    def _receive_update_lane_(self) -> int:
-        """Pops the lane the next update belongs to."""
+    def _receive_update_mandate_(self) -> int:
+        """Pops the mandate the next update belongs to."""
         return self._arg_queue_.popleft()
 
     def _receive_update_market_bar_(self) -> tuple[str, BarAPI]:
@@ -2809,18 +2809,18 @@ class BacktestingAPI(SystemAPI):
         termination = system_engine.state(name="Termination", end=True)
 
         def execute(update: CompleteUpdateAPI):
-            """Initializes the markets of every lane with their warmup bars when execution starts."""
+            """Initializes the markets of every mandate with their warmup bars when execution starts."""
             for executor in reversed(self._executors_ or [self]):
-                self._enter_(executor._lane_)
+                self._enter_(executor._mandate_)
                 warmup = executor._dataset_.WarmupBars
-                self._log_.debug(lambda warmup=warmup: f"Phase Warmup: Completed · {warmup.height if warmup is not None else 0} Bars{self._lane_note_()}")
+                self._log_.debug(lambda warmup=warmup: f"Phase Warmup: Completed · {warmup.height if warmup is not None else 0} Bars{self._mandate_note_()}")
                 contexts = {name: context.Warmup for name, context in (executor._dataset_.Contexts or {}).items()}
                 self._initialize_({**{name: warmup for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID}, **contexts})
             self._transition_(self._initialization_timer_, "Initialization", self._execution_timer_)
 
         def advance(update: BarUpdateAPI):
             """Appends the closed bar to its market, from the preloaded rows when the indicators were not computed ahead."""
-            executor = self._executors_[self._lane_] if self._executors_ else self
+            executor = self._executors_[self._mandate_] if self._executors_ else self
             if executor._dataset_.IndicatorResults is None:
                 name = update.Market.Name
                 context = executor._dataset_.Contexts.get(name) if executor._dataset_.Contexts else None

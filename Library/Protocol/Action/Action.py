@@ -90,7 +90,7 @@ class ActionID(EnumerationAPI):
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
-    """A command to the Connector: a numbered `ActionID`, the trade `Direction` it concerns and the `Security` (ticker) of the lane it acts on.
+    """A command to the Connector: a numbered `ActionID`, the trade `Direction` it concerns and the `Security` (ticker) of the mandate it acts on.
 
     Subclasses set `ActionID` and `serialize` their fields in wire order.
     """

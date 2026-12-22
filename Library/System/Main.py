@@ -536,7 +536,7 @@ class SystemCommandAPI(CommandAPI):
                     resolve = (lambda kind, pinned=MISSING: [each(kind, pinned) for each in resolvers]) if several else resolvers[0]
                     system = self._system_(args, strategy, securities if several else securities[0], timeframe, resolve)
                     if system is None: return
-                    if several: self._snapshot_(folder, args, dict(zip(rungs, getattr(system, "_lane_parameters_", ()))), log, trails, {ticker: list(each) for ticker, each in rungs.items()})
+                    if several: self._snapshot_(folder, args, dict(zip(rungs, getattr(system, "_mandate_parameters_", ()))), log, trails, {ticker: list(each) for ticker, each in rungs.items()})
                     else: self._snapshot_(folder, args, getattr(system, "_parameters_", None), log, next(iter(trails.values())), next(iter(rungs.values())))
                     bound = True
                     with system:

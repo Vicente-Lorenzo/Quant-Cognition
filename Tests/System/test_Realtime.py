@@ -1,4 +1,4 @@
-"""Tests for `RealtimeAPI`: its state machine and warmup, decoding of wire updates (ticks, bars, orders, positions, accounts and securities), action encoding, lanes and the contract and manifest records."""
+"""Tests for `RealtimeAPI`: its state machine and warmup, decoding of wire updates (ticks, bars, orders, positions, accounts and securities), action encoding, mandates and the contract and manifest records."""
 from unittest.mock import MagicMock
 
 import pytest
@@ -169,7 +169,7 @@ def test_warmup_reuses_the_database_frame_at_execution(realtime_system, monkeypa
     assert update.Market.init_data.call_args.args[0]["Timestamp"].to_list() == stamps
 
 def test_warmup_emits_execution_when_window_reached(realtime_system):
-    """Warmup marks the lane ready and emits `Execution` once the indicator window is reached."""
+    """Warmup marks the mandate ready and emits `Execution` once the indicator window is reached."""
     realtime_system._db_ = None
     realtime_system._indicator_window_ = lambda: 1
     bar = MagicMock()
@@ -196,7 +196,7 @@ def test_init_market_clears_sync_buffer(realtime_system):
     assert realtime_system._warmups_[0].Bars == []
 
 def test_send_serializes_to_transport(realtime_system):
-    """An action is serialized to bytes, led by its identity and lane, and sent through the transport."""
+    """An action is serialized to bytes, led by its identity and mandate, and sent through the transport."""
     from Library.Protocol.Action import CompleteActionAPI
     realtime_system.send_action(CompleteActionAPI())
     realtime_system._transport_.send.assert_called_once()
@@ -477,8 +477,8 @@ def test_a_currency_without_decimals_records_zero_digits(realtime_system, tmp_pa
     assert realtime_system.receive_update_account().AssetDigits == 0
     assert json.loads((tmp_path / "Run.json").read_text(encoding="utf-8"))["AssetDigits"] == 0
 
-def _lanes_system_() -> RealtimeAPI:
-    """Build a two-lane realtime system for EURUSD and GBPUSD.
+def _mandates_system_() -> RealtimeAPI:
+    """Build a two-mandate realtime system for EURUSD and GBPUSD.
 
     Returns:
         The assembled system.
@@ -490,25 +490,25 @@ def _lanes_system_() -> RealtimeAPI:
     system._assemble_()
     return system
 
-def test_a_record_names_its_lane_in_the_byte_after_its_identity():
-    """A record names its lane in the byte after its identity."""
+def test_a_record_names_its_mandate_in_the_byte_after_its_identity():
+    """A record names its mandate in the byte after its identity."""
     from Library.Protocol.Update import UpdateID
-    system = _lanes_system_()
+    system = _mandates_system_()
     system._last_update_data_ = bytes([UpdateID.Tick.value, 1])
-    assert system._receive_update_lane_() == 1 and [lane.Ticker for lane in system.lanes] == ["EURUSD", "GBPUSD"]
+    assert system._receive_update_mandate_() == 1 and [mandate.Ticker for mandate in system.mandates] == ["EURUSD", "GBPUSD"]
 
-def test_an_action_carries_the_lane_of_its_security():
-    """A sent action carries the lane of its security, and lane 0 without one."""
+def test_an_action_carries_the_mandate_of_its_security():
+    """A sent action carries the mandate of its security, and mandate 0 without one."""
     from Library.Protocol.Action import CloseBuyPositionActionAPI
-    system = _lanes_system_()
+    system = _mandates_system_()
     system.send_action(CloseBuyPositionActionAPI(PositionID=5, Security="GBPUSD"))
     assert system._transport_.send.call_args.args[0][:2] == bytes((ActionID.CloseBuyPosition.value, 1))
     system.send_action(CloseBuyPositionActionAPI(PositionID=5))
     assert system._transport_.send.call_args.args[0][:2] == bytes((ActionID.CloseBuyPosition.value, 0))
 
-def test_execution_waits_for_every_lane_to_warm_up():
-    """Execution starts only once every lane has warmed up."""
-    system = _lanes_system_()
+def test_execution_waits_for_every_mandate_to_warm_up():
+    """Execution starts only once every mandate has warmed up."""
+    system = _mandates_system_()
     system._indicator_window_ = lambda *args: 1
     warmup = next(route for routes in system.system_management().state(name="Initialization")._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "warmup")
     assert not warmup.perform(MagicMock())
@@ -516,10 +516,10 @@ def test_execution_waits_for_every_lane_to_warm_up():
     assert warmup.perform(MagicMock())[0].ActionID == ActionID.Execution
     assert [state.Ready for state in system._warmups_] == [True, True]
 
-def test_a_security_update_fills_its_own_lanes_contract():
-    """A security update fills the contract of the lane it names and leaves the others."""
-    system = _lanes_system_()
+def test_a_security_update_fills_its_own_mandates_contract():
+    """A security update fills the contract of the mandate it names and leaves the others."""
+    system = _mandates_system_()
     system._enter_(1)
     system._last_update_data_ = _security_payload_()
     security = system.receive_update_security()
-    assert security is system.lanes[1].Security and security.Contract.Digits == 5 and system.lanes[0].Security.Contract.Digits is None
+    assert security is system.mandates[1].Security and security.Contract.Digits == 5 and system.mandates[0].Security.Contract.Digits is None

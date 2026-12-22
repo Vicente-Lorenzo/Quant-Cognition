@@ -2,6 +2,7 @@
 from datetime import datetime
 
 from Library.Recovery.Reconcile import ReconcileAPI
+from Library.System.Realtime import RealtimeAPI
 
 LABEL = "d3p10y"
 CREATED = datetime(2026, 10, 20, 12, 0, 0)
@@ -28,8 +29,8 @@ def _history_(order: int, position: int, kind: str, status: str = "Filled", clos
     return {"OrderID": order, "PositionID": position, "Symbol": 1, "Direction": direction, "Volume": 10000.0, "OrderType": kind, "OrderStatus": status, "ExecutionPrice": None, "LimitPrice": None, "StopPrice": None, "StopLossPrice": None, "TakeProfitPrice": None, "ClosingOrder": closing, "IsStopOut": stop_out, "LastUpdateTimestamp": moment, "ExpirationTimestamp": None, "Label": label, "Comment": comment}
 
 def _reconcile_(positions: list = (), orders: list = (), live: list = (), pending: list = (), deals: list = (), history: list = (), outbox: list = ()) -> ReconcileAPI:
-    """Build a ReconcileAPI over one EURUSD lane holding the given snapshot positions and orders and the given broker data."""
-    state = {"Lanes": [{"Ticker": "EURUSD", "Machines": ["Execution", "Waiting Signal", "Waiting TSL"], "Memory": {}, "Positions": list(positions), "Orders": list(orders), "Bars": {}}], "Portfolio": None, "Proposed": [], "Boundary": None, "Released": None, "Frontier": [None]}
+    """Build a ReconcileAPI over one EURUSD mandate holding the given snapshot positions and orders and the given broker data."""
+    state = {"Mandates": [{"Ticker": "EURUSD", "Machines": ["Execution", "Waiting Signal", "Waiting TSL"], "Memory": {}, "Positions": list(positions), "Orders": list(orders), "Bars": {}}], "Portfolio": None, "Proposed": [], "Boundary": None, "Released": None, "Frontier": [None]}
     return ReconcileAPI(state=state, outbox=list(outbox), positions=list(live), orders=list(pending), deals=list(deals), history=list(history), symbols={1: "EURUSD"}, lots={"EURUSD": 100000.0}, points={"EURUSD": 0.00001}, label=LABEL, moment=NOW)
 
 def _updates_(reconcile: ReconcileAPI) -> list:
@@ -251,3 +252,9 @@ def test_of_two_closes_being_sent_the_first_one_is_answered():
     broker = {"positions": [_known_()], "live": [_live_(uid=102, comment="Normal|ref2", entry=CREATED)], "deals": [_deal_(600, 79, 101, 1.1000, CREATED), _deal_(601, 80, 102, 1.1000, CREATED, closing=False)]}
     history = [_history_(79, 101, "Market", moment=CREATED), _history_(80, 102, "Market", closing=False, comment="Normal|ref2", direction="Buy", moment=CREATED)]
     assert _updates_(_reconcile_(**broker, history=history, outbox=[closing, opening, closing])) == ["ClosedBuyPosition", "OpenedBuyPosition"]
+
+def test_a_snapshot_with_the_old_names_is_read():
+    """A snapshot saved before the names changed is read under the new ones, and one with the new names is left as it is."""
+    renamed = RealtimeAPI._renamed_({"Lanes": [1], "Targets": {}})
+    assert renamed == {"Mandates": [1], "Targets": {}}
+    assert RealtimeAPI._renamed_(renamed) == renamed

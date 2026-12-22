@@ -38,26 +38,26 @@ def _command_(golden) -> list:
     if "--account-digits" not in arguments: arguments += ["--account-digits", str(manifest["AssetDigits"])]
     return arguments
 
-def _lanes_(golden) -> list:
-    """Return the lane names of a golden, from its Parameters folder (empty for a single security golden)."""
+def _mandates_(golden) -> list:
+    """Return the mandate names of a golden, from its Parameters folder (empty for a single security golden)."""
     return sorted(path.stem for path in (golden / "Parameters").glob("*.yml"))
 
 def _exports_(golden, names: tuple = EXPORTS) -> list:
-    """Return the export files a golden holds, one set per lane when it has lanes."""
-    lanes = _lanes_(golden)
-    return [f"{lane}/{name}.csv" for lane in lanes for name in names] if lanes else [f"{name}.csv" for name in names]
+    """Return the export files a golden holds, one set per mandate when it has mandates."""
+    mandates = _mandates_(golden)
+    return [f"{mandate}/{name}.csv" for mandate in mandates for name in names] if mandates else [f"{name}.csv" for name in names]
 
 def test_every_golden_folder_is_complete():
     """Every golden folder holds its manifest, its inputs and its exports."""
     assert GOLDENS
     for golden in GOLDENS:
-        lanes = _lanes_(golden)
-        inputs = [f"{kind}/{lane}.yml" for kind in ("Parameters", "Contract") for lane in lanes] if lanes else ["Parameters.yml", "Contract.yml"]
+        mandates = _mandates_(golden)
+        inputs = [f"{kind}/{mandate}.yml" for kind in ("Parameters", "Contract") for mandate in mandates] if mandates else ["Parameters.yml", "Contract.yml"]
         assert all((golden / name).is_file() for name in ("Run.json", *inputs, *_exports_(golden))), golden
 
 def test_a_golden_of_several_securities_is_gated():
     """At least one golden covers several securities."""
-    assert any(len(_lanes_(golden)) > 1 for golden in GOLDENS)
+    assert any(len(_mandates_(golden)) > 1 for golden in GOLDENS)
 
 @pytest.mark.parametrize("golden", GOLDENS, ids=lambda golden: f"{golden.parent.name}/{golden.name}")
 def test_a_golden_replays_byte_identically(golden, tmp_path):

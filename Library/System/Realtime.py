@@ -1,4 +1,4 @@
-"""The live engine: `RealtimeAPI` runs a strategy against the Connector cBot over shared memory, decoding its updates and sending its actions, and `WarmupAPI` holds one lane's warmup state.
+"""The live engine: `RealtimeAPI` runs a strategy against the Connector cBot over shared memory, decoding its updates and sending its actions, and `WarmupAPI` holds one mandate's warmup state.
 
 A deployed run also keeps a snapshot of its state, guards its actions against the deployment's limits and recovers from a restart by replaying what it missed.
 """
@@ -39,7 +39,7 @@ from Library.Recovery import BrokerAPI, CatchUp, ReconcileAPI, SnapshotAPI
 from Library.Scheduler.Manager import ManagerAPI
 from Library.System.Deployment import DeploymentAPI
 from Library.System.Guard import GuardAPI
-from Library.System.Lane import LaneAPI
+from Library.System.Mandate import MandateAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import ContractAPI, CommissionMode, SwapMode, TradingMode
 from Library.Universe.Security import SecurityAPI
@@ -55,11 +55,11 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class WarmupAPI:
-    """The warmup state of one lane: the bars streamed before execution starts and the history read from the database to complete them.
+    """The warmup state of one mandate: the bars streamed before execution starts and the history read from the database to complete them.
 
     `Window` is the bars the indicators need, `Frame` and `Stamps` the stored history and `Database` how much of it is
     usable (0 when it does not join the stream). `Frames` and `Buffers` hold the same for the coarser markets, `Behind` the bars
-    missed since the last snapshot, and `Ready` whether the lane has enough bars to start.
+    missed since the last snapshot, and `Ready` whether the mandate has enough bars to start.
     """
 
     Bars: list = field(default_factory=list)
@@ -76,7 +76,7 @@ class RealtimeAPI(SystemAPI):
     """The engine of `Live`, `Simulation` and `Testing` runs, a sibling of `BacktestingAPI` under `SystemAPI`.
 
     The Connector cBot launches it and exchanges binary messages with it through shared memory: every update is decoded into the
-    objects the strategy reads, and every action is framed with its lane and sent back. P&L, margin and contract terms come
+    objects the strategy reads, and every action is framed with its mandate and sent back. P&L, margin and contract terms come
     from the wire as cTrader computes them. A run started from a deployment also guards its actions, saves a snapshot before sending
     them and, when it restarts, reconciles with the broker and replays what happened while it was down.
     """
@@ -291,18 +291,18 @@ class RealtimeAPI(SystemAPI):
         return self._run_.name if self._run_ is not None else self._iid_
 
     @staticmethod
-    def _framed_(action: ActionAPI, lane: int) -> bytes:
-        """Serializes an action and inserts its lane after its identity byte.
+    def _framed_(action: ActionAPI, mandate: int) -> bytes:
+        """Serializes an action and inserts its mandate after its identity byte.
 
         Args:
             action: The action.
-            lane: The lane's position.
+            mandate: The mandate's position.
 
         Returns:
             The message.
         """
         payload = action.serialize()
-        return payload[:1] + bytes((lane,)) + payload[1:]
+        return payload[:1] + bytes((mandate,)) + payload[1:]
 
     def send_action(self, action: ActionAPI) -> None:
         """Sends an action to the cBot, or keeps it when the run is replaying what happened while it was down.
@@ -313,7 +313,7 @@ class RealtimeAPI(SystemAPI):
         if self._detached_:
             self._intercept_(action)
             return
-        self._transport_.send(self._framed_(action, self._lane_at_(action.Security).Index if self._several_ and action.Security is not None else 0))
+        self._transport_.send(self._framed_(action, self._mandate_at_(action.Security).Index if self._several_ and action.Security is not None else 0))
         self._metrics_["Actions"] += 1
 
     def _receive_(self) -> bytes:
@@ -344,8 +344,8 @@ class RealtimeAPI(SystemAPI):
         self._last_update_data_ = self._receive_()
         return UpdateID(self._last_update_data_[0])
 
-    def _receive_update_lane_(self) -> int:
-        """Returns the lane the update belongs to: from the queue when replaying, otherwise from the message."""
+    def _receive_update_mandate_(self) -> int:
+        """Returns the mandate the update belongs to: from the queue when replaying, otherwise from the message."""
         if self._replaying_: return self._args_.popleft()
         return self._last_update_data_[1]
 
@@ -400,7 +400,7 @@ class RealtimeAPI(SystemAPI):
         )
 
     def receive_update_security(self, offset: int = 2) -> SecurityAPI:
-        """Decodes the security's contract terms and stores them in the lane's security.
+        """Decodes the security's contract terms and stores them in the mandate's security.
 
         Args:
             offset: Where the payload starts in the message.
@@ -411,7 +411,7 @@ class RealtimeAPI(SystemAPI):
         (symbol, base_asset, quote_asset, description, digits, point_size, pip_size, lot_size, volume_min, volume_max, volume_step,
          commission_mode, commission, swap_mode, swap_long, swap_short, swap_extra_day, trading_mode, leverage
         ) = self._binary_security_.unpack(self._last_update_data_, offset)
-        security = self.lanes[self._lane_].Security if self.lanes else self._security_
+        security = self.mandates[self._mandate_].Security if self.mandates else self._security_
         if security:
             security.Symbol = symbol
             if security.Ticker:
@@ -735,22 +735,22 @@ class RealtimeAPI(SystemAPI):
         return timedelta(seconds=step) + self._MARKET_CLOSURE_
 
     def _warmup_database_clean_(self, state: WarmupAPI) -> bool:
-        """Tells whether a lane's stored history is long enough and joins the streamed bars without a gap.
+        """Tells whether a mandate's stored history is long enough and joins the streamed bars without a gap.
 
         Args:
-            state: The lane's warmup state.
+            state: The mandate's warmup state.
         """
         database = state.Stamps
         if state.Window is None or not state.Bars: return False
         if len(database) < state.Window:
-            self._log_.debug(lambda: f"Phase Warmup: Database Insufficient · {len(database)} of {state.Window} Bars{self._lane_note_()}")
+            self._log_.debug(lambda: f"Phase Warmup: Database Insufficient · {len(database)} of {state.Window} Bars{self._mandate_note_()}")
             return False
         # A gap longer than a bar plus a market closure means missing history, so the stored bars cannot be joined to the stream
         horizon = self._warmup_horizon_()
         sequence = [*database, state.Bars[0].Timestamp.DateTime]
         for earlier, later in zip(sequence, sequence[1:]):
             if not earlier < later <= earlier + horizon:
-                self._log_.debug(lambda: f"Phase Warmup: Database Discontinuous · After {earlier} Got {later} · Beyond {horizon}{self._lane_note_()}")
+                self._log_.debug(lambda: f"Phase Warmup: Database Discontinuous · After {earlier} Got {later} · Beyond {horizon}{self._mandate_note_()}")
                 return False
         return True
 
@@ -785,13 +785,26 @@ class RealtimeAPI(SystemAPI):
         try: self._paused_ = DeploymentAPI.load(self._db_, self._deployment_)[1].paused
         except (Exception, SystemExit) as error: self._log_.warning(lambda error=error: f"Deployment Refresh: Failed · {error}")
 
+    @staticmethod
+    def _renamed_(state: dict) -> dict:
+        """Reads a saved state under the current names, for a deployment whose last snapshot has the earlier ones.
+
+        Args:
+            state: The saved state.
+
+        Returns:
+            The state with each earlier key under its current name.
+        """
+        names = {"Lanes": "Mandates"}
+        return {names.get(key, key): value for key, value in state.items()}
+
     def _load_deployment_(self) -> None:
         """Loads the deployment's task, limits and last snapshot, and prunes its old snapshots."""
         self._task_, self._settings_ = DeploymentAPI.load(self._db_, self._deployment_)
         SnapshotAPI(db=self._db_, migrate=True)
         self._latest_ = self._db_.first(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task:', order='"Sequence" DESC', parameters={"task": self._deployment_})
         self._sequence_ = self._latest_["Sequence"] if self._latest_ is not None else 0
-        self._saved_ = json.loads(self._latest_["State"]) if self._latest_ is not None else None
+        self._saved_ = self._renamed_(json.loads(self._latest_["State"])) if self._latest_ is not None else None
         # Old snapshots are pruned at load, always keeping the latest one
         if self._latest_ is not None: self._db_.remove(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task: AND "Sequence" < :sequence: AND "CreatedAt" < :horizon:', parameters={"task": self._deployment_, "sequence": self._sequence_, "horizon": utc_now() - timedelta(days=PruneAPI.DAYS)})
         self._guard_ = GuardAPI(DeploymentAPI.limits(self._settings_))
@@ -815,13 +828,13 @@ class RealtimeAPI(SystemAPI):
         """Fills in the conversion rates a tick lacks.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
             tick: The tick.
 
         Returns:
             The same tick, with its rates from the pair itself when the account asset is one of its assets, or the last live rates otherwise.
         """
-        ticker, asset, live = self.lanes[index].Security.Ticker, getattr(self.account, "Asset", None), self._live_rates_.get(index)
+        ticker, asset, live = self.mandates[index].Security.Ticker, getattr(self.account, "Asset", None), self._live_rates_.get(index)
         if tick.AskQuoteConversion is not None or tick.Ask is None or tick.Bid is None: return tick
         ask, bid = tick.Ask.Price, tick.Bid.Price
         if ticker.BaseAsset == asset: rates = (1.0, 1.0, 1.0 / bid, 1.0 / ask)
@@ -835,34 +848,34 @@ class RealtimeAPI(SystemAPI):
         """Fills in the conversion rates of every tick of a bar.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
             bar: The bar.
         """
         for point in (bar.GapPoint, bar.OpenPoint, bar.HighPoint, bar.LowPoint, bar.ClosePoint):
             for tick in {id(each): each for each in (point.AskTick, point.MidTick, point.BidTick) if each is not None}.values(): self._rate_(index, tick)
         return bar
 
-    def _lane_tape_(self, lane: LaneAPI) -> Union[TapeAPI, None]:
-        """Returns the ticks of a lane's security while the run was down, read once; `None` when the security is not in the database.
+    def _mandate_tape_(self, mandate: MandateAPI) -> Union[TapeAPI, None]:
+        """Returns the ticks of a mandate's security while the run was down, read once; `None` when the security is not in the database.
 
         Args:
-            lane: The lane.
+            mandate: The mandate.
         """
-        if lane.Security is None or lane.Security.UID is None: return None
-        if lane.Index not in self._tapes_: self._tapes_[lane.Index] = TapeAPI.read(self._db_, lane.Security.UID, self._reached_, self._horizon_, workers=1)
-        return self._tapes_[lane.Index]
+        if mandate.Security is None or mandate.Security.UID is None: return None
+        if mandate.Index not in self._tapes_: self._tapes_[mandate.Index] = TapeAPI.read(self._db_, mandate.Security.UID, self._reached_, self._horizon_, workers=1)
+        return self._tapes_[mandate.Index]
 
     def _closes_at_(self, index: int, moment: datetime) -> datetime:
         """Returns when the platform reported the close of a bar, which is at the security's first tick from its end on.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
             moment: The end of the bar.
 
         Returns:
             The moment of that tick, or the end of the bar when no tick came yet.
         """
-        tape = self._lane_tape_(self.lanes[index])
+        tape = self._mandate_tape_(self.mandates[index])
         if tape is None: return moment
         first = int(np.searchsorted(tape.Stamps, datetime_to_epoch(moment)))
         return epoch_to_datetime(int(tape.Stamps[first])) if first < tape.Stamps.size else moment
@@ -890,9 +903,9 @@ class RealtimeAPI(SystemAPI):
         """
         events, low, high = [], datetime_to_epoch(start), datetime_to_epoch(stop)
         if low >= high: return events
-        for lane in self.lanes:
-            armed = {name: record for name, record in (self._targets_.get(lane.Ticker) or {}).items() if self._target_price_(record) not in (None, self._fired_.get((lane.Ticker, name)))}
-            tape = self._lane_tape_(lane) if armed else None
+        for mandate in self.mandates:
+            armed = {name: record for name, record in (self._targets_.get(mandate.Ticker) or {}).items() if self._target_price_(record) not in (None, self._fired_.get((mandate.Ticker, name)))}
+            tape = self._mandate_tape_(mandate) if armed else None
             if tape is None: continue
             first, last = np.searchsorted(tape.Stamps, (low, high))
             for name, record in armed.items():
@@ -903,23 +916,23 @@ class RealtimeAPI(SystemAPI):
                 moment = epoch_to_datetime(int(tape.Stamps[index]))
                 if events and moment > events[0]["Time"]: continue
                 if events and moment < events[0]["Time"]: events = []
-                tick = self._rate_(lane.Index, TickAPI(Security=lane.Security, Timestamp=moment, Ask=float(tape.Asks[index]), Bid=float(tape.Bids[index])))
-                events.append({"Time": moment, "Ticker": lane.Ticker, "Update": name, "Position": None, "Trade": None, "Order": None, "Action": None, "Tick": tick})
+                tick = self._rate_(mandate.Index, TickAPI(Security=mandate.Security, Timestamp=moment, Ask=float(tape.Asks[index]), Bid=float(tape.Bids[index])))
+                events.append({"Time": moment, "Ticker": mandate.Ticker, "Update": name, "Position": None, "Trade": None, "Order": None, "Action": None, "Tick": tick})
         return events
 
     def _split_(self, index: int, warmups: dict) -> dict:
-        """Splits a lane's warmup frames at the last bar the snapshot saw.
+        """Splits a mandate's warmup frames at the last bar the snapshot saw.
 
         Bars before it are the warmup, the last of them each market's last bar; later ones are queued to be replayed as missed.
 
         Args:
-            index: The lane's position.
+            index: The mandate's position.
             warmups: The frames by market name.
 
         Returns:
             The frames kept for the warmup.
         """
-        lane, marks = self.lanes[index], self._saved_["Lanes"][index]["Bars"]
+        mandate, marks = self.mandates[index], self._saved_["Mandates"][index]["Bars"]
         column, kept = str(BarAPI.ID.Timestamp), {}
         for name, frame in warmups.items():
             mark = self._moment_(marks.get(name))
@@ -929,26 +942,26 @@ class RealtimeAPI(SystemAPI):
             kept[name] = frame.filter(pl.col(column) <= mark)
             timeframe = self._timeframes_[name]
             for row in frame.filter(pl.col(column) > mark).iter_rows(named=True):
-                bar = self._rated_(index, BarAPI.row(row, lane.Security, timeframe))
+                bar = self._rated_(index, BarAPI.row(row, mandate.Security, timeframe))
                 self._missed_.append((row[column] + timedelta(seconds=timeframe.Seconds or 0), index, name, bar))
             if not kept[name].height: continue
             # The stream that preceded the execution left a newer bar on the market; the replay starts from the one the snapshot saw
-            lane.Markets[name].Bar = self._rated_(index, BarAPI.row(kept[name].row(-1, named=True), lane.Security, timeframe))
-            if name == self._markets_[0].Name: self._last_bar_[index] = lane.Markets[name].Bar
+            mandate.Markets[name].Bar = self._rated_(index, BarAPI.row(kept[name].row(-1, named=True), mandate.Security, timeframe))
+            if name == self._markets_[0].Name: self._last_bar_[index] = mandate.Markets[name].Bar
         return kept
 
-    def _trade_of_(self, lane: LaneAPI, record: dict) -> TradeAPI:
+    def _trade_of_(self, mandate: MandateAPI, record: dict) -> TradeAPI:
         """Builds a trade from its stored record.
 
         Args:
-            lane: The trade's lane.
+            mandate: The trade's mandate.
             record: The record.
         """
         return TradeAPI(
             UID=record["UID"],
             Position=record["Position"],
             Account=self.account,
-            Security=lane.Security,
+            Security=mandate.Security,
             Type=PositionType[record["Type"]],
             Direction=Direction[record["Direction"]],
             EntryTimestamp=self._moment_(record["EntryTimestamp"]),
@@ -965,17 +978,17 @@ class RealtimeAPI(SystemAPI):
             Comment=record["Comment"]
         )
 
-    def _queue_(self, update_id: UpdateID, lane: int, args: tuple, detached: bool, front: bool = False) -> None:
+    def _queue_(self, update_id: UpdateID, mandate: int, args: tuple, detached: bool, front: bool = False) -> None:
         """Queues an update, followed by `Complete`, for the run to replay.
 
         Args:
             update_id: The update.
-            lane: The lane's position.
+            mandate: The mandate's position.
             args: The update's arguments.
             detached: Whether the actions the strategy answers with are kept instead of sent.
             front: Whether to put it ahead of the queue.
         """
-        uids, entries = [(update_id, detached), (UpdateID.Complete, detached)], ([lane] if self._several_ else []) + list(args)
+        uids, entries = [(update_id, detached), (UpdateID.Complete, detached)], ([mandate] if self._several_ else []) + list(args)
         if front:
             self._uids_.extendleft(reversed(uids))
             self._args_.extendleft(reversed(entries))
@@ -989,20 +1002,20 @@ class RealtimeAPI(SystemAPI):
         Args:
             event: The event, from the broker's records or a crossed target.
         """
-        lane = self._lane_at_(event["Ticker"]) if self._several_ else self.lanes[0]
-        update, bar = UpdateID[event["Update"]], self._last_bar_.get(lane.Index)
+        mandate = self._mandate_at_(event["Ticker"]) if self._several_ else self.mandates[0]
+        update, bar = UpdateID[event["Update"]], self._last_bar_.get(mandate.Index)
         if update is UpdateID.Denied: args = (ActionID[event["Action"]], "Recovery")
         elif event.get("Tick") is not None: args = (event["Tick"],)
-        elif event["Order"] is not None: args = (bar, self._order_of_(lane, event["Order"]))
-        elif event["Trade"] is not None: args = (self._position_of_(lane, event["Position"]), self._trade_of_(lane, event["Trade"]), bar)
-        else: args = (bar, self._position_of_(lane, event["Position"]))
-        self._queue_(update, lane.Index, args, True)
+        elif event["Order"] is not None: args = (bar, self._order_of_(mandate, event["Order"]))
+        elif event["Trade"] is not None: args = (self._position_of_(mandate, event["Position"]), self._trade_of_(mandate, event["Trade"]), bar)
+        else: args = (bar, self._position_of_(mandate, event["Position"]))
+        self._queue_(update, mandate.Index, args, True)
 
     def _replay_bars_(self, bars: list) -> None:
-        """Queues the bars of one lane that closed together while the run was down, with a final `Complete`.
+        """Queues the bars of one mandate that closed together while the run was down, with a final `Complete`.
 
         Args:
-            bars: The bars, as `(time, lane, market name, bar)`.
+            bars: The bars, as `(time, mandate, market name, bar)`.
         """
         for _, index, name, bar in bars:
             self._uids_.append((UpdateID.BarClosed, True))
@@ -1050,9 +1063,9 @@ class RealtimeAPI(SystemAPI):
         if self._saved_.get("Guard"): self._guard_.recall(self._saved_["Guard"])
         created, broker = self._latest_["CreatedAt"], BrokerAPI(database=self._database_)
         with broker.client(self._settings_.account) as client: data = BrokerAPI.read(client, created - timedelta(days=1))
-        symbols = {int(lane.Security.Symbol): lane.Ticker for lane in self.lanes}
-        lots = {lane.Ticker: lane.Security.Contract.LotSize for lane in self.lanes}
-        points = {lane.Ticker: lane.Security.Contract.PointSize for lane in self.lanes}
+        symbols = {int(mandate.Security.Symbol): mandate.Ticker for mandate in self.mandates}
+        lots = {mandate.Ticker: mandate.Security.Contract.LotSize for mandate in self.mandates}
+        points = {mandate.Ticker: mandate.Security.Contract.PointSize for mandate in self.mandates}
         outbox = json.loads(self._latest_["Actions"]) if self._latest_["Actions"] else []
         reconcile = ReconcileAPI(state=self._saved_, outbox=outbox, positions=data["Positions"], orders=data["Orders"], deals=data["Deals"], history=data["History"], symbols=symbols, lots=lots, points=points, label=self.label(), moment=utc_now())
         events = reconcile.events(created)
@@ -1068,7 +1081,7 @@ class RealtimeAPI(SystemAPI):
         # Denials are replayed first; the rest is merged in time order and, at the same instant, the answers to what was being sent come before the bars and the bars before the other events
         queue = [(event["Time"], 0 if event["Deal"] < 0 else 2, event) for event in events if event["Update"] != "Denied"] + [(moment, 1, (moment, index, name, bar)) for moment, index, name, bar in bars]
         self._agenda_ = deque((created, event) for event in events if event["Update"] == "Denied")
-        # The markets of one lane that close together are handed over as one; each lane is a group of its own, since its machines only see its own bars
+        # The markets of one mandate that close together are handed over as one; each mandate is a group of its own, since its machines only see its own bars
         group = []
         for moment, kind, item in sorted(queue, key=lambda entry: (entry[0], entry[1])):
             if kind == 1 and group and group[-1][:2] == item[:2]:
@@ -1090,14 +1103,14 @@ class RealtimeAPI(SystemAPI):
         """
         if action.ActionID in (ActionID.Complete, ActionID.Shutdown): return
         if action.ActionID.name.endswith("Target"):
-            ticker, name = action.Security or self.lanes[0].Ticker, action.ActionID.name
+            ticker, name = action.Security or self.mandates[0].Ticker, action.ActionID.name
             record = self._targets_.setdefault(ticker, {})[name] = action.record()
             if self._target_price_(record) is None: self._fired_.pop((ticker, name), None)
             return
         if not self._trading_(action): return
         self._intercepted_.append(action)
-        lane = self._lane_at_(action.Security) if self._several_ and action.Security is not None else self.lanes[0]
-        self._queue_(UpdateID.Denied, lane.Index, (action.ActionID, "Recovery"), True, front=True)
+        mandate = self._mandate_at_(action.Security) if self._several_ and action.Security is not None else self.mandates[0]
+        self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, "Recovery"), True, front=True)
 
     def _retarget_(self) -> list:
         """Rebuilds the price-target actions to arm again after a recovery."""
@@ -1149,8 +1162,8 @@ class RealtimeAPI(SystemAPI):
             action: The action.
             reason: Why.
         """
-        lane = self._lane_at_(action.Security) if self._several_ and action.Security is not None else self.lanes[0]
-        self._queue_(UpdateID.Denied, lane.Index, (action.ActionID, reason), False)
+        mandate = self._mandate_at_(action.Security) if self._several_ and action.Security is not None else self.mandates[0]
+        self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, reason), False)
         self._log_.warning(lambda: f"Deployment Guard: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 
@@ -1173,7 +1186,7 @@ class RealtimeAPI(SystemAPI):
         """
         self._refresh_()
         # Every product counts, and so does a waiting order, which the broker fills without asking again
-        kept, positions = [], sum(len(items) for lane in self.lanes for items in (lane.Book.BuyPositions, lane.Book.SellPositions, lane.Book.BuyOrders, lane.Book.SellOrders))
+        kept, positions = [], sum(len(items) for mandate in self.mandates for items in (mandate.Book.BuyPositions, mandate.Book.SellPositions, mandate.Book.BuyOrders, mandate.Book.SellOrders))
         balance = self.account.Balance if self.account is not None else 0.0
         equity = self.ledger.Equity if self.ledger is not None else balance
         # The guard follows the balance on every cycle, so a loss booked while nothing opens still counts in its day
@@ -1207,7 +1220,7 @@ class RealtimeAPI(SystemAPI):
         if self._engine_.System.At.Name != "Execution": return True
         for action in actions:
             if action.ActionID.name.startswith("Open") and getattr(action, "Reference", MISSING) is None: action.Reference = uuid.uuid4().hex[:16]
-            if action.ActionID.name.endswith("Target"): self._targets_.setdefault(action.Security or self.lanes[0].Ticker, {})[action.ActionID.name] = action.record()
+            if action.ActionID.name.endswith("Target"): self._targets_.setdefault(action.Security or self.mandates[0].Ticker, {})[action.ActionID.name] = action.record()
         # The snapshot is written before the actions go out, so a restart knows what was sent
         state = json.dumps({**self.capture(), "Targets": self._targets_, "Guard": self._guard_.memory()}, default=self._jsonable_, separators=(",", ":"))
         outbox = [action.record() for action in actions if self._trading_(action)]
@@ -1287,10 +1300,10 @@ class RealtimeAPI(SystemAPI):
         def warmup(update: BarUpdateAPI):
             """Collects the bars that stream before execution and pairs them with the stored history.
 
-            Bars of coarser markets are buffered and the stored history is read once per lane. The run starts executing once every lane has
+            Bars of coarser markets are buffered and the stored history is read once per mandate. The run starts executing once every mandate has
             enough bars.
             """
-            state, security = self._warmups_[self._lane_], self.security
+            state, security = self._warmups_[self._mandate_], self.security
             timeframe = self._timeframes_.get(update.Market.Name)
             # Bars of coarser markets that stream during warmup are buffered and spliced onto the stored history afterwards
             if timeframe is not None and timeframe.UID != self._timeframe_.UID:
@@ -1307,32 +1320,32 @@ class RealtimeAPI(SystemAPI):
                 if state.Window > 0 and self._db_ is not None and security is not None and security.UID is not None:
                     state.Frame = MarketAPI.pull_bars(self._db_, security.UID, self._timeframe_.UID, stop=update.Bar.Timestamp.DateTime, limit=state.Window + state.Behind)
                     state.Stamps = state.Frame[str(BarAPI.ID.Timestamp)].to_list() if state.Frame.height else []
-                self._log_.debug(lambda: f"Phase Warmup: Started · Window {state.Window} · Database {len(state.Stamps)} Bars{self._lane_note_()}")
+                self._log_.debug(lambda: f"Phase Warmup: Started · Window {state.Window} · Database {len(state.Stamps)} Bars{self._mandate_note_()}")
             state.Bars.append(update.Bar)
             if len(state.Bars) == 1:
                 state.Database = state.Window if self._warmup_database_clean_(state) else 0
                 if state.Stamps and not state.Database:
-                    self._log_.debug(lambda: f"Phase Warmup: Database Evicted · {len(state.Stamps)} Bars Discontinuous{self._lane_note_()}")
+                    self._log_.debug(lambda: f"Phase Warmup: Database Evicted · {len(state.Stamps)} Bars Discontinuous{self._mandate_note_()}")
             if not state.Ready and state.Database + len(state.Bars) >= state.Window:
                 state.Ready = True
                 if all(each.Ready for each in self._warmups_): return [ExecutionActionAPI()]
 
         def execute(update: CompleteUpdateAPI):
-            """Initializes every lane's markets from the stored history and the bars streamed, then starts executing.
+            """Initializes every mandate's markets from the stored history and the bars streamed, then starts executing.
 
             The bars missed since a snapshot are split off to replay, and a restored run recovers on its first execution update.
             """
             self._log_.info(lambda: f"Phase Warmup: Completed · {self._metrics_['Ticks']} Ticks · {self._metrics_['Bars']} Bars")
             self._initial_account_ = update.Book.Account
-            for index in reversed(range(max(len(self.lanes), 1))):
+            for index in reversed(range(max(len(self.mandates), 1))):
                 self._enter_(index)
                 state = self._warmups_[index]
                 updates = len(state.Bars)
                 first = state.Bars[0].Timestamp.DateTime if state.Bars else None
                 last = state.Bars[-1].Timestamp.DateTime if state.Bars else None
-                self._log_.debug(lambda state=state, updates=updates: f"Phase Warmup: Window {state.Window} · Database {state.Database} Bars · Updates {updates} Bars{self._lane_note_()}")
-                self._log_.debug(lambda first=first: f"Phase Warmup: First Bar {first}{self._lane_note_()}")
-                self._log_.debug(lambda last=last: f"Phase Warmup: Last Bar {last}{self._lane_note_()}")
+                self._log_.debug(lambda state=state, updates=updates: f"Phase Warmup: Window {state.Window} · Database {state.Database} Bars · Updates {updates} Bars{self._mandate_note_()}")
+                self._log_.debug(lambda first=first: f"Phase Warmup: First Bar {first}{self._mandate_note_()}")
+                self._log_.debug(lambda last=last: f"Phase Warmup: Last Bar {last}{self._mandate_note_()}")
                 warmups = {}
                 if state.Bars:
                     stream = pl.DataFrame([b.dict(flatten=True) for b in state.Bars], strict=False)

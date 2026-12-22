@@ -46,15 +46,15 @@ class MarketMachineAPI(MachineAPI):
     """
     A state machine whose states are market-aware.
 
-    `Markets` is the strategy's market table and `Lane` the run lane the machine logs under.
+    `Markets` is the strategy's market table and `Mandate` the run mandate the machine logs under.
     """
 
     Markets: dict = field(default_factory=dict, repr=False)
-    Lane: Union[str, Missing] = field(default=MISSING, repr=False)
+    Mandate: Union[str, Missing] = field(default=MISSING, repr=False)
 
     def __post_init__(self) -> None:
-        """Creates the machine's logger under its lane."""
-        self._log_ = LoggingAPI(self.Lane, self.Name)
+        """Creates the machine's logger under its mandate."""
+        self._log_ = LoggingAPI(self.Mandate, self.Name)
 
     def _state_(self, name: str, end: bool) -> MarketStateAPI:
         """

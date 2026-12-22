@@ -47,7 +47,7 @@ class _BrokerAPI_(BacktestingAPI):
         super().__init__(**kwargs, **self._setup_)
 
     def _connect_(self) -> None:
-        """Connects the engine, then makes its identifiers grow as a broker's do and its lanes keep the same records."""
+        """Connects the engine, then makes its identifiers grow as a broker's do and its mandates keep the same records."""
         BacktestingAPI._connect_(self)
         self._pids_, self._tids_, self._oids_ = count(101), count(1), count(501)
         for executor in self._executors_:
@@ -247,9 +247,9 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             executor._arm_version_ += 1
         return bytes((update_id.value,))
 
-    def _receive_update_lane_(self) -> int:
-        """Pops the update's lane from the replay or from the broker."""
-        return super()._receive_update_lane_() if self._replaying_ else _BrokerAPI_._receive_update_lane_(self)
+    def _receive_update_mandate_(self) -> int:
+        """Pops the update's mandate from the replay or from the broker."""
+        return super()._receive_update_mandate_() if self._replaying_ else _BrokerAPI_._receive_update_mandate_(self)
 
     def _receive_update_init_(self, offset: int = 1):
         """Builds the update that starts the strategy."""
@@ -344,7 +344,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             self._intercept_(action)
             if not action.ActionID.name.endswith("Target"): continue
             # The strategy that stays connected keeps moving its price targets, which trade nothing by themselves
-            key, price = (self._lane_at_(action.Security).Index if self._several_ else 0, action.ActionID.name), action.Ask if hasattr(action, "Ask") else action.Bid
+            key, price = (self._mandate_at_(action.Security).Index if self._several_ else 0, action.ActionID.name), action.Ask if hasattr(action, "Ask") else action.Bid
             if price is None: self._told_.pop(key, None)
             if price is None or price != self._told_.get(key): _BrokerAPI_.send_action(self, action)
         if self._uids_ or self._uid_queue_: return
@@ -363,11 +363,11 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         """
         self._latest_ = self.Snapshots[-1]
         self._saved_ = json.loads(self._latest_["State"])
-        self._known_ |= {trade.UID for lane in self.lanes for trade in lane.Book.BuyTrades + lane.Book.SellTrades}
+        self._known_ |= {trade.UID for mandate in self.mandates for trade in mandate.Book.BuyTrades + mandate.Book.SellTrades}
         self._mute_, self._intercepted_, self._fallen_, self._told_ = True, [], self.now(), {}
         if self._severed_:
             for action in actions:
-                if self._trading_(action): self._queue_(UpdateID.Denied, self._lane_at_(action.Security).Index if self._several_ else 0, (action.ActionID, "Recovery"), True)
+                if self._trading_(action): self._queue_(UpdateID.Denied, self._mandate_at_(action.Security).Index if self._several_ else 0, (action.ActionID, "Recovery"), True)
         self._severed_ = False
 
     def _restart_(self) -> None:
@@ -375,21 +375,21 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._downs_.pop(0)
         self.Expected.append(self._state_())
         self.Wanted.append(self._wanted_())
-        frames = [{name: market.dataframe() for name, market in lane.Markets.items()} for lane in self.lanes]
+        frames = [{name: market.dataframe() for name, market in mandate.Markets.items()} for mandate in self.mandates]
         system = self._engine_.System
         self._mute_, self._intercepted_, self._targets_, self._missed_, self._last_bar_ = False, [], {}, [], {}
         self._disarm_()
         self._assemble_()
         SystemAPI._connect_(self)
-        for lane, executor in zip(self.lanes, self._executors_ or [self]):
-            executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = lane.Strategy, lane.Markets, lane.Indicators, lane.Market, lane.Indicator, lane.Book
+        for mandate, executor in zip(self.mandates, self._executors_ or [self]):
+            executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
             if executor is not self: executor.ledger = self.ledger
             # The handshake of a restart brings the account and the security again
-            lane.Book.Account, lane.Book.Security = self.account, lane.Security
-            lane.Strategy.Recording, lane.Strategy.Signals, lane.Strategy._long_bars_, lane.Strategy._short_bars_ = False, [], 0, 0
+            mandate.Book.Account, mandate.Book.Security = self.account, mandate.Security
+            mandate.Strategy.Recording, mandate.Strategy.Signals, mandate.Strategy._long_bars_, mandate.Strategy._short_bars_ = False, [], 0, 0
         self.ledger.Account = self.account
         self._engine_ = self._lifecycle_(system)
-        for index in reversed(range(len(self.lanes))):
+        for index in reversed(range(len(self.mandates))):
             self._enter_(index)
             self._initialize_(self._split_(index, frames[index]))
         self._recover_()
@@ -432,11 +432,11 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         The running P&L of an open position is left out: the broker reports it again with the next change of the position.
         """
         state, floating = self._saved_state_(), ("GrossPnL", "SpreadPnL", "NetPnL", "SwapPnL", "CommissionPnL", "UsedMargin", "Comment", "Label")
-        for lane in state["Lanes"]:
-            lane["Positions"] = [{key: value for key, value in record.items() if key not in floating} for record in lane["Positions"]]
-            lane["Orders"] = [{key: value for key, value in record.items() if key not in floating} for record in lane["Orders"]]
+        for mandate in state["Mandates"]:
+            mandate["Positions"] = [{key: value for key, value in record.items() if key not in floating} for record in mandate["Positions"]]
+            mandate["Orders"] = [{key: value for key, value in record.items() if key not in floating} for record in mandate["Orders"]]
         # A broker's deal does not tell when the volume it closed was opened, so the entry time of a position opened in parts cannot be recovered
-        trades = [trade for lane in self.lanes for trade in lane.Book.BuyTrades + lane.Book.SellTrades if trade.UID not in self._known_]
+        trades = [trade for mandate in self.mandates for trade in mandate.Book.BuyTrades + mandate.Book.SellTrades if trade.UID not in self._known_]
         state["Trades"] = [self._plain_record_(trade, ("UID", "Position", "Direction", "ExitTimestamp", "EntryPrice", "ExitPrice", "Volume", "NetPnL")) for trade in sorted(trades, key=lambda trade: trade.UID)]
         state["Balance"] = self.account.Balance
         return self._plainly_(state)
@@ -493,7 +493,7 @@ def _agree_(system: _DowntimeAPI_) -> None:
     assert system.Refused == system.Wanted
     assert system.Recovered == system.Expected
     closed = [deal for deal in system.Deals if deal["Closing"]]
-    booked = {trade.UID for lane in system.lanes for trade in lane.Book.BuyTrades + lane.Book.SellTrades}
+    booked = {trade.UID for mandate in system.mandates for trade in mandate.Book.BuyTrades + mandate.Book.SellTrades}
     assert booked == {deal["DealID"] for deal in closed} - system._known_
     net = sum(deal["GrossPnL"] + deal["ClosingCommission"] + deal["SwapPnL"] for deal in closed)
     assert system.account.Balance == pytest.approx(system._setup_["account"][1] + net, abs=1e-6)
@@ -580,7 +580,7 @@ def test_a_second_crash_before_the_next_bar_forgets_nothing(monkeypatch):
     """A strategy that crashes again before any bar closes since its recovery still replays, at the second restart, the bars it missed."""
     downs = ((_at_(9, 5), datetime(2023, 1, 9, 5, 20)), (datetime(2023, 1, 9, 5, 25), _at_(9, 15)))
     system = _run_(monkeypatch, ScriptStrategyAPI, _script_("2 Sell 10000 Stop 30 Target 400", "8 Buy 10000 Stop 100", "20 Sell 10000 Stop 100"), "2023-01-09", "2023-01-14", *downs)
-    assert len(system.Recovered) == 2 and system.Recovered[1]["Lanes"][0]["Memory"]["Count"] > system.Recovered[0]["Lanes"][0]["Memory"]["Count"] + 5
+    assert len(system.Recovered) == 2 and system.Recovered[1]["Mandates"][0]["Memory"]["Count"] > system.Recovered[0]["Mandates"][0]["Memory"]["Count"] + 5
     _agree_(system)
 
 def test_a_bar_closed_in_the_millisecond_of_the_crash_comes_before_the_stop_that_followed(monkeypatch):

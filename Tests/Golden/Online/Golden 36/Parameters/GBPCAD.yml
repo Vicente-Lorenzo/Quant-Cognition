@@ -17,7 +17,7 @@ PortfolioManagement:
   MaxCurrencyRisk:
   - 2.0
   Ranking:
-  - Lane
+  - Mandate
 RiskManagement:
   ScalingOutPercentage:
   - 50.0
