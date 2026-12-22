@@ -147,6 +147,8 @@ def test_mirror_is_a_local_volume_shared_under_its_prefix(handle):
 
 def test_mirror_connects_lazily_once_from_the_upload_thread(handle, tmp_path, counted, eventually):
     """The store is connected at the first upload, on the upload thread, and that connection is kept after the sink closes."""
+    # With a retention, opening the file wakes the thread to prune the store, which connects before any upload
+    LoggingAPI.file.set_retention(days=0)
     volume = mirror(handle, tmp_path, connect=counted)
     log = LoggingAPI("Mirror")
     log.info(lambda: "First")
