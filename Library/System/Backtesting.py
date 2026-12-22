@@ -27,6 +27,7 @@ from Library.Statistic.Label import (
     STATISTICS_METRICS_LABEL
 )
 from Library.Market.Bar import BarAPI
+from Library.Market.Cursor import CursorAPI
 from Library.Market.Point import PointAPI
 from Library.Market.Price import Direction, PriceAPI
 from Library.Market.Tape import ShareAPI, TapeAPI
@@ -104,7 +105,6 @@ class BacktestingAPI(SystemAPI):
     _feed_: Iterator
     _resolution_: TimeframeAPI
     _dataset_: DatasetAPI
-    _advances_: dict
     _uid_queue_: deque
     _arg_queue_: deque
     _bar_: BarAPI
@@ -306,7 +306,6 @@ class BacktestingAPI(SystemAPI):
         Clears the positions, orders, margin, armed levels and the walk's cursors, and seeds the spread generator again.
         """
         self._rng_ = np.random.default_rng(self._spread_seed_)
-        self._advances_ = {}
         self._descended_, self._skipped_ = 0, 0
         self._positions_ = {}
         self._orders_ = {}
@@ -2797,8 +2796,23 @@ class BacktestingAPI(SystemAPI):
         """
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
+    @staticmethod
+    def _revealed_(warmup: Union[pl.DataFrame, None], rows: Union[pl.DataFrame, None]) -> Union[pl.DataFrame, CursorAPI, None]:
+        """Puts a cursor at the end of a market's warmup, with the bars of the run after it.
+
+        Args:
+            warmup: The warmup bars, or `None`.
+            rows: The bars that close during the run, or `None` when the market is fed bar by bar.
+
+        Returns:
+            The cursor, or the warmup alone when there are no rows to reveal.
+        """
+        if rows is None: return warmup
+        if warmup is None: warmup = rows.clear()
+        return CursorAPI(lambda name: pl.concat([warmup[name], rows[name]]), rows.columns, warmup.height + rows.height, warmup.height)
+
     def system_management(self) -> MachineAPI:
-        """Builds the system machine: it initializes the markets with their warmup, feeds each closed bar to its market and reports when the run ends.
+        """Builds the system machine: it initializes the markets with their warmup, reveals each closed bar to its market and reports when the run ends.
 
         Returns:
             The machine.
@@ -2815,23 +2829,17 @@ class BacktestingAPI(SystemAPI):
                 self._enter_(executor._mandate_)
                 warmup = executor._dataset_.WarmupBars
                 self._log_.debug(lambda warmup=warmup: f"Phase Warmup: Completed · {warmup.height if warmup is not None else 0} Bars{self._mandate_note_()}")
-                contexts = {name: context.Warmup for name, context in (executor._dataset_.Contexts or {}).items()}
-                self._initialize_({**{name: warmup for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID}, **contexts})
+                contexts = {name: self._revealed_(context.Warmup, context.Rows) for name, context in (executor._dataset_.Contexts or {}).items()}
+                own = [name for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID]
+                self._initialize_({**{name: self._revealed_(warmup, executor._dataset_.ExecutionRows) for name in own}, **contexts})
             self._transition_(self._initialization_timer_, "Initialization", self._execution_timer_)
 
         def advance(update: BarUpdateAPI):
-            """Appends the closed bar to its market, from the preloaded rows when the indicators were not computed ahead."""
-            executor = self._executors_[self._mandate_] if self._executors_ else self
-            if executor._dataset_.IndicatorResults is None:
-                name = update.Market.Name
-                context = executor._dataset_.Contexts.get(name) if executor._dataset_.Contexts else None
-                rows = context.Rows if context is not None else executor._dataset_.ExecutionRows
-                index = executor._advances_.get(name, 0)
-                if rows is not None:
-                    update.Market.update_data(rows.slice(index, 1))
-                else:
-                    update.Market.update_data(update.Bar)
-                executor._advances_[name] = index + 1
+            """Reveals the closed bar to its market, or appends it when the dataset holds no rows."""
+            dataset = (self._executors_[self._mandate_] if self._executors_ else self)._dataset_
+            context = dataset.Contexts.get(update.Market.Name) if dataset.Contexts else None
+            if (context.Rows if context is not None else dataset.ExecutionRows) is not None: update.Market.advance()
+            else: update.Market.update_data(update.Bar)
 
         def report(update: CompleteUpdateAPI):
             """Settles the run and reports its results when the strategy shuts down."""

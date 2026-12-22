@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Union, TYPE_CHECKING
 
 from Library.Database.Dataframe import pl
+from Library.Market.Cursor import CursorAPI
 from Library.Market.Price import PriceMode
 from Library.Utility.Typing import MISSING
 
@@ -39,7 +40,7 @@ class SeriesAPI:
         self._parent_: Union[SeriesAPI, None] = parent
         self._mode_ = mode
         self._offset_: int = 1
-        self._data_: Union[pl.DataFrame, None] = None
+        self._data_: Union[pl.DataFrame, CursorAPI, None] = None
         self._columns_: Union[list[str], None] = None
         p = f"{prefix}." if prefix else ""
         if point:
@@ -76,11 +77,11 @@ class SeriesAPI:
         if not self._multiple_: return self
         return self.Ask if self._mode_ == PriceMode.Ask else self.Mid if self._mode_ == PriceMode.Mid else self.Bid
 
-    def init_data(self, data: pl.DataFrame) -> None:
+    def init_data(self, data: Union[pl.DataFrame, CursorAPI]) -> None:
         """Binds the market frame to this series and its children.
 
         Args:
-            data: The frame.
+            data: The frame, or the cursor that reveals it.
         """
         self._data_ = data
         for child in self._children_: child.init_data(data)
@@ -122,12 +123,13 @@ class SeriesAPI:
         try: return self._data_.get_column(self._prefix_)
         except pl.exceptions.ColumnNotFoundError: return pl.Series(self._prefix_, dtype=pl.Float64)
 
-    def _slice_(self, shift: int, length: int) -> pl.DataFrame:
+    def _slice_(self, shift: int, length: int, whole: bool) -> pl.DataFrame:
         """Cuts the frame rows a multiple series reads.
 
         Args:
             shift: Rows further back than the offset row.
             length: The number of rows wanted.
+            whole: Whether to give every column of the frame rather than those the series' ticks are built from.
 
         Returns:
             Up to `length` rows ending at the row `offset + shift` back from the end; an empty frame when nothing is left.
@@ -135,7 +137,13 @@ class SeriesAPI:
         if self._data_ is None or self._data_.is_empty(): return pl.DataFrame()
         start = max(0, self._data_.height - self._offset_ - shift - length + 1)
         end = self._data_.height - self._offset_ - shift + 1
-        return pl.DataFrame() if start >= end or end <= 0 else self._data_.slice(start, end - start)
+        if start >= end or end <= 0: return pl.DataFrame()
+        prefixes, columns = MISSING if whole else self._prefixes_(), self._data_.columns
+        return self._data_.select([name for name in columns if whole or name.rpartition(".")[0] in prefixes]).slice(start, end - start)
+
+    def _prefixes_(self) -> set[str]:
+        """Lists the prefixes whose columns the series' ticks are built from; the top level is one, since a tick falls back to it."""
+        return {"", *(child._prefix_ for child in self._children_)} if self._point_ else {"", self._prefix_}
 
     @staticmethod
     def _tick_(row: dict, prefix: str) -> TickAPI:
@@ -198,7 +206,7 @@ class SeriesAPI:
             s = self.dataframe()
             if isinstance(s, pl.DataFrame) or s.is_empty() or self._offset_ + shift > s.len() or self._offset_ + shift <= 0: return None
             return s[-(self._offset_ + shift)]
-        df = self._slice_(shift, 1)
+        df = self._slice_(shift, 1, dataframe)
         if dataframe: return df
         if df.is_empty(): return None
         return self._item_(df.to_dicts()[0])
@@ -218,7 +226,7 @@ class SeriesAPI:
             if isinstance(s, pl.DataFrame) or s.is_empty(): return pl.Series(self._prefix_, dtype=pl.Float64)
             end = s.len() - self._offset_ + 1
             return pl.Series(self._prefix_, dtype=pl.Float64) if end <= 0 else s[(0 if n is MISSING else max(0, end - n)):end]
-        df = self._slice_(0, n if n is not MISSING else (self._data_.height if self._data_ is not None else 0))
+        df = self._slice_(0, n if n is not MISSING else (self._data_.height if self._data_ is not None else 0), dataframe)
         if dataframe: return df
         if df.is_empty(): return []
         return [self._item_(r) for r in df.to_dicts()]

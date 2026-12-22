@@ -1,7 +1,7 @@
 """`MarketAPI`: the market frame a strategy reads, with a series per tick group, bar point and volume.
 
-The frame holds ticks or flattened bars; `init_data` and `update_data` bind it to the series, and `pull_ticks` and `pull_bars` read
-a window of the tape from the database.
+The frame holds ticks or flattened bars. Live, it grows by `update_data`; offline, a `CursorAPI` holds the whole run and `advance` reveals
+it bar by bar. `pull_ticks` and `pull_bars` read a window of the tape from the database.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any, Union, ClassVar, TYPE_CHECKING
 
 from Library.Database.Dataframe import pl
 from Library.Database.Datapoint import DatapointAPI
+from Library.Market.Cursor import CursorAPI
 from Library.Market.Price import PriceMode
 from Library.Market.Series import SeriesAPI
 from Library.Market.Tape import TapeAPI
@@ -37,7 +38,7 @@ class MarketAPI(DatapointAPI):
 
     mode: PriceMode = field(default=PriceMode.Bid, repr=False)
     _offset_: int = field(default=1, init=False)
-    _data_: Union[pl.DataFrame, None] = field(default=None, init=False)
+    _data_: Union[pl.DataFrame, CursorAPI, None] = field(default=None, init=False)
 
     def __post_init__(self,
                       db: Union[DatabaseAPI, None],
@@ -136,14 +137,18 @@ class MarketAPI(DatapointAPI):
             bars = bars.filter(pl.col("Timestamp") >= datetime_to_epoch(start))
         return tape.materialize(bars, timeframe)
 
-    def dataframe(self) -> pl.DataFrame:
+    def dataframe(self, columns: Union[list[str], Missing] = MISSING) -> pl.DataFrame:
         """Gives the market frame.
+
+        Args:
+            columns: The columns wanted, of which those the frame lacks are left out; `MISSING` gives them all.
 
         Returns:
             The frame, empty before any data is bound.
         """
         if self._data_ is None: return pl.DataFrame()
-        return self._data_
+        if columns is not MISSING: return self._data_.select([name for name in columns if name in self._data_.columns])
+        return self._data_.select(self._data_.columns) if isinstance(self._data_, CursorAPI) else self._data_
 
     def head(self, n: int = MISSING) -> pl.DataFrame:
         """Gives the first rows of the frame.
@@ -172,14 +177,14 @@ class MarketAPI(DatapointAPI):
         """
         return self.dataframe()[-(self._offset_ + shift)]
 
-    def init_data(self, data: pl.DataFrame) -> None:
+    def init_data(self, data: Union[pl.DataFrame, CursorAPI]) -> None:
         """Replaces the frame and binds it to the series.
 
         Args:
-            data: The frame of ticks, or of bars when it has a timeframe column.
+            data: The frame of ticks, or of bars when it has a timeframe column; a cursor over one to reveal it row by row.
         """
         from Library.Market.Bar import BarAPI
-        self._data_ = data.rechunk()
+        self._data_ = data if isinstance(data, CursorAPI) else data.rechunk()
         self._bind_(str(BarAPI.ID.Timeframe) in data.columns)
 
     def update_data(self, data: Union[TickAPI, BarAPI, pl.DataFrame]) -> None:
@@ -198,6 +203,14 @@ class MarketAPI(DatapointAPI):
             self._bind_(bar)
         else:
             self._data_.extend(df)
+
+    def advance(self) -> None:
+        """Reveals the next row of a market bound to a cursor.
+
+        Raises:
+            IndexError: If every row is already revealed.
+        """
+        self._data_.advance()
 
     def update_offset(self, offset: int = 1) -> None:
         """Sets the row that counts as the latest, in every series.

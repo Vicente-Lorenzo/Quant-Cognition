@@ -22,6 +22,7 @@ from Library.Database.Dataframe import DataframeAPI, pl
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Market.Bar import BarAPI
+from Library.Market.Cursor import CursorAPI
 from Library.Market.Price import Direction, PriceAPI
 from Library.Market.Market import MarketAPI
 from Library.Market.Tape import TapeAPI
@@ -616,12 +617,10 @@ class SystemAPI(ServiceAPI, ABC):
         """
         market = self.market if market is MISSING else market
         if market is None: return []
-        frame = market.dataframe()
-        if frame is None or frame.is_empty(): return []
-        columns = (str(BarAPI.ID.Timestamp), str(BarAPI.OID.OpenPoint.BidTick.Bid), str(BarAPI.OID.HighPoint.BidTick.Bid), str(BarAPI.OID.LowPoint.BidTick.Bid), str(BarAPI.OID.ClosePoint.BidTick.Bid), str(BarAPI.OID.OpenPoint.BidTick.Timestamp))
-        if any(column not in frame.columns for column in columns): return []
-        if str(BarAPI.ID.Volume) in frame.columns: columns += (str(BarAPI.ID.Volume),)
-        return list(zip(*(frame[column].to_list() for column in columns)))
+        columns = [str(BarAPI.ID.Timestamp), str(BarAPI.OID.OpenPoint.BidTick.Bid), str(BarAPI.OID.HighPoint.BidTick.Bid), str(BarAPI.OID.LowPoint.BidTick.Bid), str(BarAPI.OID.ClosePoint.BidTick.Bid), str(BarAPI.OID.OpenPoint.BidTick.Timestamp)]
+        frame = market.dataframe([*columns, str(BarAPI.ID.Volume)])
+        if frame.is_empty() or any(column not in frame.columns for column in columns): return []
+        return list(zip(*(frame[column].to_list() for column in frame.columns)))
 
     @staticmethod
     def _curves_(book: BookAPI, trades: pl.DataFrame) -> tuple[list, list]:
@@ -1206,11 +1205,11 @@ class SystemAPI(ServiceAPI, ABC):
         """Starts the markets and their indicators from their warmup bars.
 
         Args:
-            warmups: The warmup table of each market by name; a market without one starts empty.
+            warmups: The warmup table of each market by name, or the cursor over its whole run; a market without one starts empty.
         """
         for name, market in self.markets.items():
             warmup, indicator = warmups.get(name), self.indicators[name]
-            if warmup is not None and warmup.height: market.init_data(warmup)
+            if isinstance(warmup, CursorAPI) or warmup is not None and warmup.height: market.init_data(warmup)
             indicator.Technical.init_data(market)
             indicator.Fundamental.init_data(market)
             indicator.Sentimental.init_data(market)
