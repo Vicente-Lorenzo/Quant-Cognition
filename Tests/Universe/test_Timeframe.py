@@ -42,6 +42,16 @@ def test_timeframe_normalize_regex():
     assert TimeframeAPI.normalize("H4") == "H4"
     assert TimeframeAPI.normalize("4H") == "H4"
 
+def test_a_long_name_with_a_count_reads_in_its_own_unit():
+    """cTrader's long names keep their unit: three months are not three minutes."""
+    assert [TimeframeAPI.normalize(name) for name in ("Minute30", "Hour4", "Day2", "Tick10", "MONTH3", "3MONTHS", "2 weeks")] == ["M30", "H4", "D2", "T10", "MN3", "MN3", "W2"]
+
+@pytest.mark.parametrize("name", ["MH1", "HM5", "TT5", "Renko10", "Range10", "HeikinHour4", "X9", "H4M", "4H4", "M0", "later"])
+def test_an_unknown_timeframe_is_refused(name):
+    """A name that is no timeframe is refused, never read as the nearest unit."""
+    assert TimeframeAPI.normalize(name) == name.upper()
+    with pytest.raises(ValueError, match="Unknown"): TimeframeAPI(UID=name)
+
 def test_timeframe_initialization(db):
     """Timeframe initialization."""
     tf = TimeframeAPI(UID="60", db=db)

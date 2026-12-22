@@ -86,8 +86,18 @@ class TimeframeAPI(UniverseAPI):
     _UNIT_MAP_ = {"T": "Tick", "S": "Second", "M": "Minute", "H": "Hour", "D": "Day", "W": "Week", "MN": "Month", "Y": "Year"}
     _MINUTES_MAP_ = {"S": 1 / 60, "M": 1, "H": 60, "D": 1440, "W": 10080, "MN": 43200, "Y": 525600}
     _NAME_TO_UNIT_ = {v: k for k, v in _UNIT_MAP_.items()}
-    _UID_PATTERN_ = re.compile(r"^([A-Z]+)(\d*)$")
-    _ALIAS_UID_PATTERN_ = re.compile(r"^(\d*)([A-Z]+)(\d*)$")
+    _WORDS_ = {
+        "T": "T", "TICK": "T", "TICKS": "T",
+        "S": "S", "SEC": "S", "SECS": "S", "SECOND": "S", "SECONDS": "S", "SECONDLY": "S",
+        "M": "M", "MIN": "M", "MINS": "M", "MINUTE": "M", "MINUTES": "M", "MINUTELY": "M",
+        "H": "H", "HR": "H", "HRS": "H", "HOUR": "H", "HOURS": "H", "HOURLY": "H",
+        "D": "D", "DAY": "D", "DAYS": "D", "DAILY": "D",
+        "W": "W", "WEEK": "W", "WEEKS": "W", "WEEKLY": "W",
+        "MN": "MN", "MONTH": "MN", "MONTHS": "MN", "MONTHLY": "MN",
+        "Y": "Y", "YEAR": "Y", "YEARS": "Y", "YEARLY": "Y"
+    }
+    _UID_PATTERN_ = re.compile(r"^(T|S|MN|M|H|D|W|Y)([1-9]\d*)$")
+    _ALIAS_UID_PATTERN_ = re.compile(r"^(\d*)\s*([A-Z]+)\s*(\d*)$")
 
     Table: ClassVar[str] = "Timeframe"
 
@@ -111,35 +121,20 @@ class TimeframeAPI(UniverseAPI):
     def _spell_(uid: Union[str, None]) -> str:
         """Spells a timeframe in its canonical `<unit><count>` form.
 
-        Accepts the long names (`Daily`), the bare units (`H`), counts before or after the unit (`4H`, `H4`) and `60` or `60M` for an hour.
+        Accepts the unit as a letter or a word (`H`, `Hour`, `Daily`), one count before or after it (`4H`, `H4`) and `60` or `60M` for an hour.
 
         Returns:
             The canonical code, or the text upper-cased when it is not recognized; empty for nothing.
         """
         if not uid: return ""
         uid = str(uid).strip().upper()
-        if uid in ["DAILY", "D", "DAY", "1D"]: return "D1"
-        if uid in ["WEEKLY", "W", "WEEK", "1W"]: return "W1"
-        if uid in ["MONTHLY", "MN", "MONTH", "1MN"]: return "MN1"
-        if uid in ["HOURLY", "H", "HOUR", "1H", "60", "60M"]: return "H1"
-        if uid in ["MINUTELY", "M", "MINUTE", "1M"]: return "M1"
-        if uid in ["SECONDLY", "S", "SECOND", "1S"]: return "S1"
-        if uid in ["YEARLY", "Y", "YEAR", "1Y"]: return "Y1"
-        if uid in ["TICK", "TICKS", "T", "1T", "T1"]: return "T1"
+        if uid in ("60", "60M"): return "H1"
         match = TimeframeAPI._ALIAS_UID_PATTERN_.match(uid)
-        if match:
-            prefix, unit, suffix = match.groups()
-            v = int(prefix or suffix or 1)
-            if unit.startswith("MN"): unit = "MN"
-            elif unit.startswith("M"): unit = "M"
-            elif unit.startswith("H"): unit = "H"
-            elif unit.startswith("D"): unit = "D"
-            elif unit.startswith("W"): unit = "W"
-            elif unit.startswith("S"): unit = "S"
-            elif unit.startswith("Y"): unit = "Y"
-            elif unit.startswith("T"): unit = "T"
-            return f"{unit}{v}"
-        return uid
+        if not match: return uid
+        prefix, word, suffix = match.groups()
+        unit, count = TimeframeAPI._WORDS_.get(word), int(prefix or suffix or 1)
+        # A word is matched whole, so a name of another kind (`Range10`, `MH1`) is never read as the unit it begins with
+        return uid if unit is None or not count or (prefix and suffix) else f"{unit}{count}"
 
     @classmethod
     def normalize(cls, uid: Union[str, None]) -> str:
@@ -163,15 +158,17 @@ class TimeframeAPI(UniverseAPI):
         if not self.Unit: self._infer_()
 
     def _infer_(self) -> None:
-        """Fills the unit, the count and the name from the UID, when it has the `<unit><count>` form."""
+        """Fills the unit, the count and the name from the UID.
+
+        Raises:
+            ValueError: If the UID is not a `<unit><count>` code.
+        """
         if not self.UID: return
         match = TimeframeAPI._UID_PATTERN_.match(self.UID)
-        if not match: return
-        unit, suffix = match.groups()
-        v = int(suffix or 1)
-        self.Unit, self.Value = unit, v
-        name = TimeframeAPI._UNIT_MAP_.get(unit, "Minute")
-        self.Name = name if v == 1 else f"{name}{v}"
+        if not match: raise ValueError(f"Timeframe {self.UID}: Refused · Unknown Timeframe")
+        self.Unit, self.Value = match.group(1), int(match.group(2))
+        name = TimeframeAPI._UNIT_MAP_[self.Unit]
+        self.Name = name if self.Value == 1 else f"{name}{self.Value}"
 
     def _pull_(self, overload: bool) -> Union[dict, None]:
         """Fills the record from the row its UID selects, or, with no UID, from the row with its name.
