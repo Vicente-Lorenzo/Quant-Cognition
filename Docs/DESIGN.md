@@ -168,7 +168,6 @@ What it can do:
 | Perfect fills: exact price, no delay | Delay and slippage, off by default; the first model uses the demo's measurements |
 | Costs chosen from fixed lists | Spread, commission, swap and slippage become one small class each, so a new model is one class. Today's choices keep their names and results |
 | Only the first leverage tier | Every tier of the contract |
-| The demo lost 2,090 over 20 trades, its twin 1,560 over 21 | Explained, or fixed |
 
 - **So it cannot happen again:** a test lists every event and every control, and fails when one exists live and not in the backtest, unless it is named there with its reason (a person's button, a lost connection).
 - **Speed:** each product's prices are read once, shared by every mandate and the portfolio, and read in parallel. Seven pairs over half a year take 30 s today, 22 of them reading; the aim is under 12 s, measured.
@@ -178,7 +177,7 @@ What it can do:
 | Step | Design |
 |---|---|
 | Risk measures | `update.Portfolio.Risk`: value at risk and expected shortfall of what is held, from the last N days of the tape; stress tests that apply a given move (USD +3 %, every JPY pair −5 %) to what is held. Computed at most once per bar of the portfolio's clock. Read by soft limits; `MaxVaR` can also be a hard limit |
-| News windows | A hard limit: no new exposure on a product whose currencies have a release of a given impact within minutes before and after; optionally `Close`. Offline it reads the stored calendar history. Needs the calendar source decided (`PLAN.md`, 11.6) |
+| News windows | A hard limit: no new exposure on a product whose currencies have a release of a given impact within minutes before and after; optionally `Close`. Offline it reads the stored calendar history (`PLAN.md`, 11.6) |
 | Weights by optimization | Weights proposed from each mandate's own results over the same span by a chosen rule (equal risk, best Sharpe within a cap, smallest drawdown), with equal risk as the start that any other rule must beat out of sample, then confirmed by one full portfolio backtest, since limits and messages make the mandates depend on each other. Walk-forward: chosen on one window, judged on the next |
 | Trial mandates | `Trial: true` runs a mandate on live prices with the backtest's fill rules: its orders are never sent, its book and report are its own, and it counts in neither the account nor the limits. Promoting it removes the flag; it starts with nothing held |
 | Adding a mandate live | The deployment reads its file again. A mandate on products it already streams starts after its warm-up; one on a new product restarts the deployment from its snapshot in seconds, since the Connector names its products at the start. A mandate is removed only once it holds nothing; the portfolio can close what it holds first. Every change is in the decision log |
@@ -188,6 +187,7 @@ What it can do:
 
 Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
 
+- **Steps 3 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
 - **The first restart of a deployment on the new names** reads a snapshot saved with the old ones. Once it has recovered, step 6 deletes `RealtimeAPI._renamed_`.
 
@@ -219,6 +219,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - The portfolio can read every message; mandates read only those sent to them.
 - A total loss limit, once breached, stays until a person lifts it.
+- An opening stop inside the spread is left out by the broker, which says nothing: 8 positions of the demo ran without one, all in the hour after the daily rollover. Both engines do the same, and the strategy sees a position without a stop; the `Spread` limit of section 6 is what prevents it. The other way would be to refuse such an order.
 
 - Range bars would be one more way to cut the tape, not planned unless asked.
 - The equity curve keeps one point per bar of the run's timeframe, whatever other bars are used.
