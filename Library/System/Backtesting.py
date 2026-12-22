@@ -1585,6 +1585,16 @@ class BacktestingAPI(SystemAPI):
         tick = (self._executors_[self._running_] if self._executors_ else self)._tick_
         return tick.Timestamp.DateTime if tick is not None else self._start_
 
+    def _spread_of_(self, mandate: MandateAPI, quote: TickAPI) -> float:
+        """Returns the spread the run charges on a quote, in price; a random one counts as its largest, so the limit never draws from the run's numbers.
+
+        Args:
+            mandate: The mandate of the quote.
+            quote: The quote.
+        """
+        bid, _, ask = (self._executors_[mandate.Index] if self._executors_ else self)._effective_bounds_(quote.Ask.Price, quote.Bid.Price)
+        return ask - bid
+
     def _answer_(self, action: ActionAPI, reason: str) -> None:
         """Refuses an action before it is sent, as the engine of its mandate would refuse it itself.
 

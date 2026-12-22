@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import math
 import bisect
 import hashlib
 
@@ -32,6 +33,7 @@ from Library.Book.Order import OrderAPI, OrderType
 from Library.Book.PnL import PnLAPI
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
+from Library.Book.Sizing import calculate_conversion_rate
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, ShutdownActionAPI, Stream
@@ -127,7 +129,7 @@ from Library.Protocol.Update import (
     ExceptionUpdateAPI
 )
 from Library.Strategy.Markets import MarketsAPI
-from Library.System.Limit import LimitAPI
+from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
@@ -1157,8 +1159,9 @@ class SystemAPI(ServiceAPI, ABC):
         raise NotImplementedError
 
     def _receive_update_tick_(self) -> TickAPI:
-        """Reads the tick of an update, where a subclass may hook in."""
-        return self.receive_update_tick()
+        """Reads the tick of an update, which becomes the last its mandate has seen."""
+        tick = self.mandates[self._mandate_].Tick = self.receive_update_tick()
+        return tick
 
     @abstractmethod
     def receive_update_bar(self, offset: int = 1) -> BarAPI:
@@ -1923,8 +1926,74 @@ class SystemAPI(ServiceAPI, ABC):
         if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({reached} · Equity {equity:.2f})")
         return self._limit_.Closing
 
+    @staticmethod
+    def _quote_of_(mandate: MandateAPI) -> Union[TickAPI, None]:
+        """Returns the last quote a mandate has seen: that of its last tick update or of the last bar that closed on any of its markets.
+
+        Args:
+            mandate: The mandate.
+        """
+        seen = [market.Bar.ClosePoint.BidTick for market in mandate.Markets.values() if market.Bar is not None]
+        if mandate.Tick is not None: seen.append(mandate.Tick)
+        return max(seen, key=lambda tick: tick.Timestamp.DateTime, default=None)
+
+    def _spread_of_(self, mandate: MandateAPI, quote: TickAPI) -> float:
+        """Returns the spread of a quote, in price.
+
+        Args:
+            mandate: The mandate of the quote.
+            quote: The quote.
+        """
+        return quote.Ask.Price - quote.Bid.Price
+
+    def _appraise_(self, mandate: MandateAPI, volume: float) -> tuple[float, float]:
+        """Measures a volume of a mandate's security in the account's currency, at the last quote seen.
+
+        Args:
+            mandate: The mandate.
+            volume: The volume.
+
+        Returns:
+            Its value and its margin, neither a number while no quote was seen.
+        """
+        quote = self._quote_of_(mandate)
+        if quote is None: return math.nan, math.nan
+        rate = calculate_conversion_rate(quote.BidBaseConversion)
+        return volume * rate, mandate.Security.Contract.margin(volume, rate, self.account.Leverage)
+
+    def _standing_(self) -> StandingAPI:
+        """Sums up what the account holds for the limits; the exposure and the waiting orders' margin only when a limit needs them."""
+        book = self.portfolio.Book
+        standing = StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders), Equity=book.Equity)
+        if not self._limit_.Weighing: return standing
+        standing.Margin = self.account.MarginUsed or 0.0
+        for mandate in self.mandates:
+            ticker, orders = mandate.Security.Ticker, (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)
+            for item in (*mandate.Book.BuyPositions, *mandate.Book.SellPositions, *orders):
+                for asset in (ticker.BaseAsset, ticker.QuoteAsset): standing.Exposure[asset] = standing.Exposure.get(asset, 0.0) + self._appraise_(mandate, item.Volume)[0]
+            for order in orders: standing.Margin += self._appraise_(mandate, order.Volume)[1]
+        return standing
+
+    def _weight_(self, action: ActionAPI, now: datetime) -> Union[WeightAPI, None]:
+        """Works out what an action that raises exposure adds to the account, and the quote it was decided on.
+
+        Args:
+            action: The action.
+            now: The moment of the cycle.
+
+        Returns:
+            The weight, or `None` while its security has no quote.
+        """
+        mandate = self._mandate_at_(action.Security) if self._several_ else self.mandates[0]
+        quote = self._quote_of_(mandate)
+        if quote is None: return None
+        held, ticker = LimitAPI.held(action, mandate.Book), mandate.Security.Ticker
+        value, margin = self._appraise_(mandate, action.Volume - (held.Volume if held is not None else 0.0))
+        return WeightAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=value, Margin=margin, Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
+                         Age=(now - quote.Timestamp.DateTime).total_seconds())
+
     def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
-        """Refuses the actions that raise exposure while the run is blocked or a limit would be broken.
+        """Refuses the actions that raise exposure while the run is blocked or a limit would be broken, and every one but an exit once the minute's requests are spent.
 
         Args:
             actions: The actions.
@@ -1932,21 +2001,26 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions that may go.
         """
-        # Every product counts, and so does a waiting order, which the broker fills without asking again
-        book, blocked, now = self.portfolio.Book, self._blocked_(), self._now_()
-        kept, positions = [], len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders)
-        balance = self.account.Balance if self.account is not None else 0.0
-        equity = book.Equity
-        # The limits follow the balance on every cycle, so a loss booked while nothing opens still counts in its day
-        if self.account is not None: self._watch_(equity, now)
+        kept, blocked, now = [], self._blocked_(), self._now_()
+        # The limits follow the account on every cycle, so a loss booked while nothing opens still counts in its day
+        if self.account is not None: self._watch_(self.portfolio.Book.Equity, now)
+        if not actions: return kept
+        standing = self._standing_()
         for action in actions:
-            reason = (blocked or self._limit_.refuse(action, positions, balance, equity, now)) if self._adds_(action) else None
+            if not self._trading_(action):
+                kept.append(action)
+                continue
+            reason, weight, book = None, None, self._book_of_(action)
+            adds = LimitAPI.adds(action, book)
+            if adds and blocked is None and self._limit_.Weighing: weight = self._weight_(action, now)
+            if adds: reason = blocked or self._limit_.refuse(action, standing, weight)
+            if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now)
             if reason is not None:
                 self._answer_(action, reason)
                 continue
             kept.append(action)
-            # An opening takes its place at once, so those sent together cannot pass the limit together
-            if action.ActionID.name.startswith("Open"): positions += 1
+            self._limit_.count(now)
+            if adds: standing.grow(weight, action.ActionID.name.startswith("Open"))
         return kept
 
     def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:

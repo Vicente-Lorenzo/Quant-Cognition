@@ -109,7 +109,8 @@ def test_market_updates_are_never_stored(realtime_system):
     tick, bar = MagicMock(), MagicMock()
     realtime_system.receive_update_tick = MagicMock(return_value=tick)
     realtime_system.receive_update_bar = MagicMock(return_value=bar)
-    assert realtime_system._receive_update_tick_() is tick and realtime_system._receive_update_bar_() is bar
+    realtime_system.mandates = [MagicMock()]
+    assert realtime_system._receive_update_tick_() is tick is realtime_system.mandates[0].Tick and realtime_system._receive_update_bar_() is bar
     assert not hasattr(realtime_system, "_market_")
 
 def test_book_updates_pass_through_without_being_stored(realtime_system):

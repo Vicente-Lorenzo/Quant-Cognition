@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from Library.Indicator.Sentimental import SentimentalAPI
     from Library.Indicator.Technical import TechnicalAPI
     from Library.Market.Market import MarketAPI
+    from Library.Market.Tick import TickAPI
     from Library.Strategy.Strategy import StrategyAPI
     from Library.Universe.Security import SecurityAPI
     from Library.Utility.Parameter import Parameter
@@ -20,7 +21,8 @@ class MandateAPI:
     """The parts of a run that belong to one traded security: its parameters, strategy, markets, indicators and book.
 
     `Index` is the mandate's position in the run (mandate 0 is the chart's security); the optional fields are the mandate's main
-    market and indicators and the technical, fundamental and sentimental ones, which a run fills in once built.
+    market and indicators, the technical, fundamental and sentimental ones, which a run fills in once built, and the last tick an
+    update brought.
     """
 
     Index: int
@@ -36,5 +38,6 @@ class MandateAPI:
     Technical: Union[TechnicalAPI, None] = None
     Fundamental: Union[FundamentalAPI, None] = None
     Sentimental: Union[SentimentalAPI, None] = None
+    Tick: Union[TickAPI, None] = None
 
 __all__ = ["MandateAPI"]

@@ -1,7 +1,13 @@
-"""Hard limits of a run, live and offline: `LimitAPI` refuses an action that raises exposure and would break a configured limit, and tells when a loss limit is reached."""
+"""Hard limits of a run, live and offline.
+
+`LimitAPI` refuses an action that would break a configured limit and tells when a loss limit is reached. `StandingAPI` is what the
+account holds as the limits count it, and `WeightAPI` what one action adds to it.
+"""
 import math
 
 from argparse import ArgumentParser, Namespace
+from collections import deque
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Union
 from zoneinfo import ZoneInfo
@@ -9,11 +15,57 @@ from zoneinfo import ZoneInfo
 from Library.Utility.Math import EPSILON
 from Library.Utility.Parameter import Parameter
 
+@dataclass(slots=True)
+class WeightAPI:
+    """What one action adds to the account, and the quote it was decided on.
+
+    `Assets` are the two currencies its `Exposure` counts against; `Exposure` and `Margin` are in the account's currency, `Spread`
+    in pips and `Age` in seconds.
+    """
+
+    Assets: tuple = ()
+    Exposure: float = 0.0
+    Margin: float = 0.0
+    Spread: float = 0.0
+    Age: float = 0.0
+
+@dataclass(slots=True)
+class StandingAPI:
+    """What the account holds at one moment, as the limits count it: waiting orders count as if they had filled.
+
+    `Exposure` is each currency's, longs and shorts added.
+    """
+
+    Positions: int = 0
+    Equity: float = 0.0
+    Margin: float = 0.0
+    Exposure: dict = field(default_factory=dict)
+
+    def grow(self, weight: Union[WeightAPI, None], opening: bool) -> None:
+        """Counts an action let through at once, so those sent together cannot pass a limit together.
+
+        Args:
+            weight: What the action adds, or `None` when no limit needs it.
+            opening: Whether it opens a position or an order, instead of raising the volume of one.
+        """
+        if opening: self.Positions += 1
+        if weight is None: return
+        self.Margin += weight.Margin
+        for asset in weight.Assets: self.Exposure[asset] = self.Exposure.get(asset, 0.0) + weight.Exposure
+
 class LimitAPI:
     """Refuses the actions of a run that raise its exposure and would break its limits.
 
-    They come from the `LimitManagement` section of the parameter file and from flags, which win (`collect`), and are the same offline and live. The limits are the largest volume, the most open positions and waiting orders, the daily loss and the total loss (both a percent of a
-    reference balance); a limit left `None` is not checked. It follows the balance (`track`) and remembers the day and
+    They come from the `LimitManagement` section of the parameter file and from flags, which win (`collect`), and are the same offline
+    and live. A limit left `None` is not checked:
+
+    - `Volume`: the largest volume of one order. `Positions`: the most open positions and waiting orders.
+    - `Exposure`: the most one currency may hold, longs and shorts added, and `Margin`: the most margin used, waiting orders included; both a percent of the equity.
+    - `Spread` in pips and `Age` in seconds: the widest and the oldest quote an order may be decided on, the last one the run has seen.
+    - `Requests`: the most a minute may hold. Changes stop too; exits count but always go.
+    - `DailyLoss` and `TotalLoss`: a percent of the day's opening balance and of the starting one. Reached, nothing new opens and, with `Close`, everything held closes.
+
+    It follows the balance (`track`) and the equity (`breach`), and remembers the day and
     its opening balance, which a restart restores through `memory` and `recall`.
     """
 
@@ -21,16 +73,24 @@ class LimitAPI:
         """Reads the limits and starts with no day recorded.
 
         Args:
-            limits: The limits (`collect`): `Volume` (units of the base asset, not lots), `Positions`, `DailyLoss`, `TotalLoss`, `StartBalance` and `Zone`, any of which may be absent; `Zone` is the time zone whose midnight starts a day (default `UTC`).
+            limits: The limits (`collect`), any of which may be absent. `Volume` is in units of the base asset, not lots; `StartBalance`
+                is what the total loss counts from (default the first balance seen) and `Zone` the time zone whose midnight starts a day (default `UTC`).
         """
         self._volume_: Union[float, None] = limits.get("Volume")
         self._positions_: Union[int, None] = limits.get("Positions")
         self._daily_, self._daily_closes_ = self._loss_("DailyLoss", limits.get("DailyLoss"))
         self._total_, self._total_closes_ = self._loss_("TotalLoss", limits.get("TotalLoss"))
+        self._exposure_: Union[float, None] = limits.get("Exposure")
+        self._margin_: Union[float, None] = limits.get("Margin")
+        self._spread_: Union[float, None] = limits.get("Spread")
+        self._age_: Union[float, None] = limits.get("Age")
+        self._requests_: Union[int, None] = limits.get("Requests")
+        self._sent_: deque = deque()
         self._given_: Union[float, None] = limits.get("StartBalance")
         self._start_: Union[float, None] = self._given_
         self._zone_ = ZoneInfo(limits.get("Zone") or "UTC")
-        self._active_: bool = any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_))
+        self._weighing_: bool = any(limit is not None for limit in (self._exposure_, self._margin_, self._spread_, self._age_))
+        self._active_: bool = self._weighing_ or any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_, self._requests_))
         self._day_: Union[date, None] = None
         self._opening_: Union[float, None] = None
         self._balance_: Union[float, None] = None
@@ -43,6 +103,11 @@ class LimitAPI:
         return self._active_
 
     @property
+    def Weighing(self) -> bool:
+        """Whether a limit needs to know what an action adds and the quote it was decided on."""
+        return self._weighing_
+
+    @property
     def Watching(self) -> bool:
         """Whether a loss limit is set, so the equity must be followed at every tick."""
         return self._daily_ is not None or self._total_ is not None
@@ -51,6 +116,16 @@ class LimitAPI:
     def Closing(self) -> bool:
         """Whether a loss limit that closes has been reached, so nothing may stay held."""
         return (self._daily_reached_ and self._daily_closes_) or (self._total_reached_ and self._total_closes_)
+
+    @staticmethod
+    def _share_(amount: float, equity: float) -> float:
+        """Returns an amount as a percentage of the equity, infinite without any.
+
+        Args:
+            amount: The amount.
+            equity: The equity.
+        """
+        return amount / equity * 100.0 if equity > 0.0 else math.inf
 
     @staticmethod
     def _loss_(key: str, value: Union[float, list, tuple, None]) -> tuple[Union[float, None], bool]:
@@ -76,6 +151,11 @@ class LimitAPI:
         """Lists every setting as its key in the parameter file, its flag and its type; a `list` is a loss limit (`_loss_`)."""
         return (("Volume", "--max-volume", float),
                 ("Positions", "--max-positions", int),
+                ("Exposure", "--max-exposure", float),
+                ("Margin", "--max-margin", float),
+                ("Spread", "--max-spread", float),
+                ("Age", "--max-age", float),
+                ("Requests", "--max-requests", int),
                 ("DailyLoss", "--daily-loss", list),
                 ("TotalLoss", "--total-loss", list),
                 ("StartBalance", "--start-balance", float),
@@ -159,7 +239,19 @@ class LimitAPI:
         self._midnight_ = None
 
     @staticmethod
-    def adds(action, book) -> bool:
+    def held(action, book) -> Union[object, None]:
+        """Finds the position or waiting order whose volume an action changes, or `None` for any other action.
+
+        Args:
+            action: The action.
+            book: The book of the action's security.
+        """
+        name = action.ActionID.name
+        if not name.endswith("Volume"): return None
+        return book.order(action.OrderID) if name.endswith("OrderVolume") else book.position(action.PositionID)
+
+    @classmethod
+    def adds(cls, action, book) -> bool:
         """Tells whether an action raises exposure: it opens, increases, or sets the volume of a position or a waiting order above the one held.
 
         Args:
@@ -169,11 +261,20 @@ class LimitAPI:
         Returns:
             Whether it raises exposure.
         """
-        name = action.ActionID.name
-        if name.startswith(("Open", "Increase")): return True
-        if not name.endswith("Volume"): return False
-        held = book.order(action.OrderID) if name.endswith("OrderVolume") else book.position(action.PositionID)
+        if action.ActionID.name.startswith(("Open", "Increase")): return True
+        held = cls.held(action, book)
         return held is not None and action.Volume > held.Volume + EPSILON
+
+    @classmethod
+    def exits(cls, action, book) -> bool:
+        """Tells whether an action only takes risk away: it closes, reduces or cancels.
+
+        Args:
+            action: The action about to be sent.
+            book: The book of the action's security.
+        """
+        name = action.ActionID.name
+        return name.startswith(("Close", "Decrease")) or (name.endswith("Volume") and not cls.adds(action, book))
 
     def track(self, balance: float, now: datetime) -> None:
         """Follows the balance, so that a new day opens with the one the day before ended with.
@@ -226,24 +327,53 @@ class LimitAPI:
             reached.append(f"Total Loss {self._total_:g}%")
         return " · ".join(reached) or None
 
-    def refuse(self, action, positions: int, balance: float, equity: float, now: datetime) -> Union[str, None]:
-        """Checks an action that raises exposure (`adds`) against the limits.
+    def count(self, now: datetime) -> None:
+        """Counts a request sent to the broker.
+
+        Args:
+            now: The current time, naive and in UTC.
+        """
+        if self._requests_ is not None: self._sent_.append(now)
+
+    def full(self, now: datetime) -> Union[str, None]:
+        """Checks the requests of the last 60 seconds. Exits count among them, but nobody asks for one (`exits`).
+
+        Args:
+            now: The current time, naive and in UTC.
+
+        Returns:
+            `None` while there is room for another, otherwise the reason there is none.
+        """
+        if self._requests_ is None: return None
+        while self._sent_ and self._sent_[0] <= now - timedelta(seconds=60): self._sent_.popleft()
+        return f"Requests {len(self._sent_)} at {self._requests_} a minute" if len(self._sent_) >= self._requests_ else None
+
+    def refuse(self, action, standing: StandingAPI, weight: Union[WeightAPI, None] = None) -> Union[str, None]:
+        """Checks an action that raises exposure (`adds`) against the limits, after `track` and `breach` were given the same moment.
 
         Args:
             action: The action about to be sent.
-            positions: The number of open positions and waiting orders.
-            balance: The account balance.
-            equity: The account equity.
-            now: The current time, naive and in UTC.
+            standing: What the account holds.
+            weight: What the action adds, needed when `Weighing`; `None` without a quote to measure it with.
 
         Returns:
             `None` when every limit holds, otherwise the reason it breaks one.
         """
-        self.track(balance, now)
-        self.breach(equity)
         volume = getattr(action, "Volume", None)
         if self._volume_ is not None and volume is not None and volume > self._volume_ + 1e-9: return f"Volume {volume:g} above {self._volume_:g}"
-        if self._positions_ is not None and action.ActionID.name.startswith("Open") and positions >= self._positions_: return f"Positions {positions} at {self._positions_}"
+        if self._positions_ is not None and action.ActionID.name.startswith("Open") and standing.Positions >= self._positions_: return f"Positions {standing.Positions} at {self._positions_}"
         if self._daily_reached_: return f"Daily Loss {self._daily_:g}% reached"
         if self._total_reached_: return f"Total Loss {self._total_:g}% reached"
+        if not self._weighing_: return None
+        if weight is None: return "Quote Missing"
+        if self._age_ is not None and weight.Age > self._age_: return f"Quote Age {weight.Age:.0f}s above {self._age_:g}s"
+        if self._spread_ is not None and weight.Spread > self._spread_ + 1e-6: return f"Spread {weight.Spread:.3g} above {self._spread_:g}"
+        # Written so that a share that cannot be measured, for want of equity or of a rate, is refused
+        if self._exposure_ is not None:
+            for asset in weight.Assets:
+                share = self._share_(standing.Exposure.get(asset, 0.0) + weight.Exposure, standing.Equity)
+                if not share <= self._exposure_ + 1e-9: return f"Exposure {asset} {share:.5g}% above {self._exposure_:g}%"
+        if self._margin_ is not None:
+            share = self._share_(standing.Margin + weight.Margin, standing.Equity)
+            if not share <= self._margin_ + 1e-9: return f"Margin {share:.4g}% above {self._margin_:g}%"
         return None
