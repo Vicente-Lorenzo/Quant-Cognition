@@ -1545,3 +1545,13 @@ with its known artefacts emulated in a diagnostic, would measure what the plan m
 **The Golden 7 drift of the same day was data.** The Universe service had let every broker rewrite every ticker, and
 XTIUSD's base asset became `XTI`; repaired the same day (`ARCHITECTURE.md`, "Every broker rewrote every ticker"), and all
 36 goldens replay byte for byte.
+
+---
+
+## Golden 36's trades numbered again, 2026-12-22
+
+The portfolio is now handed the orders of one bar close in the run's order (`SystemAPI._judge_`), where it had them in the
+order in which the pairs happened to tick first. The closes of one instant therefore go out in another order and take each
+other's trade numbers: 37 trades of 17 pairs changed `UID` in `Trades.csv` and `Deals.csv`, and nothing else in them. The
+account's average balance run-ups moved by at most 0.5 %, since they follow the order in which trades of one instant are booked.
+No price, time, volume or result changed.

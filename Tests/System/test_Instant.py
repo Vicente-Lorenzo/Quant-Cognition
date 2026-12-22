@@ -5,13 +5,15 @@ The expected values are read from the raw tape. The tests need the `Quant` tape 
 from datetime import datetime
 from functools import partial
 
+import numpy as np
 import pytest
 
 from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Market.Tape import TapeAPI
-from Library.Protocol.Action import OpenBuyPositionActionAPI
+from Library.Protocol.Action import ActionID, CloseBuyStopOrderActionAPI, OpenBuyPositionActionAPI, OpenBuyStopOrderActionAPI
 from Library.Protocol.Update import UpdateID
+from Library.Strategy.Portfolio.Exposure import ExposureAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System import BacktestingAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -39,7 +41,7 @@ def market() -> dict:
             return {**found, **tapes, **{uid: TimeframeAPI(UID=uid, db=db, autoload=True) for uid in ("M15", "H1", "T500", "R5")}}
     except Exception as error: pytest.skip(f"Quant database unavailable · {error}")
 
-def _listen_(market: dict, *steps: str, events: tuple = (UpdateID.Tick, UpdateID.BarOpened, UpdateID.Complete), tickers: tuple = ("EURUSD",), timeframe: str = "H1", markets: dict = None, answer=None, **kwargs) -> tuple:
+def _listen_(market: dict, *steps: str, events: tuple = (UpdateID.Tick, UpdateID.BarOpened, UpdateID.Complete), tickers: tuple = ("EURUSD",), timeframe: str = "H1", markets: dict = None, portfolio: dict = None, answer=None, arrange=None, **kwargs) -> tuple:
     """Run a script offline over one quiet day and keep everything it is told.
 
     Args:
@@ -49,7 +51,9 @@ def _listen_(market: dict, *steps: str, events: tuple = (UpdateID.Tick, UpdateID
         tickers: The securities traded.
         timeframe: The run's timeframe.
         markets: The `MarketManagement` section, when the run has several markets.
+        portfolio: What the `PortfolioManagement` section adds to the position mode.
         answer: A function of each event and its update that returns actions, or `None`.
+        arrange: A function that receives the engine before it runs.
         **kwargs: Further arguments of the engine.
 
     Returns:
@@ -85,10 +89,11 @@ def _listen_(market: dict, *steps: str, events: tuple = (UpdateID.Tick, UpdateID
             return machine
 
     securities = [market[ticker] for ticker in tickers]
-    parameters = {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"]}, **({"MarketManagement": markets} if markets else {})}
+    parameters = {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"], **(portfolio or {})}, **({"MarketManagement": markets} if markets else {})}
     system = BacktestingAPI(strategy=Recorder, security=securities if len(securities) > 1 else securities[0], timeframe=market[timeframe], start="2023-01-02", stop="2023-01-02",
                             **{"resolution": MISSING, "report": False, "export": False, "parameters": Parameter(parameters, "Instant.yml"), "account": ("USD", 10000.0, 30.0, None, "Hedged"), "spread": (SpreadType.Accurate, 0.0),
                                "commission": (CommissionType.Points, 0.0), "swap": (SwapType.Points, 0.0, 0.0), **kwargs})
+    if arrange is not None: arrange(system)
     with system: system.run()
     return system, told
 
@@ -199,3 +204,54 @@ def test_a_tick_of_the_instant_of_anothers_order_is_still_walked(market):
     first = next(stream)
     assert stream.send(first) == first
     assert next(stream)[0] == first and next(stream) >= first
+
+@pytest.mark.parametrize("tickers", [("EURUSD", "GBPUSD"), ("GBPUSD", "EURUSD")], ids="-".join)
+def test_the_order_of_one_instant(market, monkeypatch, tickers):
+    """Each product's bar is applied and decided as it comes, then the portfolio judges their orders in the run's order whichever product ticked first, the limits check what it let through, the orders go out and the answers come back."""
+    steps, review = [], ExposureAPI.review
+    def judged(portfolio, update) -> list:
+        """Note the orders the portfolio is handed."""
+        if update.Proposals: steps.append(f"Portfolio {' '.join(proposal.Ticker for proposal in update.Proposals)}")
+        return review(portfolio, update)
+    monkeypatch.setattr(ExposureAPI, "review", judged)
+    def arrange(system) -> None:
+        """Note each stage of a cycle as the engine reaches it."""
+        def noted(name: str, before=None, after=None) -> None:
+            """Wrap a method of the engine so that each call is noted before or after it runs."""
+            method = getattr(system, name)
+            def call(*args):
+                """Call the method and note it."""
+                if before is not None: before(*args)
+                result = method(*args)
+                if after is not None: after(result, *args)
+                return result
+            setattr(system, name, call)
+        noted("_bar_update_", after=lambda update, closed: steps.append(f"Applied {update.Security.Ticker.UID}"))
+        noted("_enforce_", after=lambda kept, actions: steps.append(f"Limits {len(kept)} of {len(actions)}") if actions else None)
+        noted("_process_actions_", before=lambda actions, terminated: steps.extend(f"Sent {action.Security}" for action in actions if action.ActionID is ActionID.OpenBuyPosition))
+        noted("receive_update_id", after=lambda event: steps.append(event.name) if event in (UpdateID.OpenedBuyPosition, UpdateID.Denied) else None)
+    # At six in the morning of that day GBPUSD ticks 22 seconds before EURUSD
+    _listen_(market, "5 Buy 10000", events=(), tickers=tickers, portfolio={"Portfolio": ["Exposure"]}, answer=lambda event, update: steps.append(f"Decided {update.Security.Ticker.UID}"), arrange=arrange, limits={"Positions": 1})
+    judged = next(place for place, step in enumerate(steps) if step.startswith("Portfolio"))
+    assert sorted((steps[judged - 4:judged - 2], steps[judged - 2:judged])) == [[f"Applied {ticker}", f"Decided {ticker}"] for ticker in sorted(tickers)]
+    assert steps[judged:judged + 5] == [f"Portfolio {' '.join(tickers)}", "Limits 1 of 2", f"Sent {tickers[0]}", "Denied", "OpenedBuyPosition"]
+
+def test_a_bar_is_decided_before_the_orders_its_next_tick_fills(market):
+    """The tick that ends a bar can also reach a waiting order: the strategy decides on the bar first, so an order it takes back there does not fill."""
+    tape = market["Tape EURUSD"]
+    starts = np.flatnonzero(np.diff(tape.Stamps // 900000)) + 1
+    first, after = next((int(first), int(after)) for first, after in zip(starts[4:], starts[5:]) if tape.Asks[after] > tape.Asks[first:after].max())
+    placed, ended, price = (int(tape.Stamps[place]) for place in (first, after - 1)), int(tape.Stamps[after]), float(tape.Asks[after])
+    opened, closed = placed
+    def run(withdrawn: bool):
+        """Run with a buy stop that only the bar's next tick reaches, taken back at the bar's close or not."""
+        def answer(event, update) -> list:
+            """Place the order at the bar's first tick and take it back at its close."""
+            if event is UpdateID.Tick and datetime_to_epoch(update.Tick.Timestamp.DateTime) == opened and not update.Book.BuyOrders:
+                return [OpenBuyStopOrderActionAPI(Volume=10000.0, StopPrice=price, StopLoss=None, TakeProfit=None, Expiry=None)]
+            if withdrawn and event is UpdateID.BarClosed and datetime_to_epoch(update.Bar.ClosePoint.BidTick.Timestamp.DateTime) == closed:
+                return [CloseBuyStopOrderActionAPI(OrderID=order.UID) for order in update.Book.BuyOrders]
+        return _listen_(market, timeframe="M15", events=(UpdateID.Tick,), answer=answer)[0].book.BuyPositions
+    position, = run(False)
+    assert datetime_to_epoch(position.EntryTimestamp.DateTime) == ended and position.EntryPrice.Price == price
+    assert run(True) == []

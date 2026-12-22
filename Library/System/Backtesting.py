@@ -2512,7 +2512,7 @@ class BacktestingAPI(SystemAPI):
         else: self._accrue_(stamp)
 
     def _walk_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float) -> Iterator:
-        """Processes one walked tick: tells of the bricks it opens, moves trailing stops, closes positions at their levels, expires and fills orders, raises margin calls and stop-outs, checks the loss limits, sends the tick and fires price targets.
+        """Processes one walked tick: tells of the bricks it opens, moves trailing stops, closes positions at their levels, expires and fills orders, stops out, checks the loss limits, sends the tick, fires price targets and raises margin calls.
 
         Each event cuts the walked bar at the tick first, so the book sees the bar up to it.
 
@@ -2549,7 +2549,6 @@ class BacktestingAPI(SystemAPI):
             self._cut_(stamp)
             self._fill_order_(order, timestamp, raw_ask, raw_bid, ask, bid)
             yield
-        if self._positions_ and self._armed_: yield from self._alarm_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._positions_ and self._account_stop_out_: yield from self._liquidate_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._limit_.Watching and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid)
         if self._ticking_:
@@ -2567,6 +2566,8 @@ class BacktestingAPI(SystemAPI):
         if self._bid_below_ is not None and bid <= self._bid_below_:
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_(UpdateID.BidBelowTarget, self._tick_); yield
+        # Last, as the Connector does: the broker has stopped out before the strategy hears of the tick
+        if self._positions_ and self._armed_: yield from self._alarm_(timestamp, raw_ask, raw_bid, ask, bid)
 
     @classmethod
     def _bounds_(cls, array: np.ndarray, open_ts: Union[int, datetime], close_ts: Union[int, datetime]) -> tuple[int, int]:

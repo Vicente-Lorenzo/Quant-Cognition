@@ -1830,7 +1830,7 @@ class SystemAPI(ServiceAPI, ABC):
         return self._mandate_at_(action.Security).Book if self._several_ else self.book
 
     def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
-        """Submits the proposed actions to the portfolio machine for review.
+        """Submits the proposed actions to the portfolio machine for review, in the run's order of mandates: which product ticked first never decides who gets the room.
 
         Args:
             engine: The dispatcher engine.
@@ -1840,8 +1840,8 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions the portfolio lets through.
         """
-        mandates = [self._mandate_at_(action.Security) if self._several_ else self.mandates[0] for action in actions]
-        proposals = [ProposalAPI(Mandate=mandate.Index, Ticker=mandate.Ticker, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in zip(mandates, actions)]
+        owned = sorted(((self._mandate_at_(action.Security) if self._several_ else self.mandates[0], action) for action in actions), key=lambda pair: pair[0].Index)
+        proposals = [ProposalAPI(Mandate=mandate.Index, Ticker=mandate.Ticker, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in owned]
         update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.portfolio.Book, Event=event, Proposals=proposals,
                                     Books={mandate.Ticker: mandate.Book for mandate in self.mandates}, Markets={mandate.Ticker: mandate.Market for mandate in self.mandates}, Securities={mandate.Ticker: mandate.Security for mandate in self.mandates})
         return engine.review(UpdateID.Proposals, update)

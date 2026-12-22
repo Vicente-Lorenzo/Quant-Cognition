@@ -162,7 +162,7 @@ What it can do:
 |---|---|
 | Hard limits only live | Section 6 |
 | One clock: timeframes must nest, tick bars do not run | Section 3 |
-| The order of things at one instant is written nowhere | Always: prices move and orders fill, bars that ended are applied, mandates decide in the file's order, the portfolio answers, the limits check, orders go out, refusals return to their mandates |
+| The order of things at one instant is written nowhere | Always, at the tick that ends a bar: bars that ended are applied, mandates decide in the file's order, the portfolio answers, the limits check, orders go out, refusals return to their mandates. Only then does that tick fill orders, as in cTrader's own runs, and the strategy hears of the tick itself, its price targets and its margin calls |
 | Tick and bar-open events never arrive offline | They arrive whenever a machine is wired to them, so a run that does not use them costs nothing more |
 | When a position changes twice in one cycle, both events show the final state | Each event shows the position as it was at that event |
 | Perfect fills: exact price, no delay | Delay and slippage, off by default; the first model uses the demo's measurements |

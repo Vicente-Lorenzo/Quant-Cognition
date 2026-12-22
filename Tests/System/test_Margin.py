@@ -270,6 +270,18 @@ def test_a_margin_call_triggers_once_as_the_level_falls_through_each_armed_level
     engine._rearm_()
     assert engine._armed_ == [100.0, 50.0]
 
+def test_a_margin_call_comes_after_the_stop_out_of_its_tick():
+    """The broker stops out before the strategy hears of the tick, so one that falls through both levels at once closes the position and calls for nothing; a tick between them calls."""
+    engine = _alarmed_((100.0,))
+    engine._account_stop_out_ = 50.0
+    list(engine._walk_(datetime(2024, 1, 2), 1.0750, 1.0749))
+    assert UpdateID.MarginCallSellPosition in engine._uid_queue_ and UpdateID.MarginCallTrigger not in engine._uid_queue_
+    engine = _alarmed_((100.0,))
+    engine._account_stop_out_, engine._ask_above_ = 50.0, 1.0680
+    engine._uid_queue_.clear()
+    list(engine._walk_(datetime(2024, 1, 2), 1.0680, 1.0679))
+    assert [event for event in engine._uid_queue_ if event is not UpdateID.Complete] == [UpdateID.AskAboveTarget, UpdateID.MarginCallTrigger]
+
 def test_the_gate_walks_a_bar_that_reaches_an_armed_margin_call_level():
     """The bar gate reports a bar as reachable only when margin-call levels are armed and the bar reaches one."""
     engine = _alarmed_(())
