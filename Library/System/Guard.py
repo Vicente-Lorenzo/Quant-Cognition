@@ -1,12 +1,14 @@
-"""Limits of a live deployment: `GuardAPI` refuses an opening action that would break a configured limit."""
+"""Limits of a live deployment: `GuardAPI` refuses an action that raises exposure and would break a configured limit."""
 from datetime import date, datetime
 from typing import Union
 from zoneinfo import ZoneInfo
 
-class GuardAPI:
-    """Refuses the opening actions of a deployment that would break its limits.
+from Library.Utility.Math import EPSILON
 
-    The limits are the largest volume, the most open positions, the daily loss and the total loss (both a percent of a
+class GuardAPI:
+    """Refuses the actions of a deployment that raise its exposure and would break its limits.
+
+    The limits are the largest volume, the most open positions and waiting orders, the daily loss and the total loss (both a percent of a
     reference balance); a limit left `None` is not checked. The guard follows the balance (`track`) and remembers the day and
     its opening balance, which a restart restores through `memory` and `recall`.
     """
@@ -47,16 +49,21 @@ class GuardAPI:
         if memory["Start"] is not None: self._start_ = memory["Start"]
 
     @staticmethod
-    def adds(action) -> bool:
-        """Tells whether an action raises the exposure, which is the only kind the limits apply to.
+    def adds(action, book) -> bool:
+        """Tells whether an action raises exposure: it opens, increases, or sets the volume of a position or a waiting order above the one held.
 
         Args:
-            action: Any action.
+            action: The action about to be sent.
+            book: The book of the action's security.
 
         Returns:
-            `True` for an open or an increase.
+            Whether it raises exposure.
         """
-        return action.ActionID.name.startswith(("Open", "Increase"))
+        name = action.ActionID.name
+        if name.startswith(("Open", "Increase")): return True
+        if not name.endswith("Volume"): return False
+        held = book.order(action.OrderID) if name.endswith("OrderVolume") else book.position(action.PositionID)
+        return held is not None and action.Volume > held.Volume + EPSILON
 
     def track(self, balance: float, now: datetime) -> None:
         """Follows the balance, so that a new day opens with the one the day before ended with.
@@ -74,20 +81,19 @@ class GuardAPI:
         self._balance_ = balance
 
     def refuse(self, action, positions: int, balance: float, equity: float, now: datetime) -> Union[str, None]:
-        """Checks an action against the limits.
+        """Checks an action that raises exposure (`adds`) against the limits.
 
         Args:
             action: The action about to be sent.
-            positions: The number of open positions.
+            positions: The number of open positions and waiting orders.
             balance: The account balance.
             equity: The account equity.
             now: The current time, naive and in UTC.
 
         Returns:
-            `None` when the action may go (it does not raise exposure, or every limit holds), otherwise the reason it breaks a limit.
+            `None` when every limit holds, otherwise the reason it breaks one.
         """
         self.track(balance, now)
-        if not self.adds(action): return None
         volume = getattr(action, "Volume", None)
         if self._volume_ is not None and volume is not None and volume > self._volume_ + 1e-9: return f"Volume {volume:g} above {self._volume_:g}"
         if self._positions_ is not None and action.ActionID.name.startswith("Open") and positions >= self._positions_: return f"Positions {positions} at {self._positions_}"

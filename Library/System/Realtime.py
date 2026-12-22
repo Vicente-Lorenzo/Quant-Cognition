@@ -1131,7 +1131,7 @@ class RealtimeAPI(SystemAPI):
             latest[kind] = action
         actions = []
         for action in latest.values():
-            if GuardAPI.adds(action):
+            if self._adds_(action):
                 if policy is CatchUp.Act: actions.append(action)
                 continue
             if policy is CatchUp.Alert: continue
@@ -1154,6 +1154,14 @@ class RealtimeAPI(SystemAPI):
         self._log_.warning(lambda: f"Deployment Guard: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 
+    def _adds_(self, action: ActionAPI) -> bool:
+        """Tells whether an action raises the exposure of its product; the run's own actions name no product and raise none.
+
+        Args:
+            action: The action.
+        """
+        return self._trading_(action) and GuardAPI.adds(action, self._book_of_(action))
+
     def _guarded_(self, actions: list) -> list:
         """Refuses the actions that raise exposure when the deployment is paused, its snapshot cannot be saved or a limit would be broken.
 
@@ -1164,15 +1172,15 @@ class RealtimeAPI(SystemAPI):
             The actions that may go.
         """
         self._refresh_()
-        book = self.ledger if self._several_ else self.book
-        kept, positions = [], len(book.BuyPositions) + len(book.SellPositions)
+        # Every product counts, and so does a waiting order, which the broker fills without asking again
+        kept, positions = [], sum(len(items) for lane in self.lanes for items in (lane.Book.BuyPositions, lane.Book.SellPositions, lane.Book.BuyOrders, lane.Book.SellOrders))
         balance = self.account.Balance if self.account is not None else 0.0
-        equity = book.Equity if book is not None else balance
+        equity = self.ledger.Equity if self.ledger is not None else balance
         # The guard follows the balance on every cycle, so a loss booked while nothing opens still counts in its day
         if self.account is not None: self._guard_.track(balance, utc_now())
         for action in actions:
             reason = None
-            if GuardAPI.adds(action):
+            if self._adds_(action):
                 if self._paused_: reason = "Paused"
                 elif self._unsaved_: reason = "Snapshot Unsaved"
                 else: reason = self._guard_.refuse(action, positions, balance, equity, utc_now())
@@ -1248,8 +1256,9 @@ class RealtimeAPI(SystemAPI):
                 decided = {self._kind_(action) for action in actions}
                 actions, self._pending_ = self._guarded_([action for action in self._pending_ if self._kind_(action) not in decided] + actions), []
                 if not self._save_(actions):
-                    for action in [action for action in actions if GuardAPI.adds(action)]: self._answer_(action, "Snapshot Unsaved")
-                    actions = [action for action in actions if not GuardAPI.adds(action)]
+                    raising = [action for action in actions if self._adds_(action)]
+                    for action in raising: self._answer_(action, "Snapshot Unsaved")
+                    actions = [action for action in actions if action not in raising]
         super()._process_actions_(actions, terminated)
 
     def system_management(self) -> MachineAPI:

@@ -1,11 +1,25 @@
 """Tests for `Library.System.Guard` and the guarded action path of `RealtimeAPI`: risk limits on new exposure and the pause and unsaved-snapshot refusals."""
 from datetime import datetime
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from Library.Book.Book import BookAPI
+from Library.Book.Ledger import LedgerAPI
 from Library.Book.Position import PositionType
 from Library.System.Guard import GuardAPI
 from Library.System.Realtime import RealtimeAPI
-from Library.Protocol.Action import CloseBuyPositionActionAPI, IncreaseBuyPositionVolumeActionAPI, OpenBuyLimitOrderActionAPI, OpenBuyPositionActionAPI
+from Library.System.System import SystemAPI
+from Library.Protocol.Action import (
+    CloseBuyPositionActionAPI,
+    DecreaseBuyPositionVolumeActionAPI,
+    IncreaseBuyPositionVolumeActionAPI,
+    ModifyBuyLimitOrderVolumeActionAPI,
+    ModifyBuyPositionVolumeActionAPI,
+    OpenBuyLimitOrderActionAPI,
+    OpenBuyPositionActionAPI,
+    ShutdownActionAPI
+)
 
 def _open_(volume: float = 10000.0) -> OpenBuyPositionActionAPI:
     """Build an open-buy action of the given volume.
@@ -18,11 +32,28 @@ def _open_(volume: float = 10000.0) -> OpenBuyPositionActionAPI:
     """
     return OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=volume, StopLoss=20.0, TakeProfit=None)
 
-def test_only_actions_that_add_risk_are_checked():
-    """Closing is never refused, while an action that raises the volume is checked against the limits."""
-    guard = GuardAPI({"Volume": 1.0, "DailyLoss": 0.1})
-    assert guard.refuse(CloseBuyPositionActionAPI(PositionID=1), 9, 100.0, 1.0, datetime(2026, 10, 21, 12)) is None
-    assert guard.refuse(IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=5.0), 0, 100.0, 100.0, datetime(2026, 10, 21, 12)) is not None
+def _book_(positions: dict = None, orders: dict = None) -> BookAPI:
+    """Build a book holding long positions and waiting buy orders.
+
+    Args:
+        positions: The volume of each position, by identifier.
+        orders: The volume of each waiting order, by identifier.
+
+    Returns:
+        The book.
+    """
+    book = BookAPI()
+    book._positions_ = {uid: SimpleNamespace(UID=uid, Volume=volume, IsLong=True, IsShort=False, NetPnL=0.0) for uid, volume in (positions or {}).items()}
+    book._orders_ = {uid: SimpleNamespace(UID=uid, Volume=volume, IsBuy=True, IsSell=False) for uid, volume in (orders or {}).items()}
+    return book
+
+def test_an_action_adds_exposure_when_it_opens_or_raises_a_volume():
+    """Opening and raising the volume of a position or a waiting order add exposure; closing and lowering do not."""
+    book = _book_(positions={1: 8000.0}, orders={2: 8000.0})
+    adding = [_open_(), IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0), ModifyBuyLimitOrderVolumeActionAPI(OrderID=2, Volume=9000.0)]
+    keeping = [CloseBuyPositionActionAPI(PositionID=1), DecreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=7000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=8000.0), ModifyBuyLimitOrderVolumeActionAPI(OrderID=2, Volume=7000.0)]
+    assert all(GuardAPI.adds(action, book) for action in adding)
+    assert not any(GuardAPI.adds(action, book) for action in keeping)
 
 def test_volume_and_position_limits():
     """An open beyond the volume limit or the position count is refused, and one within both is allowed."""
@@ -65,21 +96,29 @@ def test_a_snapshot_saved_before_the_last_balance_was_kept_is_still_read():
     assert guard.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 21, 12)).startswith("Daily Loss")
     assert guard.refuse(_open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 22, 12)) is None
 
-def _engine_(paused: bool, unsaved: bool = False, limits: dict = None) -> SimpleNamespace:
+def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tuple = ()) -> SimpleNamespace:
     """Build a minimal stand-in for a realtime engine that records the answers given to refused actions.
 
     Args:
         paused: Whether the deployment is paused.
         unsaved: Whether the latest snapshot is unsaved.
         limits: Limits for the guard.
+        books: The book of each product, one empty book by default.
 
     Returns:
         The stand-in engine; its `Answered` list holds `(action name, reason)` pairs.
     """
-    answered = []
-    book = SimpleNamespace(BuyPositions=[], SellPositions=[], Equity=10000.0)
-    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=False, book=book, ledger=None, account=SimpleNamespace(Balance=10000.0), _guard_=GuardAPI(limits or {}), Answered=answered)
+    answered, account = [], SimpleNamespace(Balance=10000.0)
+    books, ledger = books or (_book_(),), LedgerAPI()
+    for index, book in enumerate(books):
+        book._account_ = account
+        if len(books) > 1: ledger.join(str(index), book)
+    ledger._account_ = account
+    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], ledger=ledger, account=account, _guard_=GuardAPI(limits or {}), Answered=answered)
+    engine.lanes = [SimpleNamespace(Book=book, Ticker=str(index)) for index, book in enumerate(books)]
     engine._refresh_ = lambda: None
+    engine._trading_ = RealtimeAPI._trading_
+    engine._lane_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._lane_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
     engine._answer_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
 
@@ -109,3 +148,54 @@ def test_orders_sent_together_count_against_the_position_limit():
     kept = RealtimeAPI._guarded_(engine, [_open_(), _open_(), _open_(), OpenBuyLimitOrderActionAPI(Volume=10000.0, LimitPrice=1.1, StopLoss=None, TakeProfit=None)])
     assert len(kept) == 2
     assert [reason for _, reason in engine.Answered] == ["Positions 2 at 2", "Positions 2 at 2"]
+
+def test_a_raised_volume_is_checked_against_the_limits():
+    """Raising a position or a waiting order past the volume limit is refused, and lowering either passes."""
+    engine = _engine_(paused=False, limits={"Volume": 10000.0}, books=(_book_(positions={1: 8000.0}, orders={2: 8000.0}),))
+    lowered = [ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=5000.0), ModifyBuyLimitOrderVolumeActionAPI(OrderID=2, Volume=5000.0)]
+    raised = [ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=1000000.0), ModifyBuyLimitOrderVolumeActionAPI(OrderID=2, Volume=1000000.0)]
+    assert RealtimeAPI._guarded_(engine, lowered + raised) == lowered
+    assert [name for name, _ in engine.Answered] == ["ModifyBuyPositionVolume", "ModifyBuyLimitOrderVolume"]
+
+def test_a_paused_deployment_raises_no_volume():
+    """A paused deployment refuses to raise a volume and still lowers one."""
+    engine = _engine_(paused=True, books=(_book_(positions={1: 8000.0}),))
+    lowered, raised = ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=5000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0)
+    assert RealtimeAPI._guarded_(engine, [lowered, raised]) == [lowered]
+    assert engine.Answered == [("ModifyBuyPositionVolume", "Paused")]
+
+def test_a_waiting_order_takes_a_place():
+    """A waiting order counts as a position, since the broker fills it without asking again."""
+    engine = _engine_(paused=False, limits={"Positions": 2}, books=(_book_(positions={1: 8000.0}, orders={2: 8000.0}),))
+    assert RealtimeAPI._guarded_(engine, [_open_()]) == [] and engine.Answered == [("OpenBuyPosition", "Positions 2 at 2")]
+
+def test_the_positions_of_every_product_count():
+    """A run of several products counts what each of them holds."""
+    engine = _engine_(paused=False, limits={"Positions": 2}, books=(_book_(positions={1: 8000.0}), _book_(positions={2: 8000.0})))
+    opening = _open_()
+    opening.Security = "1"
+    assert RealtimeAPI._guarded_(engine, [opening]) == [] and engine.Answered == [("OpenBuyPosition", "Positions 2 at 2")]
+
+def test_an_action_about_no_product_passes_in_a_run_of_several():
+    """The run's own actions name no product, so no book is looked up for them."""
+    engine, shutdown = _engine_(paused=True, books=(_book_(), _book_())), ShutdownActionAPI()
+    assert RealtimeAPI._guarded_(engine, [shutdown]) == [shutdown]
+
+def test_a_volume_raised_while_down_waits_for_the_catch_up_policy():
+    """After a downtime `Wait` sends a lowered volume and not a raised one, which only `Act` sends."""
+    lowered, raised = ModifyBuyLimitOrderVolumeActionAPI(OrderID=2, Volume=5000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0)
+    for policy, expected in (("Wait", [lowered]), ("Act", [lowered, raised])):
+        engine = _engine_(paused=False, books=(_book_(positions={1: 8000.0}, orders={2: 8000.0}),))
+        engine._settings_, engine._intercepted_, engine._kind_, engine._retarget_ = SimpleNamespace(catch_up=policy), [lowered, raised], RealtimeAPI._kind_, lambda: []
+        assert RealtimeAPI._resume_(engine) == expected
+
+def test_an_unsaved_snapshot_holds_back_a_raised_volume():
+    """When the snapshot of a cycle cannot be saved, a raised volume is refused and a lowered one still leaves."""
+    engine, sent = object.__new__(RealtimeAPI), []
+    book = _book_(positions={1: 8000.0})
+    lowered, raised = ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=5000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0)
+    engine._replaying_, engine._recovering_, engine._announced_, engine._task_, engine._pending_ = False, False, True, {}, []
+    engine._engine_ = SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution")))
+    engine._guarded_, engine._save_, engine._book_of_, engine._answer_ = lambda actions: actions, lambda actions: False, lambda action: book, lambda action, reason: sent.append(reason)
+    with patch.object(SystemAPI, "_process_actions_", lambda self, actions, terminated: sent.append(actions)): engine._process_actions_([lowered, raised])
+    assert sent == ["Snapshot Unsaved", [lowered]]
