@@ -13,6 +13,7 @@ from Library.Market.Series import SeriesAPI
 from Library.Utility.Typing import MISSING, Missing
 
 if TYPE_CHECKING:
+    from Library.Market.Cursor import CursorAPI
     from Library.Market.Market import MarketAPI
 
 class MovingAverageConvergenceDivergenceAPI(TechnicalAPI):
@@ -73,6 +74,18 @@ class MovingAverageConvergenceDivergenceAPI(TechnicalAPI):
             f"{self.Name}.Signal": pl.Series([None], dtype=pl.Float64),
             f"{self.Name}.Histogram": pl.Series([None], dtype=pl.Float64)
         })
+
+    def _bind_(self, data: Union[pl.DataFrame, CursorAPI]) -> None:
+        """
+        Holds the values and binds the MACD, signal and histogram series to them.
+
+        Args:
+            data: The values, or the cursor that reveals them.
+        """
+        self._data_ = data
+        self.MACD.init_data(data)
+        self.Signal.init_data(data)
+        self.Histogram.init_data(data)
 
     def batch(self, data: Union[pl.Series, pl.DataFrame]) -> pl.DataFrame:
         """
@@ -150,33 +163,6 @@ class MovingAverageConvergenceDivergenceAPI(TechnicalAPI):
             f"{self.Name}.Signal": pl.Series([new_signal], dtype=pl.Float64),
             f"{self.Name}.Histogram": pl.Series([new_hist], dtype=pl.Float64)
         })
-
-    def init_data(self, market: MarketAPI) -> None:
-        """
-        Computes the whole history and initializes the MACD, signal and histogram series.
-
-        Args:
-            market: The market.
-        """
-        self._market_ = market
-        self._data_ = self.calculate(self._extract_(market), batch=True)
-        self.MACD.init_data(self._data_)
-        self.Signal.init_data(self._data_)
-        self.Histogram.init_data(self._data_)
-
-    def update_data(self, market: MarketAPI) -> None:
-        """
-        Appends the newest row and refreshes the series; the first call initializes.
-
-        Args:
-            market: The market.
-        """
-        if self._data_ is None: return self.init_data(market)
-        df = self.calculate(self._extract_(market), batch=False)
-        self._data_.extend(df)
-        self.MACD.init_data(self._data_)
-        self.Signal.init_data(self._data_)
-        self.Histogram.init_data(self._data_)
 
     def update_offset(self, offset: int = 1) -> None:
         """

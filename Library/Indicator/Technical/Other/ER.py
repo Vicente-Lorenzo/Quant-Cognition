@@ -62,3 +62,21 @@ class EfficiencyRatioAPI(NeutralSignalAPI):
         ratio = self._ratio_(data)
         if ratio is None: return self._pad_()
         return self._scalar_(ratio)
+
+    def scan(self, data: Union[pl.Series, pl.DataFrame], first: int) -> pl.DataFrame:
+        """
+        Computes the ratio of every bar, adding up each window's moves from the oldest to the newest as `stream` does, so the sums round alike.
+
+        Args:
+            data: The close prices of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows of those bars.
+        """
+        prices = data.to_numpy()[first - self.Window:]
+        moves, count = np.abs(np.diff(prices)), prices.size - self.Window
+        volatility = moves[:count].copy()
+        for step in range(1, self.Window): volatility += moves[step:step + count]
+        direction = np.abs(prices[self.Window:] - prices[:count])
+        return pl.Series(self.Name, np.divide(direction, volatility, out=np.zeros(count), where=volatility > 0.0)).to_frame()

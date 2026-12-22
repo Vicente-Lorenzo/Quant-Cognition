@@ -4,7 +4,7 @@ Main class: `SimpleMovingAverageAPI`.
 """
 from typing import Union
 
-from Library.Database.Dataframe import pl
+from Library.Database.Dataframe import np, pl
 from Library.Indicator.Technical.Technical import BaselineAPI
 
 class SimpleMovingAverageAPI(BaselineAPI):
@@ -44,3 +44,18 @@ class SimpleMovingAverageAPI(BaselineAPI):
         if new_price is None or old_price is None: return self._pad_()
         new_sma = prev_sma + (new_price - old_price) / self.Window
         return self._scalar_(new_sma)
+
+    def scan(self, data: Union[pl.Series, pl.DataFrame], first: int) -> pl.DataFrame:
+        """
+        Adds up the steps `stream` takes one by one, in the same order, so the sums round alike.
+
+        Args:
+            data: The close prices of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows of those bars.
+        """
+        prices = data.to_numpy()
+        steps = (prices[first:] - prices[first - self.Window:prices.size - self.Window]) / self.Window
+        return pl.Series(self.Name, np.add.accumulate(np.concatenate(([self.Result.last()], steps)))[1:]).to_frame()

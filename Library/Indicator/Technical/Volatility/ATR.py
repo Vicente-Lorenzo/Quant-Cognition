@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from Library.Database.Dataframe import pl
+from Library.Database.Dataframe import np, pl
 from Library.Indicator.Technical.Technical import NeutralSignalAPI, TechnicalAPI, TechnicalType
 
 if TYPE_CHECKING:
@@ -90,3 +90,23 @@ class AverageTrueRangeAPI(NeutralSignalAPI):
             return self._scalar_(float(atr[-1]))
         new_atr = (prev_atr * (self.Window - 1) + tr) / self.Window
         return self._scalar_(new_atr)
+
+    def scan(self, data: dict[str, pl.Series], first: int) -> pl.DataFrame:
+        """
+        Updates the average over every bar as `stream` does.
+
+        Args:
+            data: The high, low and close series of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows of those bars.
+        """
+        highs, lows, closes = (data[name].to_numpy() for name in ("High", "Low", "Close"))
+        high, low, previous = highs[first:], lows[first:], closes[first - 1:-1]
+        ranges = np.maximum(np.maximum(high - low, np.abs(high - previous)), np.abs(low - previous))
+        atr, values = self.Result.last(), []
+        for true_range in ranges.tolist():
+            atr = (atr * (self.Window - 1) + true_range) / self.Window
+            values.append(atr)
+        return pl.Series(self.Name, values, dtype=pl.Float64).to_frame()

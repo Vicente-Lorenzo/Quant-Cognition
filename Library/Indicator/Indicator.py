@@ -11,11 +11,13 @@ from typing import Any, TYPE_CHECKING, Union
 
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Path import inspect_module
+from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
     from Library.Indicator.Technical.Technical import TechnicalAPI
     from Library.Indicator.Fundamental.Fundamental import FundamentalAPI
     from Library.Indicator.Sentimental.Sentimental import SentimentalAPI
+    from Library.Market.Cursor import CursorAPI
     from Library.Market.Market import MarketAPI
 
 class IndicatorMode(EnumerationAPI):
@@ -247,6 +249,23 @@ class IndicatorAPI:
         if self.Technical: self.Technical.init_data(market)
         if self.Fundamental: self.Fundamental.init_data(market)
         if self.Sentimental: self.Sentimental.init_data(market)
+
+    def load(self, market: MarketAPI, whole: CursorAPI, results: dict) -> None:
+        """
+        Computes the technical indicators over a whole run, once per setting, and reads them up to the market's cursor; the other kinds initialize as usual.
+
+        Args:
+            market: The market, revealed up to its warmup.
+            whole: A cursor over the same bars with every one revealed, which only the calculation reads.
+            results: The values computed so far for this market, by the settings of each indicator; the missing ones are added.
+        """
+        revealed = type(market)(mode=market.mode)
+        revealed.init_data(whole)
+        for ind in self.Technical._indicators_:
+            # An indicator built by hand has no settings to tell it apart by, so it never shares its values
+            ind.load(market, revealed, whole.height, {} if ind.Settings is MISSING else results.setdefault(ind.Settings, {}))
+        self.Fundamental.init_data(market)
+        self.Sentimental.init_data(market)
 
     def update_data(self, market: MarketAPI) -> None:
         """

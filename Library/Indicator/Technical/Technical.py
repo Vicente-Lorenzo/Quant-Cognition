@@ -1,4 +1,4 @@
-"""The technical indicator base classes: `TechnicalAPI` computes a result series in batch and by streaming, and its subclasses supply the signal rules.
+"""The technical indicator base classes: `TechnicalAPI` computes a result series in batch, by streaming or ahead of a run, and its subclasses supply the signal rules.
 
 Main classes: `TechnicalType`, `SlotAPI` (a parameter slot), `TechnicalAPI`, `PriceSignalAPI`, `NeutralSignalAPI`, `ConstantAPI` and `BaselineAPI`.
 """
@@ -11,6 +11,7 @@ from typing_extensions import Self
 
 from Library.Database.Dataframe import pl
 from Library.Indicator.Indicator import IndicatorMode
+from Library.Market.Cursor import CursorAPI
 from Library.Market.Series import SeriesAPI
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Typing import MISSING, Missing
@@ -76,7 +77,7 @@ class TechnicalAPI:
     The base of the technical indicators.
 
     A leaf indicator implements `batch` (the whole history) and `stream` (one new value) and fills `Result`; an indicator that implements neither is a composite
-    that only refreshes its members. `Type` is the category and `Parameters` the slots read from the configuration, in order after the acronym.
+    that only refreshes its members. `scan` may add a fast pass over many new values, which must equal `stream` to the last bit. `Type` is the category and `Parameters` the slots read from the configuration, in order after the acronym.
     The `WINDOW`, `PERIOD`, `FAST`, `SLOW` and `MODE` slots are the shared ones.
     """
 
@@ -116,7 +117,9 @@ class TechnicalAPI:
         """
         values = {slot.name: slot.cast(config[position] if len(config) > position else slot.default)
                   for position, slot in enumerate(cls.Parameters, start=1)}
-        return cls(name=name, **values)
+        indicator = cls(name=name, **values)
+        indicator.Settings = f"{cls.__name__} {name} {values}"
+        return indicator
 
     def __init__(self, name: str, window: int, mode: IndicatorMode, **indicators) -> None:
         """
@@ -130,8 +133,9 @@ class TechnicalAPI:
         """
         self.Name: str = name
         self.Mode: IndicatorMode = mode
+        self.Settings: Union[str, Missing] = MISSING
         self.Result: SeriesAPI = SeriesAPI(self.Name)
-        self._data_: Union[pl.DataFrame, None] = None
+        self._data_: Union[pl.DataFrame, CursorAPI, None] = None
         self._composite_: bool = type(self).batch is TechnicalAPI.batch and type(self).stream is TechnicalAPI.stream
         self._indicators_: list = list(indicators.values())
         self._named_: dict = {}
@@ -245,6 +249,19 @@ class TechnicalAPI:
         """
         return self._pad_()
 
+    def scan(self, data: Union[pl.Series, pl.DataFrame], first: int) -> Union[pl.DataFrame, Missing]:
+        """
+        Computes every value from a bar on in one pass, continuing from the history held so far, whose last row has no null.
+
+        Args:
+            data: The input series of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows `stream` would add for those bars, equal to the last bit; `MISSING` when the indicator has no pass of its own.
+        """
+        return MISSING
+
     def calculate(self, data: Union[pl.Series, pl.DataFrame], batch: bool = False) -> pl.DataFrame:
         """
         Computes the indicator in one of its two modes.
@@ -258,6 +275,66 @@ class TechnicalAPI:
         """
         return self.batch(data) if batch else self.stream(data)
 
+    def _bind_(self, data: Union[pl.DataFrame, CursorAPI]) -> None:
+        """
+        Holds the values and binds the result to them; an indicator with other series binds those.
+
+        Args:
+            data: The values, or the cursor that reveals them.
+        """
+        self._data_ = data
+        self.Result.init_data(data)
+
+    @staticmethod
+    def _until_(data: Union[pl.Series, pl.DataFrame, dict], count: int) -> Union[pl.Series, pl.DataFrame, dict]:
+        """
+        Cuts the input of the calculation to its first bars.
+
+        Args:
+            data: The input, one series or several by name.
+            count: The bars to keep.
+        """
+        return {name: series.head(count) for name, series in data.items()} if isinstance(data, dict) else data.head(count)
+
+    def _ahead_(self, data: Union[pl.Series, pl.DataFrame, dict], warmup: int, size: int) -> pl.DataFrame:
+        """
+        Computes the values of a whole run: the warmup in batch and every later bar as streaming gives it.
+
+        Args:
+            data: The input of the whole run.
+            warmup: The bars of the warmup.
+            size: The bars of the run, the warmup included.
+
+        Returns:
+            The values, the last one belonging to the last bar.
+        """
+        self._bind_(self.batch(self._until_(data, warmup)))
+        first = warmup
+        # A pass continues from a full row, so the stream runs until the indicator has one
+        while first < size and None in self._data_.row(-1):
+            first += 1
+            self._data_.extend(self.stream(self._until_(data, first)))
+        rest = self.scan(data, first) if first < size else self._data_.clear()
+        if rest is not MISSING: return pl.concat([self._data_, rest], rechunk=True)
+        for count in range(first + 1, size + 1): self._data_.extend(self.stream(self._until_(data, count)))
+        return self._data_.rechunk()
+
+    def load(self, market: MarketAPI, whole: MarketAPI, size: int, results: dict) -> None:
+        """
+        Computes the indicator over a whole run and reads it up to the market's cursor, then the members.
+
+        Args:
+            market: The market, revealed up to its warmup.
+            whole: The same market with every bar revealed, which only the calculation reads.
+            size: The bars of the whole run.
+            results: The values computed so far by name, for indicators with these settings; a missing one is computed and added.
+        """
+        self._market_ = market
+        if not self._composite_:
+            if self.Name not in results: results[self.Name] = self._ahead_(self._extract_(whole), market.Cursor.height, size)
+            self._bind_(market.Cursor.beside(results[self.Name]))
+        for ind in self._indicators_: ind.load(market, whole, size, results)
+
     def init_data(self, market: MarketAPI) -> None:
         """
         Computes the whole history and initializes the result, then the members.
@@ -267,24 +344,21 @@ class TechnicalAPI:
         """
         self._market_ = market
         if not self._composite_:
-            self._data_ = self.calculate(self._extract_(market), batch=True)
-            self.Result.init_data(self._data_)
+            self._bind_(self.calculate(self._extract_(market), batch=True))
         for ind in self._indicators_:
             if hasattr(ind, "init_data"): ind.init_data(market)
 
     def update_data(self, market: MarketAPI) -> None:
         """
-        Appends the newest value to the history, or computes the whole history on the first call, then updates the members.
+        Appends the newest value to the history, or computes the whole history on the first call, then updates the members; does nothing for values computed ahead.
 
         Args:
             market: The market.
         """
         if not self._composite_:
-            if self._data_ is None:
-                self._data_ = self.calculate(self._extract_(market), batch=True)
-            else:
-                self._data_.extend(self.calculate(self._extract_(market), batch=False))
-            self.Result.init_data(self._data_)
+            if isinstance(self._data_, CursorAPI): return
+            if self._data_ is None: self._bind_(self.calculate(self._extract_(market), batch=True))
+            else: self._data_.extend(self.calculate(self._extract_(market), batch=False))
         for ind in self._indicators_:
             if hasattr(ind, "update_data"): ind.update_data(market)
 

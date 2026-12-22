@@ -11,7 +11,7 @@ import contextlib
 from pathlib import Path
 from itertools import count
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Union, Iterator, TYPE_CHECKING
 
@@ -74,8 +74,8 @@ class DatasetAPI:
 
     `WarmupBars` are the bars before the start, `ExecutionBars` the bars the run executes on, `Ticks` the tape walked and
     `Conversions` the base, quote and minimum-commission rate sources. `Points` holds the points of a finer resolution,
-    `ExecutionRows` the executed bars as rows, `IndicatorResults` any indicator output computed ahead and `Contexts` the
-    coarser timeframes' `ContextAPI`.
+    `ExecutionRows` the executed bars as rows, `IndicatorResults` the values of every market's indicators by their settings,
+    filled as runs ask for them, and `Contexts` the coarser timeframes' `ContextAPI`.
     """
 
     WarmupBars: Union[pl.DataFrame, None]
@@ -84,7 +84,7 @@ class DatasetAPI:
     Conversions: tuple
     Points: Union[TapeAPI, None] = None
     ExecutionRows: Union[pl.DataFrame, None] = None
-    IndicatorResults: Union[dict, None] = None
+    IndicatorResults: dict = field(default_factory=dict)
     Contexts: Union[dict, None] = None
 
 class BacktestingAPI(SystemAPI):
@@ -2796,20 +2796,19 @@ class BacktestingAPI(SystemAPI):
         """
         return self._arg_queue_.popleft(), self._arg_queue_.popleft()
 
-    @staticmethod
-    def _revealed_(warmup: Union[pl.DataFrame, None], rows: Union[pl.DataFrame, None]) -> Union[pl.DataFrame, CursorAPI, None]:
-        """Puts a cursor at the end of a market's warmup, with the bars of the run after it.
+    def _reveal_(self, name: str, warmup: pl.DataFrame, rows: pl.DataFrame, results: dict) -> None:
+        """Starts a market on its whole run, revealed up to its warmup, with its indicators computed ahead.
 
         Args:
-            warmup: The warmup bars, or `None`.
-            rows: The bars that close during the run, or `None` when the market is fed bar by bar.
-
-        Returns:
-            The cursor, or the warmup alone when there are no rows to reveal.
+            name: The market.
+            warmup: Its warmup bars.
+            rows: The bars that close during the run.
+            results: The indicator values computed so far for this market, shared by the runs of one dataset.
         """
-        if rows is None: return warmup
-        if warmup is None: warmup = rows.clear()
-        return CursorAPI(lambda name: pl.concat([warmup[name], rows[name]]), rows.columns, warmup.height + rows.height, warmup.height)
+        size = warmup.height + rows.height
+        whole = CursorAPI(lambda column: pl.concat([warmup[column], rows[column]]), rows.columns, size, size)
+        self.markets[name].init_data(whole.rewound(warmup.height))
+        self.indicators[name].load(self.markets[name], whole, results)
 
     def system_management(self) -> MachineAPI:
         """Builds the system machine: it initializes the markets with their warmup, reveals each closed bar to its market and reports when the run ends.
@@ -2829,17 +2828,17 @@ class BacktestingAPI(SystemAPI):
                 self._enter_(executor._mandate_)
                 warmup = executor._dataset_.WarmupBars
                 self._log_.debug(lambda warmup=warmup: f"Phase Warmup: Completed · {warmup.height if warmup is not None else 0} Bars{self._mandate_note_()}")
-                contexts = {name: self._revealed_(context.Warmup, context.Rows) for name, context in (executor._dataset_.Contexts or {}).items()}
-                own = [name for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID]
-                self._initialize_({**{name: self._revealed_(warmup, executor._dataset_.ExecutionRows) for name in own}, **contexts})
+                tables = {name: (warmup, executor._dataset_.ExecutionRows) for name, timeframe in self._timeframes_.items() if timeframe.UID == self._timeframe_.UID}
+                tables.update((name, (context.Warmup, context.Rows)) for name, context in (executor._dataset_.Contexts or {}).items())
+                if executor._dataset_.ExecutionRows is None: self._initialize_({name: table for name, (table, _) in tables.items()})
+                else:
+                    for name, (table, rows) in tables.items(): self._reveal_(name, table, rows, executor._dataset_.IndicatorResults.setdefault(name, {}))
             self._transition_(self._initialization_timer_, "Initialization", self._execution_timer_)
 
         def advance(update: BarUpdateAPI):
             """Reveals the closed bar to its market, or appends it when the dataset holds no rows."""
-            dataset = (self._executors_[self._mandate_] if self._executors_ else self)._dataset_
-            context = dataset.Contexts.get(update.Market.Name) if dataset.Contexts else None
-            if (context.Rows if context is not None else dataset.ExecutionRows) is not None: update.Market.advance()
-            else: update.Market.update_data(update.Bar)
+            if (self._executors_[self._mandate_] if self._executors_ else self)._dataset_.ExecutionRows is None: update.Market.update_data(update.Bar)
+            else: update.Market.advance()
 
         def report(update: CompleteUpdateAPI):
             """Settles the run and reports its results when the strategy shuts down."""

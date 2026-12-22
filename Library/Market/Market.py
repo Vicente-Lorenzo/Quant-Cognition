@@ -137,6 +137,11 @@ class MarketAPI(DatapointAPI):
             bars = bars.filter(pl.col("Timestamp") >= datetime_to_epoch(start))
         return tape.materialize(bars, timeframe)
 
+    @property
+    def Cursor(self) -> CursorAPI:
+        """The cursor that reveals an offline market."""
+        return self._data_
+
     def dataframe(self, columns: Union[list[str], Missing] = MISSING) -> pl.DataFrame:
         """Gives the market frame.
 

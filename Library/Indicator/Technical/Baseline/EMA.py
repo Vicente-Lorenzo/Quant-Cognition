@@ -45,3 +45,20 @@ class ExponentialMovingAverageAPI(BaselineAPI):
         if new_price is None: return self._pad_()
         new_ema = prev_ema + alpha * (new_price - prev_ema)
         return self._scalar_(new_ema)
+
+    def scan(self, data: Union[pl.Series, pl.DataFrame], first: int) -> pl.DataFrame:
+        """
+        Updates the average over every bar as `stream` does.
+
+        Args:
+            data: The close prices of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows of those bars.
+        """
+        ema, alpha, values = self.Result.last(), 2 / (self.Window + 1), []
+        for price in data[first:].to_list():
+            ema = ema + alpha * (price - ema)
+            values.append(ema)
+        return pl.Series(self.Name, values, dtype=pl.Float64).to_frame()

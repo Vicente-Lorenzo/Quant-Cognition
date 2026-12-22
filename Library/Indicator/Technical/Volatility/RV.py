@@ -52,3 +52,22 @@ class RealizedVolatilityAPI(NeutralSignalAPI):
             return self._scalar_(math.sqrt(float(variance[-1])))
         variance = (prev_rv * prev_rv * (self.Window - 1) + log_return * log_return) / self.Window
         return self._scalar_(math.sqrt(variance))
+
+    def scan(self, data: Union[pl.Series, pl.DataFrame], first: int) -> pl.DataFrame:
+        """
+        Updates the volatility over every bar as `stream` does.
+
+        Args:
+            data: The close prices of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows of those bars.
+        """
+        prices = data[first - 1:].to_list()
+        rv, values = self.Result.last(), []
+        for previous, price in zip(prices, prices[1:]):
+            move = math.log(price / previous)
+            rv = math.sqrt((rv * rv * (self.Window - 1) + move * move) / self.Window)
+            values.append(rv)
+        return pl.Series(self.Name, values, dtype=pl.Float64).to_frame()

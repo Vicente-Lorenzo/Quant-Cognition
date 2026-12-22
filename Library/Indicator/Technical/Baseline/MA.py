@@ -4,8 +4,6 @@ Main classes: `MovingAverageType` and `MovingAverageAPI`.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from Library.Database.Dataframe import pl
 from Library.Indicator.Indicator import IndicatorMode
 from Library.Indicator.Technical.Baseline.EMA import ExponentialMovingAverageAPI
@@ -16,9 +14,6 @@ from Library.Indicator.Technical.Baseline.TRIMA import TriangularMovingAverageAP
 from Library.Indicator.Technical.Baseline.WMA import WeightedMovingAverageAPI
 from Library.Indicator.Technical.Technical import PriceSignalAPI, SlotAPI, TechnicalAPI, TechnicalType
 from Library.Utility.Enumeration import EnumerationAPI
-
-if TYPE_CHECKING:
-    from Library.Market.Market import MarketAPI
 
 class MovingAverageType(EnumerationAPI):
     """The kinds of moving average `MovingAverageAPI` can wrap."""
@@ -63,6 +58,7 @@ class MovingAverageAPI(PriceSignalAPI):
         self.TypeMA: MovingAverageType = type
         self.MA: TechnicalAPI = self._resolve_(type)(name=name, window=window, mode=IndicatorMode.Off)
         self.Result = self.MA.Result
+        self._indicators_ = [self.MA]
 
     @staticmethod
     def _resolve_(type: MovingAverageType) -> type:
@@ -108,31 +104,3 @@ class MovingAverageAPI(PriceSignalAPI):
         """
         nested = MovingAverageAPI._batch_(valid, window, type)
         return pl.Series([None] * (length - len(nested)) + nested.to_list())
-
-    def init_data(self, market: MarketAPI) -> None:
-        """
-        Initializes the wrapped average from the market's history.
-
-        Args:
-            market: The market.
-        """
-        self._market_ = market
-        self.MA.init_data(market)
-
-    def update_data(self, market: MarketAPI) -> None:
-        """
-        Updates the wrapped average with the latest bar.
-
-        Args:
-            market: The market.
-        """
-        self.MA.update_data(market)
-
-    def update_offset(self, offset: int = 1) -> None:
-        """
-        Shifts the wrapped average back in time.
-
-        Args:
-            offset: The number of steps.
-        """
-        self.MA.update_offset(offset)

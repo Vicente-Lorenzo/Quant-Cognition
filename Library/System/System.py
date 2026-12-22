@@ -22,7 +22,6 @@ from Library.Database.Dataframe import DataframeAPI, pl
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Market.Bar import BarAPI
-from Library.Market.Cursor import CursorAPI
 from Library.Market.Price import Direction, PriceAPI
 from Library.Market.Market import MarketAPI
 from Library.Market.Tape import TapeAPI
@@ -1205,11 +1204,11 @@ class SystemAPI(ServiceAPI, ABC):
         """Starts the markets and their indicators from their warmup bars.
 
         Args:
-            warmups: The warmup table of each market by name, or the cursor over its whole run; a market without one starts empty.
+            warmups: The warmup table of each market by name; a market without one starts empty.
         """
         for name, market in self.markets.items():
             warmup, indicator = warmups.get(name), self.indicators[name]
-            if isinstance(warmup, CursorAPI) or warmup is not None and warmup.height: market.init_data(warmup)
+            if warmup is not None and warmup.height: market.init_data(warmup)
             indicator.Technical.init_data(market)
             indicator.Fundamental.init_data(market)
             indicator.Sentimental.init_data(market)

@@ -42,3 +42,17 @@ class RateOfChangeAPI(NeutralSignalAPI):
         old_close = (data[-(self.Window + 1)] if len(data) > self.Window else None)
         if new_close is None or old_close is None or new_close <= 0 or old_close <= 0: return self._pad_()
         return self._scalar_(math.log(new_close / old_close))
+
+    def scan(self, data: Union[pl.Series, pl.DataFrame], first: int) -> pl.DataFrame:
+        """
+        Computes the log-return of every bar as `stream` does.
+
+        Args:
+            data: The close prices of the whole run.
+            first: The first bar to compute.
+
+        Returns:
+            The rows of those bars.
+        """
+        prices = data[first - self.Window:].to_list()
+        return pl.Series(self.Name, [math.log(new / old) for old, new in zip(prices, prices[self.Window:])], dtype=pl.Float64).to_frame()

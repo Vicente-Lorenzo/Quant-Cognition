@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from Library.Database.Dataframe import np, pl
+from Library.Database.Dataframe import pl
 from Library.Model.Split import SplitAPI
 from Library.Statistic.Curve import CurveAPI
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
@@ -610,13 +610,3 @@ def test_the_widest_window_is_the_one_the_engine_warms_to():
     """The widest indicator window of the parameters is the warm-up length."""
     parameters = Parameter({"TechnicalManagement": {"Baseline": ["SMA", 20], "Volatility": ["ATR", 14]}}, ".")
     assert SystemAPI._widest_(parameters) == 20
-
-def test_a_seed_thaws_the_prefix_of_the_indicators_published_for_its_start(tmp_path):
-    """A seed receives the leading part of the published indicators for its start, or nothing when more is asked than was published."""
-    _reset_(tmp_path)
-    harness, start, values = _make_(episodes=1), datetime(2015, 1, 1), np.arange(10.0)
-    harness._frozen_ = {(start, False): ({"ATR": (values, 3, 14)}, 7), (start, True): ({"ATR": (-values, 3, 14)}, 7)}
-    thawed = harness._thaw_(start, False, 4)
-    assert thawed["ATR"][0].tolist() == values[:7].tolist() and thawed["ATR"][1:] == (3, 14)
-    assert harness._thaw_(start, True, 7)["ATR"][0].tolist() == (-values).tolist()
-    assert harness._thaw_(start, False, 8) is None and harness._thaw_(datetime(2016, 1, 1), False, 4) is None and harness._thaw_(start, False, 0) is None

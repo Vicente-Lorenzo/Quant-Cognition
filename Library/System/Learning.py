@@ -1,10 +1,9 @@
 """The learning engine: `LearningAPI` trains a DRL strategy (DDPG) over walk-forward folds and seeds, scores each episode on the fold's validation window, keeps the weights of the elected episode, fold and seed, and runs them on the held-out window and the full range.
 
-The `_Frozen*API_` classes replay indicator values computed once, so the many passes over one window do not recompute them.
+The passes over one window share its dataset, which keeps the indicator values the first of them computed.
 """
 from __future__ import annotations
 
-import math
 import os
 import torch
 
@@ -12,9 +11,9 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Union, TYPE_CHECKING
+from typing import Union, TYPE_CHECKING
 
-from Library.Database.Dataframe import np, pl
+from Library.Database.Dataframe import pl
 from Library.Market.Bar import BarAPI
 from Library.Market.Tape import ShareAPI
 from Library.Statistic.Label import (
@@ -36,7 +35,6 @@ from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, e
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Utility.Datetime import utc_now, STAMP
 from Library.Utility.IO import copy, copy_tree, mkdir, remove, write_json
-from Library.Utility.Memory import ParcelAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Progress import ProgressAPI
 from Library.Utility.Profiler import timer
@@ -46,113 +44,6 @@ if TYPE_CHECKING:
     from Library.Strategy.Strategy import StrategyAPI
     from Library.Universe.Security import SecurityAPI
     from Library.Universe.Timeframe import TimeframeAPI
-
-class _FrozenResultAPI_:
-    """The values of one indicator computed ahead, read at a shared cursor in place of a live result."""
-
-    def __init__(self, values: np.ndarray, cursor: list, start: int) -> None:
-        """Wraps the precomputed values.
-
-        Args:
-            values: The indicator's values, the warmup first.
-            cursor: A one-item list holding the number of bars advanced, shared by all the indicators of a set.
-            start: The position of the first executed bar in the values.
-        """
-        self._values_ = values
-        self._cursor_ = cursor
-        self._start_ = start
-
-    def last(self, shift: int = 0, dataframe: bool = False):
-        """Reads the value at the cursor, as a live result's `last` does.
-
-        Args:
-            shift: How many bars back to read.
-            dataframe: Unused; kept to match the live result's signature.
-
-        Returns:
-            The value, or `None` when it lies outside the values or is not a number.
-        """
-        index = self._start_ + self._cursor_[0] - shift
-        if index < 0 or index >= self._values_.size: return None
-        value = self._values_[index]
-        return None if value is None or (isinstance(value, float) and math.isnan(value)) else float(value)
-
-class _FrozenIndicatorAPI_:
-    """One indicator whose result is frozen: its name, its window and a `Result` to read."""
-
-    def __init__(self, name: str, values: np.ndarray, cursor: list, start: int, window: Union[int, None]) -> None:
-        """Wraps the precomputed values of an indicator.
-
-        Args:
-            name: The indicator's name.
-            values: The indicator's values.
-            cursor: The shared cursor.
-            start: The position of the first executed bar in the values.
-            window: The bars the indicator needs before its first value.
-        """
-        self.Name = name
-        self.Window = window
-        self.Result = _FrozenResultAPI_(values, cursor, start)
-
-class _FrozenTechnicalAPI_:
-    """A set of frozen indicators that stands in for a strategy's technical indicators.
-
-    Advancing it moves one cursor shared by every indicator, and each is reachable by name.
-    """
-
-    def __init__(self, results: dict) -> None:
-        """Builds the set.
-
-        Args:
-            results: For each indicator name, its values, the position of the first executed bar and its window.
-        """
-        self._cursor_ = [-1]
-        self._named_ = {}
-        self._indicators_ = []
-        for name, (values, start, window) in results.items():
-            indicator = _FrozenIndicatorAPI_(name, values, self._cursor_, start, window)
-            self._indicators_.append(indicator)
-            setattr(self, name, indicator)
-
-    def init_data(self, market=None) -> None:
-        """Rewinds the cursor, as a live indicator set does when the market initializes.
-
-        Args:
-            market: Unused.
-        """
-        self._cursor_[0] = -1
-
-    def update_data(self, market=None) -> None:
-        """Advances the cursor by one bar, as a live indicator set does when a bar closes.
-
-        Args:
-            market: Unused.
-        """
-        self._cursor_[0] += 1
-
-    def update_offset(self, offset: int = 1) -> None:
-        """Does nothing: a frozen set has no offset to move.
-
-        Args:
-            offset: Unused.
-        """
-        pass
-
-    def __getattr__(self, name: str) -> Any:
-        """Resolves an indicator by name once ordinary lookup has failed.
-
-        Args:
-            name: The attribute.
-
-        Returns:
-            The named indicator.
-
-        Raises:
-            AttributeError: If no indicator or market has that name.
-        """
-        named = self.__dict__.get("_named_")
-        if named is not None and name in named: return named[name]
-        raise AttributeError(f"{type(self).__name__} has no attribute or market {name!r}")
 
 class LearningAPI(BacktestingAPI):
     """Trains a reinforcement-learning strategy by replaying it over walk-forward folds, a sibling of `OptimizationAPI`.
@@ -288,26 +179,15 @@ class LearningAPI(BacktestingAPI):
         self._threads_: Union[int, None] = threads
         self._weights_: Path = self._weights_directory_()
         self._tapes_: dict = {}
-        self._frozen_: dict = {}
-        self._mirroring_: bool = False
 
     def _connect_(self) -> None:
-        """Connects the backtest and swaps the strategy's indicators for frozen ones when their values were computed ahead.
+        """Connects the backtest.
 
         Raises:
             ValueError: If the strategy has several markets.
         """
         if len(MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)) > 1: raise ValueError("Learning: Refused · Several markets in one strategy are not supported in Learning yet")
         super()._connect_()
-        dataset = getattr(self, "_dataset_", None)
-        if dataset is not None and not dataset.IndicatorResults:
-            results = self._thaw_(self._start_, self._mirroring_, len(dataset.ExecutionBars))
-            if results: dataset = self._dataset_ = replace(dataset, IndicatorResults=results)
-        if dataset is not None and dataset.IndicatorResults:
-            frozen = _FrozenTechnicalAPI_(dataset.IndicatorResults)
-            self.indicator.Technical = frozen
-            self.technical = frozen
-            self._name_markets_()
 
     def _weights_directory_(self) -> Path:
         """Creates the folder the weights are kept in.
@@ -340,7 +220,7 @@ class LearningAPI(BacktestingAPI):
     def _pass_(self, start: datetime, stop: datetime, training: bool, mirror: bool = False) -> float:
         """Replays the strategy over a window, training it or not, and scores it.
 
-        The dataset of each window (and of its mirror) is kept with its indicator values, so later passes over it reuse them.
+        The dataset of each window (and of its mirror) is kept with its indicator values, so later passes over it reuse both.
 
         Args:
             start: The window's first moment.
@@ -357,66 +237,10 @@ class LearningAPI(BacktestingAPI):
             source = self._tapes_.get((start, stop, False))
             if source is not None: self._tapes_[key] = self._mirror_dataset_(source)
         dataset = self._tapes_.get(key)
-        self._mirroring_ = mirror and dataset is not None
         self.inject(dataset)
-        try: score = self._replay_(start, stop)
-        finally: self._mirroring_ = False
-        if dataset is None or dataset.IndicatorResults is None:
-            extracted = self.extract()
-            self._tapes_[key] = extracted if extracted.IndicatorResults else replace(extracted, IndicatorResults=self._capture_())
+        score = self._replay_(start, stop)
+        if dataset is None: self._tapes_[key] = self.extract()
         return score
-
-    def _thaw_(self, start: datetime, mirror: bool, total: int) -> Union[dict, None]:
-        """Takes the frozen indicator values of a window.
-
-        Args:
-            start: The window's first moment.
-            mirror: Whether the window is the mirrored one.
-            total: The number of executed bars the run needs.
-
-        Returns:
-            The values cut to the run's length, or `None` when none were frozen or the run is longer than they are.
-        """
-        frozen = self._frozen_.get((start, mirror))
-        if frozen is None or not total or total > frozen[1]: return None
-        return {name: (values[:offset + total], offset, window) for name, (values, offset, window) in frozen[0].items()}
-
-    def _freeze_(self, folds: list, test: Union[tuple, None]) -> dict:
-        """Computes the indicator values of every window once, before the seeds start.
-
-        For each window start it runs one pass over the longest window beginning there, which every shorter one reads a prefix of, and
-        likewise for the mirrored training window. Caches are cleared after each so the tapes are released.
-
-        Args:
-            folds: The folds' windows.
-            test: The held-out window, or `None`.
-
-        Returns:
-            The values and the executed bars by `(start, mirror)`.
-        """
-        spans = {}
-        for window in [window for fold in folds for window in fold if window is not None] + ([test] if test is not None else []):
-            spans[window[0]] = max(spans.get(window[0], window[1]), window[1])
-        mirrors = {}
-        if self._mirror_:
-            for train, _ in folds: mirrors[train[0]] = max(mirrors.get(train[0], train[1]), train[1])
-        frozen = {}
-        for start, stop in spans.items():
-            self._pass_(start, stop, False)
-            dataset = self._tapes_[(start, stop, False)]
-            frozen[(start, False)] = (dataset.IndicatorResults, len(dataset.ExecutionBars))
-            if start in mirrors:
-                if mirrors[start] != stop: self._pass_(start, mirrors[start], False)
-                self._pass_(start, mirrors[start], False, mirror=True)
-                dataset = self._tapes_[(start, mirrors[start], True)]
-                frozen[(start, True)] = (dataset.IndicatorResults, len(dataset.ExecutionBars))
-            # The window's tape is released once its indicators are frozen
-            self._tapes_.clear()
-            self._PRELOAD_CACHE_.clear()
-            self._TAPE_CACHE_.clear()
-        self._restore_()
-        self._log_.info(lambda: f"Frozen Learning: Published · {len(frozen)} Windows · {sum(len(results[0] or {}) for results in frozen.values())} Indicators")
-        return frozen
 
     @staticmethod
     def _mirror_frame_(frame: Union[pl.DataFrame, None], anchor: float, base: bool = False, quote: bool = False) -> Union[pl.DataFrame, None]:
@@ -469,22 +293,7 @@ class LearningAPI(BacktestingAPI):
         mirrored_warmup = self._mirror_frame_(warmup, anchor, base, quote)
         mirrored_rows = self._mirror_frame_(rows, anchor, base, quote)
         bars = [self._row_to_bar_(row) for row in mirrored_rows.iter_rows(named=True)] if mirrored_rows is not None else list(dataset.ExecutionBars)
-        return replace(dataset, WarmupBars=mirrored_warmup, ExecutionRows=mirrored_rows, ExecutionBars=bars, IndicatorResults=None)
-
-    def _capture_(self) -> Union[dict, None]:
-        """Collects the indicator values of the pass that just ran, to freeze them.
-
-        Returns:
-            For each indicator, its values, the position of the first executed bar and its window; `None` when there are none.
-        """
-        indicators = getattr(self.technical, "_indicators_", None)
-        if not indicators: return None
-        closed = max(0, len(self._dataset_.ExecutionBars) - 1)
-        results = {}
-        for indicator in indicators:
-            values = indicator.Result.dataframe().to_numpy()
-            results[indicator.Name] = (values, max(0, values.size - closed), getattr(indicator, "Window", None))
-        return results or None
+        return replace(dataset, WarmupBars=mirrored_warmup, ExecutionRows=mirrored_rows, ExecutionBars=bars, IndicatorResults={})
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
         """Sets the strategy up for training.
@@ -586,7 +395,7 @@ class LearningAPI(BacktestingAPI):
         """Tells that the run fans out to worker processes when it trains several seeds with several workers."""
         return self._workers_ > 1 and self._seeds_ > 1
 
-    def _payload_(self, seed: Union[int, None], directory: Path, folds: list, test: Union[tuple, None], shelf: list, history: dict, frozen: Union[tuple, Missing] = MISSING) -> dict:
+    def _payload_(self, seed: Union[int, None], directory: Path, folds: list, test: Union[tuple, None], shelf: list, history: dict) -> dict:
         """Builds what a worker needs to train one seed.
 
         Args:
@@ -596,7 +405,6 @@ class LearningAPI(BacktestingAPI):
             test: The held-out window, or `None`.
             shelf: The handles of the shared tapes.
             history: The shared warmup history.
-            frozen: The handle of the frozen indicator values.
 
         Returns:
             The backtest's payload with the training settings, the thread count and the reader budget of one worker.
@@ -630,8 +438,7 @@ class LearningAPI(BacktestingAPI):
             "threads": self._threads_ if self._threads_ else max(1, (os.cpu_count() or self._workers_) // self._workers_),
             "readers": max(1, self._readers_ // self._workers_),
             "shelf": shelf,
-            "history": history,
-            "frozen": frozen
+            "history": history
         }
 
     def _full_range_(self) -> Union[dict, None]:
@@ -839,15 +646,13 @@ class LearningAPI(BacktestingAPI):
                 self._log_.info(lambda: f"Parallel Learning: Started · {min(self._workers_, len(seeds))} Workers · {len(seeds)} Seeds")
                 directories = {seed: self._weights_ / f"Seed {seed}" for seed in seeds}
                 for directory in directories.values(): mkdir(directory)
-                shared, frozen = self._shelve_(), None
+                shared = self._shelve_()
                 try:
                     history = self._histories_(shared, [*self._starts_(folds, test), self._range_start_], self._widest_(self._parameters_))
-                    frozen = ParcelAPI(self._freeze_(folds, test))
-                    payloads = [self._payload_(seed, directories[seed], folds, test, shared.handles(), history, frozen.handle()) for seed in seeds]
+                    payloads = [self._payload_(seed, directories[seed], folds, test, shared.handles(), history) for seed in seeds]
                     with ProcessPoolExecutor(max_workers=min(self._workers_, len(seeds))) as pool:
                         results = list(pool.map(LearningAPI._learn_seed_, payloads))
                 finally:
-                    if frozen is not None: frozen.close()
                     shared.close()
                 for result in results:
                     self._tracker_.advance()
@@ -906,7 +711,6 @@ class LearningAPI(BacktestingAPI):
         log.file.set_level(VerboseLevel.Debug)
         security, timeframe = LearningAPI._worker_(payload, log)
         learner = LearningAPI(strategy=payload["strategy"], security=security, timeframe=timeframe, parameters=Parameter(payload["parameters"], "."), start=payload["start"], stop=payload["stop"], account=payload["account"], spread=payload["spread"], commission=payload["commission"], swap=payload["swap"], reward=payload["reward"], episodes=payload["episodes"], epochs=payload["epochs"], gradient_frequency=payload["gradient_frequency"], gradient_steps=payload["gradient_steps"], training=payload["training"], validation=payload["validation"], testing=payload["testing"], rolling=payload["rolling"], continuous=payload["continuous"], fitness=payload["fitness"], selection=payload["selection"], election=payload["election"], patience=payload["patience"], activity=payload.get("activity", 0), balance=payload.get("balance", 0), ratio=payload.get("ratio", 0.0), mirror=payload.get("mirror", False), mirror_ratio=payload.get("mirror_ratio", 0.5), final=payload.get("final", False), seed=payload["seed"], seeds=1, workers=1, risk_free=payload["risk_free"], report=False, export=False, readers=payload["readers"], shelf=ShareAPI.attach(payload["shelf"]), history=payload["history"])
-        if payload.get("frozen"): learner._frozen_ = ParcelAPI.attach(payload["frozen"])
         try:
             return learner._train_seed_(payload["seed"], Path(payload["weights"]), payload["folds"], payload["test"])
         finally:
