@@ -380,3 +380,23 @@ def test_a_netted_account_refuses_a_strategy_that_hedges_before_reading_the_tape
     """A netted account refuses a hedging strategy before any data is read."""
     with pytest.raises(ValueError, match="Position Mode Hedging: Refused · Needs a Hedged account · Got Netted"):
         Main.SystemCommandAPI().main(["Backtesting", "--strategy", "Trend", "--ticker", "EURUSD", "--timeframe", "Daily", "--start", "2023-01-01", "--stop", "2023-02-01", "--account-type", "Netted", "--console", "Warning", "--file", "Warning", "--run", str(tmp_path)])
+
+def test_a_backtest_takes_the_limits_of_a_deployment_from_the_command_line(tmp_path, monkeypatch):
+    """`Backtesting` accepts the flags a deployment takes and hands the engine the limits they give."""
+    given = {}
+
+    class Recorder(Main.BacktestingAPI):
+        """Backtest that keeps the limits it was built with."""
+
+        def __init__(self, **kwargs) -> None:
+            """Keep the limits.
+
+            Args:
+                **kwargs: The engine's arguments.
+            """
+            given.update(kwargs["limits"])
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(Main, "BacktestingAPI", Recorder)
+    assert Main.SystemCommandAPI().main(_backtest_(tmp_path, "--chart", "EURUSD", "--max-positions", "1", "--daily-loss", "3", "--zone", "Europe/Lisbon")) == 0
+    assert given == {"Positions": 1, "DailyLoss": 3.0, "Zone": "Europe/Lisbon"}

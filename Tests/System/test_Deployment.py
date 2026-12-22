@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from Library.System.Deployment import DeploymentAPI, Transport
+from Library.System.Limit import LimitAPI
 
 ARGUMENTS = '--strategy Test --ticker "EURUSD, GBPUSD;USDJPY" --timeframe Minute --account 123456 --parameters "C:/Parameters Folder/Test.yml" --catch-up Act --max-volume 2 --daily-loss 5 --zone Europe/Prague --paused --run "C:/Runs/abc" --user owner'
 
@@ -12,7 +13,7 @@ def test_a_deployment_reads_its_settings_from_its_task_arguments():
     settings = DeploymentAPI.parse(ARGUMENTS)
     assert (settings.strategy, settings.account, settings.parameters, settings.catch_up, settings.paused, settings.run, settings.user) == ("Test", 123456, "C:/Parameters Folder/Test.yml", "Act", True, "C:/Runs/abc", "owner")
     assert DeploymentAPI.tickers(settings) == ["EURUSD", "GBPUSD", "USDJPY"]
-    assert DeploymentAPI.limits(settings) == {"Volume": 2.0, "DailyLoss": 5.0, "Zone": "Europe/Prague"}
+    assert LimitAPI.collect(settings) == {"Volume": 2.0, "DailyLoss": 5.0, "Zone": "Europe/Prague"}
     assert (settings.transport, settings.timeout, settings.handshake, settings.commit) == (Transport.Command.name, 300, 180, None)
 
 def test_missing_or_wrong_settings_are_refused():

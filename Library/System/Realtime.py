@@ -176,7 +176,6 @@ class RealtimeAPI(SystemAPI):
         self._paused_: bool = False
         self._announced_: bool = False
         self._checked_: float = 0.0
-        self._limit_: Union[LimitAPI, None] = None
         self._notification_: Union[NotificationAPI, None] = None
         self._unsaved_: bool = False
         self._uids_: deque = deque()
@@ -836,7 +835,7 @@ class RealtimeAPI(SystemAPI):
         self._saved_ = self._renamed_(json.loads(self._latest_["State"])) if self._latest_ is not None else None
         # Old snapshots are pruned at load, always keeping the latest one
         if self._latest_ is not None: self._db_.remove(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task: AND "Sequence" < :sequence: AND "CreatedAt" < :horizon:', parameters={"task": self._deployment_, "sequence": self._sequence_, "horizon": utc_now() - timedelta(days=PruneAPI.DAYS)})
-        self._limit_ = LimitAPI(DeploymentAPI.limits(self._settings_))
+        self._limits_ = {**self._limits_, **LimitAPI.collect(self._settings_)}
         self._notification_ = NotificationAPI(database=self._database_)
         self._paused_ = self._settings_.paused
 
@@ -1196,16 +1195,19 @@ class RealtimeAPI(SystemAPI):
         self._log_.warning(lambda: f"Deployment Limit: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 
-    def _adds_(self, action: ActionAPI) -> bool:
-        """Tells whether an action raises the exposure of its product; the run's own actions name no product and raise none.
+    def _now_(self) -> datetime:
+        """Returns the current time, naive and in UTC."""
+        return utc_now()
 
-        Args:
-            action: The action.
-        """
-        return self._trading_(action) and LimitAPI.adds(action, self._book_of_(action))
+    def _blocked_(self) -> Union[str, None]:
+        """Tells why the deployment opens nothing at this moment: it is paused, or its snapshot cannot be saved; `None` when neither."""
+        if self._paused_: return "Paused"
+        return "Snapshot Unsaved" if self._unsaved_ else None
 
-    def _limited_(self, actions: list) -> list:
-        """Refuses the actions that raise exposure when the deployment is paused, its snapshot cannot be saved or a limit would be broken.
+    def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Passes the actions of a deployed run through the pause, the snapshot's state and the hard limits, together with those that waited to be sent.
+
+        Nothing is checked while the run replays or recovers, since nothing is sent then.
 
         Args:
             actions: The actions.
@@ -1213,27 +1215,13 @@ class RealtimeAPI(SystemAPI):
         Returns:
             The actions that may go.
         """
+        if self._task_ is None: return super()._limited_(actions)
+        if self._replaying_ or self._recovering_ or self._engine_.System.At.Name != "Execution": return actions
         self._refresh_()
-        # Every product counts, and so does a waiting order, which the broker fills without asking again
-        book = self.portfolio.Book
-        kept, positions = [], len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders)
-        balance = self.account.Balance if self.account is not None else 0.0
-        equity = book.Equity
-        # The limits follow the balance on every cycle, so a loss booked while nothing opens still counts in its day
-        if self.account is not None: self._limit_.track(balance, utc_now())
-        for action in actions:
-            reason = None
-            if self._adds_(action):
-                if self._paused_: reason = "Paused"
-                elif self._unsaved_: reason = "Snapshot Unsaved"
-                else: reason = self._limit_.refuse(action, positions, balance, equity, utc_now())
-            if reason is not None:
-                self._answer_(action, reason)
-                continue
-            kept.append(action)
-            # An opening takes its place at once, so those sent together cannot pass the limit together
-            if action.ActionID.name.startswith("Open"): positions += 1
-        return kept
+        # What waited to be sent gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart
+        decided = {self._kind_(action) for action in actions}
+        waiting, self._pending_ = [action for action in self._pending_ if self._kind_(action) not in decided], []
+        return self._enforce_(waiting + actions)
 
     def _save_(self, actions: list) -> bool:
         """Saves the run's state and the actions about to be sent as a snapshot, before they are sent.
@@ -1273,10 +1261,10 @@ class RealtimeAPI(SystemAPI):
         return True
 
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
-        """Sends the strategy's actions, after the checks a deployed run owes them.
+        """Sends the strategy's actions, after what a deployed run owes them.
 
         While replaying, the actions of a detached update are kept and the others wait to be sent. In execution a deployed run
-        recovers once, limits the actions and saves a snapshot before sending them.
+        recovers once, and saves a snapshot before sending anything.
 
         Args:
             actions: The actions.
@@ -1295,9 +1283,6 @@ class RealtimeAPI(SystemAPI):
                 if not self._announced_:
                     self._announced_ = True
                     self._notify_(Severity.Info, "Started")
-                # What waited to be sent gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart
-                decided = {self._kind_(action) for action in actions}
-                actions, self._pending_ = self._limited_([action for action in self._pending_ if self._kind_(action) not in decided] + actions), []
                 if not self._save_(actions):
                     raising = [action for action in actions if self._adds_(action)]
                     for action in raising: self._answer_(action, "Snapshot Unsaved")

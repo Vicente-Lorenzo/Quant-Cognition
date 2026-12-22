@@ -127,6 +127,7 @@ from Library.Protocol.Update import (
     ExceptionUpdateAPI
 )
 from Library.Strategy.Markets import MarketsAPI
+from Library.System.Limit import LimitAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
@@ -190,7 +191,8 @@ class SystemAPI(ServiceAPI, ABC):
                  plot: bool = False,
                  run: Union[str, Path, None] = None,
                  description: Union[str, None] = None,
-                 revival: int = 0) -> None:
+                 revival: int = 0,
+                 limits: Union[dict, None] = None) -> None:
         """Reads the run's settings; nothing is built until the system connects.
 
         Args:
@@ -206,6 +208,7 @@ class SystemAPI(ServiceAPI, ABC):
             run: The run folder, where the manifest, inputs and outputs go.
             description: The run's description.
             revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
+            limits: The hard limits given beside the parameters (`LimitAPI.collect`), which win over those of the `LimitManagement` section.
 
         Raises:
             ValueError: If the parameter sets are not one per security.
@@ -214,6 +217,8 @@ class SystemAPI(ServiceAPI, ABC):
         self._connected_: bool = False
         self._revival_: int = revival
         self._cycles_: int = 0
+        self._limits_: dict = dict(limits or {})
+        self._limit_: LimitAPI = LimitAPI({})
         self._run_: Union[Path, None] = Path(run) if run else None
         self._reporting_: bool = report
         self._exporting_: bool = export
@@ -371,9 +376,15 @@ class SystemAPI(ServiceAPI, ABC):
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
 
         The portfolio holds the total of the mandates' books, which with one mandate is that mandate's own book.
+
+        Raises:
+            ValueError: If the securities' parameters give different hard limits, which hold for the account and not for one of them.
         """
         self._declare_()
         parameters = self._mandate_parameters_ if self._several_ else (self._parameters_,)
+        limits = [LimitAPI.collect(section=each.LimitManagement) for each in parameters]
+        if any(each != limits[0] for each in limits): raise ValueError("Limits: Refused · The securities' parameters give different limits")
+        self._limits_ = {**limits[0], **self._limits_}
         self.mandates = [self._mandate_of_(index, security, each) for index, (security, each) in enumerate(zip(self._securities_, parameters))]
         mandate, self._mandate_ = self.mandates[0], 0
         self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
@@ -1870,6 +1881,70 @@ class SystemAPI(ServiceAPI, ABC):
             self._proposed_, self._released_, self._boundary_ = [], self._boundary_, None
         return reviewed
 
+    @abstractmethod
+    def _now_(self) -> datetime:
+        """Returns the moment of the running cycle, naive and in UTC."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def _answer_(self, action: ActionAPI, reason: str) -> None:
+        """Refuses an action and tells its strategy.
+
+        Args:
+            action: The action.
+            reason: Why.
+        """
+        raise NotImplementedError
+
+    def _blocked_(self) -> Union[str, None]:
+        """Tells why every action that raises exposure is refused at this moment; `None` when nothing holds them back."""
+        return None
+
+    def _adds_(self, action: ActionAPI) -> bool:
+        """Tells whether an action raises the exposure of its product; the run's own actions name no product and raise none.
+
+        Args:
+            action: The action.
+        """
+        return self._trading_(action) and LimitAPI.adds(action, self._book_of_(action))
+
+    def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Refuses the actions that raise exposure while the run is blocked or a limit would be broken.
+
+        Args:
+            actions: The actions.
+
+        Returns:
+            The actions that may go.
+        """
+        # Every product counts, and so does a waiting order, which the broker fills without asking again
+        book, blocked, now = self.portfolio.Book, self._blocked_(), self._now_()
+        kept, positions = [], len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders)
+        balance = self.account.Balance if self.account is not None else 0.0
+        equity = book.Equity
+        # The limits follow the balance on every cycle, so a loss booked while nothing opens still counts in its day
+        if self.account is not None: self._limit_.track(balance, now)
+        for action in actions:
+            reason = (blocked or self._limit_.refuse(action, positions, balance, equity, now)) if self._adds_(action) else None
+            if reason is not None:
+                self._answer_(action, reason)
+                continue
+            kept.append(action)
+            # An opening takes its place at once, so those sent together cannot pass the limit together
+            if action.ActionID.name.startswith("Open"): positions += 1
+        return kept
+
+    def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Passes a cycle's actions through the hard limits, the last check before they are sent; before execution nothing trades yet.
+
+        Args:
+            actions: The actions the strategies proposed and the portfolio let through.
+
+        Returns:
+            The actions that may go.
+        """
+        return self._enforce_(actions) if self._limit_ and self._engine_.System.At.Name == "Execution" else actions
+
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
         """Sends a cycle's actions, then `Complete` or, when the strategy ended, `Shutdown`.
 
@@ -2130,7 +2205,8 @@ class SystemAPI(ServiceAPI, ABC):
     def deploy(self) -> None:
         """Runs the strategy: builds the machines and cycles through updates and actions until they all terminate.
 
-        A cycle receives updates, has the portfolio review the actions of a run with one, sends them and, when asked, revives the strategy.
+        A cycle receives updates, has the portfolio review the actions of a run with one, applies the hard limits, sends what is left and,
+        when asked, revives the strategy.
 
         Raises:
             RuntimeError: If the system shuts down while a machine has not reached its end state.
@@ -2145,6 +2221,8 @@ class SystemAPI(ServiceAPI, ABC):
         self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, [], None, None, [None] * len(self.mandates)
         self._engine_ = engine
         self._wire_(engine)
+        # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
+        self._limit_ = LimitAPI(self._limits_)
         self._shutdown_ = False
         while not self._engine_.IsTerminated:
             engine = self._engine_
@@ -2153,7 +2231,7 @@ class SystemAPI(ServiceAPI, ABC):
             # A machine that never ends would make the loop wait for updates that never come
             if self._shutdown_ and not engine.IsTerminated: raise RuntimeError(f"Strategy Shutdown: Failed · {' · '.join(machine.Name for machine in engine._machines_ if not machine.At.End)} never reached an end state")
             if self._reviewing_: actions = self._review_(engine, actions)
-            self._process_actions_(actions, engine.IsTerminated)
+            self._process_actions_(self._limited_(actions), engine.IsTerminated)
             if self._revival_ and not engine.IsTerminated and engine.System.At.Name == "Execution":
                 self._cycles_ += 1
                 if self._cycles_ % self._revival_ == 0: self.revive()

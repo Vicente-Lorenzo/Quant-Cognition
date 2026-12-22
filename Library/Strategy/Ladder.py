@@ -188,10 +188,10 @@ class LadderAPI:
             The parameter tree (keys ordered after the pinned file) and the trail of sources.
 
         Raises:
-            ValueError: The pinned file holds a section the strategy does not define.
+            ValueError: The pinned file holds a section the strategy does not define, other than the hard limits of the run (`LimitManagement`).
         """
         source, pinned, defaults = Path(source), read_yaml(Path(source), safe=False, sets=SweepAPI) or {}, strategy.defaults(kind)
-        unknown = [str(section) for section in pinned if section not in defaults]
+        unknown = [str(section) for section in pinned if section not in defaults and section != "LimitManagement"]
         if unknown: raise ValueError(f"Parameters Pin: Failed · Unknown sections {' · '.join(unknown)} in {source.name} · A pinned file keeps its sections at the top level")
         return Parameter(self.arrange(self.merge(defaults, pinned), pinned), Path(target)), [self._ORIGIN_, str(source)]
 

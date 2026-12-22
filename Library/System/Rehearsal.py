@@ -18,6 +18,7 @@ from Library.Database import PostgresDatabaseAPI
 from Library.Database.Dataframe import pl
 from Library.Scheduler.Manager import ManagerAPI
 from Library.System.Deployment import DeploymentAPI
+from Library.System.Limit import LimitAPI
 from Library.System.System import SystemAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -128,6 +129,7 @@ class RehearsalAPI:
                    "--start", str(start), "--stop", str(stop), "--parameters", str(Path(settings.parameters).resolve()), "--export", "--run", str(folder), "--description", "Rehearsal", "--console", "Error"]
         for name, value in terms.items():
             if value is not None: command += [f"--{name}", str(value)]
+        command += LimitAPI.flags(settings)
         process = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=self._timeout_)
         if process.returncode: raise RuntimeError(f"Rehearsal Replay: Failed · {(process.stdout + process.stderr).strip()[-400:]}")
         files = [path for path in (folder / SystemAPI.OUTPUT / "Export" / f"{name}.csv" for name in ("Trades", "Positions")) if path.is_file()]

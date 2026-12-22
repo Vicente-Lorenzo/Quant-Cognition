@@ -124,7 +124,8 @@ class BacktestingAPI(SystemAPI):
                  shelf: Union[dict, Missing] = MISSING,
                  history: Union[dict, Missing] = MISSING,
                  spans: Union[dict, Missing] = MISSING,
-                 revival: int = 0) -> None:
+                 revival: int = 0,
+                 limits: Union[dict, None] = None) -> None:
         """Reads the run's settings and starts empty.
 
         Args:
@@ -152,8 +153,9 @@ class BacktestingAPI(SystemAPI):
             history: The shared warmup history by start, as the parent published it.
             spans: The shared execution bars by `(start, stop)`, as the parent published them.
             revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
+            limits: The hard limits given beside the parameters, which win over those of the `LimitManagement` section.
         """
-        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival)
+        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits)
         self._injected_: Union[DatasetAPI, None] = dataset
         self._readers_: int = max(1, readers)
         self._shelf_: dict = shelf if shelf is not MISSING else {}
@@ -225,6 +227,7 @@ class BacktestingAPI(SystemAPI):
         self._ask_below_: Union[float, None] = None
         self._bid_above_: Union[float, None] = None
         self._bid_below_: Union[float, None] = None
+        self._quote_ = None
 
         self._preload_seconds_: float = 0.0
 
@@ -1483,6 +1486,20 @@ class BacktestingAPI(SystemAPI):
         self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0):.2f}")
         self._enqueue_(UpdateID.Denied, action.ActionID, reason)
 
+    def _now_(self) -> datetime:
+        """Returns the time of the tick the run has reached, or its start before the first one."""
+        tick = (self._executors_[self._running_] if self._executors_ else self)._tick_
+        return tick.Timestamp.DateTime if tick is not None else self._start_
+
+    def _answer_(self, action: ActionAPI, reason: str) -> None:
+        """Refuses an action before it is sent, as the engine of its mandate would refuse it itself.
+
+        Args:
+            action: The action.
+            reason: Why.
+        """
+        self._executor_of_(action)._deny_(action, reason)
+
     def _lots_of_(self, position: PositionAPI) -> list:
         """Returns a position's lots, the fills it is made of, creating the record from the position on first use.
 
@@ -2033,21 +2050,30 @@ class BacktestingAPI(SystemAPI):
         if self._netting_: self._emit_net_open_(opening, order.Direction, order.Volume, stop, target)
         else: self._emit_plain_open_(opening, order.Direction, order.Volume, stop, target)
 
-    def send_action(self, action: ActionAPI) -> None:
-        """Executes an action of the strategy.
+    def _executor_of_(self, action: ActionAPI) -> BacktestingAPI:
+        """Returns the engine that executes an action: this one, or that of the action's mandate in a run of several.
 
-        An action for another mandate goes to that mandate's executor, which first catches up to the moment of the running one.
+        The engine of a mandate other than the running one first catches up to the running one's moment.
+
+        Args:
+            action: The action.
+        """
+        if not self._executors_: return self
+        executor = self._executors_[self._mandate_at_(action.Security).Index]
+        if executor._mandate_ != self._running_:
+            now = datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime)
+            executor._catch_up_(now)
+            self._resend_[executor._mandate_] = now
+        return executor
+
+    def send_action(self, action: ActionAPI) -> None:
+        """Executes an action of the strategy; one of a run of several goes to its mandate's engine.
 
         Args:
             action: The action.
         """
         if self._executors_ and action.ActionID not in (ActionID.Complete, ActionID.Init, ActionID.Execution, ActionID.Shutdown):
-            executor = self._executors_[self._mandate_at_(action.Security).Index]
-            if executor._mandate_ != self._running_:
-                now = datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime)
-                executor._catch_up_(now)
-                self._resend_[executor._mandate_] = now
-            executor.send_action(action)
+            self._executor_of_(action).send_action(action)
             return
         match action.ActionID:
             case ActionID.Complete | ActionID.Init: pass

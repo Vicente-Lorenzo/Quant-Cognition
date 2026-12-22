@@ -194,3 +194,16 @@ def test_a_learning_run_trains_on_its_first_market_and_observes_the_others(secur
     # The brick's average gives two features and its pace one
     assert seen["First"][1] == seen["Alone"][1] + 3
     assert _different_(tmp_path / "First", tmp_path / "Again") == [] and seen["First"] == seen["Again"]
+
+def test_an_optimization_scores_its_candidates_under_the_files_limits(security, tmp_path):
+    """A daily loss limit in the parameters changes the candidates' scores, and a backtest of the winner under the same file reproduces the search's exports."""
+    scores, trades = {}, {}
+    for name, section in (("Free", {}), ("Limited", {"LimitManagement": {"DailyLoss": [0.1]}})):
+        search = OptimizationAPI(strategy=TrendStrategyAPI, security=security, timeframe=_timeframe_("H1"), resolution=MISSING, parameters=Parameter(TrendStrategyAPI.defaults("Backtesting") | section, "."),
+                                 space=Parameter({"MarketManagement": {"Signal": [SweepAPI("M30", "H1")]}}, "."), start="2023-01-02", stop="2023-01-28", account=("USD", 10000.0, 30.0, None), fitness="AccountReturn",
+                                 workers=1, report=False, export=True, run=tmp_path / name, **COSTS)
+        with search: search.run()
+        scores[name], trades[name] = search.portfolio.Book.Equity, _trades_(tmp_path / name)
+        assert _start_(tmp_path / f"{name} Replay", "Trend", "H1", "2023-01-02", "2023-01-28", search._parameters_.data).wait(timeout=300) == 0
+        assert _different_(tmp_path / name, tmp_path / f"{name} Replay") == []
+    assert scores["Limited"] != scores["Free"] and 0 < trades["Limited"] < trades["Free"]

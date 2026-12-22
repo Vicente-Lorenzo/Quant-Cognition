@@ -17,6 +17,7 @@ from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Markets import MarketsAPI
 from Library.Strategy.Syntax import SweepAPI
 from Library.System import BacktestingAPI, ElectionMode, FitnessType, LearningAPI, OptimizationAPI, RealtimeAPI, SelectionMode, SystemAPI, SystemType
+from Library.System.Limit import LimitAPI
 from Library.Universe import CommissionType, SecurityAPI, SpreadType, SwapType, TickerAPI, TimeframeAPI
 from Library.Utility import MISSING, Missing, Parameter, inspect_temporary, profiler, timer
 from Library.Utility.Datetime import utc_now
@@ -92,7 +93,8 @@ class SystemCommandAPI(CommandAPI):
                     plot=args.plot,
                     run=args.run,
                     description=args.description,
-                    revival=args.revive
+                    revival=args.revive,
+                    limits=LimitAPI.collect(args)
                 )
             case SystemType.Optimization:
                 params: Parameter = resolve("Backtesting", args.parameters)
@@ -375,6 +377,8 @@ class SystemCommandAPI(CommandAPI):
         period_parser.add_argument("--stop", type=str, required=True)
         resolution_parser = ArgumentParser(add_help=False)
         resolution_parser.add_argument("--resolution", type=str, default=MISSING)
+        limit_parser = ArgumentParser(add_help=False)
+        LimitAPI.declare(limit_parser)
         laboratory_parser = ArgumentParser(add_help=False)
         laboratory_parser.add_argument("--revive", type=int, default=0, metavar="CYCLES", help="Crash the strategy every CYCLES cycles and bring it back from its saved state · the crash laboratory")
         input_parser = ArgumentParser(add_help=False)
@@ -458,7 +462,7 @@ class SystemCommandAPI(CommandAPI):
         system_parser.add_parser(SystemType.Live.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Simulation.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Testing.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
-        system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, laboratory_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, limit_parser, laboratory_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Optimization.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, walk_parser, optimization_scoring_parser, worker_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Learning.name, parents=[identity_parser, period_parser, input_parser, account_parser, cost_parser, walk_parser, learning_scoring_parser, learning_parser, worker_parser, thread_parser, output_parser, logging_parser])
 

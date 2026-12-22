@@ -1,14 +1,29 @@
-"""Tests for `Library.System.Limit` and the limited action path of `RealtimeAPI`: risk limits on new exposure and the pause and unsaved-snapshot refusals."""
+"""Tests for `Library.System.Limit` and the limited action path of both engines: the limits on new exposure, offline and live, and the live refusals of a pause and of an unsaved snapshot.
+
+The backtests need the `Quant` tape and skip when it is unavailable.
+"""
+from argparse import ArgumentParser, Namespace
 from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionType
+from Library.Database import PostgresDatabaseAPI
+from Library.Market.Tape import TapeAPI
+from Library.Strategy.Rule.Script import ScriptStrategyAPI
+from Library.System import BacktestingAPI
 from Library.System.Limit import LimitAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.System.System import SystemAPI
+from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Security import SecurityAPI
+from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
 from Library.Protocol.Action import (
     CloseBuyPositionActionAPI,
     DecreaseBuyPositionVolumeActionAPI,
@@ -114,11 +129,13 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
         book._account_ = account
         if len(books) > 1: total.join(str(index), book)
     total._account_ = account
-    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered)
+    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
+                             _task_={}, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
     engine.mandates = [SimpleNamespace(Book=book, Ticker=str(index)) for index, book in enumerate(books)]
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
+    engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._answer_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
 
@@ -199,3 +216,99 @@ def test_an_unsaved_snapshot_holds_back_a_raised_volume():
     engine._limited_, engine._save_, engine._book_of_, engine._answer_ = lambda actions: actions, lambda actions: False, lambda action: book, lambda action, reason: sent.append(reason)
     with patch.object(SystemAPI, "_process_actions_", lambda self, actions, terminated: sent.append(actions)): engine._process_actions_([lowered, raised])
     assert sent == ["Snapshot Unsaved", [lowered]]
+
+@pytest.fixture(scope="module")
+def market() -> dict:
+    """Load the securities the backtests trade and the hourly timeframe.
+
+    Returns:
+        Each security by its ticker, and the timeframe under `H1`.
+
+    Raises:
+        Skipped: When the database or a tape is unavailable.
+    """
+    try:
+        with PostgresDatabaseAPI(database="Quant") as db:
+            found = {ticker: SecurityAPI(Provider="Spotware", Ticker=ticker, db=db, autoload=True) for ticker in ("EURUSD", "GBPUSD")}
+            if any(TapeAPI.first(db, security.UID) is None for security in found.values()): pytest.skip("No tape")
+            return {**found, "H1": TimeframeAPI(UID="H1", db=db, autoload=True)}
+    except Exception as error: pytest.skip(f"Quant database unavailable · {error}")
+
+def _backtest_(market: dict, *steps: str, tickers: tuple = ("EURUSD",), section: dict = None, start: str = "2023-01-03", stop: str = "2023-01-06", **kwargs) -> tuple:
+    """Run a script offline and keep what it was refused.
+
+    Args:
+        market: The securities and the timeframe.
+        *steps: The script.
+        tickers: The securities traded.
+        section: The `LimitManagement` section of the parameters.
+        start: The first day.
+        stop: The last day.
+        **kwargs: Further arguments of the engine.
+
+    Returns:
+        The finished engine and the `(action name, reason)` of each refusal, in order; the engine's `Refusers` lists the strategies refused.
+    """
+    refused, refusers = [], []
+
+    class Listener(ScriptStrategyAPI):
+        """Script that keeps its refusals."""
+
+        def _log_denied_(self, update) -> None:
+            """Keep a refusal.
+
+            Args:
+                update: The denial.
+            """
+            refused.append((update.ActionID.name, update.Reason))
+            refusers.append(self)
+
+    securities = [market[ticker] for ticker in tickers]
+    parameters = {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"]}, **({"LimitManagement": section} if section else {})}
+    system = BacktestingAPI(strategy=Listener, security=securities if len(securities) > 1 else securities[0], timeframe=market["H1"], resolution=MISSING, start=start, stop=stop,
+                            **{"parameters": Parameter(parameters, "Limit.yml"), "account": ("USD", 10000.0, 30.0, None, "Hedged"), "spread": (SpreadType.Accurate, MISSING), "commission": (CommissionType.Accurate, MISSING), "swap": (SwapType.Accurate, MISSING, MISSING), "report": False, "export": False, **kwargs})
+    with system: system.run()
+    system.Refusers = refusers
+    return system, refused
+
+@pytest.mark.parametrize("given", [{"section": {"Positions": [1]}}, {"limits": {"Positions": 1}}], ids=["file", "flag"])
+def test_a_backtest_refuses_what_a_deployment_refuses(market, given):
+    """Two opens on one bar under a limit of one position give one position and one refusal with the live reason, whether the file or a flag sets the limit."""
+    system, refused = _backtest_(market, "2 Buy 10000", "2 Buy 10000", **given)
+    assert len(system.book.BuyPositions) == 1 and refused == [("OpenBuyPosition", "Positions 1 at 1")]
+
+def test_a_backtest_without_limits_refuses_nothing(market):
+    """The same script without a limit opens both positions."""
+    system, refused = _backtest_(market, "2 Buy 10000", "2 Buy 10000")
+    assert len(system.book.BuyPositions) == 2 and refused == []
+
+def test_the_limits_count_every_product_of_a_backtest(market):
+    """In a run of two securities the position the first one opens takes the place of the other's, and the refusal goes back to the one that asked."""
+    system, refused = _backtest_(market, "2 Buy 10000", tickers=("EURUSD", "GBPUSD"), section={"Positions": [1]})
+    without = [mandate.Strategy for mandate in system.mandates if not mandate.Book.BuyPositions]
+    assert len(without) == 1 and system.Refusers == without and refused == [("OpenBuyPosition", "Positions 1 at 1")]
+
+def test_a_flag_wins_over_the_file():
+    """The flags of the command line replace the values of the file's section, key by key."""
+    parser = ArgumentParser()
+    LimitAPI.declare(parser)
+    section = Parameter({"Volume": [1000], "Positions": 3}, "Limit.yml")
+    assert LimitAPI.collect(parser.parse_args(["--max-volume", "2000"]), section) == {"Volume": 2000.0, "Positions": 3}
+    assert LimitAPI.collect(parser.parse_args([])) == {} and LimitAPI.collect(None, section) == {"Volume": 1000.0, "Positions": 3}
+
+def test_a_limit_the_file_misspells_is_refused_by_name():
+    """A key that is no limit stops the run, since a limit silently left out would be a limit not respected."""
+    with pytest.raises(ValueError, match="MaxPositions"): LimitAPI.collect(None, Parameter({"MaxPositions": [1]}, "Limit.yml"))
+
+def test_securities_that_give_different_limits_are_refused(market):
+    """The limits hold for the account, so the files of a run's securities must agree on them."""
+    files = [Parameter({"SignalManagement": {"Script": []}, "PortfolioManagement": {"PositionMode": ["Native"]}, "LimitManagement": {"Positions": [each]}}, "Limit.yml") for each in (1, 2)]
+    with pytest.raises(ValueError, match="different limits"): _backtest_(market, tickers=("EURUSD", "GBPUSD"), parameters=files)
+
+def test_the_flags_of_a_deployment_can_be_given_to_another_command():
+    """The limits a deployment was given turn back into the same flags, which its twin is run with."""
+    parser = ArgumentParser()
+    LimitAPI.declare(parser)
+    settings = parser.parse_args(["--max-positions", "2", "--daily-loss", "2.5", "--zone", "Europe/Prague"])
+    assert LimitAPI.collect(parser.parse_args(LimitAPI.flags(settings))) == LimitAPI.collect(settings) == {"Positions": 2, "DailyLoss": 2.5, "Zone": "Europe/Prague"}
+    assert LimitAPI.flags(Namespace()) == []
