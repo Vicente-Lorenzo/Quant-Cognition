@@ -105,19 +105,20 @@ class TapeAPI:
 
     @staticmethod
     def _length_(timeframe: TimeframeAPI) -> timedelta:
-        """Gives a timeframe's duration.
+        """Gives the longest a bar of a timeframe can last.
 
         Args:
             timeframe: The timeframe.
 
         Returns:
-            The duration.
-
-        Raises:
-            ValueError: If the timeframe counts ticks and so has no duration.
+            The timeframe's duration, or one day for a tick timeframe, whose bars never cross a session day.
         """
-        if timeframe.IsTick: raise ValueError(f"Timeframe {timeframe.UID}: Failed · Due to tick bars having no duration")
-        return timedelta(seconds=timeframe.Seconds)
+        return timedelta(days=1) if timeframe.IsTick else timedelta(seconds=timeframe.Seconds)
+
+    @staticmethod
+    def _day_() -> TimeframeAPI:
+        """Gives the timeframe of a session day, from which tick bars count."""
+        return TimeframeAPI(UID="D1")
 
     @classmethod
     def _spans_(cls, low: int, high: int) -> list[tuple[int, int]]:
@@ -375,6 +376,21 @@ class TapeAPI:
             heads.append(keys)
             last = final
         return np.concatenate(starts), np.concatenate(heads)
+
+    @staticmethod
+    def _counted_(days: np.ndarray, size: int, count: int) -> np.ndarray:
+        """Cuts each session day into groups of ticks, the day's last one possibly short.
+
+        Args:
+            days: The tick index at which each session day starts.
+            size: The number of ticks.
+            count: The ticks in a group.
+
+        Returns:
+            The tick index at which each group starts.
+        """
+        groups = -(-np.diff(np.append(days, size)) // count)
+        return np.repeat(days - count * (np.cumsum(groups) - groups), groups) + count * np.arange(groups.sum(), dtype=np.int64)
 
     def _extremes_(self, pool: ThreadPoolExecutor, starts: np.ndarray) -> dict:
         """Finds each bar's highs, lows and volume.
@@ -863,6 +879,7 @@ class TapeAPI:
         """Builds the bars of a timeframe as tick indexes.
 
         Bars follow the clock of `zone` shifted so that the session day starts at `roll` o'clock; a bar is labeled by its open in UTC.
+        Tick bars count again from the first tick of each session day, so they do not depend on where the tape starts.
 
         Args:
             timeframe: The timeframe.
@@ -877,11 +894,9 @@ class TapeAPI:
         if not size: return pl.DataFrame(schema={"Timestamp": pl.Int64, **{name: pl.Int64 for name in ("Gap", "Open", "HighAsk", "HighMid", "HighBid", "LowAsk", "LowMid", "LowBid", "Close")}, "Volume": pl.Float64})
         shift = (24 - roll) * 3_600_000
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            if timeframe.IsTick:
-                starts = np.arange(0, size, timeframe.Value or 1, dtype=np.int64)
-            else:
-                edges, offsets = self._zone_(int(self.Stamps[0]), int(self.Stamps[-1]), zone)
-                starts, heads = self._starts_(pool, edges, offsets + shift, timeframe)
+            edges, offsets = self._zone_(int(self.Stamps[0]), int(self.Stamps[-1]), zone)
+            starts, heads = self._starts_(pool, edges, offsets + shift, self._day_() if timeframe.IsTick else timeframe)
+            if timeframe.IsTick: starts = self._counted_(starts, size, timeframe.Value or 1)
             extremes = self._extremes_(pool, starts)
         if timeframe.IsTick:
             labels = self.Stamps[starts]
@@ -905,7 +920,7 @@ class TapeAPI:
 
     @classmethod
     def floor(cls, moment: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> datetime:
-        """Gives the open of the bar that contains a moment.
+        """Gives the open of the bar that contains a moment, or of the session day that does for a tick timeframe.
 
         Args:
             moment: The moment.
@@ -914,10 +929,30 @@ class TapeAPI:
             roll: The hour in that zone at which the session day starts.
 
         Returns:
-            The bar's open in UTC.
+            The open in UTC, from which a read cuts the same bars as any longer one.
         """
         one = cls(Security=0, Stamps=np.array([datetime_to_epoch(moment)], dtype=np.int64), Asks=np.zeros(1), Bids=np.zeros(1), Volumes=np.zeros(1))
-        return epoch_to_datetime(int(one.bars(timeframe, zone, roll, workers=1)["Timestamp"][0]))
+        return epoch_to_datetime(int(one.bars(cls._day_() if timeframe.IsTick else timeframe, zone, roll, workers=1)["Timestamp"][0]))
+
+    def settled(self, bars: pl.DataFrame, timeframe: TimeframeAPI, moment: datetime, zone: str = "America/New_York", roll: int = 17) -> pl.Series:
+        """Tells which bars were complete at a moment, from what was known then.
+
+        A bar of time is complete once the clock leaves it. A tick bar is complete once its last tick came, or once its session day ended.
+
+        Args:
+            bars: The bars of `bars`.
+            timeframe: The timeframe.
+            moment: The moment.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+
+        Returns:
+            Whether each bar was complete.
+        """
+        past = bars["Timestamp"] < datetime_to_epoch(self.floor(moment, timeframe, zone, roll))
+        if not timeframe.IsTick: return past
+        full = bars["Close"] - bars["Open"] + 1 == (timeframe.Value or 1)
+        return past | full & pl.Series(self.Stamps[bars["Close"].to_numpy()] < datetime_to_epoch(moment), dtype=pl.Boolean)
 
     @classmethod
     def reach(cls, start: datetime, stop: datetime, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17) -> tuple[datetime, datetime]:
@@ -931,7 +966,7 @@ class TapeAPI:
             roll: The hour in that zone at which the session day starts.
 
         Returns:
-            The open of the first bar and a moment past the last bar's end (one bar and two days after `stop`).
+            The `floor` of the start and a moment past the last bar's end (one bar and two days after `stop`).
         """
         return cls.floor(start, timeframe, zone, roll), stop + cls._length_(timeframe) + timedelta(days=2)
 
@@ -955,11 +990,13 @@ class TapeAPI:
             The tape and the bars that open at or before `stop` (including the one containing `start`).
         """
         tape = cls.read(db, security, *cls.reach(start, stop, timeframe, zone, roll), workers, shelf)
-        return tape, bars if bars is not MISSING else tape.bars(timeframe, zone, roll, workers).filter(pl.col("Timestamp") <= datetime_to_epoch(stop))
+        if bars is not MISSING: return tape, bars
+        bars = tape.bars(timeframe, zone, roll, workers)
+        return tape, bars.filter((pl.col("Timestamp") <= datetime_to_epoch(stop)) & ~tape.settled(bars, timeframe, start, zone, roll))
 
     @classmethod
     def before(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, stop: datetime, count: int, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
-        """Reads the last bars before the bar that contains a moment.
+        """Reads the last bars complete at a moment.
 
         The window grows (doubling) until it holds `count` bars or reaches the security's first tick.
 
@@ -967,7 +1004,7 @@ class TapeAPI:
             db: The open connection.
             security: The security's UID.
             timeframe: The timeframe.
-            stop: A moment inside the bar after the last wanted one.
+            stop: The moment.
             count: The number of bars.
             zone: The time zone of the session clock.
             roll: The hour in that zone at which the session day starts.
@@ -980,12 +1017,14 @@ class TapeAPI:
         if count <= 0:
             tape = cls.empty(security)
             return tape, tape.bars(timeframe, zone, roll)
-        stop, first = cls.floor(stop, timeframe, zone, roll), MISSING
-        reach = cls._length_(timeframe) * count * 1.5 + timedelta(days=4)
+        # A tick bar can end anywhere in its day, so its ticks are read up to the moment, and how far back `count` bars go is only known by reading
+        stop, first = stop if timeframe.IsTick else cls.floor(stop, timeframe, zone, roll), MISSING
+        reach = timedelta(days=4) if timeframe.IsTick else cls._length_(timeframe) * count * 1.5 + timedelta(days=4)
         while True:
             begin = cls.floor(stop - reach, timeframe, zone, roll)
             tape = cls.read(db, security, begin, stop - timedelta(milliseconds=1), workers, shelf)
             bars = tape.bars(timeframe, zone, roll, workers)
+            bars = bars.filter(tape.settled(bars, timeframe, stop, zone, roll))
             if bars.height >= count: return tape, bars.tail(count)
             if first is MISSING: first = cls.first(db, security)
             if first is None or begin <= first: return tape, bars.tail(count)

@@ -2,16 +2,18 @@
 import gc
 import pytest
 
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from concurrent.futures import ProcessPoolExecutor
 
-from Library.Database.Dataframe import np
+from Library.Database.Dataframe import np, pl
 from Library.Market.Bar import BarAPI
 from Library.Market.Point import PointAPI
 from Library.Market.Tape import ShareAPI, TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Universe.Timeframe import TimeframeAPI
-from Library.Utility.Datetime import datetime_to_epoch
+from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime
 from Library.Utility.Runtime import is_windows
 
 def _tape_(*ticks: tuple, security: int = 1) -> TapeAPI:
@@ -32,6 +34,24 @@ def _labels_(tape: TapeAPI, timeframe: str) -> list:
         timeframe: The timeframe's name.
     """
     return [stamp.replace(tzinfo=None) for stamp in tape.materialize(tape.bars(TimeframeAPI(UID=timeframe)), TimeframeAPI(UID=timeframe))["Timestamp"].to_list()]
+
+def _week_() -> TapeAPI:
+    """Builds a random tape over nine days with a weekend, a clock change, a day of three ticks and a day of none, bound to a wider window."""
+    random, ticks = np.random.default_rng(5), []
+    for day, count in ((datetime(2024, 3, 5, 22), 57), (datetime(2024, 3, 6, 22), 3), (datetime(2024, 3, 7, 22), 131), (datetime(2024, 3, 10, 21), 88), (datetime(2024, 3, 12, 21), 40), (datetime(2024, 3, 13, 21), 95)):
+        moments = sorted(random.choice(86_399, count, replace=False).tolist())
+        ticks += [(day + timedelta(seconds=second), 1.1 + step, 1.0998 + step) for second, step in zip(moments, (random.normal(0, 1e-4, count).cumsum()).tolist())]
+    return replace(_tape_(*ticks), Bounds=(datetime_to_epoch(datetime(2024, 2, 1)), datetime_to_epoch(datetime(2024, 4, 1))))
+
+def _stamped_(tape: TapeAPI, bars) -> list:
+    """Gives bars with the ticks' stamps in place of their indexes, so bars of two reads compare.
+
+    Args:
+        tape: The tape the bars index.
+        bars: The bars.
+    """
+    indexes = [name for name in bars.columns if name not in ("Timestamp", "Volume", "Gap")]
+    return bars.with_columns([pl.Series(name, tape.Stamps[bars[name].to_numpy()], dtype=pl.Int64) for name in indexes]).drop("Gap").rows()
 
 def test_a_read_is_exact_and_ordered_on_one_connection_or_many(stored):
     """A read returns the same ordered ticks on one connection as on several."""
@@ -213,3 +233,45 @@ def test_bar_starts_do_not_depend_on_how_the_tape_is_chunked(monkeypatch):
     monkeypatch.setattr(TapeAPI, "_chunks_", staticmethod(lambda low, high, size=4_000_000: [(start, min(start + 7, high)) for start in range(low, high, 7)]))
     for uid, frame in expected.items():
         assert tape.bars(TimeframeAPI(UID=uid)).equals(frame), uid
+
+def test_tick_bars_equal_a_plain_loop():
+    """Tick bars count again from each session day's first tick: a day ends its last bar short, and a day without ticks has none."""
+    tape, days = _week_(), {}
+    for index, stamp in enumerate(tape.Stamps.tolist()):
+        moment = datetime.fromtimestamp(stamp / 1000, timezone.utc).astimezone(ZoneInfo("America/New_York")).replace(tzinfo=None)
+        days.setdefault((moment + timedelta(hours=7)).date(), []).append(index)
+    expected = [day[at:at + 10] for day in days.values() for at in range(0, len(day), 10)]
+    bars = tape.bars(TimeframeAPI(UID="T10"))
+    assert len(days) == 6 and list(zip(bars["Open"], bars["Close"])) == [(bar[0], bar[-1]) for bar in expected]
+    assert bars["Timestamp"].to_list() == [int(tape.Stamps[bar[0]]) for bar in expected] and bars["Volume"].to_list() == [float(len(bar)) for bar in expected]
+
+def test_tick_bars_do_not_depend_on_where_the_read_starts():
+    """From the second session day on, a read that starts later cuts the same tick bars."""
+    tape = _week_()
+    later, second = tape.slice(7, tape.Stamps.size - 1), datetime_to_epoch(datetime(2024, 3, 6, 22))
+    whole, part = (each.bars(TimeframeAPI(UID="T10")).filter(pl.col("Timestamp") >= second) for each in (tape, later))
+    assert whole.height > 30 and _stamped_(tape, whole) == _stamped_(later, part)
+
+@pytest.mark.parametrize("uid", ["T10", "H1", "D1"])
+def test_a_tape_cut_at_any_tick_keeps_the_bars_complete_there(uid):
+    """The bars complete at a moment are the same whether or not the ticks after it are known."""
+    tape, timeframe = _week_(), TimeframeAPI(UID=uid)
+    whole = tape.bars(timeframe)
+    for cut in np.random.default_rng(1).integers(1, tape.Stamps.size, 200).tolist():
+        moment = epoch_to_datetime(int(tape.Stamps[cut]))
+        known = tape.slice(0, cut - 1)
+        bars = known.bars(timeframe)
+        complete = bars.filter(known.settled(bars, timeframe, moment))
+        assert complete.rows() == whole.filter(tape.settled(whole, timeframe, moment)).rows() == whole.head(complete.height).rows()
+
+@pytest.mark.parametrize("uid, first", [("T10", 7), ("H1", 8), ("D1", 11)])
+def test_a_run_and_the_bars_before_it_meet_without_a_gap_or_a_repeat(uid, first):
+    """Whatever moment a run starts at, the bars before it and the bars of the run are the tape's bars, each once."""
+    tape, timeframe = _week_(), TimeframeAPI(UID=uid)
+    whole, stop = _stamped_(tape, tape.bars(timeframe)), datetime(2024, 3, 14, 21)
+    for start in np.random.default_rng(2).integers(datetime_to_epoch(datetime(2024, 3, first)), datetime_to_epoch(datetime(2024, 3, 14)), 60).tolist():
+        start = epoch_to_datetime(start)
+        history, prior = TapeAPI.before(None, 1, timeframe, start, 3, shelf=tape)
+        run, bars = TapeAPI.span(None, 1, timeframe, start, stop, shelf=tape)
+        joined = _stamped_(history, prior) + _stamped_(run, bars)
+        assert prior.height == 3 and joined == whole[-len(joined):]
