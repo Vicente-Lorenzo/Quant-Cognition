@@ -123,6 +123,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A live tick bar can drift from the stored one** by the ticks the platform does not deliver, until the session day ends. To measure on the demo.
 - **A market may name any whole number of a unit** (`H5`, `M90`), not only cTrader's timeframes.
 - **cTrader's backtester no longer rounds commissions to the cent** (seen 2026-12-23), while the committed online goldens hold rounded ones; for step 7.
+- **cTrader's equity counts the commission of closing too,** at the rate of the opening one, while a position is open (measured 2026-12-23: equity less balance is gross plus twice `Commissions` plus swap). Ours counts only the one paid, so a loss limit or a stop-out acts a little late: with it counted, a total loss closes at cTrader's millisecond. It moves the equity curve of every golden; for step 7.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own. Live, an order that adds may be told `Approved` and then `Denied` (`Snapshot Unsaved`), when that state cannot be saved.
 - The portfolio can read every message; mandates read only those sent to them.

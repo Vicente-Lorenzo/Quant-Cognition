@@ -477,6 +477,7 @@ def _walk_engine_():
     engine = _engine_()
     engine._positions_ = {}
     engine._ask_above_ = engine._ask_below_ = engine._bid_above_ = engine._bid_below_ = None
+    engine._equity_below_ = {}
     return engine
 
 def test_effective_bounds_accurate_is_raw_ask():

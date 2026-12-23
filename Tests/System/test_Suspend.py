@@ -3,10 +3,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from Library.Protocol.Action import SuspendActionAPI
+from Library.Database.Dataframe import np
+from Library.Protocol.Action import ActionID, SuspendActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
+from Library.System.Backtesting import BacktestingAPI
 from Library.System.Realtime import RealtimeAPI
+from Library.Utility.Datetime import datetime_to_epoch
 from Tests.System.test_Portfolio import PassingAPI, _dealt_, quant
 from Tests.System.test_Weight import NOTES, NotingStrategyAPI, SteeringAPI, _run_, _volumes_
 
@@ -79,9 +82,28 @@ def test_a_cancellation_the_broker_refuses_is_asked_again_on_the_next_bar(quant,
     mandate.Suspended = "Weak"
     for bar in ("10:00", "10:00", "11:00", "11:00"):
         monkeypatch.setattr(system, "_last_bar_time_", lambda market, bar=bar: bar)
-        asked.append([action.ActionID.name for action in system._withdrawn_()])
+        asked.append([action.ActionID.name for action in system._withdrawn_()[0]])
         system._underway_.clear()
     assert asked == [["CloseBuyLimitOrder"], [], ["CloseBuyLimitOrder"], []]
+
+def test_a_close_the_broker_refuses_is_asked_again_when_its_product_trades(quant, monkeypatch):
+    """A position that a reached loss limit cannot close is asked for once at each tick of its own product, whatever the others do, until it closes."""
+    asked, send = [], BacktestingAPI.send_action
+    def refusing(engine, action) -> None:
+        """Refuse the first four closes of the second product, as a broker does while its market is closed."""
+        if engine._tag_ is not None and action.ActionID is ActionID.CloseBuyPosition:
+            asked.append((action.Mandate, NOW[0]._now_()))
+            if action.Mandate == "Second" and sum(name == "Second" for name, _ in asked) < 5: return engine._deny_(action, "MarketClosed")
+        send(engine, action)
+    NOW = []
+    monkeypatch.setattr(BacktestingAPI, "send_action", refusing)
+    monkeypatch.setattr(BacktestingAPI, "_wire_", lambda system, engine, wire=BacktestingAPI._wire_: (NOW.append(system), wire(system, engine)))
+    system = _run_(quant, {"First": ("EURUSD", "H1", ("2 Buy 200000",)), "Second": ("USDJPY", "H1", ("2 Buy 1000",))}, limits={"TotalLoss": [0.2, "Close"]})
+    first, second = ([moment for name, moment in asked if name == each] for each in ("First", "Second"))
+    stamps = system._executors_[1]._dataset_.Ticks.Stamps
+    assert _volumes_(system) == [[], []] and len(first) == 1 and len(second) == 5 and second[0] == first[0]
+    later = [datetime_to_epoch(moment) for moment in second[1:]]
+    assert later == stamps[np.searchsorted(stamps, datetime_to_epoch(second[0]), side="right"):][:4].tolist()
 
 def test_an_order_let_through_with_the_suspension_does_not_wait(quant):
     """An order the portfolio approved in the very answer that suspends its mandate leaves, and is taken back as soon as it waits."""

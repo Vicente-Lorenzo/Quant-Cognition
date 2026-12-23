@@ -138,6 +138,7 @@ public enum UpdateID
     Proposals = 92,
     Approved = 93,
     Message = 94,
+    EquityBelowTarget = 95,
 }
 
 public enum ActionID
@@ -214,6 +215,7 @@ public enum ActionID
     Weigh = 69,
     Suspend = 70,
     Resume = 71,
+    EquityBelowTarget = 72,
 }
 
 [System.Flags]

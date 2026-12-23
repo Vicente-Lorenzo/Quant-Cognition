@@ -322,7 +322,6 @@ class RealtimeAPI(SystemAPI):
             self._assemble_()
             self._db_ = self._stack_.enter_context(PostgresDatabaseAPI(database=self._database_))
             if self._deployment_: self._load_deployment_()
-            self._check_limits_()
             self._survey_()
         except Exception:
             if self._transport_ is not None: self._refuse_()
@@ -1044,15 +1043,6 @@ class RealtimeAPI(SystemAPI):
         self._checked_ = now
         try: self._paused_ = DeploymentAPI.load(self._db_, self._deployment_)[1].paused
         except (Exception, SystemExit) as error: self._log_.warning(lambda error=error: f"Deployment Refresh: Failed · {error}")
-
-    def _check_limits_(self) -> None:
-        """Refuses a limit that a live run cannot respect.
-
-        Raises:
-            ValueError: If a loss limit must close, since the system sees the equity once a cycle and not at every tick.
-        """
-        closing = [key for key, limit in self._limits_.items() if isinstance(limit, list)]
-        if closing: raise ValueError(f"Limit {closing[0]}: Refused · Close works only offline, a live run stops new exposure")
 
     def _reach_(self, moment: datetime, patience: float = 60.0) -> None:
         """Waits until the stored ticks of every product are complete up to a moment, which live takes them some seconds.
@@ -1794,7 +1784,7 @@ class RealtimeAPI(SystemAPI):
                 except Exception:
                     self._refuse_()
                     raise
-            actions = [InitActionAPI(ProcessID=os.getpid(), Label=self.label(), Mandates=self._roster_())]
+            actions = [InitActionAPI(ProcessID=os.getpid(), Label=self.label(), Mandates=self._roster_(), Spread=self._limits_.get("Spread"), Age=self._limits_.get("Age"))]
             for mandate in self.mandates:
                 subscribed = int(mandate.Strategy.Subscription)
                 unsubscribed = int(Stream.All) & ~subscribed

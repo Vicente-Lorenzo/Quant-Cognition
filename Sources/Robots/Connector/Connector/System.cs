@@ -318,6 +318,15 @@ public class SystemAPI : IDisposable
         return ms.ToArray();
     }
 
+    /// <summary>Builds the update of an open result that has fallen to where a loss limit acts, without sending it.</summary>
+    /// <param name="mandate">The index of the mandate whose product was ticking.</param>
+    /// <returns>The record.</returns>
+    public byte[] BuildUpdateLoss(byte mandate)
+    {
+        using var ms = Header(UpdateID.EquityBelowTarget, mandate);
+        return ms.ToArray();
+    }
+
     /// <summary>Builds a bar update without sending it.</summary>
     /// <param name="update_id">The kind of bar update.</param>
     /// <param name="mandate">The index of the mandate.</param>

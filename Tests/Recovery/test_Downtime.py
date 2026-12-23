@@ -264,13 +264,13 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         """Reads the broker's next update in place of the cBot's message, whose first byte names it."""
         update_id = _BrokerAPI_.receive_update_id(self)
         # The recovery reads the tape after the tick the strategy went down on; a target that tick reached fires again on the next one
-        while self._mute_ and update_id.name.endswith("Target") and self.now() <= self._fallen_:
+        while self._mute_ and update_id.name.startswith(("Ask", "Bid")) and self.now() <= self._fallen_:
             for _ in range(2 if self._several_ else 1): self._arg_queue_.popleft()
             self._uid_queue_.popleft()
             update_id = _BrokerAPI_.receive_update_id(self)
         if self._mute_ and update_id not in (UpdateID.BarClosed, UpdateID.Complete): self.Missed.append(update_id.name)
         # A target is told once while its answers are refused, until the strategy moves it
-        if self._mute_ and update_id.name.endswith("Target"):
+        if self._mute_ and update_id.name.startswith(("Ask", "Bid")):
             executor, field = self._executors_[self._running_] if self._executors_ else self, self._watched_(update_id.name)
             self._told_[(self._running_ if self._executors_ else 0, update_id.name)] = getattr(executor, field)
             setattr(executor, field, None)
@@ -369,9 +369,11 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         return f"_{name[:3].lower()}_{name[3:].removesuffix('Target').lower()}_"
 
     def _disarm_(self) -> None:
-        """Takes back every price target the broker side watches."""
+        """Takes back every target the broker side watches; a new process has told it of none."""
+        self._aimed_ = {}
         for executor in self._executors_ or [self]:
             executor._ask_above_ = executor._ask_below_ = executor._bid_above_ = executor._bid_below_ = None
+            executor._equity_below_ = {}
             executor._arm_version_ += 1
 
     def _reaching_(self) -> bool:
@@ -776,6 +778,13 @@ def test_the_limits_of_a_mandate_outlive_a_crash(monkeypatch):
     system = _crew_(monkeypatch, [("Fast", "EURUSD", "H1", fast), ("Slow", "EURUSD", "H1", slow)], None, (_at_(9, 11), _at_(9, 13)), mandate_limits=[{"DailyLoss": 0.03}, {"Positions": 1}])
     assert [deal["Volume"] for deal in system.Deals if not deal["Closing"]] == [50000.0, 10000.0, 2000.0, 4000.0]
     assert [name for name in system.Sent if name.startswith("Open")] == [] and system.mandates[0].Book.InitialBalance < 99_970.0 < system.mandates[1].Book.InitialBalance
+
+@pytest.mark.parametrize("limits", [{"limits": {"TotalLoss": [0.2, "Close"]}}, {"mandate_limits": [{"TotalLoss": [0.2, "Close"]}, {}]}], ids=["run", "mandate"])
+def test_a_loss_that_closes_is_watched_again_after_a_crash(monkeypatch, limits):
+    """The broker's side forgets the result it watched for with the process, so a restarted run tells it again and closes at the tick where one that never went down does."""
+    mandates = [("Fast", "EURUSD", "H1", _script_("2 Sell 50000")), ("Slow", "EURUSD", "H1", _script_("2 Buy 1000"))]
+    down, whole = (_crew_(monkeypatch, mandates, None, *downs, **limits) for downs in [((_at_(9, 5), _at_(9, 7)),), ()])
+    assert [deal for deal in down.Deals if deal["Closing"]] and down.Deals == whole.Deals
 
 def test_a_second_crash_before_the_next_bar_forgets_nothing(monkeypatch):
     """A strategy that crashes again before any bar closes since its recovery still replays, at the second restart, the bars it missed."""

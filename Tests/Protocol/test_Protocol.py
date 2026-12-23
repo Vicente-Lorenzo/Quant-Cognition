@@ -1,6 +1,7 @@
 """Tests of the wire protocol: identifiers against the C# enums, action serialization, binary layouts of updates and update construction."""
 import math
 import struct
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from Library.Protocol.Action import (
     CompleteActionAPI,
     DecreaseBuyPositionVolumeActionAPI,
     DecreaseSellPositionVolumeActionAPI,
+    EquityBelowTargetActionAPI,
     IncreaseBuyPositionVolumeActionAPI,
     IncreaseSellPositionVolumeActionAPI,
     InitActionAPI,
@@ -268,9 +270,16 @@ def test_codec_init_round_trip():
     assert pid == 1234
 
 def test_the_handshake_carries_the_run_label_and_the_mandates():
-    """The init action carries the label and the mandates, a line for each."""
-    data = InitActionAPI(ProcessID=1234, Label="9f2c4e", Mandates="|EURUSD|EURUSD M1\nFade|US 500|US 500 H1").serialize()
-    assert BinaryAPI('B', 'i', 's', 's').unpack(data) == (ActionID.Init.value, 1234, "9f2c4e", "|EURUSD|EURUSD M1\nFade|US 500|US 500 H1")
+    """The init action carries the label, the mandates, a line for each, and the widest spread and the oldest quote an order may leave on."""
+    data = InitActionAPI(ProcessID=1234, Label="9f2c4e", Mandates="|EURUSD|EURUSD M1\nFade|US 500|US 500 H1", Spread=1.5).serialize()
+    assert BinaryAPI('B', 'i', 's', 's', 'D', 'D').unpack(data) == (ActionID.Init.value, 1234, "9f2c4e", "|EURUSD|EURUSD M1\nFade|US 500|US 500 H1", 1.5, None)
+
+def test_a_loss_limit_travels_as_the_open_result_that_reaches_it():
+    """The action carries whose result counts, the result and the moment from which it no longer holds; without a limit nothing reaches it."""
+    layout = BinaryAPI('B', 'B', 'd', 'q')
+    data = EquityBelowTargetActionAPI(Alone=True, Result=-250.5, Until=datetime(2023, 1, 3, 23)).serialize()
+    assert layout.unpack(data) == (ActionID.EquityBelowTarget.value, 1, -250.5, 1672786800000)
+    assert layout.unpack(EquityBelowTargetActionAPI().serialize()) == (ActionID.EquityBelowTarget.value, 0, float("-inf"), 0)
 
 def test_a_realtime_run_labels_its_orders_with_its_run_folder():
     """A run's label is its run folder's name, or its instance id without one."""
@@ -366,7 +375,7 @@ def test_every_update_names_the_stream_that_carries_it():
     from Library.Protocol.Action import Stream
     from Library.Protocol.Update import UpdateID
     streams = {update.name: Stream.of(update.name) for update in UpdateID}
-    always = {"Init", "Account", "Security", "Execution", "AskAboveTarget", "AskBelowTarget", "BidAboveTarget", "BidBelowTarget", "Denied", "Exception", "MarginCallTrigger", "Complete", "Shutdown", "Proposals", "Approved", "Message"}
+    always = {"Init", "Account", "Security", "Execution", "AskAboveTarget", "AskBelowTarget", "BidAboveTarget", "BidBelowTarget", "EquityBelowTarget", "Denied", "Exception", "MarginCallTrigger", "Complete", "Shutdown", "Proposals", "Approved", "Message"}
     assert {name for name, stream in streams.items() if stream is None} == always
     assert {name for name, stream in streams.items() if stream is Stream.Trade} == {f"{verb}{side}Position{what}" for side in ("Buy", "Sell") for verb, what in (("Decreased", "Volume"), ("Closed", ""), ("StopLoss", ""), ("TakeProfit", ""), ("MarginCall", ""), ("MarginCallDecreased", "Volume"))}
     assert {name for name, stream in streams.items() if stream is Stream.Position} == {f"{verb}{side}Position{what}" for side in ("Buy", "Sell") for verb, what in (("Opened", ""), ("Increased", "Volume"), ("Modified", "StopLoss"), ("Modified", "TakeProfit"))}

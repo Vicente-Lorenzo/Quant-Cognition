@@ -230,14 +230,20 @@ SCENARIOS = {
     "limit of age": (("10 Buy 10000", "21 Buy 10000", "22 Buy 10000"), {"start": "2023-01-06", "stop": "2023-01-10", "limits": {"Age": [3600.0]}}),
     "limit of requests": (("2 Buy 10000", "2 Buy 10000", "2 Buy 10000", "3 StopLoss P1 50", "3 StopLoss P2 50", "3 StopLoss P1 60", "3 Close P1", "3 Close P2"), {"limits": {"Requests": [2]}}),
     "daily loss": (("2 Sell 100000", "30 Buy 10000", "30 Close P1", "60 Buy 10000"), {"limits": {"DailyLoss": [2.0], "Zone": ["Europe/Prague"]}}),
-    "total loss": (("2 Sell 100000", "60 Buy 10000", "60 Close P1", "80 Buy 10000"), {"limits": {"TotalLoss": [2.0], "StartBalance": [9900.0]}})}
+    "total loss": (("2 Sell 100000", "60 Buy 10000", "60 Close P1", "80 Buy 10000"), {"limits": {"TotalLoss": [2.0], "StartBalance": [9900.0]}}),
+    "total loss that closes": (("2 Sell 100000", "3 Buy 10000 Stop 200", "4 BuyLimit 10000 300", "5 SellStop 10000 300", "80 Buy 10000"), {"limits": {"TotalLoss": [2.0, "Close"]}}),
+    "daily loss that closes": (("2 Sell 100000", "30 Sell 100000", "50 Sell 100000", "60 BuyLimit 10000 400", "70 Sell 100000"), {"ticker": "EURUSD,GBPUSD", "limits": {"DailyLoss": [1.0, "Close"], "Zone": ["Europe/Prague"]}}),
+    "a loss that closes answered": (("2 Sell 100000", "2 Buy 20000"), {"strategy": _replying_(ClosedSellPosition="Buy 10000", ClosedBuyPosition="Close P1", Denied="Sell 5000"), "limits": {"TotalLoss": [2.0, "Close"]}}),
+    "a mandate's loss that closes": (("2 Sell 100000", "4 SellStop 10000 300", "60 Sell 20000", "80 Buy 10000"), {"ticker": "EURUSD,USDJPY", "own": [{"TotalLoss": [1.5, "Close"]}, {"DailyLoss": 0.5}]}),
+    "losses of the run and of a mandate": (("2 Sell 100000", "30 Sell 50000", "60 Buy 10000"), {"ticker": "EURUSD,GBPUSD", "own": [{"DailyLoss": [0.6, "Close"]}, {}], "limits": {"TotalLoss": [2.5, "Close"], "DailyLoss": [1.5]}})}
 
 # What stands in one engine alone, or is no answer to a strategy, with the reason
 APART = {
     "update": {
         "Init": "It starts the run before any machine hears",
         "Exception": "The Connector failed at an action, which the simulated broker never does",
-        "Complete": "It ends a cycle and tells nothing"},
+        "Complete": "It ends a cycle and tells nothing",
+        "EquityBelowTarget": "The run's own loss limits act on it; the strategies hear of what they close"},
     "action": {
         "Init": "It starts the run before any machine speaks",
         "Execution": "The live engine has warmed up; the backtest starts warm",
@@ -351,11 +357,11 @@ def _traced_(label: str, live: bool) -> tuple:
     with pytest.MonkeyPatch.context() as patch:
         notes.listen(patch)
         patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _BalancingAPI_, _HaltingAPI_))
-        if live: system = _run_(patch, given["strategy"], parameters, given["start"], given["stop"], ticker=given["ticker"], timeframe=given["timeframe"], account=given["account"])
+        if live: system = _run_(patch, given["strategy"], parameters, given["start"], given["stop"], ticker=given["ticker"], timeframe=given["timeframe"], account=given["account"], mandate_limits=given.get("own", MISSING))
         else:
             with PostgresDatabaseAPI(database="Quant") as db:
                 securities, chart = [SecurityAPI(Provider="Spotware", Ticker=each, db=db, autoload=True) for each in given["ticker"].split(",")], TimeframeAPI(UID=given["timeframe"], db=db, autoload=True)
-            system = BacktestingAPI(strategy=given["strategy"], security=securities if len(securities) > 1 else securities[0], timeframe=chart, resolution=MISSING, start=given["start"], stop=given["stop"], account=given["account"], parameters=Parameter(parameters, "Mirror.yml"), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False)
+            system = BacktestingAPI(strategy=given["strategy"], security=securities if len(securities) > 1 else securities[0], timeframe=chart, resolution=MISSING, start=given["start"], stop=given["stop"], account=given["account"], parameters=Parameter(parameters, "Mirror.yml"), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), mandate_limits=given.get("own", MISSING), report=False, export=False)
             with system: system.run()
     books = [mandate.Book for mandate in system.mandates]
     held, closed = [(len(book.BuyPositions), len(book.SellPositions), len(book.BuyOrders), len(book.SellOrders)) for book in books], [[notes.figures(trade, "NetPnL") for trade in book.BuyTrades + book.SellTrades] for book in books]
@@ -395,9 +401,10 @@ def _random_(seed: int) -> tuple:
     events = ("OpenedBuyPosition", "OpenedSellPosition", "Denied", "StopLossBuyPosition", "StopLossSellPosition", "TakeProfitBuyPosition", "FilledBuyLimitOrder", "FilledSellStopOrder", "ExpiredBuyLimitOrder", "ModifiedBuyPositionStopLoss")
     limits = {"Positions": source.randint(1, 4), "Exposure": source.choice([150.0, 400.0, 900.0]), "Margin": source.choice([5.0, 15.0, 40.0]), "TotalLoss": source.choice([1.0, 3.0]), "DailyLoss": source.choice([0.5, 2.0])}
     steps = tuple(f"{bar} {_order_(source, True)}" for bar in sorted(source.randint(1, 60) for _ in range(source.randint(2, 9))))
+    closing = source.random() < 0.5
     return steps, {
         "strategy": _replying_(**{event: _order_(source, False) for event in source.sample(events, source.randint(0, 4))}),
-        "limits": {name: [limit] for name, limit in limits.items() if source.random() < 0.35},
+        "limits": {name: [limit, "Close"] if closing and name.endswith("Loss") else [limit] for name, limit in limits.items() if source.random() < 0.35},
         "ticker": source.choice(["EURUSD", "USDJPY", "EURUSD,USDJPY", "EURUSD,GBPUSD"]),
         "account": (source.choice(["USD", "EUR"]), 10000.0, 30.0, None, source.choice(["Hedged", "Netted"]))}
 
@@ -408,6 +415,14 @@ def test_both_engines_give_the_same_answers_to_a_random_script(monkeypatch, seed
     (told, *rest), (told_live, *rest_live) = _traced_(f"random {seed}", False), _traced_(f"random {seed}", True)
     for place, (offline, live) in enumerate(zip(told, told_live)): assert offline == live, f"Update {place} differs"
     assert len(told) == len(told_live) and rest == rest_live
+
+@pytest.mark.parametrize("label, count", [("total loss that closes", 4), ("daily loss that closes", 6), ("a mandate's loss that closes", 2)])
+def test_a_loss_that_closes_is_met_by_the_runs_own_orders(label, count):
+    """The broker side only tells that the result has fallen to the level it was given; the run cancels and closes by actions of its own, which its record holds."""
+    for live in (False, True):
+        _, sent, ended = _traced_(label, live)
+        asked = [(each[2], each[9]) for each in ended[-1] if each[9] == "Loss Limit Reached"]
+        assert "EquityBelowTarget" in sent and len(asked) >= count and {name for name, _ in asked} >= {"CloseSellPosition"}, live
 
 def test_every_setting_of_a_deployment_is_one_of_the_backtest():
     """A setting that only a deployment takes stands in `APART` with its reason, both take the file of several strategies, and some scenario uses every limit there is."""

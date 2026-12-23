@@ -123,6 +123,7 @@ class UpdateID(EnumerationAPI):
     Proposals = 92
     Approved = 93
     Message = 94
+    EquityBelowTarget = 95
 
 @dataclass(slots=True)
 class UpdateAPI(DataclassAPI):

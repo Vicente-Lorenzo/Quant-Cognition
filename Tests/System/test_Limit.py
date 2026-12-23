@@ -17,6 +17,7 @@ from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Market.Tape import TapeAPI
+from Library.Market.Tick import TickAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System import BacktestingAPI
 from Library.System.Limit import LimitAPI, StandingAPI, AdditionAPI
@@ -550,13 +551,6 @@ def test_a_loss_limit_says_whether_it_closes_in_the_file_and_in_its_flag():
     assert LimitAPI.collect(None, Parameter({"TotalLoss": [10.0, "Close"], "DailyLoss": [3.0, "Stop"]}, "Limit.yml")) == {"DailyLoss": 3.0, "TotalLoss": [10.0, "Close"]}
     with pytest.raises(ValueError, match="TotalLoss.*Shut"): LimitAPI.collect(None, Parameter({"TotalLoss": [10.0, "Shut"]}, "Limit.yml"))
 
-def test_closing_is_refused_live_by_name():
-    """A live run refuses at its start a limit that must close, since a late close would not respect it."""
-    engine = SimpleNamespace(_limits_={"Positions": 2, "TotalLoss": [10.0, "Close"]})
-    with pytest.raises(ValueError, match="TotalLoss"): RealtimeAPI._check_limits_(engine)
-    engine._limits_ = {"TotalLoss": 10.0, "DailyLoss": 3.0}
-    RealtimeAPI._check_limits_(engine)
-
 def _costless_() -> dict:
     """Return the engine arguments that charge nothing, so the equity follows the prices alone."""
     return {"commission": (CommissionType.Points, 0.0), "swap": (SwapType.Points, 0.0, 0.0)}
@@ -659,6 +653,30 @@ def test_the_quote_is_the_last_one_the_run_has_seen(market):
     for limit, count in ((spread + 0.01, 1), (spread - 0.01, 0)):
         system, refused = _backtest_(market, "2 Buy 10000", section={"Spread": [limit]}, **_costless_())
         assert len(system.book.BuyPositions) == count and len(refused) == 1 - count
+
+@pytest.mark.parametrize("steps, limit, kind, refused, volumes", [
+    (("6 Buy 10000",), 0.35, "Hedged", [("OpenBuyPosition", "Spread 0.5 above 0.35")], []),
+    (("12 Buy 10000",), 0.3, "Hedged", [("OpenBuyPosition", "Spread 0.4 above 0.3")], []),
+    (("6 Buy 10000", "12 Buy 20000"), 0.55, "Hedged", [], [10000.0, 20000.0]),
+    (("2 Buy 10000", "6 BuyLimit 10000 5"), 0.35, "Hedged", [("OpenBuyLimitOrder", "Spread 0.5 above 0.35")], [10000.0]),
+    (("2 Buy 10000", "6 Increase P1 20000", "6 Decrease P1 5000"), 0.35, "Hedged", [("IncreaseBuyPositionVolume", "Spread 0.5 above 0.35")], [5000.0]),
+    (("2 Buy 10000", "6 Sell 10000"), 0.35, "Netted", [], []),
+    (("2 Buy 10000", "6 Sell 20000"), 0.35, "Netted", [("OpenSellPosition", "Spread 0.5 above 0.35")], [10000.0])],
+    ids=["leaving", "decided", "both", "waiting", "volume", "netted-exit", "netted-turn"])
+def test_an_order_is_judged_again_on_the_quote_it_leaves_on(market, steps, limit, kind, refused, volumes):
+    """The hour from six ends at a spread of 0.2 and the next opens at 0.5, the one from twelve the other way round: an order that raises exposure needs both within the limit, and an exit neither."""
+    system, told = _backtest_(market, *steps, section={"Spread": [limit]}, account=("USD", 10000.0, 100.0, None, kind), **_costless_())
+    assert told == refused and [position.Volume for position in (*system.book.BuyPositions, *system.book.SellPositions)] == volumes and not system.book.BuyOrders
+
+def test_the_quote_of_a_quiet_product_ages(market):
+    """An order for a product that is not the one ticking leaves on its last quote, as old as the time since its tick, at the spread that quote had."""
+    engine, now = object.__new__(BacktestingAPI), datetime(2023, 1, 3, 10)
+    engine._tick_, engine._raw_, engine._walked_ = TickAPI(Security=market["EURUSD"], Timestamp=now, Ask=1.05012, Bid=1.05), None, None
+    engine._contract_, stamp = market["EURUSD"].Contract, datetime_to_epoch(now)
+    engine._span_ = lambda bar: (np.array([stamp - 9000, stamp - 2500, stamp + 40]), None, None)
+    assert engine._leaving_() == (pytest.approx(1.2), 2.5)
+    engine._span_ = lambda bar: (np.array([stamp - 2500, stamp]), None, None)
+    assert engine._leaving_()[1] == 0.0
 
 def test_a_loss_limit_adds_up_the_securities_at_one_instant(market):
     """A buy and a sell on two related securities lose together late; no hour closes the run earlier because one of them was priced before the other."""

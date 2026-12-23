@@ -38,7 +38,7 @@ from Library.Book.Sizing import calculate_normalized_volume
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_mandate_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
 import Library.Protocol.Action as Actions
-from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI, ShutdownActionAPI, Stream
+from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, EquityBelowTargetActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI, ShutdownActionAPI, Stream
 from Library.Protocol.Update import (
     UpdateID,
     CompleteUpdateAPI,
@@ -296,6 +296,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._underway_: list[UnderwayAPI] = []
         self._halting_: bool = True
         self._withdrawing_: dict = {}
+        self._aimed_: dict = {}
         self._decisions_: Union[RecordAPI, None] = None
         self._refused_: list = []
         self._answered_: tuple = ()
@@ -1535,6 +1536,9 @@ class SystemAPI(ServiceAPI, ABC):
                     actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.BidBelowTarget:
                     actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
+                case UpdateID.EquityBelowTarget:
+                    # The limits follow the equity at the end of every cycle; what the broker refused to close or cancel here is asked for again, now that its product trades
+                    self._withdrawing_ = {key: bar for key, bar in self._withdrawing_.items() if key[0] != self._mandate_}
                 case UpdateID.OpenedBuyPosition:
                     actions += engine.perform(update_id, OpenedBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.OpenedSellPosition:
@@ -2163,7 +2167,10 @@ class SystemAPI(ServiceAPI, ABC):
                 actions, spoken = self._apart_(self._review_(engine, actions))
                 messages = messages + spoken
         allowed = self._limited_(actions)
-        if self._halting_ and self._acting_(): allowed = [*self._withdrawn_(), *allowed]
+        if self._halting_ and self._acting_():
+            cancels, closes = self._withdrawn_()
+            # The waiting orders go first, so none fills while the positions close
+            allowed = [*cancels, *allowed, *closes]
         return allowed, messages
 
     def _waited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
@@ -2266,8 +2273,8 @@ class SystemAPI(ServiceAPI, ABC):
                 outlook.add(part)
         return kept
 
-    def _withdrawn_(self) -> list[ActionAPI]:
-        """Takes back the waiting orders of the mandates that may open nothing: those the portfolio suspended, and those a reached loss limit holds back.
+    def _withdrawn_(self) -> tuple[list[ActionAPI], list[ActionAPI]]:
+        """Takes back the waiting orders of the mandates that may open nothing, those the portfolio suspended and those a reached loss limit holds back, and closes what a limit that closes leaves held.
 
         It looks on every cycle while there is such a mandate, since an order let through before may only start to wait later. An order that still waits on its mandate's next bar, as when the broker refused, is asked for again.
         One that is already on its way out is left alone.
@@ -2277,19 +2284,44 @@ class SystemAPI(ServiceAPI, ABC):
         """
         halted = [mandate for mandate in self.mandates if mandate.Suspended is not None or mandate.Limit.Reached or self._limit_.Reached]
         self._halting_, now = bool(halted), self._now_()
-        waiting = {(mandate.Index, order.UID): (mandate, order) for mandate in halted for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)}
-        asked = {(order.Mandate, order.Action.OrderID) for order in self._underway_ if order.Action.ActionID.name.startswith("Close") and order.Action.ActionID.name.endswith("Order")}
-        self._withdrawing_, before, actions = {key: self._last_bar_time_(mandate.Market) for key, (mandate, _) in waiting.items()}, self._withdrawing_, []
-        for key, (mandate, order) in waiting.items():
-            if key in asked or (key in before and before[key] == self._withdrawing_[key]): continue
-            cancel = getattr(Actions, f"Close{'Buy' if order.IsBuy else 'Sell'}{order.OrderType.name}OrderActionAPI")
-            actions.append(cancel(OrderID=order.UID, Mandate=mandate.Name, Security=mandate.Ticker, Own=True))
-            if mandate.Suspended is None: self._note_(actions[-1:], "Limits", "Loss Limit Reached")
-            else: self._note_(actions[-1:], "Portfolio", " · ".join(filter(None, ("Suspended", mandate.Suspended))))
-            self._limit_.count(now)
-            mandate.Limit.count(now)
-            self._await_(actions[-1], None, False, False)
-        return actions
+        subject = lambda index, action: (index, action.ActionID, getattr(action, "OrderID", None), getattr(action, "PositionID", None))
+        asked, before, self._withdrawing_, cancels, closes = {subject(order.Mandate, order.Action) for order in self._underway_}, self._withdrawing_, {}, [], []
+        for mandate in halted:
+            named = {"Mandate": mandate.Name, "Security": mandate.Ticker, "Own": True}
+            wanted = [getattr(Actions, f"Close{'Buy' if order.IsBuy else 'Sell'}{order.OrderType.name}OrderActionAPI")(OrderID=order.UID, **named) for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)]
+            if mandate.Limit.Closing or self._limit_.Closing:
+                wanted += [CloseBuyPositionActionAPI(PositionID=position.UID, **named) for position in mandate.Book.BuyPositions]
+                wanted += [CloseSellPositionActionAPI(PositionID=position.UID, **named) for position in mandate.Book.SellPositions]
+            for action in wanted:
+                key = subject(mandate.Index, action)
+                self._withdrawing_[key] = self._last_bar_time_(mandate.Market)
+                if key in asked or (key in before and before[key] == self._withdrawing_[key]): continue
+                (closes if "Position" in action.ActionID.name else cancels).append(action)
+                if mandate.Limit.Reached or self._limit_.Reached: self._note_([action], "Limits", "Loss Limit Reached")
+                else: self._note_([action], "Portfolio", " · ".join(filter(None, ("Suspended", mandate.Suspended))))
+                self._limit_.count(now)
+                mandate.Limit.count(now)
+                self._await_(action, None, False, False)
+        return cancels, closes
+
+    def _aims_(self) -> list[ActionAPI]:
+        """Tells the broker side the open results at which the loss limits act and when their day ends, those that changed since it was last told, so it can compare them at every tick.
+
+        Once a limit of the account closes, each mandate gets a target of its own that is always reached, so what the broker refuses to close is asked for again only while its product trades.
+
+        Returns:
+            The targets to arm.
+        """
+        targets = []
+        for mandate in (None, *self.mandates):
+            limit, balance = (self._limit_, self.account.Balance) if mandate is None else (mandate.Limit, mandate.Book.Balance)
+            level = limit.level() if not self._limit_.Closing else None if mandate is None else math.inf
+            target, place = (-math.inf if level is None else level - balance, limit.roll()), None if mandate is None else mandate.Index
+            if self._aimed_.get(place, (-math.inf, None)) == target: continue
+            self._aimed_[place] = target
+            named = {} if mandate is None else {"Alone": True, "Mandate": mandate.Name, "Security": mandate.Ticker}
+            targets.append(EquityBelowTargetActionAPI(Result=target[0], Until=target[1], **named))
+        return targets
 
     def _weighted_(self, actions: list[ActionAPI], waited: Sequence[ActionAPI] = ()) -> list[ActionAPI]:
         """Multiplies what the mandates open by their weights, down to the volume step; the portfolio's own orders and what only closes go as they were given.
@@ -2694,6 +2726,9 @@ class SystemAPI(ServiceAPI, ABC):
                 self._note_([action])
                 self._decisions_.send(action, self._mandate_at_(action).Index)
             self.send_action(action)
+        for target in self._aims_() if self._limiting_ and self._acting_() and not terminated else ():
+            self._log_.debug(lambda target=target: self._action_line_(target))
+            self.send_action(target)
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())
 
     def _wire_(self, engine: DispatcherAPI) -> None:
@@ -2992,7 +3027,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
         self._limit_, self._underway_ = LimitAPI(self._limits_), []
-        self._halting_, self._withdrawing_ = True, {}
+        self._halting_, self._withdrawing_, self._aimed_ = True, {}, {}
         # A mandate's day begins when the account's does, and its losses count from the same balance
         shared = {key: self._limits_[key] for key in ("Zone", "StartBalance") if key in self._limits_}
         for mandate, own in zip(self.mandates, self._mandate_limits_): mandate.Limit = LimitAPI({**shared, **own})

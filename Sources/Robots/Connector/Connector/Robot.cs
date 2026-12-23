@@ -129,6 +129,8 @@ public class RobotAPI : IDisposable
         public double LastAsk { get; set; } = double.NaN;
         /// <summary>Bid of the previous tick, used to compute the tick volume.</summary>
         public double LastBid { get; set; } = double.NaN;
+        /// <summary>Server time of the previous tick, or of the start when none came yet.</summary>
+        public DateTime LastTime { get; set; }
         /// <summary>Feeds of the symbol, one for each timeframe.</summary>
         public List<Feed> Feeds { get; } = new List<Feed>();
         /// <summary>Mandates concerned by the symbol, in the order they are told: those that only read it, then those that trade it, each in the run's order.</summary>
@@ -137,6 +139,15 @@ public class RobotAPI : IDisposable
         public bool Together { get; set; }
         /// <summary>Bar records waiting for the tick, each with the mandate it goes to.</summary>
         public List<(Mandate Mandate, byte[] Record)> Waiting { get; } = new List<(Mandate Mandate, byte[] Record)>();
+    }
+
+    /// <summary>Open result at which a loss limit of the run or of one mandate acts, armed by Python.</summary>
+    private class LossTarget
+    {
+        /// <summary>Result at or below which Python is told; minus infinity is never reached and infinity always.</summary>
+        public double Result { get; set; } = double.NegativeInfinity;
+        /// <summary>End of the day of a daily loss, from which Python is told whatever the result, or null without one.</summary>
+        public DateTime? Until { get; set; }
     }
 
     /// <summary>One strategy of the run on the product it trades, with the markets it hears, its streams and its price targets. The portfolio's own markets stand as one more, without a product.</summary>
@@ -160,6 +171,8 @@ public class RobotAPI : IDisposable
         public double? BidAboveTarget { get; set; }
         /// <summary>Price at or below which the bid raises an update, or null when not armed.</summary>
         public double? BidBelowTarget { get; set; }
+        /// <summary>Its own open result at which a loss limit acts.</summary>
+        public LossTarget Loss { get; } = new LossTarget();
 
         /// <summary>Whether the mandate is subscribed to a stream.</summary>
         /// <param name="stream">The stream.</param>
@@ -221,6 +234,12 @@ public class RobotAPI : IDisposable
     private readonly List<double> _armed_ = new();
     /// <summary>Mode of the Python system that matches the cBot running mode.</summary>
     private readonly SystemMode _system_mode_;
+    /// <summary>Open result of the whole run at which a loss limit acts.</summary>
+    private readonly LossTarget _loss_ = new LossTarget();
+    /// <summary>Widest spread in pips at which an order that raises exposure may leave, or null.</summary>
+    private double? _widest_;
+    /// <summary>Oldest quote in seconds at which one may leave, or null.</summary>
+    private double? _oldest_;
 
     /// <summary>Last reported state of the positions of this run, by position identifier.</summary>
     private readonly Dictionary<int, LastPositionData> _positions_;
@@ -383,7 +402,8 @@ public class RobotAPI : IDisposable
             AskBaseConversion = base_conversions.Ask,
             BidBaseConversion = base_conversions.Bid,
             AskQuoteConversion = quote_conversions.Ask,
-            BidQuoteConversion = quote_conversions.Bid
+            BidQuoteConversion = quote_conversions.Bid,
+            LastTime = _robot_.Server.Time
         };
         _products_[name] = product;
         symbol.Tick += args => OnTick(product);
@@ -717,6 +737,7 @@ public class RobotAPI : IDisposable
                 }
             }
             if (tick == null || mandate.Product != product) continue;
+            CheckLosses(shared, mandate);
             if (mandate.Hears(Stream.Tick)) Send(shared, UpdateID.Tick, mandate, tick);
             if (mandate.AskAboveTarget != null && tick.Ask >= mandate.AskAboveTarget) Send(shared, UpdateID.AskAboveTarget, mandate, tick);
             if (mandate.AskBelowTarget != null && tick.Ask <= mandate.AskBelowTarget) Send(shared, UpdateID.AskBelowTarget, mandate, tick);
@@ -724,6 +745,24 @@ public class RobotAPI : IDisposable
             if (mandate.BidBelowTarget != null && tick.Bid <= mandate.BidBelowTarget) Send(shared, UpdateID.BidBelowTarget, mandate, tick);
         }
         if (shared.Count > 0) EmitBatch(shared);
+    }
+
+    /// <summary>Tells Python, at a tick of a mandate that holds something, that the open result has fallen to where a loss limit acts, or that the limit's day has ended: the run's first, then the mandate's own.</summary>
+    /// <param name="shared">The portfolio's records that still wait for a batch, which are taken.</param>
+    /// <param name="mandate">The mandate.</param>
+    private void CheckLosses(List<byte[]> shared, Mandate mandate)
+    {
+        foreach (var target in new[] { _loss_, mandate.Loss })
+        {
+            if (double.IsNegativeInfinity(target.Result) && target.Until == null) continue;
+            // Looked up for each target, since the answer to the run's may have closed what the mandate held
+            var positions = FindPositions();
+            var own = positions.Where(position => MandateOf(position.SymbolName, position.Comment) == mandate).ToList();
+            if (own.Count == 0 && !_robot_.PendingOrders.Any(order => IsOrderFromRobot(order) && MandateOf(order.SymbolName, order.Comment) == mandate)) return;
+            var result = (target == _loss_ ? positions : own.AsEnumerable()).Sum(position => position.NetProfit);
+            if (result > target.Result && !(_robot_.Server.Time >= target.Until)) continue;
+            Send(shared, new List<byte[]> { _system_.BuildUpdateLoss(mandate.Index) });
+        }
     }
 
     /// <summary>Sends the records of a mandate, with those of the portfolio that still wait for a batch.</summary>
@@ -1287,6 +1326,7 @@ public class RobotAPI : IDisposable
         var tick = CurrentTick(product);
         product.LastAsk = tick.Ask;
         product.LastBid = tick.Bid;
+        product.LastTime = tick.Timestamp;
         foreach (var feed in product.Feeds)
         {
             if (feed.Bars == null) feed.Bar.Open(tick.Timestamp, tick);
@@ -1459,9 +1499,71 @@ public class RobotAPI : IDisposable
     /// <param name="result">The result of the trade operation, or null.</param>
     private void Deny(Mandate mandate, ActionID action_id, TradeResult result)
     {
-        if (result == null || result.IsSuccessful) return;
-        _log_.Warning($"Execution Operation: Denied · {action_id} · {mandate.Name} · {result.Error}");
-        _denied_.Add(_system_.BuildUpdateDenied(mandate.Index, action_id, result.Error.ToString()));
+        if (result != null && !result.IsSuccessful) Deny(mandate, action_id, result.Error.ToString());
+    }
+
+    /// <summary>Queues a denial record for Python.</summary>
+    /// <param name="mandate">The mandate of the action.</param>
+    /// <param name="action_id">The action.</param>
+    /// <param name="reason">The reason.</param>
+    private void Deny(Mandate mandate, ActionID action_id, string reason)
+    {
+        _log_.Warning($"Execution Operation: Denied · {action_id} · {mandate.Name} · {reason}");
+        _denied_.Add(_system_.BuildUpdateDenied(mandate.Index, action_id, reason));
+    }
+
+    /// <summary>Whether an action raises what the mandate holds at this moment: it opens, or sets a volume above the one held.</summary>
+    /// <param name="mandate">The mandate.</param>
+    /// <param name="action_id">The action.</param>
+    /// <param name="data">The record.</param>
+    /// <returns>True when it raises exposure.</returns>
+    private bool Raises(Mandate mandate, ActionID action_id, byte[] data)
+    {
+        switch (action_id)
+        {
+            case ActionID.OpenBuyPosition:
+            case ActionID.OpenSellPosition:
+                if (_system_mode_ != SystemMode.Live || _robot_.Account.AccountType != AccountType.Netted) return true;
+                // Against the position a netted account holds, only what goes beyond it is new
+                int offset = 2;
+                ReadString(data, ref offset);
+                var side = action_id == ActionID.OpenBuyPosition ? TradeType.Buy : TradeType.Sell;
+                return FindPositions().Where(position => position.SymbolName == mandate.Product.Symbol.Name && position.TradeType != side).Sum(position => position.VolumeInUnits) < ReadDouble(data, offset);
+            case ActionID.OpenBuyStopOrder:
+            case ActionID.OpenSellStopOrder:
+            case ActionID.OpenBuyLimitOrder:
+            case ActionID.OpenSellLimitOrder:
+            case ActionID.OpenBuyStopLimitOrder:
+            case ActionID.OpenSellStopLimitOrder:
+                return true;
+            case ActionID.IncreaseBuyPositionVolume:
+            case ActionID.IncreaseSellPositionVolume:
+            case ActionID.ModifyBuyPositionVolume:
+            case ActionID.ModifySellPositionVolume:
+                return ReadDouble(data, 6) > (FindPosition(ReadInt32(data, 2))?.VolumeInUnits ?? double.MaxValue);
+            case ActionID.ModifyBuyStopOrderVolume:
+            case ActionID.ModifySellStopOrderVolume:
+            case ActionID.ModifyBuyLimitOrderVolume:
+            case ActionID.ModifySellLimitOrderVolume:
+            case ActionID.ModifyBuyStopLimitOrderVolume:
+            case ActionID.ModifySellStopLimitOrderVolume:
+                return ReadDouble(data, 6) > (FindOrder(ReadInt32(data, 2))?.VolumeInUnits ?? double.MaxValue);
+            default: return false;
+        }
+    }
+
+    /// <summary>Checks the quote an order is about to leave on, which may have changed since Python decided it.</summary>
+    /// <param name="product">The product.</param>
+    /// <returns>The reason it may not leave, as Python words it, or null.</returns>
+    private string Worsened(Product product)
+    {
+        var symbol = product.Symbol;
+        // A bar event comes before the tick that raised it, whose price is already here
+        var fresh = !double.IsNaN(product.LastAsk) && (symbol.Ask != product.LastAsk || symbol.Bid != product.LastBid);
+        var age = fresh ? 0.0 : (_robot_.Server.Time - product.LastTime).TotalSeconds;
+        if (age > _oldest_) return FormattableString.Invariant($"Quote Age {age:F0}s above {_oldest_}s");
+        var spread = (symbol.Ask - symbol.Bid) / symbol.PipSize;
+        return spread > _widest_ + 1e-6 ? FormattableString.Invariant($"Spread {spread:G3} above {_widest_}") : null;
     }
 
     /// <summary>Reads the optional string at the end of an action, which is the reference.</summary>
@@ -1690,6 +1792,11 @@ public class RobotAPI : IDisposable
             }
             var mandate = _mandates_.Count > 0 ? _mandates_[data[1]] : null;
             if (action_id != ActionID.Complete) _actions_received_++;
+            if ((_widest_ != null || _oldest_ != null) && Raises(mandate, action_id, data) && Worsened(mandate.Product) is string reason)
+            {
+                Deny(mandate, action_id, reason);
+                continue;
+            }
             switch (action_id)
             {
                 case ActionID.Complete: _again_ = data.Length > 2 && data[2] != 0; break;
@@ -1709,6 +1816,8 @@ public class RobotAPI : IDisposable
                         _handshaken_ = false;
                         return;
                     }
+                    _widest_ = NullIfNan(ReadDouble(data, label_offset));
+                    _oldest_ = NullIfNan(ReadDouble(data, label_offset + 8));
                     _log_.Debug($"Handshake Operation: Completed (pid {python_pid} · label {_label_})");
                     Adopt();
                     try { _system_.Watchdog(Process.GetProcessById(python_pid)); }
@@ -1816,6 +1925,11 @@ public class RobotAPI : IDisposable
                 case ActionID.AskBelowTarget: mandate.AskBelowTarget = NullIfNan(ReadDouble(data, 2)); break;
                 case ActionID.BidAboveTarget: mandate.BidAboveTarget = NullIfNan(ReadDouble(data, 2)); break;
                 case ActionID.BidBelowTarget: mandate.BidBelowTarget = NullIfNan(ReadDouble(data, 2)); break;
+                case ActionID.EquityBelowTarget:
+                    var target = data[2] != 0 ? mandate.Loss : _loss_;
+                    target.Result = ReadDouble(data, 3);
+                    target.Until = ReadExpiry(data, 11);
+                    break;
                 default: _log_.Exception($"Receive Operation: Failed · Invalid Action ID {action_id}"); throw new ArgumentOutOfRangeException();
             }
         } while (action_id != ActionID.Complete && action_id != ActionID.Shutdown);

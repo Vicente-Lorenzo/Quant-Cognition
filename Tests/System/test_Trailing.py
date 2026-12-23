@@ -24,6 +24,7 @@ def _trailing_(direction: Direction, ask: float, bid: float, pips: float):
     """
     engine = _hedging_()
     engine._ask_above_ = engine._ask_below_ = engine._bid_above_ = engine._bid_below_ = None
+    engine._equity_below_ = {}
     engine._tick_ = _Tick_(ask, bid, datetime(2024, 1, 1, 12, 0))
     builder = OpenBuyPositionActionAPI if direction == Direction.Buy else OpenSellPositionActionAPI
     engine._emit_open_(builder(PositionType=PositionType.Normal, Volume=10_000.0, StopLoss=pips, TakeProfit=None, Trailing=True), direction)

@@ -29,6 +29,7 @@ def _book_(equity: float = 1_000_000.0):
     engine._synth_tick_ = lambda timestamp, ask, bid, raw_ask, raw_bid: _Tick_(ask, bid, timestamp)
     engine._cut_ = lambda stamp: None
     engine._ask_above_ = engine._ask_below_ = engine._bid_above_ = engine._bid_below_ = None
+    engine._equity_below_ = {}
     return engine
 
 def _place_(engine, action) -> int:

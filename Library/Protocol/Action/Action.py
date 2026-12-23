@@ -1,9 +1,11 @@
 """The base of every command Python sends to the C# Connector, its identifiers and the commands that carry no order.
 
 `ActionID` numbers every command on the wire (mirrored to C#); `ActionAPI` serializes a command and converts it to and from a plain record;
-the concrete commands here are lifecycle (`Init`, `Execution`, `Complete`, `Shutdown`), price targets and stream subscriptions.
+the concrete commands here are lifecycle (`Init`, `Execution`, `Complete`, `Shutdown`), price and equity targets and stream subscriptions.
 """
 from __future__ import annotations
+
+import math
 
 from enum import Enum, IntFlag
 from datetime import datetime
@@ -13,6 +15,7 @@ from dataclasses import dataclass, field, fields
 from Library.Market.Price import Direction
 from Library.Protocol.Binary import BinaryAPI
 from Library.Database.Dataclass import DataclassAPI
+from Library.Utility.Datetime import datetime_to_epoch
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Typing import MISSING, cast
 
@@ -91,6 +94,7 @@ class ActionID(EnumerationAPI):
     Weigh = 69
     Suspend = 70
     Resume = 71
+    EquityBelowTarget = 72
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
@@ -246,17 +250,21 @@ class InitActionAPI(ActionAPI):
         Label: The run's label.
         Mandates: A line for each mandate, its parts joined by `|`: its name when that is not its product's, the product, then a product and a timeframe for each market.
             The portfolio's own markets are a last line without a name and a product.
+        Spread: The widest spread, in pips, at which an order that raises exposure may leave, or `None`.
+        Age: The oldest quote, in seconds, at which one may leave, or `None`.
     """
 
     ActionID: ClassVar[ActionID] = ActionID.Init
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's', 's')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's', 's', 'D', 'D')
     ProcessID: int
     Label: str
     Mandates: str
+    Spread: Union[float, None] = None
+    Age: Union[float, None] = None
 
     def serialize(self) -> bytes:
-        """Packs the action number, process id, label and mandates."""
-        return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label, self.Mandates)
+        """Packs the action number, process id, label, mandates and the limits of the quote."""
+        return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label, self.Mandates, self.Spread, self.Age)
 
 @dataclass(slots=True)
 class ExecutionActionAPI(_EmptyActionAPI_):
@@ -326,6 +334,28 @@ class BidBelowTargetActionAPI(_BidTargetActionAPI_):
 
     ActionID: ClassVar[ActionID] = ActionID.BidBelowTarget
 
+@dataclass(slots=True)
+class EquityBelowTargetActionAPI(ActionAPI):
+    """Action that signals, at a tick of a mandate that holds something, when the open result falls to the level at which a loss limit acts. The run arms it itself, never a strategy.
+
+    The level is told as an open result and not as an equity, so what others do on the account moves nothing.
+
+    Attributes:
+        Alone: Whether the result is that of its mandate alone, instead of the whole run's.
+        Result: The open result, in the account's currency; minus infinity is never reached and infinity always.
+        Until: When the day of a daily loss ends, naive and in UTC, from which it signals whatever the result; `None` without one.
+    """
+
+    ActionID: ClassVar[ActionID] = ActionID.EquityBelowTarget
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'B', 'd', 'q')
+    Alone: bool = False
+    Result: float = -math.inf
+    Until: Union[datetime, None] = None
+
+    def serialize(self) -> bytes:
+        """Packs the action number, whose result it is, the result and the end of the day in epoch milliseconds, zero without one."""
+        return self._binary_.pack(self.ActionID.value, int(self.Alone), self.Result, 0 if self.Until is None else datetime_to_epoch(self.Until))
+
 class Stream(IntFlag):
     """The event streams the Connector can send, as flags that add up in a subscription."""
 
@@ -394,6 +424,7 @@ __all__ = [
     "AskBelowTargetActionAPI",
     "BidAboveTargetActionAPI",
     "BidBelowTargetActionAPI",
+    "EquityBelowTargetActionAPI",
     "Stream",
     "SubscribeActionAPI",
     "UnsubscribeActionAPI"

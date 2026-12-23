@@ -63,7 +63,7 @@ class LimitAPI:
 
     - `Volume`: the largest volume of one order. `Positions`: the most open positions and waiting orders.
     - `Exposure`: the most one currency may hold, longs and shorts added, and `Margin`: the most margin used, waiting orders included; both a percent of the equity.
-    - `Spread` in pips and `Age` in seconds: the widest and the oldest quote an order may be decided on, the last one the run has seen.
+    - `Spread` in pips and `Age` in seconds: the widest and the oldest quote an order may be decided on, the last one the run has seen, and leave on, which the broker side checks.
     - `Requests`: the most a minute may hold. Changes stop too; exits count but always go.
     - `RoundsPerInstant`: how often what was answered may be answered again within one instant, orders and messages alike; the account's only, and kept by `SystemAPI._decide_`.
     - `DailyLoss` and `TotalLoss`: a percent of the day's opening balance and of the starting one. Reached, nothing new opens and, with `Close`, everything held closes.
@@ -115,6 +115,11 @@ class LimitAPI:
     def Measuring(self) -> bool:
         """Whether a limit needs to know what an action adds and the quote it was decided on."""
         return self._measuring_
+
+    @property
+    def Quoting(self) -> bool:
+        """Whether the quote an order is decided on, and leaves on, is limited."""
+        return self._spread_ is not None or self._age_ is not None
 
     @property
     def Watching(self) -> bool:
@@ -424,6 +429,20 @@ class LimitAPI:
         while self._sent_ and self._sent_[0] <= now - timedelta(seconds=60): self._sent_.popleft()
         return f"Requests {len(self._sent_)} at {self._requests_} a minute" if len(self._sent_) >= self._requests_ else None
 
+    def quoted(self, spread: float, age: float) -> Union[str, None]:
+        """Checks the quote an action that raises exposure is decided on, or leaves on.
+
+        Args:
+            spread: Its spread in pips.
+            age: Its age in seconds.
+
+        Returns:
+            `None` when both hold, otherwise the reason one does not.
+        """
+        if self._age_ is not None and age > self._age_: return f"Quote Age {age:.0f}s above {self._age_:g}s"
+        if self._spread_ is not None and spread > self._spread_ + 1e-6: return f"Spread {spread:.3g} above {self._spread_:g}"
+        return None
+
     def refuse(self, action, standing: StandingAPI, opening: bool = True, addition: Union[AdditionAPI, None] = None) -> Union[str, None]:
         """Checks an action that raises exposure (`adds`) against the limits, after `track` and `breach` were given the same moment.
 
@@ -443,8 +462,8 @@ class LimitAPI:
         if self._total_reached_: return f"Total Loss {self._total_:g}% reached"
         if not self._measuring_: return None
         if addition is None: return "Quote Missing"
-        if self._age_ is not None and addition.Age > self._age_: return f"Quote Age {addition.Age:.0f}s above {self._age_:g}s"
-        if self._spread_ is not None and addition.Spread > self._spread_ + 1e-6: return f"Spread {addition.Spread:.3g} above {self._spread_:g}"
+        reason = self.quoted(addition.Spread, addition.Age)
+        if reason is not None: return reason
         # Written so that a share that cannot be measured, for want of equity or of a rate, is refused
         if self._exposure_ is not None:
             for asset in addition.Assets:
