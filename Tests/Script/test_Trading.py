@@ -9,6 +9,7 @@ import pytest
 
 from Library.Auth.Role import RoleAPI
 from Library.Database.Dataframe import pl
+from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Run import RunStatus
 from Library.System.Deployment import DeploymentAPI
 from Library.Utility.Path import inspect_application, traceback_root
@@ -164,8 +165,15 @@ def test_a_neighbor_on_a_netting_account_whose_products_are_unknown_refuses_the_
     monkeypatch.setattr(Deployment, "PostgresDatabaseAPI", lambda database: nullcontext(SimpleNamespace(first=lambda **kwargs: {"AccountType": "Netted"})))
     others = [({"Name": "Same"}, DeploymentAPI.parse(ARGUMENTS)), ({"Name": "Broken"}, DeploymentAPI.parse("--portfolio None.yml --parameters None --account 1"))]
     for name, value in {"_tested_": True, "_matched_": True, "_behind_": [], "_orphans_": 0, "_neighbors_": others}.items(): monkeypatch.setattr(service, name, lambda *args, value=value: value)
-    first, second = service._preflight_(_deployment_("Trading.Drill", "Drill"), {"Live": False, "Login": 1}, tmp_path)
+    first, second = service._preflight_(_deployment_("Trading.Drill", "Drill"), {"Live": False, "Login": 1}, traceback_root())
     assert first == "Same trades EURUSD on the same netting account" and second.startswith("Broken may trade the same on the same netting account · Portfolio File: Refused")
+
+def test_a_file_that_only_newer_code_reads_is_refused_before_anything_starts(monkeypatch, tmp_path):
+    """The run reads the file with the code it is pinned to, so the start asks that code too and not only its own."""
+    service = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))
+    monkeypatch.setattr(service, "_tested_", lambda: True)
+    assert service._inputs_(traceback_root()) == []
+    assert [problem.startswith("The pinned code cannot read the file") for problem in service._inputs_(tmp_path)] == [True]
 
 def test_the_runner_runs_only_through_its_scheduler_task_and_stops_when_it_is_turned_off():
     """The runner refuses to start without a Scheduler run, and stops once its task is disabled."""
@@ -208,8 +216,8 @@ def test_the_wait_for_the_data_services_ends_with_its_patience_or_with_the_task(
 def test_a_service_counts_as_running_only_while_its_process_lives(status, pid, running):
     """The row of a service killed with the Scheduler still says `Running` until its lease ends, so its process is checked too."""
     number = {"own": os.getpid(), "gone": 2 ** 31 - 8, None: None}[pid]
-    db = SimpleNamespace(first=lambda **kwargs: {"Status": status, "PID": number} if status is not None else None)
-    assert DeploymentServiceAPI._running_(db, "Data.Market") is running
+    manager = SimpleNamespace(runs=lambda task, limit: [{"Status": status, "PID": number}] if status is not None else [])
+    assert ManagerAPI.running(manager, "Data.Market") is running
 
 @pytest.mark.parametrize("live, refused, reasons, judged", [(False, False, [], 0), (True, False, ["5.0 of 14 days on demo"], 1), (True, True, ["No backtest of these parameters among the run folders"], 0)])
 def test_only_a_live_account_needs_a_demo_first(monkeypatch, tmp_path, live, refused, reasons, judged):

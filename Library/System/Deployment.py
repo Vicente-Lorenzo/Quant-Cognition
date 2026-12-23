@@ -168,6 +168,22 @@ class DeploymentAPI:
         if resolved.returncode: raise LookupError(f"Deployment Lookup: Refused · No commit {commit}")
         return inspect_persistent("Deployments", uid, resolved.stdout.strip()[:12], inspect_application())
 
+    @staticmethod
+    def understands(root: Path, portfolio: str) -> None:
+        """Checks that the code a deployment runs reads its file of mandates, which may say what only a newer version knows.
+
+        Args:
+            root: The folder of that code.
+            portfolio: The file.
+
+        Raises:
+            ValueError: When it is another version than this one and refuses the file.
+        """
+        if root == traceback_root(): return
+        if not root.is_dir(): raise ValueError(f"No pinned code at {root}")
+        process = subprocess.run([sys.executable, "-c", "import sys; from Library.System.Plan import PlanAPI; PlanAPI(sys.argv[1])", str(Path(portfolio).resolve())], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", **windowless())
+        if process.returncode: raise ValueError(f"The pinned code cannot read the file · {(process.stderr.strip().splitlines() or ['No Reason Given'])[-1].removeprefix('ValueError: ')}")
+
     @classmethod
     def replay(cls, settings: Namespace, root: Path, account: dict, start: datetime, stop: datetime, folder: Path, *, description: str, timeout: float, trial: Union[str, Missing] = MISSING) -> Path:
         """Repeats a deployment, or one of its mandates on trial, offline over the stored ticks and on the terms of an account.
@@ -199,7 +215,8 @@ class DeploymentAPI:
         command = [sys.executable, "-m", "Library.System.Main", "Backtesting", *traded, "--start", str(start), "--stop", str(stop), "--export", "--run", str(folder), "--description", description, "--console", "Error"]
         for name, value in terms.items():
             if value is not None: command += [f"--{name}", str(value)]
-        command += LimitAPI.flags(settings) if trial is MISSING else ["--trial", trial]
+        # Joined to its flag, a name that begins like one is still read as a name
+        command += LimitAPI.flags(settings) if trial is MISSING else [f"--trial={trial}"]
         process = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **windowless())
         if process.returncode: raise RuntimeError(f"{description} Replay: Failed · {(process.stdout + process.stderr).strip()[-400:]}")
         return folder / SystemAPI.OUTPUT / "Export"

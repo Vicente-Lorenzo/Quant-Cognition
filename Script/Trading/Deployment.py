@@ -8,8 +8,6 @@ from pathlib import Path
 from argparse import Namespace
 from typing import Union
 
-import psutil
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Library.Auth.Role import RoleAPI
@@ -19,7 +17,6 @@ from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Notification import NotificationAPI, Severity
 from Library.Recovery import BrokerAPI, SnapshotAPI
 from Library.Scheduler.Manager import ManagerAPI
-from Library.Scheduler.Run import RunAPI
 from Library.System.Automate import AutomateAPI
 from Library.System.Deployment import DeploymentAPI
 from Library.System.Plan import PlanAPI
@@ -142,22 +139,9 @@ class DeploymentServiceAPI(DataServiceAPI):
         process = subprocess.run([sys.executable, "-c", "import sys; from Script.Setup.Enum import render_all; sys.stdout.buffer.write(render_all().encode('utf-8'))"], cwd=root, check=True, capture_output=True, **windowless())
         return process.stdout.decode("utf-8") == (root / "Sources" / "Robots" / "Connector" / "Connector" / "Enum.cs").read_text(encoding="utf-8")
 
-    @staticmethod
-    def _running_(db, task: str) -> bool:
-        """Tells whether the newest run of a task is still running and its process alive.
-
-        A service killed with the Scheduler keeps its `Running` row until its lease ends, so the row alone would vouch for a dead one.
-
-        Args:
-            db: The open database.
-            task: The task's UID.
-        """
-        row = db.first(schema=RunAPI.Schema, table=RunAPI.Table, condition='"TID" = :tid:', order='"StartedAt" DESC NULLS LAST', parameters={"tid": task})
-        return row is not None and row["Status"] == "Running" and row["PID"] is not None and psutil.pid_exists(row["PID"])
-
     def _behind_(self) -> list[str]:
         """Names the data services a deployment depends on that are not running yet; one is running only once it has caught up."""
-        with PostgresDatabaseAPI(database=self._database_) as db: return [name for name in ("Data.Market", "Data.Book") if not self._running_(db, name)]
+        return [name for name in ("Data.Market", "Data.Book") if not self._manager_.running(name)]
 
     def _await_(self) -> bool:
         """Waits for the data services to catch up.
@@ -193,8 +177,11 @@ class DeploymentServiceAPI(DataServiceAPI):
             if all((path := folder / SystemAPI.INPUT / name).is_file() and self.digest(path) == digest for name, digest in digests.items()): return True
         return False
 
-    def _inputs_(self) -> list[str]:
+    def _inputs_(self, root: Path) -> list[str]:
         """Checks the files the run is made from: its parameters, or its file of mandates and the parameters of each, and that a backtest ran them.
+
+        Args:
+            root: The folder of the code to run, which must be able to read the file.
 
         Returns:
             The problems found.
@@ -207,6 +194,8 @@ class DeploymentServiceAPI(DataServiceAPI):
             try: missing = [entry.Name for entry in PlanAPI(portfolio).Mandates if not (pinned / f"{entry.Name}.yml").is_file()]
             except ValueError as error: return [str(error)]
             if missing: return [f"No parameters of {' · '.join(missing)} in {pinned}"]
+            try: DeploymentAPI.understands(root, portfolio)
+            except ValueError as error: return [str(error)]
         return [] if self._tested_() else ["No backtest of these parameters among the run folders"]
 
     def _neighbors_(self, account: dict) -> list[tuple[dict, Namespace]]:
@@ -265,7 +254,7 @@ class DeploymentServiceAPI(DataServiceAPI):
         try: password = self._vault_.resolve(service="Spotware", name="cTrader CLI", by=self._vault_.administrator())
         except Exception: password = None
         if password is None: problems.append("No Spotware · cTrader CLI password in the vault")
-        problems += (inputs := self._inputs_())
+        problems += (inputs := self._inputs_(root))
         # A stale Connector build would speak different enum values than the Python side
         if not self._matched_(root): problems.append("The Connector's enums differ from Python's · run python -m Script.Setup.Enum and rebuild")
         problems += [f"{name} is not running · the tape or the account may be stale" for name in self._behind_()]

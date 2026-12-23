@@ -131,6 +131,7 @@ class PlanAPI:
         settings = dict(self._mapping_("Portfolio", section))
         name = settings.pop("Strategy", None)
         if not name: raise self._refusal_("Portfolio has no Strategy")
+        if not isinstance(name, str): raise self._refusal_(f"Portfolio · Strategy · {name} is not a name")
         found = Parameter({"Portfolio": [name], **{key: value if isinstance(value, (list, dict)) else [value] for key, value in settings.items()}}, self.Path)
         portfolio = CatalogAPI.portfolio(found)(portfolio_management=found)
         self._check_("Portfolio", settings, portfolio.settings(), f"{name}'s settings · {' · '.join(portfolio.settings())}")

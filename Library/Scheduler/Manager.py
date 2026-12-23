@@ -2,6 +2,8 @@
 import uuid
 from typing import Union
 
+import psutil
+
 from Library.Auth.Access import AccessLevel, AccessAPI
 from Library.Auth.Role import RoleAPI
 from Library.Auth.User import UserAPI
@@ -696,6 +698,15 @@ class ManagerAPI:
     def runs(self, *, task: Union[str, Missing] = MISSING, cycle: Union[str, None, Missing] = MISSING, status: Union[str, Missing] = MISSING, limit: Union[int, None] = None) -> list[dict]:
         """Returns run rows, latest first, filtered by task, cycle and status when given."""
         return self._select_(RunAPI, order='"StartedAt" DESC NULLS LAST', limit=limit, TID=MISSING if task is None else task, CID=cycle, Status=MISSING if status is None else status)
+
+    def running(self, uid: str) -> bool:
+        """
+        Tells whether a task's newest run is still running and its process alive.
+
+        A service killed with the Scheduler keeps its `Running` row until its lease ends, so the row alone would vouch for a dead one.
+        """
+        newest = next(iter(self.runs(task=uid, limit=1)), None)
+        return newest is not None and newest["Status"] == RunStatus.Running.name and newest["PID"] is not None and psutil.pid_exists(newest["PID"])
 
     def retain(self, uid: str, *, level: Union[str, RetentionLevel] = RetentionLevel.Persistent, by=MISSING) -> bool:
         """
