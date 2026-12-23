@@ -195,7 +195,7 @@ class RealtimeAPI(SystemAPI):
         self._paused_: bool = False
         self._announced_: bool = False
         self._checked_: float = 0.0
-        self._looked_: float = time.monotonic()
+        self._looked_: Union[datetime, None] = None
         self._notification_: Union[NotificationAPI, None] = None
         self._unsaved_: bool = False
         self._uids_: deque = deque()
@@ -1708,12 +1708,35 @@ class RealtimeAPI(SystemAPI):
         return super()._judge_(engine, actions)
 
     def _look_again_(self) -> None:
-        """Reads the calendar again at most every fifteen minutes, since a release may move or be added; while it cannot be read, what was known stays."""
-        now = time.monotonic()
-        if now - self._looked_ < 900.0: return
+        """Reads the calendar again every fifteen minutes of the platform's time, since a release may move or be added; while it cannot be read, what was known stays."""
+        now = self._now_()
+        if self._looked_ is not None and now - self._looked_ < timedelta(minutes=15): return
         self._looked_ = now
         try: self._look_ahead_()
         except Exception as error: self._log_.warning(lambda error=error: f"Limit News: Not Refreshed · {error}")
+
+    def _look_(self, mandate: MandateAPI, now: datetime) -> Union[datetime, None]:
+        """Returns when a mandate that holds something must be looked at again: with a news limit also when the calendar is next read, or nothing would read it between two bars.
+
+        Args:
+            mandate: The mandate.
+            now: The moment, naive and in UTC.
+        """
+        moment = super()._look_(mandate, now)
+        if self._limit_.News is None or self._looked_ is None: return moment
+        again = self._looked_ + timedelta(minutes=15)
+        return again if moment is None else min(moment, again)
+
+    def _daily_bids_(self, ticker: str, edges: list[int]) -> Union[np.ndarray, None]:
+        """Reads the last bid of each of some spans of a product; `None` while the database fails, which refuses what would open and ends nothing.
+
+        Args:
+            ticker: The product.
+            edges: Where each span starts and, last, where the last one ends, in epoch milliseconds.
+        """
+        try: return super()._daily_bids_(ticker, edges)
+        except Exception as error: self._log_.warning(lambda error=error: f"Limit VaR: Not Measured · {ticker} has no days · {error}")
+        return None
 
     def _waited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Returns what was wanted while the run was down and is still to be sent, once it is sent again.

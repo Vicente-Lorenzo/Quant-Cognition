@@ -297,7 +297,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._approving_: bool = False
         self._underway_: list[UnderwayAPI] = []
         self._halting_: bool = True
-        self._withdrawing_: dict = {}
+        self._withdrawing_: Union[dict, None] = None
         self._aimed_: dict = {}
         self._unknown_: list[str] = []
         self._decisions_: Union[RecordAPI, None] = None
@@ -1542,7 +1542,7 @@ class SystemAPI(ServiceAPI, ABC):
                     actions += engine.perform(update_id, TickUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Tick=self._hit_(update_id, self._receive_update_tick_())))
                 case UpdateID.EquityBelowTarget:
                     # The limits follow the equity at the end of every cycle; what the broker refused to close or cancel here is asked for again, now that its product trades
-                    self._withdrawing_ = {key: bar for key, bar in self._withdrawing_.items() if key[0] != self._mandate_}
+                    self._withdrawing_ = {key: bar for key, bar in (self._withdrawing_ or {}).items() if key[0] != self._mandate_}
                 case UpdateID.OpenedBuyPosition:
                     actions += engine.perform(update_id, OpenedBuyPositionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Position=self._traced_position_(update_id, self._receive_update_position_())))
                 case UpdateID.OpenedSellPosition:
@@ -2293,7 +2293,7 @@ class SystemAPI(ServiceAPI, ABC):
         halted = [mandate for mandate in self.mandates if mandate.Halt is not None or mandate.Limit.Reached or self._limit_.Reached or releases.get(mandate.Index)]
         self._halting_ = bool(halted)
         subject = lambda index, action: (index, action.ActionID, getattr(action, "OrderID", None), getattr(action, "PositionID", None))
-        asked, before, self._withdrawing_, cancels, closes = {subject(order.Mandate, order.Action) for order in self._underway_}, self._withdrawing_, {}, [], []
+        asked, before, self._withdrawing_, cancels, closes = {subject(order.Mandate, order.Action) for order in self._underway_}, self._withdrawing_ or {}, {}, [], []
         for mandate in halted:
             named = {"Mandate": mandate.Name, "Security": mandate.Ticker, "Own": True}
             wanted = [getattr(Actions, f"Close{'Buy' if order.IsBuy else 'Sell'}{order.OrderType.name}OrderActionAPI")(OrderID=order.UID, **named) for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)]
@@ -2311,23 +2311,32 @@ class SystemAPI(ServiceAPI, ABC):
                 else: self._note_([action], "Portfolio", " · ".join(filter(None, ("Suspended", mandate.Halt))))
                 self._limit_.count(now)
                 mandate.Limit.count(now)
-                self._await_(action, None, False, False)
+                self._await_(action, self._subtraction_(action, mandate.Book), False, False)
         return cancels, closes
 
+    def _look_(self, mandate: MandateAPI, now: datetime) -> Union[datetime, None]:
+        """Returns when a mandate that holds something must be looked at again though no loss limit is reached: as its next news window starts, or at once after a restart, since what its limits hold back may have come while the run was down.
+
+        Args:
+            mandate: The mandate.
+            now: The moment, naive and in UTC.
+        """
+        if self._withdrawing_ is None: return now
+        return None if self._limit_.News is None else self._limit_.News.next(mandate.Assets, now)
+
     def _aims_(self) -> list[ActionAPI]:
-        """Tells the broker side the open results at which the loss limits act and when their day ends or a news window starts, those that changed since it was last told, so it can compare them at every tick.
+        """Tells the broker side the open results at which the loss limits act and when their day ends or the run wants to look again, those that changed since it was last told, so it can compare them at every tick.
 
         Once a limit of the account closes, each mandate gets a target of its own that is always reached, so what the broker refuses to close is asked for again only while its product trades.
 
         Returns:
             The targets to arm.
         """
-        targets, news, now = [], self._limit_.News, self._now_()
+        targets, now = [], self._now_()
         for mandate in (None, *self.mandates):
             limit, balance = (self._limit_, self.account.Balance) if mandate is None else (mandate.Limit, mandate.Book.Balance)
             level = limit.level() if not self._limit_.Closing else None if mandate is None else math.inf
-            until, window = limit.roll(), None if mandate is None or news is None else news.next(mandate.Assets, now)
-            if window is not None: until = window if until is None else min(until, window)
+            until = min((moment for moment in (limit.roll(), None if mandate is None else self._look_(mandate, now)) if moment is not None), default=None)
             target, place = (-math.inf if level is None else level - balance, until), None if mandate is None else mandate.Index
             if self._aimed_.get(place, (-math.inf, None)) == target: continue
             self._aimed_[place] = target
@@ -2569,11 +2578,12 @@ class SystemAPI(ServiceAPI, ABC):
         Raises:
             ValueError: If the value at risk is limited and a product has too few days to measure it, so that every order would be refused.
         """
-        limit = self._limit_.VaR
+        limit, tickers = self._limit_.VaR, tuple(sorted({mandate.Ticker for mandate in self.mandates}))
         self._view_.Risk = risk = RiskAPI(self._view_, self._daily_bids_, self._now_, self._extent_, *(limit[1:] if limit is not None else ()))
-        for ticker in dict.fromkeys(mandate.Ticker for mandate in self.mandates) if limit is not None else ():
-            known = risk.known(ticker, risk.Days)
-            if known < risk.Days: raise ValueError(f"Limit VaR: Refused · {ticker} has {known} of the {risk.Days} days before {self._now_():%Y-%m-%d}")
+        # Each alone first, so the one that lacks them is named
+        for group in dict.fromkeys((*((ticker,) for ticker in tickers), tickers)) if limit is not None else ():
+            known = risk.known(group, risk.Days)
+            if known < risk.Days: raise ValueError(f"Limit VaR: Refused · {' · '.join(group)} {'share' if len(group) > 1 else 'has'} {known} of the {risk.Days} days before {self._now_():%Y-%m-%d}")
 
     def _overrun_(self, action: ActionAPI, opening: bool) -> Union[str, None]:
         """Checks an action that raises exposure against its mandate's own limits, over what that mandate holds and awaits.
@@ -2632,7 +2642,7 @@ class SystemAPI(ServiceAPI, ABC):
             direction: The side.
         """
         waiting = sum(order.Volume for each in self.mandates if each.Ticker == mandate.Ticker for order in (each.Book.BuyOrders if direction is Direction.Buy else each.Book.SellOrders))
-        underway = sum(order.Addition.Volume for order in self._underway_ if order.Addition is not None and order.Action.Direction is direction and self.mandates[order.Mandate].Ticker == mandate.Ticker)
+        underway = sum(order.Addition.Volume for order in self._underway_ if order.Adds and order.Addition is not None and order.Action.Direction is direction and self.mandates[order.Mandate].Ticker == mandate.Ticker)
         return self._view_.held(mandate.Name, direction) + waiting + underway
 
     def _addition_(self, action: ActionAPI, book: Union[BookAPI, OutlookAPI], now: datetime) -> Union[AdditionAPI, None]:
@@ -2656,6 +2666,25 @@ class SystemAPI(ServiceAPI, ABC):
         change = abs(after - before) if action.Direction is Direction.Buy else -abs(after - before)
         return AdditionAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Volume=added, Exposure=self._view_.value(mandate.Name, added), Margin=margin, Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
                          Age=(now - quote.Timestamp.DateTime).total_seconds(), Ticker=mandate.Ticker, Value=self._view_.value(mandate.Name, change), Waits="Order" in action.ActionID.name)
+
+    def _subtraction_(self, action: ActionAPI, book: Union[BookAPI, OutlookAPI]) -> Union[AdditionAPI, None]:
+        """Works out what an action that takes from a position does to the value at risk before it is told: an order the other way that may not fill, so both what is held and what would stay must pass the limit.
+
+        Args:
+            action: The action.
+            book: What its mandate holds.
+
+        Returns:
+            The value, or `None` when the value at risk is not limited or no position gets smaller; a waiting order taken back only lowers it.
+        """
+        name = action.ActionID.name
+        if self._limit_.VaR is None or "Order" in name: return None
+        closes = name.startswith("Close")
+        position = book.position(action.PositionID) if closes else LimitAPI.held(action, book)
+        if position is None: return None
+        mandate = self._mandate_at_(action)
+        value = self._view_.value(mandate.Name, position.Volume - (0.0 if closes else LimitAPI.moves(action, book)[1]))
+        return AdditionAPI(Ticker=mandate.Ticker, Value=-value if position.IsLong else value, Waits=True)
 
     @staticmethod
     def _confirms_(update_id: UpdateID, action_id: ActionID) -> bool:
@@ -2744,7 +2773,7 @@ class SystemAPI(ServiceAPI, ABC):
             self._watch_(equity, now)
             self._follow_(actions, now)
         news = self._limit_.News
-        if news is not None and news.due(now): self._halting_ = True
+        if news is not None and not self._halting_: self._halting_ = any(news.window(mandate.Assets, now) for mandate in self.mandates)
         if not actions: return kept
         standing, outlooks = self._standing_(equity), {}
         for action in actions:
@@ -2757,7 +2786,8 @@ class SystemAPI(ServiceAPI, ABC):
                 reason, addition, adds = None, None, LimitAPI.adds(part, outlook)
                 # A netted position keeps its place when it is closed and opened again in one instant
                 opening = adds and LimitAPI.opens(part, outlook) and LimitAPI.opens(part, mandate.Book)
-                if adds and blocked is None and self._limit_.Measuring: addition = self._addition_(part, outlook, now)
+                if not adds: addition = self._subtraction_(part, outlook)
+                elif blocked is None and self._limit_.Measuring: addition = self._addition_(part, outlook, now)
                 release = news.near(mandate.Assets, now) if adds and news is not None else None
                 if adds: reason = blocked or release or self._limit_.refuse(part, standing, opening, addition) or self._overrun_(part, opening) or ("Denied at this Instant" if part in self._denied_ else None)
                 if reason is None and not LimitAPI.exits(part, outlook): reason = self._limit_.full(now) or mandate.Limit.full(now)
@@ -2771,7 +2801,7 @@ class SystemAPI(ServiceAPI, ABC):
                 self._limit_.count(now)
                 mandate.Limit.count(now)
                 self._await_(part, addition, opening, adds)
-                if adds: standing.grow(addition, opening)
+                if adds or addition is not None: standing.grow(addition, opening)
         return kept
 
     def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
@@ -3101,7 +3131,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
         self._limit_, self._underway_, self._denied_ = LimitAPI(self._limits_), [], ()
-        self._halting_, self._withdrawing_, self._aimed_, self._unknown_ = True, {}, {}, []
+        self._halting_, self._withdrawing_, self._aimed_, self._unknown_ = True, None, {}, []
         if self._limit_.News is not None: self._look_ahead_()
         self._gauge_()
         # A mandate's day begins when the account's does, and its losses count from the same balance

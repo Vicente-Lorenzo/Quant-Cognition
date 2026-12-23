@@ -31,8 +31,6 @@ class NewsAPI:
         self.Closes: bool = action == ["Close"]
         self._windows_: dict[str, tuple[list, list, list]] = {}
         self._weeks_: set[date] = set()
-        self._starts_: list[datetime] = []
-        self._told_, self._next_ = datetime.min, datetime.max
 
     @staticmethod
     def _levels_() -> tuple:
@@ -75,17 +73,6 @@ class NewsAPI:
             starts.append(moment - self._before_)
             stops.append(moment + self._after_)
             reasons.append(f"News {currency} {title} at {moment:%H:%M}")
-        self._starts_ = sorted({start for starts, _, _ in self._windows_.values() for start in starts})
-        self._advance_(self._told_)
-
-    def _advance_(self, moment: datetime) -> None:
-        """Finds the next start that is still to be told.
-
-        Args:
-            moment: The moment up to which they were.
-        """
-        place = bisect_right(self._starts_, moment)
-        self._told_, self._next_ = moment, self._starts_[place] if place < len(self._starts_) else datetime.max
 
     def _concerning_(self, assets: tuple) -> list[tuple]:
         """Returns the windows that concern a product.
@@ -131,16 +118,6 @@ class NewsAPI:
             now: The moment, naive and in UTC.
         """
         return min((starts[place] for starts, _, _ in self._concerning_(assets) if (place := bisect_right(starts, now)) < len(starts)), default=None)
-
-    def due(self, now: datetime) -> bool:
-        """Tells whether a window of any product started since this last said so.
-
-        Args:
-            now: The moment, naive and in UTC.
-        """
-        if now < self._next_: return False
-        self._advance_(now)
-        return True
 
     def missing(self, start: datetime, stop: datetime) -> list[str]:
         """Lists the weeks of a span the calendar does not hold.

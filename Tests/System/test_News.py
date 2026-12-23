@@ -64,14 +64,6 @@ def test_the_next_window_is_the_first_of_either_currency_after_a_moment():
     assert news.next(("CAD", "CHF"), datetime(2026, 1, 7, 14, 30)) == datetime(2026, 1, 9, 13, 0)
     assert news.next(("EUR", "GBP"), datetime(2026, 1, 10, 11, 30)) is None
 
-def test_a_start_is_told_once():
-    """Each start is due once, however many passed since it was last asked."""
-    news = _news_("High", 30, 10)
-    assert not news.due(datetime(2026, 1, 7, 14, 0))
-    assert news.due(datetime(2026, 1, 7, 14, 30)) and not news.due(datetime(2026, 1, 7, 14, 31))
-    assert news.due(datetime(2026, 1, 10, 0, 0)) and not news.due(datetime(2026, 1, 10, 11, 0))
-    assert news.due(datetime(2026, 1, 14, 0, 0)) and not news.due(datetime(2027, 1, 1))
-
 def test_a_week_the_calendar_lacks_is_not_known():
     """In a week without a single release nothing can be known, so it holds back every product, but it is no window that begins."""
     news = _news_("High", 30, 10)
@@ -82,13 +74,13 @@ def test_a_week_the_calendar_lacks_is_not_known():
     assert news.missing(datetime(2026, 1, 5), datetime(2026, 1, 16)) == []
 
 def test_loading_again_replaces_what_was_known():
-    """A release that moved, or was called off, moves its window; one whose start already passed is not told again."""
+    """A release that moved, or was called off, moves its window."""
     news = _news_("High", 30, 10)
-    assert news.due(datetime(2026, 1, 7, 14, 30))
+    assert news.window(("USD",), datetime(2026, 1, 7, 15, 0))
     moved = [(datetime(2026, 1, 7, 16, 0), *each[1:]) if each[3] == "ISM Services PMI" else each for each in RELEASES]
     news.load(pl.DataFrame(moved, schema=["Timestamp", "Currency", "Impact", "Title"], orient="row"))
     assert news.near(("USD",), datetime(2026, 1, 7, 15, 0)) is None and news.near(("USD",), datetime(2026, 1, 7, 15, 30))
-    assert news.due(datetime(2026, 1, 7, 15, 30)) and not news.due(datetime(2026, 1, 7, 15, 31))
+    assert news.next(("USD",), datetime(2026, 1, 7, 15, 0)) == datetime(2026, 1, 7, 15, 30)
 
 def test_nothing_is_known_before_the_calendar_is_read():
     """Windows without a calendar hold everything back, so a run that failed to read it opens nothing."""

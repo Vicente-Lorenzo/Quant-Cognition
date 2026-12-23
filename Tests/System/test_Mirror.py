@@ -25,6 +25,7 @@ from Library.System.Deployment import DeploymentAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.System.Limit import LimitAPI
 from Library.System.Main import SystemCommandAPI
+from Library.System.Realtime import RealtimeAPI
 from Library.System.Record import RecordAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -342,12 +343,13 @@ class _NotesAPI_:
         patch.setattr(BacktestingAPI, "send_action", sending)
 
 @cache
-def _traced_(label: str, live: bool) -> tuple:
+def _traced_(label: str, live: bool, waking: bool = False) -> tuple:
     """Run a scenario in one engine and keep all that its strategy was told and sent.
 
     Args:
         label: The scenario.
         live: Whether to run the live engine on the simulated broker instead of the backtest.
+        waking: Whether a live run with a news limit also wakes every fifteen minutes to read the calendar again, which a backtest, whose calendar never changes, does not.
 
     Returns:
         What was told, in order, the names of the actions sent, in order, and what the run ended with, its record of decisions included.
@@ -361,6 +363,7 @@ def _traced_(label: str, live: bool) -> tuple:
     with pytest.MonkeyPatch.context() as patch:
         notes.listen(patch)
         patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _BalancingAPI_, _HaltingAPI_))
+        if not waking: patch.setattr(RealtimeAPI, "_look_", SystemAPI._look_)
         if live: system = _run_(patch, given["strategy"], parameters, given["start"], given["stop"], ticker=given["ticker"], timeframe=given["timeframe"], account=given["account"], mandate_limits=given.get("own", MISSING))
         else:
             with PostgresDatabaseAPI(database="Quant") as db:
@@ -379,6 +382,14 @@ def test_both_engines_give_the_same_answers(label):
     (told, sent, ended), (told_live, sent_live, ended_live) = _traced_(label, False), _traced_(label, True)
     for place, (offline, live) in enumerate(zip(told, told_live)): assert offline == live, f"Update {place} differs"
     assert len(told) == len(told_live) and sent == sent_live and ended == ended_live
+
+@pytest.mark.parametrize("label", ["limit of news", "news that closes"])
+def test_reading_the_calendar_again_changes_nothing_a_run_does(label):
+    """The wake that reads it tells the strategies nothing and moves no order: what they hear, what they send and what the run ends with stay the same."""
+    (told, sent, ended), (told_waking, sent_waking, ended_waking) = _traced_(label, True), _traced_(label, True, True)
+    trading = lambda names: [name for name in names if name != "EquityBelowTarget"]
+    assert len(sent_waking) > len(sent) and trading(sent_waking) == trading(sent)
+    assert [each[:2] for each in told_waking] == [each[:2] for each in told] and ended_waking == ended
 
 def _order_(source: Random, waiting: bool) -> str:
     """Write a random opening step, without its bar.

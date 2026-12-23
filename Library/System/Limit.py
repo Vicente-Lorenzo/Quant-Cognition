@@ -24,6 +24,7 @@ class AdditionAPI:
 
     `Volume` is in units and `Assets` are the two currencies its `Exposure` counts against; `Exposure` and `Margin` are in the account's
     currency, `Spread` in pips and `Age` in seconds. `Value` is what it adds of the product `Ticker`, a sale below zero, and `Waits` tells an order that may never fill.
+    What closes adds nothing but such a `Value` the other way.
     """
 
     Assets: tuple = ()

@@ -10,7 +10,9 @@ from Library.Database.Dataframe import np
 from Library.Market.Tape import TapeAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System.Limit import LimitAPI
+from Library.System.Realtime import RealtimeAPI
 from Library.System.Risk import RiskAPI
+from Library.System.System import SystemAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import datetime_to_epoch
 from Library.Utility.Parameter import Parameter
@@ -32,7 +34,7 @@ def sessions(market) -> dict:
     return found
 
 def _results_(sessions: dict, held: dict, now: datetime, days: int) -> list:
-    """Works out what each of the last days would have made of some values, one day and one product at a time.
+    """Works out what each of the last days would have made of some values, one day and one product at a time; these products trade on the same days.
 
     Args:
         sessions: The daily closes.
@@ -198,6 +200,62 @@ def test_a_run_that_never_looks_reads_no_days(market):
         system, _ = _backtest_(market, "2 Buy 10000", section={"Positions": [3]})
     assert len(system.book.BuyPositions) == 1
 
+def _gauged_(read, now: datetime, *tickers: str, days: int = 5) -> RiskAPI:
+    """Builds the measures of a run that trades some products and holds nothing.
+
+    Args:
+        read: Reads the closes.
+        now: The moment.
+        *tickers: The products.
+        days: How many days count.
+    """
+    view = SimpleNamespace(Mandates={ticker: SimpleNamespace(Ticker=ticker) for ticker in tickers})
+    return RiskAPI(view, read, lambda: now, lambda: (now, now), 90.0, days)
+
+def test_a_product_that_trades_at_weekends_thins_out_nobodys_days():
+    """A day is one on which every product of the run traded, so the weekends of one are no quiet days of the other, and what it moved over them counts on the Monday."""
+    def read(ticker: str, edges: list) -> np.ndarray:
+        """Gives prices that rise by one part in a hundred each day, the first product's on the five days of its week only.
+
+        Args:
+            ticker: The product.
+            edges: The edges asked for.
+        """
+        days = [datetime(1970, 1, 1) + timedelta(milliseconds=stop) for stop in edges[1:]]
+        return np.array([1.01 ** (day - datetime(2023, 1, 1)).days if ticker == "ALWAYS" or day.weekday() < 5 else math.nan for day in days])
+    risk = _gauged_(read, datetime(2023, 6, 14, 12), "WEEKDAYS", "ALWAYS", days=10)
+    both, alone = risk.assess({"WEEKDAYS": (-1000.0, 0.0, 0.0), "ALWAYS": (0.001, 0.0, 0.0)}), risk.assess({"WEEKDAYS": (-1000.0, 0.0, 0.0)})
+    assert both == pytest.approx(alone, rel=1e-5) and alone[0] == pytest.approx(1000.0 * (1.01 ** 3 - 1.0))
+    # Two of the ten days span a weekend
+    assert sorted(np.round(risk._moves_(("ALWAYS",), 10)[:, 0], 9)) == [0.01] * 10 and sorted(np.round(risk._moves_(("ALWAYS", "WEEKDAYS"), 10)[:, 0], 9)) == [0.01] * 8 + [round(1.01 ** 3 - 1.0, 9)] * 2
+
+def test_days_that_cannot_be_read_are_asked_for_again():
+    """While the closes cannot be read the measure is no number, and it is back with the first read that works."""
+    answers = [None, None]
+    def read(ticker: str, edges: list):
+        """Fails while answers are left, then gives a price that falls by one part in a hundred each day.
+
+        Args:
+            ticker: The product.
+            edges: The edges asked for.
+        """
+        return answers.pop() if answers else np.array([0.99 ** place for place in range(len(edges) - 1)])
+    risk = _gauged_(read, datetime(2023, 6, 14, 12), "EURUSD")
+    held = {"EURUSD": (1000.0, 0.0, 0.0)}
+    assert math.isnan(risk.assess(held)[0]) and risk.known(("EURUSD",), 5) == 0
+    assert risk.assess(held)[0] == pytest.approx(10.0) and risk.known(("EURUSD",), 5) == 5
+
+def test_a_live_run_goes_on_while_the_days_cannot_be_read(monkeypatch):
+    """A database that fails for a moment refuses what would open and ends nothing; a backtest, which has nothing without its data, stops."""
+    warnings = []
+    def fail(self, ticker, edges):
+        """Fails as a closed connection does."""
+        raise ConnectionError("Closed")
+    monkeypatch.setattr(SystemAPI, "_daily_bids_", fail)
+    live = object.__new__(RealtimeAPI)
+    live._log_ = SimpleNamespace(warning=lambda message: warnings.append(message()))
+    assert live._daily_bids_("EURUSD", [0, 1]) is None and warnings == ["Limit VaR: Not Measured · EURUSD has no days · Closed"]
+
 def test_a_live_run_reads_a_session_again_once_it_has_ended():
     """What was read of a session still running is never taken for its close: the days are read again when the next one ends, a minute after it, and not before."""
     clock, reads = [datetime(2023, 1, 4, 15, 0)], []
@@ -211,11 +269,11 @@ def test_a_live_run_reads_a_session_again_once_it_has_ended():
         reads.append(edges[-1])
         now = datetime_to_epoch(clock[0])
         return np.array([1.0 + min(stop, now) / 1e13 if start < now else math.nan for start, stop in zip(edges, edges[1:])])
-    risk = RiskAPI(SimpleNamespace(), read, lambda: clock[0], lambda: (clock[0], clock[0]), 90.0, 5)
+    risk = RiskAPI(SimpleNamespace(Mandates={"EURUSD": SimpleNamespace(Ticker="EURUSD")}), read, lambda: clock[0], lambda: (clock[0], clock[0]), 90.0, 5)
     seen = []
     for moment in (datetime(2023, 1, 4, 15, 0), datetime(2023, 1, 4, 21, 59), datetime(2023, 1, 4, 22, 0, 30), datetime(2023, 1, 4, 22, 1), datetime(2023, 1, 5, 12, 0), datetime(2023, 1, 5, 22, 2)):
         clock[0] = moment
-        seen.append(risk._table_(("EURUSD",), 5)[:, 0])
+        seen.append(risk._moves_(("EURUSD",), 5)[:, 0])
     price = lambda day: 1.0 + datetime_to_epoch(datetime(2023, 1, day, 22)) / 1e13
     assert len(reads) == 3
     assert np.array_equal(seen[0], seen[1]) and np.array_equal(seen[0], seen[2]) and np.array_equal(seen[3], seen[4])
@@ -286,6 +344,29 @@ def test_orders_of_one_instant_count_together(market, sessions):
     assert [name for name, _ in refused] == ["OpenBuyPosition"]
     _, refused = _refusals_(market, "5 BuyLimit 20000 90", "5 SellStop 20000 90", "5 BuyStop 20000 90", percent=(small + large) / 2.0)
     assert [name for name, _ in refused] in (["OpenBuyStopOrder"], ["OpenSellStopOrder", "OpenBuyStopOrder"])
+
+@pytest.mark.parametrize("account", ["Hedged", "Netted"])
+def test_a_close_makes_no_room_in_its_own_instant(market, sessions, account):
+    """What closes may still be refused and what opens beside it may not, so both must hold: a position turned into one twice its size is refused, into one of its own size it goes."""
+    now = datetime(2023, 1, 3, 10)
+    given = {"account": ("EUR", 10_000.0, 30.0, None, account)}
+    held, turned = _percent_(market, sessions, now, 10_000.0, 20_000 * 1.055, 0.0, 0.0), _percent_(market, sessions, now, 10_000.0, -20_000 * 1.055, 0.0, 0.0)
+    percent = max(held, turned) * 1.1
+    assert _percent_(market, sessions, now, 10_000.0, -40_000 * 1.055, 0.0, 0.0) > percent
+    system, refused = _refusals_(market, "2 Buy 20000", "10 Close P1", "10 Sell 40000", percent=percent, **given)
+    assert [name for name, _ in refused] == ["OpenSellPosition"] and not system.book.SellPositions and len(system.book.BuyTrades) == 1
+    system, refused = _refusals_(market, "2 Buy 20000", "10 Close P1", "10 Sell 20000", percent=percent, **given)
+    assert refused == [] and [position.Volume for position in system.book.SellPositions] == [20_000.0]
+    system, refused = _refusals_(market, "2 Buy 20000", "10 Decrease P1 5000", "10 Sell 40000", percent=percent, **given)
+    assert [name for name, _ in refused] == ["OpenSellPosition"] and [position.Volume for position in system.book.BuyPositions] == [5_000.0]
+
+def test_closing_one_side_makes_no_room_for_the_other(market, sessions):
+    """Of a long and a short that cover each other the short closes while as much is bought: what stays is twice the long, which is refused as it would be on the next bar."""
+    now = datetime(2023, 1, 3, 10)
+    percent = _percent_(market, sessions, now, 10_000.0, 20_000 * 1.055, 0.0, 0.0) * 1.1
+    for second in (10, 11):
+        _, refused = _refusals_(market, "2 Buy 20000", "3 Sell 20000", "10 Close P2", f"{second} Buy 20000", percent=percent)
+        assert [name for name, _ in refused] == ["OpenBuyPosition"]
 
 def test_the_other_products_count_too(market, sessions):
     """The measure is the account's, so a second product moves with the first or against it."""

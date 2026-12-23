@@ -22,8 +22,9 @@ class RiskAPI:
     """The value at risk and the expected shortfall of what a run holds, and what a move of the markets would do to it.
 
     Nothing is modeled: the holdings of this moment go again through the price changes of each of the last days, a day being a session that ends at 17:00 in New
-    York and in which one of the products traded. A waiting order counts only on the days it would have lost, since it may fill or not. A day counts from a
-    minute after its end, when its last ticks are stored in a live run too. Amounts are in the account's currency and losses are above zero.
+    York and in which every product of the run traded; what one moved while another rested counts on the next day they share, so nobody's quiet days thin out
+    the others'. A waiting order counts only on the days it would have lost, since it may fill or not. A day counts from a minute after its end, when its last
+    ticks are stored in a live run too. Amounts are in the account's currency and losses are above zero.
 
     The closes are read when a measure is first asked for. What cannot be measured, for want of a rate or of days, is not a number, which no limit lets through.
     """
@@ -33,7 +34,7 @@ class RiskAPI:
 
         Args:
             view: The portfolio.
-            read: Reads the last bid of each span of a product, given its ticker and the spans' edges in epoch milliseconds.
+            read: Reads the last bid of each span of a product, given its ticker and the spans' edges in epoch milliseconds; `None` while it cannot, which is asked again.
             now: Returns the moment of the run, naive and in UTC.
             extent: Returns the first and the last moment the days may be asked at, so a backtest reads them once.
             confidence: The percentage of the days whose loss `VaR` is not exceeded on.
@@ -44,7 +45,7 @@ class RiskAPI:
         self._edges_: list[int] = []
         self._next_: int = 0
         self._reach_: int = 0
-        self._changes_: dict[str, np.ndarray] = {}
+        self._closes_: dict[str, np.ndarray] = {}
         self._tables_: dict[tuple, np.ndarray] = {}
 
     @staticmethod
@@ -73,54 +74,43 @@ class RiskAPI:
             # A session that has not ended is left out, or what it did so far would pass for its close once it has
             known = bisect_right(edges, max(stamp, datetime_to_epoch(last) - 60_000))
             self._edges_, self._next_, self._reach_ = edges[:known], edges[known], reach
-            self._changes_, self._tables_ = {}, {}
+            self._closes_, self._tables_ = {}, {}
         return int(np.searchsorted(self._edges_[1:], stamp, side="right"))
 
-    def _change_(self, ticker: str) -> np.ndarray:
-        """Returns by how much a product moved in each known session, as a part of its price; not a number where it did not trade.
-
-        Args:
-            ticker: The product.
-        """
-        if ticker not in self._changes_:
-            closes = self._read_(ticker, self._edges_)
-            traded = np.flatnonzero(~np.isnan(closes))
-            changes = np.full(closes.size, np.nan)
-            # The first close known has none before it to have moved from
-            changes[traded[1:]] = closes[traded[1:]] / closes[traded[:-1]] - 1.0
-            self._changes_[ticker] = changes
-        return self._changes_[ticker]
-
-    def _table_(self, tickers: tuple, days: int) -> Union[np.ndarray, None]:
-        """Returns how much each of some products moved on each of the last days one of them traded.
+    def _moves_(self, tickers: tuple, days: int) -> np.ndarray:
+        """Returns how much each of some products moved on each of the last days all of them traded, as a part of its price.
 
         Args:
             tickers: The products.
             days: How many days.
 
         Returns:
-            One row per day and one column per product, zero where that product did not trade; `None` when one of them has too few days.
+            One row per day, fewer when they share fewer and none while one cannot be read, and one column per product.
         """
         ended = self._ended_(days)
         key = tickers, days, ended
         if key not in self._tables_:
-            changes = np.stack([self._change_(ticker)[:ended] for ticker in tickers], axis=1)
-            known = ~np.isnan(changes)
-            enough = bool((known.sum(axis=0) >= days).all())
+            for ticker in tickers:
+                if ticker in self._closes_: continue
+                closes = self._read_(ticker, self._edges_)
+                if closes is None: return np.empty((0, len(tickers)))
+                self._closes_[ticker] = closes
+            closes = np.stack([self._closes_[ticker][:ended] for ticker in tickers], axis=1)
+            # A day moved from the close before it, so one more is needed
+            shared = closes[~np.isnan(closes).any(axis=1)][-days - 1:]
             # Only the days up to now are asked for, so what an earlier day used can go
             if any(each[2] != ended for each in self._tables_): self._tables_ = {}
-            self._tables_[key] = np.nan_to_num(changes[known.any(axis=1)][-days:]) if enough else None
+            self._tables_[key] = shared[1:] / shared[:-1] - 1.0
         return self._tables_[key]
 
-    def known(self, ticker: str, days: int) -> int:
-        """Returns how many of the days before now a product has.
+    def known(self, tickers: tuple, days: int) -> int:
+        """Returns how many of the days before now some products share.
 
         Args:
-            ticker: The product.
+            tickers: The products.
             days: How many are asked for.
         """
-        ended = self._ended_(days)
-        return min(days, int((~np.isnan(self._change_(ticker)[:ended])).sum()))
+        return len(self._moves_(tickers, days))
 
     @staticmethod
     def tail(results: Iterable[float], confidence: float) -> tuple[float, float]:
@@ -169,9 +159,11 @@ class RiskAPI:
         confidence, days = self.Confidence if confidence is None else confidence, self.Days if days is None else days
         if not 0.0 < confidence < 100.0 or days != int(days) or days < 2: raise ValueError(f"Risk Measure: Refused · {confidence:g} percent of {days:g} days")
         if not values: return 0.0, 0.0
-        table = self._table_(tuple(sorted(values)), int(days))
-        if table is None: return math.nan, math.nan
-        held, buying, selling = np.array([values[ticker] for ticker in sorted(values)]).T
+        # The days are the same whatever is held, so two holdings can be compared
+        tickers = tuple(sorted({mandate.Ticker for mandate in self._view_.Mandates.values()}))
+        table = self._moves_(tickers, int(days))
+        if len(table) < days: return math.nan, math.nan
+        held, buying, selling = np.array([values.get(ticker, (0.0, 0.0, 0.0)) for ticker in tickers]).T
         return self.tail(table @ held + np.minimum(table * buying, 0.0).sum(axis=1) + np.minimum(-table * selling, 0.0).sum(axis=1), confidence)
 
     def measure(self, confidence: float, days: int) -> tuple[float, float]:

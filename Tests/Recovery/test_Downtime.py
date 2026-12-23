@@ -17,6 +17,7 @@ import pytest
 from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Database.Dataframe import pl
+from Library.Indicator.Fundamental.Calendar import CalendarAPI
 from Library.Market.Bars import BarsAPI
 from Library.Market.Tape import TapeAPI
 from Library.Protocol.Action import CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, WeighActionAPI
@@ -446,6 +447,8 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         frames, seen = [{name: market.dataframe() for name, market in mandate.Markets.items()} for mandate in self.mandates], self._seen_()
         system = self._engine_.System
         self._mute_, self._intercepted_, self._targets_, self._missed_, self._last_bar_, balances = False, [], {}, [], {}, [mandate.Book.InitialBalance for mandate in self.mandates]
+        # A new process has looked at nothing yet
+        self._halting_, self._withdrawing_, self._looked_ = True, None, None
         self._disarm_()
         self._assemble_()
         SystemAPI._connect_(self)
@@ -472,6 +475,9 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._recover_()
         # The broker counts what a mandate earned from the balance its book began with, which is now the one it was saved with
         for mandate, executor, balance in zip(self.mandates, self._executors_ or [self], balances): executor._earned_ -= mandate.Book.InitialBalance - balance
+        # The cycle in which a run recovers tells the broker side what to watch for, before anything is replayed
+        self._detached_ = False
+        for target in self._aims_() if self._limiting_ and self._acting_() else (): self.send_action(target)
 
     def _replayed_(self, event: dict) -> None:
         """Notes the name of a replayed event, then queues it.
@@ -813,6 +819,68 @@ def test_a_person_suspends_one_mandate(monkeypatch, downs):
     assert [(deal["Direction"], deal["Volume"]) for deal in system.Deals if not deal["Closing"]] == [("Buy", 10000.0), ("Sell", 1000.0), ("Sell", 6000.0), ("Buy", 2000.0)]
     assert [deal["Volume"] for deal in system.Deals if deal["Closing"]][:1] == [10000.0]
     assert [(order["OrderStatus"], order["LimitPrice"]) for order in system.History.values() if order["OrderType"] == "Limit"][0][0] == "Cancelled"
+
+def _calendar_(patch, *releases: tuple) -> None:
+    """Gives the runs a calendar of their own, in which a release appears at a moment of the simulated broker.
+
+    Args:
+        patch: The monkeypatch fixture.
+        *releases: The moment each is known from, its time and its currency.
+    """
+    clock = []
+    look = SystemAPI._look_ahead_
+    def looking(system) -> None:
+        """Keeps the run whose clock tells what is known, then looks."""
+        clock[:] = [system]
+        look(system)
+    def known(cls, db, start, stop) -> pl.DataFrame:
+        """Returns the releases known by now, with one in each week that concerns nobody."""
+        rows = [(datetime(2023, 1, day), "NZD", "High", "Speech") for day in (2, 9, 16)] + [(moment, currency, "High", "Speech") for since, moment, currency in releases if since <= clock[0].now()]
+        return pl.DataFrame(sorted(rows), schema=["Timestamp", "Currency", "Impact", "Title"], orient="row")
+    patch.setattr(SystemAPI, "_look_ahead_", looking)
+    patch.setattr(CalendarAPI, "releases", classmethod(known))
+
+def _news_(patch, *steps: str, minutes: tuple, downs: tuple = (), timeframe: str = "H1") -> _DowntimeAPI_:
+    """Runs a script live, on the week of 9 January 2023, under a news limit that closes.
+
+    Args:
+        patch: The monkeypatch fixture.
+        *steps: The script.
+        minutes: The minutes before and after a release.
+        downs: The downtimes.
+        timeframe: The chart.
+    """
+    # The laboratory looks for its windows as a live run does, not over the whole span as a backtest
+    patch.setattr(_DowntimeAPI_, "_extent_", SystemAPI._extent_)
+    return _run_(patch, ScriptStrategyAPI, {**_script_(*steps), "LimitManagement": {"News": ["High", *minutes, "Close"]}}, "2023-01-09", "2023-01-14", *downs, timeframe=timeframe)
+
+def _ends_(system: _DowntimeAPI_) -> tuple:
+    """Returns when the positions closed and when the waiting orders were cancelled."""
+    return [deal["ExecutionTimestamp"] for deal in system.Deals if deal["Closing"]], [order["LastUpdateTimestamp"] for order in system.History.values() if order["OrderStatus"] == "Cancelled"]
+
+def _soon_(moments: list, moment: datetime) -> bool:
+    """Tells whether there are moments and all of them lie within a minute after one."""
+    return bool(moments) and all(moment <= each < moment + timedelta(minutes=1) for each in moments)
+
+@pytest.mark.parametrize("after", [60, 180])
+def test_a_run_that_comes_back_inside_a_news_window_acts_at_its_first_tick(monkeypatch, after):
+    """What the window would have cancelled and closed while the run was down goes at the first tick after the restart, not on the next bar, by which the window may be over."""
+    _calendar_(monkeypatch, (_at_(9, 0), datetime(2023, 1, 12, 13, 30), "USD"))
+    back = _at_(12, 14)
+    closed, cancelled = _ends_(_news_(monkeypatch, "80 Buy 10000", "81 BuyLimit 10000 300", minutes=(30, after), downs=((datetime(2023, 1, 12, 11, 30), back),)))
+    assert _soon_(closed, back) and _soon_(cancelled, back)
+
+def test_a_release_added_inside_its_own_window_acts_at_once(monkeypatch):
+    """A release that appears when its window has begun counts from the next look at the calendar, though a window of another currency began later and was already met."""
+    _calendar_(monkeypatch, (_at_(9, 0), datetime(2023, 1, 11, 11, 15), "NZD"), (datetime(2023, 1, 11, 11, 30), datetime(2023, 1, 11, 11, 50), "USD"))
+    closed, cancelled = _ends_(_news_(monkeypatch, "50 Buy 10000", "51 BuyLimit 10000 300", minutes=(60, 100)))
+    assert closed and cancelled and all(datetime(2023, 1, 11, 11, 30) <= each < datetime(2023, 1, 11, 11, 46) for each in closed + cancelled)
+
+def test_a_strategy_of_long_bars_hears_of_a_release_added_since(monkeypatch):
+    """The calendar is read every quarter of an hour while something is held, so a daily strategy leaves before a release that was added the same morning."""
+    _calendar_(monkeypatch, (_at_(12, 8), _at_(12, 15), "USD"))
+    closed, cancelled = _ends_(_news_(monkeypatch, "1 Buy 10000", "1 BuyLimit 10000 600", minutes=(30, 30), timeframe="D1"))
+    assert _soon_(closed, datetime(2023, 1, 12, 14, 30)) and _soon_(cancelled, datetime(2023, 1, 12, 14, 30))
 
 def test_a_second_crash_before_the_next_bar_forgets_nothing(monkeypatch):
     """A strategy that crashes again before any bar closes since its recovery still replays, at the second restart, the bars it missed."""
