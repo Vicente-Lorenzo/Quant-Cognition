@@ -153,16 +153,16 @@ def test_warmup_leaves_buffering_to_the_bar_receiver(realtime_system):
     transition.perform(update)
     assert realtime_system._warmups_[0].Bars == [bar]
 
-@pytest.mark.parametrize("saved, limit", [(None, 5), ({"Mandates": []}, 24)])
+@pytest.mark.parametrize("saved, limit", [(None, 5), ({"Mandates": []}, 5), ({"Mandates": [{"Mandate": "Fade"}]}, 24)], ids=["first start", "joined", "restart"])
 def test_a_restart_gives_the_portfolio_the_bars_it_reads(realtime_system, monkeypatch, saved, limit):
-    """A portfolio that measures the mandates' bars finds as many as it reads after a restart; on a first start it waits for them, as in a backtest."""
+    """A portfolio that measures the mandates' bars finds as many as it reads after a restart; on a mandate's first start it waits for them, as in a backtest."""
     from datetime import datetime
     from Library.Database.Dataframe import pl
     from Library.Market.Market import MarketAPI
     pulls = []
     monkeypatch.setattr(MarketAPI, "pull_bars", staticmethod(lambda *args, **kwargs: (pulls.append(kwargs), pl.DataFrame({"Timestamp": [datetime(2024, 1, 1)]}))[1]))
     realtime_system._indicator_window_, realtime_system._behind_ = lambda *args: 2, lambda *args: 3
-    realtime_system._security_.UID, realtime_system._saved_, realtime_system.portfolio = 1, saved, MagicMock(Window=21)
+    realtime_system._security_.UID, realtime_system._saved_, realtime_system.portfolio, realtime_system._names_ = 1, saved, MagicMock(Window=21), ("Fade",)
     bar = MagicMock()
     bar.Timestamp.DateTime = datetime(2024, 1, 2)
     initialization = realtime_system.system_management().state(name="Initialization")

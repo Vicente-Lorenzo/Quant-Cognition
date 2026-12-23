@@ -21,6 +21,14 @@ def test_a_person_names_the_mandates_that_are_suspended():
     assert DeploymentAPI.suspended(DeploymentAPI.parse(f'{ARGUMENTS} --suspended "Fast EURUSD, Slow EURUSD;"')) == ["Fast EURUSD", "Slow EURUSD"]
     assert DeploymentAPI.suspended(DeploymentAPI.parse(ARGUMENTS)) == []
 
+def test_a_mandate_leaves_only_with_empty_hands_and_a_persons_word():
+    """What a mandate that left the file still holds or has sent is named, or else that nobody suspended it; those still in the file are not looked at."""
+    record = lambda name, positions=0, orders=0: {"Mandate": name, "Positions": [{}] * positions, "Orders": [{}] * orders}
+    state = {"Mandates": [record("Here", 3), record("Holding", 1, 2), record("Sending"), record("Free"), record("Gone")], "Stopped": ["Holding", "Sending", "Gone"]}
+    assert DeploymentAPI.leaving(state, [{"Mandate": "Sending"}, {"Mandate": "Here"}], {"Here", "New"}) == [
+        "Holding left the file and still has 1 position and 2 orders", "Sending left the file and still has 1 unanswered action", "Free left the file and was not suspended before"]
+    assert DeploymentAPI.leaving({"Mandates": [record("Old")]}, [], {"Here"}) == ["Old left the file and was not suspended before"]
+
 def test_missing_or_wrong_settings_are_refused():
     """Missing required arguments and an invalid catch-up mode exit with `SystemExit`."""
     with pytest.raises(SystemExit): DeploymentAPI.parse("--strategy Test --ticker EURUSD --timeframe Minute --parameters P.yml")

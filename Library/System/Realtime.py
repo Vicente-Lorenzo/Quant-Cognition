@@ -193,7 +193,10 @@ class RealtimeAPI(SystemAPI):
         self._sequence_: int = 0
         self._written_: Union[str, None] = None
         self._layout_: Union[str, None] = None
+        self._layouts_: dict[str, str] = {}
+        self._joined_: tuple = ()
         self._paused_: bool = False
+        self._strangers_: list[str] = []
         self._announced_: bool = False
         self._checked_: float = 0.0
         self._looked_: Union[datetime, None] = None
@@ -1062,10 +1065,7 @@ class RealtimeAPI(SystemAPI):
         """Suspends the mandates a person names and lets go those named no more; what the portfolio suspends is apart.
 
         Args:
-            names: The mandates.
-
-        Raises:
-            ValueError: If the run has no mandate of such a name; the others are as asked by then.
+            names: The mandates; one the run does not have, as one that has left it, is told once.
         """
         for mandate in self.mandates:
             asked, before, mandate.Stopped = mandate.Name in names, mandate.Stopped, mandate.Name in names
@@ -1074,7 +1074,8 @@ class RealtimeAPI(SystemAPI):
             if asked: self._halting_ = True
         known = [mandate.Name for mandate in self.mandates]
         unknown = [name for name in names if name not in known]
-        if unknown: raise ValueError(f"Mandate {', '.join(unknown)}: Refused · Not in the run · {' · '.join(known)}")
+        if unknown and unknown != self._strangers_: self._log_.warning(lambda: f"Mandate Operation: Ignored ({' · '.join(unknown)}) · Not in the Run · {' · '.join(known)}")
+        self._strangers_ = unknown
 
     def _reach_(self, moment: datetime, patience: float = 60.0) -> None:
         """Waits until the stored ticks of every product are complete up to a moment, which live takes them some seconds.
@@ -1135,15 +1136,15 @@ class RealtimeAPI(SystemAPI):
         Raises:
             RuntimeError: If the stored ticks do not reach that time.
         """
-        moment, listeners, saved, read = self._now_(), [], self._by_name_(self._saved_) if self._saved_ is not None else {}, self._reread_()
+        moment, listeners, saved = self._now_(), [], self._by_name_(self._saved_) if self._saved_ is not None else {}
         self._reach_(moment)
         for mandate, (markets, timeframes, *_) in zip(self.mandates, self._declared_):
             for place, market in enumerate(markets):
                 timeframe, ticker = timeframes[market.Name], mandate.Reads.get(market.Name, mandate.Ticker)
                 # As in a backtest, the markets of one product and timeframe start with the history the widest of them needs
                 alike = [name for name, each in timeframes.items() if each.UID == timeframe.UID and mandate.Reads.get(name, mandate.Ticker) == ticker]
-                window, state = max(read, *(self._measure_(mandate.Indicators[name]) for name in alike)), self._warmups_[mandate.Index]
-                mark = self._moment_(saved.get(mandate.Name, {}).get("Bars", {}).get(market.Name))
+                window, state = max(self._reread_(mandate.Name), *(self._measure_(mandate.Indicators[name]) for name in alike)), self._warmups_[mandate.Index]
+                mark = self._mark_of_(saved.get(mandate.Name, {}).get("Bars"), market.Name)
                 listeners.append(((mandate.Index, place), market.Name, ticker, timeframe, window, mark, state.Frames, state.Moments))
         for place, (ticker, name, timeframe) in enumerate(self._briefed_()):
             product = self.portfolio.Products[ticker]
@@ -1156,9 +1157,9 @@ class RealtimeAPI(SystemAPI):
         histories = dict.fromkeys((ticker, timeframe.UID) for _, _, ticker, timeframe, *_ in listeners)
         for ticker, uid in histories:
             alike, security = [each for each in listeners if (each[2], each[3].UID) == (ticker, uid)], self._reading_[ticker]
-            timeframe, widest, marks = alike[0][3], max(each[4] for each in alike), [each[5] for each in alike if each[5] is not None]
+            timeframe, widest, marks = alike[0][3], max(each[4] for each in alike), [each[5] for each in alike if each[5]]
             # A market that was empty when the run went down missed every bar that became known since
-            emptied = self._latest_["CreatedAt"] if self._saved_ is not None and len(marks) < len(alike) else None
+            emptied = self._latest_["CreatedAt"] if any(each[5] is None for each in alike) else None
             count = widest + 2
             while True:
                 tape, bars = self._recent_bars_(ticker, timeframe, moment, count)
@@ -1176,12 +1177,27 @@ class RealtimeAPI(SystemAPI):
                 frames[name], stamps[name] = frame.tail(window + since), moments[-(window + since):]
         self._log_.info(lambda: f"Phase Warmup: Loaded · {len(self._feeds_)} Markets · {len(histories)} Histories to {moment.isoformat(sep=' ', timespec='milliseconds')}")
 
-    def _reread_(self) -> int:
+    def _reread_(self, name: str) -> int:
         """Returns how many bars a restart gives back to every market of a mandate, whatever its indicators need: the last one it heard and those the portfolio reads.
 
-        None on a first start, which waits for them as a backtest does.
+        None on its first start, which waits for them as a backtest does.
+
+        Args:
+            name: The mandate.
         """
-        return max(1, self.portfolio.Window) if self._saved_ is not None else 0
+        return max(1, self.portfolio.Window) if self._saved_ is not None and name in self._by_name_(self._saved_) else 0
+
+    def _mark_of_(self, bars: Union[dict, None], name: str) -> Union[datetime, Missing, None]:
+        """Returns when the last bar opened that the snapshot saw of a market.
+
+        Args:
+            bars: What it saw of the markets of one mandate or product, by name; `None` when it had neither.
+            name: The market.
+
+        Returns:
+            The moment; `None` for a market that was still empty, and `MISSING` for one the snapshot does not know, which has missed nothing.
+        """
+        return self._moment_(bars[name]) if bars and name in bars else MISSING
 
     @staticmethod
     def _told_at_(tape: TapeAPI, bars: pl.DataFrame) -> list[datetime]:
@@ -1195,14 +1211,14 @@ class RealtimeAPI(SystemAPI):
         known = np.append(tape.Stamps, tape.Stamps[-1:] + 1)[np.minimum(ticks, tape.Stamps.size)]
         return [epoch_to_datetime(int(stamp)) for stamp in known]
 
-    def _seen_by_portfolio_(self, ticker: str, name: str) -> Union[datetime, None]:
-        """Returns when the last bar opened that the snapshot saw of one of the portfolio's own markets; `None` without one.
+    def _seen_by_portfolio_(self, ticker: str, name: str) -> Union[datetime, Missing, None]:
+        """Returns when the last bar opened that the snapshot saw of one of the portfolio's own markets, as `_mark_of_`.
 
         Args:
             ticker: The product.
             name: The market.
         """
-        return self._moment_(((self._saved_ or {}).get("PortfolioBars") or {}).get(ticker, {}).get(name))
+        return self._mark_of_(((self._saved_ or {}).get("PortfolioBars") or {}).get(ticker), name)
 
     def _warm_portfolio_(self) -> None:
         """Starts the portfolio's own markets from their history, up to the last bar the snapshot saw when the run restarts."""
@@ -1210,7 +1226,7 @@ class RealtimeAPI(SystemAPI):
         for place, (ticker, name, timeframe) in enumerate(self._briefed_()):
             product, frame, mark = self.portfolio.Products[ticker], self._overview_.Frames[place], self._seen_by_portfolio_(ticker, name)
             product.Security = self._reading_[ticker]
-            if self._saved_ is not None: frame = self._part_(frame, mark, self._overview_.Moments[place], product.Security, timeframe, len(self.mandates), place, product.Markets[name])
+            if mark is not MISSING: frame = self._part_(frame, mark, self._overview_.Moments[place], product.Security, timeframe, len(self.mandates), place, product.Markets[name])
             warmups[ticker][name] = frame
         for ticker, product in self.portfolio.Products.items(): self._warm_(product.Markets, product.Indicators, warmups[ticker])
 
@@ -1393,7 +1409,7 @@ class RealtimeAPI(SystemAPI):
         return frame.head(count if mark is not None else 0)
 
     def _split_(self, index: int, warmups: dict) -> dict:
-        """Splits a mandate's warmup frames at the last bar the snapshot saw of each market.
+        """Splits a mandate's warmup frames at the last bar the snapshot saw of each market; one it does not know keeps its whole history.
 
         Args:
             index: The mandate's position.
@@ -1405,8 +1421,8 @@ class RealtimeAPI(SystemAPI):
         mandate, kept = self.mandates[index], dict(warmups)
         marks, moments = self._by_name_(self._saved_).get(mandate.Name, {}).get("Bars", {}), self._warmups_[index].Moments
         for name, frame in warmups.items():
-            mark = self._moment_(marks.get(name))
-            if frame is None or not frame.height: continue
+            mark = self._mark_of_(marks, name)
+            if mark is MISSING or frame is None or not frame.height: continue
             security = self._reading_[mandate.Reads[name]] if name in mandate.Reads else mandate.Security
             kept[name] = self._part_(frame, mark, moments.get(name, []), security, self._timeframes_[name], index, name, mandate.Markets[name])
             if kept[name].height and name == self._markets_[0].Name: self._last_bar_[index] = mandate.Markets[name].Bar
@@ -1552,20 +1568,54 @@ class RealtimeAPI(SystemAPI):
             if place >= 0: quotes[mandate.Index] = self._rate_(TickAPI(Security=mandate.Security, Timestamp=epoch_to_datetime(int(tape.Stamps[place])), Ask=float(tape.Asks[place]), Bid=float(tape.Bids[place])))
         return quotes
 
+    def _match_(self, outbox: list[dict]) -> None:
+        """Checks that the run may go on from its snapshot, and takes out of it the mandates that have left the file since.
+
+        Each state goes back to the mandate of its name, which must trade the same product with a strategy of the same layout; so must the portfolio. A mandate
+        the snapshot does not name has joined since and begins here. Anything else halts the deployment.
+
+        Args:
+            outbox: The actions sent with the snapshot.
+        """
+        saved, present = {name: record["Ticker"] for name, record in self._by_name_(self._saved_).items()}, {mandate.Name: mandate.Ticker for mandate in self.mandates}
+        moved = [f"{name} on {saved[name]} saved and on {ticker} now" for name, ticker in present.items() if saved.get(name, ticker) != ticker]
+        if moved: self._halt_(f"Mandates {' · '.join(moved)}")
+        if self._latest_["Layout"] != self.layout():
+            before, now = self._saved_.get("Layouts", {}), self.layouts()
+            changed = [name for name in {**before, **now} if name not in saved.keys() ^ present.keys() and before.get(name) != now.get(name)]
+            # A snapshot that does not tell the layouts apart fits only the very same run
+            if changed or not before: self._halt_(f"Layout of {' · '.join(changed) or 'the run'} is not the saved one")
+        if reasons := DeploymentAPI.leaving(self._saved_, outbox, present): self._halt_(" · ".join(reasons))
+        self._joined_, left = tuple(name for name in present if name not in saved), [name for name in saved if name not in present]
+        for names, change in ((self._joined_, "Joined"), (left, "Left")):
+            if not names: continue
+            self._log_.info(lambda names=names, change=change: f"Mandate Operation: {change} ({' · '.join(names)})")
+            self._notify_(Severity.Info, f"{change} · {' · '.join(names)}")
+        self._saved_ = {**self._saved_, "Mandates": [record for record in self._saved_["Mandates"] if record["Mandate"] in present], "Targets": {name: armed for name, armed in (self._saved_.get("Targets") or {}).items() if name in present}}
+
+    def _begin_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Has what a mandate that has just joined asks at its start wait for the end of the replay, like anything wanted while the run was down.
+
+        Args:
+            actions: The actions of the cycle in which the run recovers.
+
+        Returns:
+            Those that may go now: nothing that trades, since the other strategies were not yet where they left off.
+        """
+        asked = [action for action in actions if (self._trading_(action) or action.ActionID.name.endswith("Target")) and self._sender_(action).Name in self._joined_] if self._joined_ else []
+        for action in asked: self._intercept_(action)
+        return [action for action in actions if not self._trading_(action) and not any(action is each for each in asked)]
+
     def _recover_(self) -> None:
         """Brings a restarted run back to where it was.
 
-        It checks the strategies' layout and what each mandate trades against the snapshot's, restores its state, reads the broker's records since the
-        snapshot, reconciles them and lines up, in time order, the broker's events and the missed bars, which replay detached together with the
-        price targets crossed between them. A change of layout or mandates or an inconsistency halts the deployment.
+        It checks the run against the snapshot, restores its state, reads the broker's records since the snapshot, reconciles them and lines up, in time order,
+        the broker's events and the missed bars, which replay detached together with the price targets crossed between them. A run that does not fit its
+        snapshot or an inconsistency halts the deployment.
         """
         self._recovering_ = False
-        layout = self.layout()
-        if self._latest_["Layout"] != layout: self._halt_(f"Layout {self._latest_['Layout']} saved · {layout} now")
-        # Each state goes back to the mandate of its name, which must still trade the same product
-        saved, present = {name: record["Ticker"] for name, record in self._by_name_(self._saved_).items()}, {mandate.Name: mandate.Ticker for mandate in self.mandates}
-        listed = lambda mandates: " · ".join(name if name == ticker else f"{name} on {ticker}" for name, ticker in mandates.items())
-        if saved != present: self._halt_(f"Mandates {listed(saved)} saved · {listed(present)} now")
+        outbox = json.loads(self._latest_["Actions"]) if self._latest_["Actions"] else []
+        self._match_(outbox)
         self.restore(self._saved_)
         self._targets_ = self._saved_.get("Targets") or {}
         if self._saved_.get("Limits"): self._limit_.recall(self._saved_["Limits"])
@@ -1574,7 +1624,6 @@ class RealtimeAPI(SystemAPI):
         symbols = {int(mandate.Security.Symbol): mandate.Ticker for mandate in self.mandates}
         lots = {mandate.Name: mandate.Security.Contract.LotSize for mandate in self.mandates}
         points = {mandate.Name: mandate.Security.Contract.PointSize for mandate in self.mandates}
-        outbox = json.loads(self._latest_["Actions"]) if self._latest_["Actions"] else []
         reconcile = ReconcileAPI(state=self._saved_, outbox=outbox, positions=data["Positions"], orders=data["Orders"], deals=data["Deals"], history=data["History"], symbols=symbols, lots=lots, points=points, label=self.label(), moment=utc_now())
         events = reconcile.events(created)
         if reconcile.Problems: self._halt_(" · ".join(reconcile.Problems))
@@ -1805,14 +1854,15 @@ class RealtimeAPI(SystemAPI):
         for action in actions:
             if action.ActionID.name.startswith("Open") and getattr(action, "Reference", MISSING) is None: action.Reference = uuid.uuid4().hex[:16]
             if action.ActionID.name.endswith("Target"): self._targets_.setdefault(self._sender_(action).Name, {})[action.ActionID.name] = action.record()
+        # The layout is fixed once the machines exist, so it is computed once
+        if self._layout_ is None: self._layout_, self._layouts_ = self.layout(), self.layouts()
+        stopped = [mandate.Name for mandate in self.mandates if mandate.Stopped]
         # The snapshot is written before the actions go out, so a restart knows what was sent
-        state = json.dumps({**self.capture(), "Targets": self._targets_, "Limits": self._limit_.memory()}, default=self._jsonable_, separators=(",", ":"))
+        state = json.dumps({**self.capture(), "Targets": self._targets_, "Limits": self._limit_.memory(), "Layouts": self._layouts_, "Stopped": stopped}, default=self._jsonable_, separators=(",", ":"))
         outbox = [{**action.record(), "Mandate": self._sender_(action).Name} for action in actions if self._trading_(action)]
         # An unchanged state with nothing to send needs no new snapshot
         if state == self._written_ and not outbox: return True
         try:
-            # The layout is fixed once the machines exist, so it is computed once
-            if self._layout_ is None: self._layout_ = self.layout()
             SnapshotAPI(Task=self._deployment_, Sequence=self._sequence_ + 1, Run=self._run_.name if self._run_ is not None else self._iid_, CreatedAt=utc_now(), Layout=self._layout_, State=state, Actions=json.dumps(outbox, default=self._jsonable_, separators=(",", ":")) if outbox else None, db=self._db_).save(by="Deployment")
         except Exception as error:
             if not self._unsaved_: self._notify_(Severity.Warning, f"Snapshot not saved · new positions stopped · {error}")
@@ -1845,8 +1895,8 @@ class RealtimeAPI(SystemAPI):
         actions, self._outgoing_ = self._outgoing_, []
         if self._task_ is not None:
             if self._recovering_:
-                actions = [action for action in actions if not self._trading_(action)]
                 self._recover_()
+                actions = self._begin_(actions)
             elif self._engine_.System.At.Name == "Execution":
                 if not self._announced_:
                     self._announced_ = True
@@ -1915,10 +1965,10 @@ class RealtimeAPI(SystemAPI):
             if not state.Frames and self._db_ is not None and security is not None and security.UID is not None:
                 for name, timeframe in self._timeframes_.items():
                     if timeframe.UID == self._timeframe_.UID: continue
-                    window = max(self._indicator_window_(timeframe.UID), self._reread_())
+                    window = max(self._indicator_window_(timeframe.UID), self._reread_(self._names_[self._mandate_]))
                     state.Frames[name] = MarketAPI.pull_bars(self._db_, security.UID, timeframe.UID, stop=update.Bar.Timestamp.DateTime, limit=window + self._behind_(update.Bar.Timestamp.DateTime, timeframe)) if window > 0 else pl.DataFrame()
             if state.Window is None:
-                state.Window = max(self._indicator_window_(), self._reread_())
+                state.Window = max(self._indicator_window_(), self._reread_(self._names_[self._mandate_]))
                 state.Behind = self._behind_(update.Bar.Timestamp.DateTime, self._timeframe_)
                 if state.Window > 0 and self._db_ is not None and security is not None and security.UID is not None:
                     state.Frame = MarketAPI.pull_bars(self._db_, security.UID, self._timeframe_.UID, stop=update.Bar.Timestamp.DateTime, limit=state.Window + state.Behind)

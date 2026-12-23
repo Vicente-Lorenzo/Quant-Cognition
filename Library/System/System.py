@@ -3026,13 +3026,13 @@ class SystemAPI(ServiceAPI, ABC):
         """Brings the run back to a captured state.
 
         Args:
-            state: What `capture` returned.
+            state: What `capture` returned; a mandate it does not name stays as it is.
             book: Whether to rebuild each mandate's positions and orders; false keeps the book as it is.
         """
         records = self._by_name_(state)
         for mandate in self.mandates:
-            record = records[mandate.Name]
             if self.account is not None: mandate.Book.Account = self.account
+            if (record := records.get(mandate.Name)) is None: continue
             for machine, name in zip(self._engine_.mandate(mandate.Index), record["Machines"]): machine.restore(name)
             mandate.Strategy.recall(record["Memory"])
             # A weight a person has since written in the file wins over what the portfolio made of the earlier one
@@ -3092,21 +3092,33 @@ class SystemAPI(ServiceAPI, ABC):
         # A round trip through the snapshot must reproduce the state exactly, or a real restart would resume somewhere else
         if self._saved_state_() != state: raise RuntimeError("Revive Operation: Failed · The restored run differs from the one saved")
 
+    def _structures_(self) -> dict[str, str]:
+        """Writes the structure a saved state is restored into: the machines, states and memory fields of each mandate's strategy, by its name, and those of the portfolio, last."""
+        parts = {mandate.Name: f"{type(mandate.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.mandate(mandate.Index)) + ":" + ",".join(mandate.Strategy.memory()) for mandate in self.mandates}
+        portfolio = self._engine_.Portfolio
+        own = [f"{portfolio.Name}={','.join(portfolio.states())}"] if portfolio is not None else []
+        # A portfolio that keeps nothing adds nothing
+        if fields := self.portfolio.memory(): own.append(f"{type(self.portfolio).__name__}:{','.join(fields)}")
+        return {**parts, "Portfolio": "|".join(own)} if own else parts
+
+    @staticmethod
+    def _fingerprint_(text: str) -> str:
+        """Returns a short hash of a text."""
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
     def layout(self) -> str:
         """Fingerprints the structure of the run's strategies and of its portfolio: their machines, states and memory fields.
 
-        A saved state is restored only when the fingerprint is the same.
+        A saved state is restored only when the fingerprint is the same, so never into a strategy whose structure changed.
 
         Returns:
             A short hash.
         """
-        parts = [f"{type(mandate.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.mandate(mandate.Index)) + ":" + ",".join(mandate.Strategy.memory()) for mandate in self.mandates]
-        portfolio = self._engine_.Portfolio
-        if portfolio is not None: parts.append(f"{portfolio.Name}={','.join(portfolio.states())}")
-        # A portfolio that keeps nothing adds nothing
-        if fields := self.portfolio.memory(): parts.append(f"{type(self.portfolio).__name__}:{','.join(fields)}")
-        # The layout names every machine state and memory field, so a snapshot is never restored into a strategy whose structure changed
-        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+        return self._fingerprint_("|".join(self._structures_().values()))
+
+    def layouts(self) -> dict[str, str]:
+        """Fingerprints the structure of each mandate's strategy by its name and that of the portfolio, `Portfolio`, so that a run whose mandates changed can tell which of them did."""
+        return {name: self._fingerprint_(text) for name, text in self._structures_().items()}
 
     def deploy(self) -> None:
         """Runs the strategy: builds the machines and cycles through updates and actions until they all terminate.

@@ -91,7 +91,8 @@ class TiltAPI:
         for name, weight in weights.items():
             if self._asked_.get(name) != weight: self._starts_[name] = self._asked_[name] = weight
         for name, before in self._equities_.items():
-            if weights[name]: self._days_[name] = [*self._days_.get(name, ()), (equities[name] - before) / weights[name]][-self._lookback_:]
+            # A mandate that has left since has no weight
+            if weights.get(name): self._days_[name] = [*self._days_.get(name, ()), (equities[name] - before) / weights[name]][-self._lookback_:]
         # The first day's end is where the first whole day starts
         self._day_, self._count_, self._equities_ = day, self._count_ + bool(self._equities_), dict(equities)
         if self._count_ < self._lookback_ or self._count_ % self._period_: return {}

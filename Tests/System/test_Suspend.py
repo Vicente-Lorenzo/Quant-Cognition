@@ -3,9 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from Library.Book.Position import PositionType
 from Library.Database.Dataframe import np
 from Library.Logging import LoggingAPI
-from Library.Protocol.Action import ActionID, ResumeActionAPI, SuspendActionAPI
+from Library.Protocol.Action import ActionID, AskAboveTargetActionAPI, CompleteActionAPI, OpenBuyPositionActionAPI, ResumeActionAPI, SuspendActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.System import Realtime
@@ -157,24 +158,63 @@ def test_only_a_portfolio_that_remembers_something_shows_in_the_fingerprint(quan
     portfolio.memory = lambda: {"Bars": 1, "Peak": 2.0}
     assert system.layout() != layout
 
-@pytest.mark.parametrize("saved, present, told", [
-    ({"EURUSD": "EURUSD"}, {"Fast": "EURUSD"}, "Mandates EURUSD saved · Fast on EURUSD now"),
-    ({"Fast": "EURUSD", "Slow": "EURUSD"}, {"Fast": "EURUSD", "Slow": "USDJPY"}, "Mandates Fast on EURUSD · Slow on EURUSD saved · Fast on EURUSD · Slow on USDJPY now"),
-    ({"Fast": "EURUSD", "Slow": "EURUSD"}, {"Fast": "EURUSD"}, "Mandates Fast on EURUSD · Slow on EURUSD saved · Fast on EURUSD now"),
-    ({"Fast": "EURUSD"}, {"Fast": "EURUSD", "Slow": "EURUSD"}, "Mandates Fast on EURUSD saved · Fast on EURUSD · Slow on EURUSD now")
-])
-def test_a_saved_state_goes_back_to_the_mandates_it_came_from(saved, present, told):
-    """A deployment with a mandate more, less, under another name or on another product has no state for it, so it halts and says so."""
+def _returning_(saved: dict, present: dict, layouts: dict, **state) -> RealtimeAPI:
+    """Returns a restarted run as far as its snapshot is compared with it.
+
+    Args:
+        saved: The product of each mandate in the snapshot, by name.
+        present: The product of each mandate in the file, by name.
+        layouts: The layouts that are not `Same` in the run.
+        **state: What else the snapshot holds.
+    """
     engine = object.__new__(RealtimeAPI)
-    engine._latest_, engine._saved_, engine._recovering_ = {"Layout": "Same"}, {"Mandates": [{"Mandate": name, "Ticker": ticker} for name, ticker in saved.items()]}, True
-    engine.account = None
-    engine.layout, engine.mandates = lambda: "Same", [SimpleNamespace(Name=name, Ticker=ticker) for name, ticker in present.items()]
+    engine._latest_, engine._joined_, engine.Told = {"Layout": "Before"}, (), []
+    engine._saved_ = {"Mandates": [{"Mandate": name, "Ticker": ticker, "Positions": [], "Orders": []} for name, ticker in saved.items()], "Layouts": {**dict.fromkeys(saved, "Same"), "Portfolio": "Same"}, **state}
+    engine.mandates = [SimpleNamespace(Name=name, Ticker=ticker) for name, ticker in present.items()]
+    engine.layout, engine.layouts = lambda: "Now", lambda: {**dict.fromkeys(present, "Same"), "Portfolio": "Same", **layouts}
+    engine._log_, engine._notify_ = SimpleNamespace(info=lambda text: None), lambda severity, text: engine.Told.append(text)
     def halt(reason: str) -> None:
         """Stop as the engine would."""
         raise RuntimeError(reason)
     engine._halt_ = halt
-    with pytest.raises(RuntimeError) as error: engine._recover_()
+    return engine
+
+BOTH = {"Fast": "EURUSD", "Slow": "EURUSD"}
+
+@pytest.mark.parametrize("saved, present, layouts, state, told", [
+    (BOTH, {"Fast": "EURUSD", "Slow": "USDJPY"}, {}, {}, "Mandates Slow on EURUSD saved and on USDJPY now"),
+    (BOTH, BOTH, {"Slow": "Other"}, {}, "Layout of Slow is not the saved one"),
+    (BOTH, BOTH, {"Portfolio": "Other"}, {}, "Layout of Portfolio is not the saved one"),
+    (BOTH, BOTH, {}, {"Layouts": {}}, "Layout of Fast · Slow · Portfolio is not the saved one"),
+    (BOTH, {"Fast": "EURUSD"}, {}, {}, "Slow left the file and was not suspended before"),
+    ({"EURUSD": "EURUSD"}, {"Fast": "EURUSD"}, {}, {}, "EURUSD left the file and was not suspended before")
+])
+def test_a_saved_state_goes_back_only_to_a_run_it_fits(saved, present, layouts, state, told):
+    """A mandate on another product, one whose strategy or a portfolio whose memory is another, or one that left without a person's word halts the deployment, which says why."""
+    with pytest.raises(RuntimeError) as error: _returning_(saved, present, layouts, **state)._match_([])
     assert str(error.value) == told
+
+def test_a_run_takes_in_who_joined_and_lets_go_who_left():
+    """The state of a mandate that left is dropped with its price targets, one that joined is noted, and both are told."""
+    engine = _returning_(BOTH, {"Late": "USDJPY", "Fast": "EURUSD"}, {}, Stopped=["Slow"], Targets={"Fast": {"A": 1}, "Slow": {"B": 2}})
+    engine._match_([{"Mandate": "Fast"}])
+    assert engine._joined_ == ("Late",) and [record["Mandate"] for record in engine._saved_["Mandates"]] == ["Fast"] and engine._saved_["Targets"] == {"Fast": {"A": 1}}
+    assert engine.Told == ["Joined · Late", "Left · Slow"]
+
+def test_only_a_mandate_that_joined_asks_for_anything_as_the_run_recovers():
+    """Its first order and price target wait for the end of the replay; an order of a strategy that is about to go back to where it was is dropped, and what trades nothing goes."""
+    engine, kept = _returning_(BOTH, BOTH, {}), []
+    engine._several_, engine._joined_, engine._intercept_ = True, ("Slow",), kept.append
+    order = lambda name: OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None, Mandate=name, Security="EURUSD")
+    actions = [order("Fast"), AskAboveTargetActionAPI(Ask=1.1, Mandate="Fast", Security="EURUSD"), order("Slow"), AskAboveTargetActionAPI(Ask=1.2, Mandate="Slow", Security="EURUSD"), CompleteActionAPI()]
+    assert engine._begin_(actions) == [actions[1], actions[4]] and kept == [actions[2], actions[3]]
+
+def test_a_run_that_did_not_change_needs_no_layouts_in_its_snapshot():
+    """A snapshot from before the layouts were told apart still fits the very same run."""
+    engine = _returning_(BOTH, BOTH, {}, Layouts={})
+    engine._latest_ = {"Layout": "Now"}
+    engine._match_([])
+    assert engine._joined_ == () and engine.Told == []
 
 def test_the_portfolio_cannot_lift_what_a_person_suspended():
     """A person's suspension stands beside the portfolio's: a mandate opens again once both are lifted, and only the person lifts the first."""
@@ -196,14 +236,14 @@ def _pressed_(names: str, *mandates: str) -> SimpleNamespace:
         names: The value of `--suspended`.
         *mandates: The names of the mandates.
     """
-    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _paused_=False, _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
+    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _paused_=False, _strangers_=[], _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
     engine._log_ = SimpleNamespace(info=lambda text: None, warning=lambda text: engine.Warned.append(text()))
     engine._pause_ = lambda asked: RealtimeAPI._pause_(engine, asked)
     engine.Settings = SimpleNamespace(paused=False, suspended=names)
     return engine
 
 def test_a_live_run_reads_the_suspensions_again(monkeypatch):
-    """Pressed while the run goes, the button counts at the next look and so does its release; a name the run does not have is told and leaves the others as asked."""
+    """Pressed while the run goes, the button counts at the next look and so does its release; a name the run does not have is told once and leaves the others as asked."""
     engine = _pressed_("Second", "First", "Second")
     monkeypatch.setattr(Realtime.DeploymentAPI, "load", classmethod(lambda cls, db, uid: ({}, engine.Settings)))
     RealtimeAPI._refresh_(engine)
@@ -214,9 +254,10 @@ def test_a_live_run_reads_the_suspensions_again(monkeypatch):
     engine._checked_ = 0.0
     RealtimeAPI._refresh_(engine)
     assert [mandate.Stopped for mandate in engine.mandates] == [False, False]
-    engine.Settings.suspended, engine._checked_ = "First, Thrid", 0.0
-    RealtimeAPI._refresh_(engine)
-    assert [mandate.Stopped for mandate in engine.mandates] == [True, False] and engine.Warned == ["Deployment Refresh: Failed · Mandate Thrid: Refused · Not in the run · First · Second"]
+    for _ in range(2):
+        engine.Settings.suspended, engine._checked_ = "First, Thrid", 0.0
+        RealtimeAPI._refresh_(engine)
+    assert [mandate.Stopped for mandate in engine.mandates] == [True, False] and engine.Warned == ["Mandate Operation: Ignored (Thrid) · Not in the Run · First · Second"]
 
 def test_a_mandate_cannot_suspend(quant):
     """Only the portfolio suspends and resumes, and it names one of the run's mandates."""

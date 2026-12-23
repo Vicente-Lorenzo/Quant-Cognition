@@ -19,6 +19,16 @@ def _day_(number: int) -> datetime:
     """
     return datetime(2023, 1, 1, 22) + timedelta(days=number)
 
+def test_the_days_go_on_when_a_mandate_leaves_and_another_joins():
+    """One that left counts for nothing any more, and one that joined has no score until it has days enough."""
+    tilt, equities = TiltAPI(0.5, 3, 1, (0.1, 10.0)), {"Old": 10_000.0, "Good": 10_000.0, "Bad": 10_000.0}
+    for day in range(5):
+        equities = {"Old": equities["Old"] + 1.0, "Good": equities["Good"] + 10.0 + day % 2, "Bad": equities["Bad"] - 10.0 - day % 2}
+        tilt.hear(_day_(day), equities, dict.fromkeys(equities, 1.0))
+    equities = {"Good": 10_100.0, "Bad": 9_900.0, "New": 10_000.0}
+    moved = tilt.hear(_day_(5), equities, dict.fromkeys(equities, 1.0))
+    assert moved["Good"] > moved["New"] > moved["Bad"] and "Old" not in moved
+
 def _days_(tilt: TiltAPI, results: dict, weights: dict = None) -> list:
     """Let days pass.
 

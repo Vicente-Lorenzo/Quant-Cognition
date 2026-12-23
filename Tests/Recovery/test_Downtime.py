@@ -20,8 +20,8 @@ from Library.Database.Dataframe import pl
 from Library.Indicator.Fundamental.Calendar import CalendarAPI
 from Library.Market.Bars import BarsAPI
 from Library.Market.Tape import TapeAPI
-from Library.Protocol.Action import CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, WeighActionAPI
-from Library.Protocol.Update import UpdateID
+from Library.Protocol.Action import AskAboveTargetActionAPI, CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, WeighActionAPI
+from Library.Protocol.Update import ExecutionUpdateAPI, UpdateID
 from Library.Strategy import ScriptStrategyAPI, TrendStrategyAPI, Rule
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Portfolio import ExposureAPI
@@ -178,7 +178,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
     first, `Replayed` what the recovery told the second and `Sent` what it then sent.
     """
 
-    def __init__(self, *, setup: dict, downs: tuple, policy: str = "Wait", lost: bool = False, hand: Union[Callable, None] = None, others: Union[dict, None] = None, stops: Union[dict, None] = None, **kwargs) -> None:
+    def __init__(self, *, setup: dict, downs: tuple, policy: str = "Wait", lost: bool = False, hand: Union[Callable, None] = None, others: Union[dict, None] = None, stops: Union[dict, None] = None, before: Union[Callable, None] = None, **kwargs) -> None:
         """Builds the deployment without a database of its own: its snapshots stay in memory.
 
         Args:
@@ -189,10 +189,12 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             hand: Builds, from the open positions, the action someone takes by hand halfway through the first downtime.
             others: The records of another deployment on the same account.
             stops: The mandates a person suspends, by the moment from which they are the ones.
+            before: Changes the state each crash leaves into that of a run with other mandates, which the file had until then.
             **kwargs: The arguments of both engines.
         """
         self._setup_: dict = setup
         self._stops_: dict = stops or {}
+        self._altered_: Union[Callable, None] = before
         super().__init__(system=SystemType.Simulation, iid=LABEL, deployment=LABEL, report=False, export=False, **kwargs)
         self._downs_, self._fallen_ = list(downs), None
         self._lost_, self._hand_, self._others_, self._mute_, self._severed_ = lost, hand, others or {}, False, False
@@ -440,6 +442,9 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         """
         self._latest_ = self.Snapshots[-1]
         self._saved_ = json.loads(self._latest_["State"])
+        if self._altered_ is not None:
+            self._latest_ = {**self._latest_, "Layout": "Another"}
+            self._altered_(self._saved_)
         self._known_ |= {trade.UID for mandate in self.mandates for trade in mandate.Book.BuyTrades + mandate.Book.SellTrades}
         self._mute_, self._intercepted_, self._fallen_, self._told_ = True, [], self.now(), {}
         if self._severed_:
@@ -476,11 +481,19 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         for mandate, own in zip(self.mandates, self._mandate_limits_): mandate.Limit = LimitAPI(own)
         for index in reversed(range(len(self.mandates))):
             self._enter_(index)
+            # A bar the clock has ended is still to be told by the broker, so the history of a mandate that joins stops at the last one told
+            if self.mandates[index].Name not in self._by_name_(self._saved_): frames[index] = {name: frame.filter(pl.col("Timestamp") <= seen[index][name]) for name, frame in frames[index].items()}
             self._initialize_(self._split_(index, frames[index]))
         self._warm_portfolio_()
         # A bar the clock has ended but whose product had no tick since is still to be told by the broker, whose cBot tells it to nobody twice
         self._missed_ = [(*when, index, name, bar) for *when, index, name, bar in self._missed_ if bar.Timestamp.DateTime <= seen[index][name]]
+        # Every machine starts, as in any process, before those of the snapshot go back to where they were
+        started = []
+        for index in reversed(range(len(self.mandates))):
+            self._enter_(index)
+            started += self._engine_.deliver(UpdateID.Execution, ExecutionUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book))
         self._recover_()
+        self._begin_(started)
         # The broker counts what a mandate earned from the balance its book began with, which is now the one it was saved with
         for mandate, executor, balance in zip(self.mandates, self._executors_ or [self], balances): executor._earned_ -= mandate.Book.InitialBalance - balance
         # The cycle in which a run recovers tells the broker side what to watch for, before anything is replayed
@@ -830,6 +843,97 @@ def test_a_market_without_a_bar_is_still_without_one_after_a_second_crash(monkey
     system = _crew_(monkeypatch, mandates, portfolio, (down, _at_(9, 10)), (_at_(9, 12), up), **extra)
     _agree_(system)
     assert [set(state["PortfolioMemory"]["Bars"]) for state in system.Expected] == [set(), {"Days", "Slow"}]
+
+class _EagerAPI_(ScriptStrategyAPI):
+    """A strategy that asks for a position and a price target when it starts after the hour of the crashes, and counts the refusals and the targets it hears of."""
+
+    def _start_(self, update) -> list:
+        """Asks for both.
+
+        Args:
+            update: The start.
+        """
+        if update.Market.dataframe()["Timestamp"][-1] < _at_(9, 6): return []
+        return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None), AskAboveTargetActionAPI(Ask=1.0745)]
+
+    def _hear_(self, update) -> list:
+        """Notes what it is told and takes the target back.
+
+        Args:
+            update: The refusal, or the tick that reached the target.
+        """
+        self.Heard.append(type(update).__name__)
+        return [] if hasattr(update, "Reason") else [AskAboveTargetActionAPI(Ask=None)]
+
+    def signal_management(self):
+        """Builds the machine."""
+        self.Heard, machine = [], self.machine("Signal Management")
+        initialization, running, termination = machine.state(name="Initialization"), machine.state(name="Running"), machine.state(name="Termination", end=True)
+        initialization.on(event=UpdateID.Execution, action=self._start_, to=running, reason="Initialized")
+        initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
+        running.on(event=UpdateID.Denied, action=self._hear_)
+        running.on(event=UpdateID.AskAboveTarget, action=self._hear_)
+        running.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
+        return machine
+
+def _joined_(*names: str) -> Callable:
+    """Returns what makes a saved state that of a run which did not have some mandates.
+
+    Args:
+        *names: The mandates.
+    """
+    def before(saved: dict) -> None:
+        """Takes them out."""
+        saved["Mandates"] = [record for record in saved["Mandates"] if record["Mandate"] not in names]
+        for name in names: saved["Layouts"].pop(name), saved["Targets"].pop(name, None)
+    return before
+
+def _left_(saved: dict) -> None:
+    """Adds to a saved state a mandate that the run no longer has, which held nothing and was suspended by a person, and a price target it had waited for."""
+    saved["Mandates"].insert(0, {**saved["Mandates"][0], "Mandate": "Old", "Ticker": "GBPUSD", "Positions": [], "Orders": []})
+    saved["Layouts"]["Old"], saved["Stopped"], saved["Targets"]["Old"] = "Its own", ["Old"], {"AskAboveTarget": AskAboveTargetActionAPI(Ask=1.0, Mandate="Old", Security="GBPUSD").record()}
+
+@pytest.mark.parametrize("product, hour, portfolio", [("EURUSD", 16, None), ("USDJPY", 15, None), ("USDJPY", 15, {"Portfolio": ["Exposure"], "Tilt": [0.3], "Lookback": [2], "Period": [1], "MinWeight": [0.1]})], ids=["same product", "another product", "weights that follow"])
+def test_a_mandate_that_joins_starts_at_the_restart_and_disturbs_nobody(monkeypatch, product, hour, portfolio):
+    """A mandate added to the file begins like at any start, its script from the first bar it hears, and the others go on as if nothing had changed.
+
+    The restart comes with the first tick of the Euro after three, so the bar that ends then is the first one a mandate on the Yen hears and not one on the Euro.
+    """
+    late, fast = ("Late", product, "H1", _script_("25 Buy 4000 Stop 200")), ("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 40 Target 40", "8 Sell 2000", "20 Sell 3000"))
+    system = _crew_(monkeypatch, [late, fast], portfolio, (_at_(9, 5), _at_(9, 15)), stop="2023-01-12", before=_joined_("Late"))
+    alone = _crew_(monkeypatch, [fast], portfolio, (_at_(9, 5), _at_(9, 15)), stop="2023-01-12")
+    joined, other = system.Recovered[0]["Mandates"]
+    assert other == system.Expected[0]["Mandates"][1]
+    assert joined["Memory"]["Count"] == 0 and "Initialization" not in joined["Machines"] and not joined["Positions"] and joined["Balance"] == system.Recovered[0]["Balance"]
+    dealt = lambda run, volumes: [(deal["ExecutionTimestamp"], deal["Direction"], deal["Volume"], deal["ExecutionPrice"]) for deal in run.Deals if deal["Volume"] in volumes]
+    assert dealt(system, (10000.0, 2000.0, 3000.0)) == dealt(alone, (10000.0, 2000.0, 3000.0))
+    assert [(moment.replace(second=0, microsecond=0), side) for moment, side, *_ in dealt(system, (4000.0,))][:1] == [(_at_(10, hour), "Buy")]
+
+def test_a_mandate_that_joins_knows_the_history_it_needs(monkeypatch):
+    """Its indicators are warm at the first bar it hears, though the snapshot saw no bar of its markets."""
+    begin, seen = RealtimeAPI._begin_, []
+    def look(self, actions: list) -> list:
+        """Notes how many bars each market of the mandate holds and how many its indicators need, then goes on."""
+        seen.extend((market.dataframe().height, self._measure_(self.mandates[1].Indicators[name])) for name, market in self.mandates[1].Markets.items())
+        return begin(self, actions)
+    monkeypatch.setattr(RealtimeAPI, "_begin_", look)
+    _run_(monkeypatch, [ScriptStrategyAPI, TrendStrategyAPI], [_script_("2 Buy 10000 Stop 200"), copy.deepcopy(TrendStrategyAPI.Defaults["Realtime"])], "2023-01-09", "2023-01-11", (_at_(9, 5), _at_(9, 15)),
+          ticker="EURUSD,USDJPY", timeframe="H1,H1", names=("Fast", "Late"), account=("EUR", 100000.0, 30.0, None, "Hedged"), before=_joined_("Late"))
+    assert seen and all(height >= needed > 1 for height, needed in seen)
+
+@pytest.mark.parametrize("policy, opened", [("Wait", 0), ("Act", 1)])
+def test_what_a_mandate_asks_as_it_joins_waits_for_the_others(monkeypatch, policy, opened):
+    """Its first order is refused while the run recovers and then sent or not as the policy says, and its price target is armed once the run is back."""
+    system = _run_(monkeypatch, [_EagerAPI_, ScriptStrategyAPI], [_script_(), _script_("2 Buy 10000 Stop 200")], "2023-01-09", "2023-01-11", (_at_(9, 5), _at_(9, 15)),
+                   ticker="EURUSD,EURUSD", timeframe="H1,H1", names=("Late", "Fast"), account=("EUR", 100000.0, 30.0, None, "Hedged"), policy=policy, before=_joined_("Late"))
+    assert system.mandates[0].Strategy.Heard == ["DeniedUpdateAPI", "TickUpdateAPI"]
+    assert [deal["Volume"] for deal in system.Deals if not deal["Closing"]].count(1000.0) == opened
+
+def test_a_mandate_that_left_holding_nothing_leaves_the_others_as_they_were(monkeypatch):
+    """What the snapshot kept of it, a price target included, is dropped, and the others go on."""
+    system = _crew_(monkeypatch, [("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 40 Target 40", "8 Sell 2000"))], None, (_at_(9, 5), _at_(9, 15)), before=_left_)
+    _agree_(system)
+    assert "Old" not in system._targets_
 
 def test_the_only_mandate_of_a_file_recovers_what_it_holds(monkeypatch):
     """A mandate with a name of its own is found again after a restart, also when it is alone in the run."""

@@ -17,6 +17,7 @@ from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Notification import NotificationAPI, Severity
 from Library.Recovery import BrokerAPI, SnapshotAPI
 from Library.Scheduler.Manager import ManagerAPI
+from Library.Strategy.Catalog import CatalogAPI
 from Library.System.Automate import AutomateAPI
 from Library.System.Deployment import DeploymentAPI
 from Library.System.Plan import PlanAPI
@@ -53,6 +54,11 @@ class DeploymentServiceAPI(DataServiceAPI):
         self._rehearsal_ = RehearsalAPI(database=settings.database)
         self._notification_ = NotificationAPI(database=settings.database)
         self._uid_: Union[str, None] = None
+        self._plan_: Union[PlanAPI, None] = None
+        self._taken_: dict[str, str] = {}
+        self._refused_: Union[str, None] = None
+        self._renewing_: bool = False
+        self._judging_: float = 0.0
 
     @staticmethod
     def path() -> str:
@@ -160,16 +166,19 @@ class DeploymentServiceAPI(DataServiceAPI):
             self.stopped(self._poll_)
         return True
 
+    def _content_(self) -> dict[str, str]:
+        """Fingerprints what the run is made from: its parameters, or its file of mandates and the parameters of each, by the name a run keeps each under."""
+        pinned = Path(self._settings_.parameters)
+        if self._settings_.portfolio is None: return {SystemAPI.PARAMETERS: self.digest(pinned)}
+        mandates = {f"{Path(SystemAPI.PARAMETERS).stem}/{entry.Name}.yml": self.digest(pinned / f"{entry.Name}.yml") for entry in PlanAPI(self._settings_.portfolio).Mandates}
+        return {SystemAPI.PORTFOLIO: self.digest(Path(self._settings_.portfolio)), **mandates}
+
     def _tested_(self) -> bool:
         """Tells whether these parameters were backtested.
 
         Looks at the newest `scan` run folders, temporary and persistent, for a backtest of the same strategy, or of the same file of mandates, whose input parameters have the same content.
         """
-        pinned, digests = Path(self._settings_.parameters), {}
-        if self._settings_.portfolio is None: digests[SystemAPI.PARAMETERS] = self.digest(pinned)
-        else:
-            digests[SystemAPI.PORTFOLIO] = self.digest(Path(self._settings_.portfolio))
-            for entry in PlanAPI(self._settings_.portfolio).Mandates: digests[f"{Path(SystemAPI.PARAMETERS).stem}/{entry.Name}.yml"] = self.digest(pinned / f"{entry.Name}.yml")
+        digests = self._content_()
         folders = [folder for base in (inspect_temporary(SystemAPI.RUNS), inspect_persistent(SystemAPI.RUNS)) if base.is_dir() for folder in base.iterdir() if (folder / SystemAPI.MANIFEST).is_file()]
         for folder in sorted(folders, key=lambda folder: folder.stat().st_mtime, reverse=True)[:self._scan_]:
             manifest = read_json(folder / SystemAPI.MANIFEST)
@@ -296,6 +305,51 @@ class DeploymentServiceAPI(DataServiceAPI):
             "File": "Info"
         }
 
+    def _leaving_(self) -> list[str]:
+        """Tells what in the changed file the run could not go on with from its last snapshot: a mandate that left it holding something or that nobody suspended, one with another strategy under its name, or another portfolio.
+
+        Returns:
+            The problems found.
+        """
+        plan, before = PlanAPI(self._settings_.portfolio), {entry.Name: entry.Strategy for entry in self._plan_.Mandates}
+        problems = [f"{entry.Name} has another strategy · A new one needs a name of its own" for entry in plan.Mandates if before.get(entry.Name, entry.Strategy) is not entry.Strategy]
+        if CatalogAPI.portfolio(plan.Portfolio) is not CatalogAPI.portfolio(self._plan_.Portfolio): problems.append("Another portfolio · It cannot go on from what this one remembers")
+        with PostgresDatabaseAPI(database=self._database_) as db: latest = db.first(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task:', order='"Sequence" DESC', parameters={"task": self._uid_})
+        if latest is None: return problems
+        return problems + DeploymentAPI.leaving(json.loads(latest["State"]), json.loads(latest["Actions"]) if latest["Actions"] else [], {entry.Name for entry in plan.Mandates})
+
+    def _renewed_(self, task: dict, account: dict, root: Path) -> bool:
+        """Tells whether what the run is made from has changed into something that may take its place.
+
+        That is the file of mandates and their parameters, changed where they are or because the task now names others. The change goes through every check of
+        a start, a backtest of exactly it included, while the run goes on with what it began with. What keeps it from being taken is told once, and looked at
+        again after a minute, or after twenty times as long as judging it took.
+
+        Args:
+            task: The Scheduler task row.
+            account: The account record.
+            root: The folder of the code that runs.
+        """
+        since, running, problems = time.monotonic(), self._settings_, []
+        if self._plan_ is None or since < self._judging_: return False
+        try:
+            with PostgresDatabaseAPI(database=self._database_) as db: asked = DeploymentAPI.load(db, self._uid_)[1]
+            if asked.portfolio is None: raise ValueError("The task names no file of mandates")
+            self._settings_ = Namespace(**{**vars(running), "portfolio": asked.portfolio, "parameters": asked.parameters})
+            if self._content_() != self._taken_:
+                problems = self._preflight_(task, account, root) or self._leaving_()
+                self._renewing_ = not problems
+        except (Exception, SystemExit) as error: problems = [" ".join(str(error).split())]
+        finally:
+            if not self._renewing_: self._settings_ = running
+        self._judging_ = time.monotonic() + max(60.0, 20.0 * (time.monotonic() - since))
+        reason = " · ".join(problems) or None
+        if reason is not None and reason != self._refused_:
+            self._log_.warning(lambda: f"Deployment Supervision: Change Waiting ({task['Name']}) · {reason}")
+            self._notification_.notify("Operations", Severity.Warning, f"{task['Name']} · Its change of mandates waits · {reason}", source=self._uid_)
+        self._refused_ = reason
+        return self._renewing_
+
     def _halt_(self, task: dict, reason: str) -> None:
         """Halts the deployment: logs the reason, notifies Operations as critical and halts the task in the Scheduler.
 
@@ -310,7 +364,8 @@ class DeploymentServiceAPI(DataServiceAPI):
     def work(self) -> None:
         """Waits for the data services, runs the pre-flight, then the cBot until the task is stopped.
 
-        A refused pre-flight halts the deployment.
+        A refused pre-flight halts the deployment. When its mandates change into others that may run, the cBot is stopped and started again with them, and goes
+        on from its last snapshot as after any stop.
 
         Raises:
             LookupError: When the process does not run through a Scheduler task.
@@ -323,15 +378,21 @@ class DeploymentServiceAPI(DataServiceAPI):
         problems = self._preflight_(task, account, root)
         if problems: return self._halt_(task, f"Pre-flight refused · {' · '.join(problems)}")
         self.ready(task["Name"])
-        symbol, timeframe = DeploymentAPI.chart(self._settings_)
         automate = AutomateAPI(database=self._database_, algo=root / "Sources" / "Robots" / "Connector.algo", live=bool(account.get("Live")))
-        self._log_.info(lambda: f"Deployment Supervision: Launching ({task['Name']}) · {'Live' if account.get('Live') else 'Demo'} {BrokerAPI.masked(account.get('Login'))}")
-        outcome = automate.deploy(account=int(account["Login"]), symbol=symbol, period=timeframe.lower(), description=f"Deployment {task['Name']}", parameters=self._parameters_(root), stopping=self._stopping_, poll=self._poll_)
-        if self._stopping_():
-            self._log_.info(lambda: f"Deployment Supervision: Stopped ({task['Name']}) · Exit {outcome.Code}")
-            return
-        # The cBot must not end by itself: it is a failure the Scheduler retries or halts
-        raise RuntimeError(f"Run ended while the deployment was on · Exit {outcome.Code}")
+        while True:
+            # What runs from here on is what a later change of the file is compared with
+            if self._settings_.portfolio is not None: self._plan_, self._taken_ = PlanAPI(self._settings_.portfolio), self._content_()
+            self._renewing_, (symbol, timeframe) = False, DeploymentAPI.chart(self._settings_)
+            self._log_.info(lambda: f"Deployment Supervision: Launching ({task['Name']}) · {'Live' if account.get('Live') else 'Demo'} {BrokerAPI.masked(account.get('Login'))}")
+            outcome = automate.deploy(account=int(account["Login"]), symbol=symbol, period=timeframe.lower(), description=f"Deployment {task['Name']}", parameters=self._parameters_(root),
+                                      stopping=lambda: self._stopping_() or self._renewed_(task, account, root), poll=self._poll_)
+            if self._stopping_():
+                self._log_.info(lambda outcome=outcome: f"Deployment Supervision: Stopped ({task['Name']}) · Exit {outcome.Code}")
+                return
+            # The cBot must not end by itself: it is a failure the Scheduler retries or halts
+            if not self._renewing_: raise RuntimeError(f"Run ended while the deployment was on · Exit {outcome.Code}")
+            self._log_.info(lambda: f"Deployment Supervision: Change Taken ({task['Name']})")
+            self._notification_.notify("Operations", Severity.Info, f"{task['Name']} · Restarting with its change of mandates", source=self._uid_)
 
 def main() -> int:
     """Parses the deployment's arguments and serves it.

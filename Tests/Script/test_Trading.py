@@ -1,9 +1,11 @@
 """Tests for the trading scripts: a deployment hands the Connector its settings and runs only through its Scheduler task, and the kill switch halts every deployment and closes only what each one opened."""
+import json
 import os
 import subprocess
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable, Union
 
 import pytest
 
@@ -13,6 +15,7 @@ from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Run import RunStatus
 from Library.System.Deployment import DeploymentAPI
 from Library.Utility.Path import inspect_application, traceback_root
+from Library.Utility.Typing import MISSING, Missing
 import Library.System.Deployment as Settings
 import Script.Trading.Deployment as Deployment
 import Script.Trading.Kill as Kill
@@ -135,6 +138,132 @@ def test_a_file_of_several_strategies_counts_as_tested_when_a_backtest_ran_the_s
     _floor_(tmp_path / "Runs" / "One" / "Input", **change)
     (tmp_path / "Runs" / "One" / "Run.json").write_text('{"System": "Backtesting", "Strategy": "Test"}', encoding="utf-8")
     assert DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))._tested_() is tested
+
+def _supervised_(patch, folder: Path, *looks: Callable, refusals: list = MISSING, snapshot: dict = MISSING, arguments: Union[str, Missing] = MISSING) -> SimpleNamespace:
+    """Supervises a deployment of `FLOOR` whose cBot does nothing, and returns what became of it: the charts launched, the messages and how it ended.
+
+    Args:
+        patch: The monkeypatch fixture.
+        folder: The folder of the file and its parameters.
+        *looks: What happens before each look at whether to stop, a minute apart, given the service; the task is stopped after the last.
+        refusals: What the pre-flight finds at each time after the first, the last one from then on; nothing when missing.
+        snapshot: The state of the last snapshot; none when missing.
+        arguments: The deployment's arguments; those of the file when missing.
+    """
+    service, clock, found = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(folder) if arguments is MISSING else arguments), poll=0.0), [0.0], [[], *(refusals or [[]])]
+    seen, steps, state = SimpleNamespace(Charts=[], Told=[], Checks=0, Error=None, Service=service), list(looks), {"Stopped": False}
+    def preflight(*args) -> list:
+        """Counts a check and returns what it finds."""
+        seen.Checks += 1
+        return found.pop(0) if len(found) > 1 else found[0]
+    def deploy(*, symbol, period, stopping, **kwargs) -> SimpleNamespace:
+        """Launches and asks until told to stop."""
+        seen.Charts.append(symbol)
+        while True:
+            clock[0] += 60.0
+            if not steps: state["Stopped"] = True
+            elif steps.pop(0)(service) == "Crash": break
+            if stopping(): break
+        return SimpleNamespace(Code=0)
+    patch.setattr(Deployment.time, "monotonic", lambda: clock[0])
+    patch.setattr(Deployment, "AutomateAPI", lambda **kwargs: SimpleNamespace(deploy=deploy))
+    patch.setattr(Deployment, "PostgresDatabaseAPI", lambda **kwargs: nullcontext(SimpleNamespace(first=lambda **query: None if snapshot is MISSING else {"State": json.dumps(snapshot), "Actions": None})))
+    service.Asked = service._settings_
+    patch.setattr(DeploymentAPI, "load", classmethod(lambda cls, db, uid: ({}, service.Asked)))
+    service.Clock, service._notification_ = clock, SimpleNamespace(notify=lambda category, severity, text, source: seen.Told.append(text))
+    service._broker_ = SimpleNamespace(account=lambda number: {"Login": 1, "Live": False})
+    service._identify_, service._root_, service._await_, service.ready, service._preflight_ = lambda: {"Name": "Floor"}, traceback_root, lambda: True, lambda name: None, preflight
+    service._stopping_, service._halt_ = lambda: state["Stopped"], lambda task, reason: seen.Told.append(reason)
+    try: service.work()
+    except RuntimeError as error: seen.Error = str(error)
+    return seen
+
+def _written_(folder: Path, text: str) -> Callable:
+    """Returns what writes the file of mandates anew, with parameters for one that joins."""
+    def write(service) -> None:
+        """Writes both."""
+        for name in ("Late GBPUSD", "Zero GBPUSD"): (folder / "Parameters" / f"{name}.yml").write_text("{}", encoding="utf-8")
+        (folder / "Portfolio.yml").write_text(text, encoding="utf-8")
+    return write
+
+def _rest_(service) -> None:
+    """Changes nothing."""
+
+LATE = FLOOR + "  Late: {Strategy: Trend, Products: [GBPUSD], Timeframe: H1}\n"
+
+def test_a_changed_file_that_may_run_restarts_the_deployment_with_it(monkeypatch, tmp_path):
+    """The new file is taken at the next look, with the chart of its own first product, and the restart goes through no second check."""
+    first = LATE.replace("  Fast:", "  Zero: {Strategy: Trend, Products: [GBPUSD], Timeframe: H1}\n  Fast:")
+    seen = _supervised_(monkeypatch, tmp_path, _rest_, _written_(tmp_path, first), _rest_)
+    assert (seen.Charts, seen.Checks, seen.Told, seen.Error) == (["EURUSD", "GBPUSD"], 2, ["Floor · Restarting with its change of mandates"], None)
+
+def test_a_task_that_names_another_file_restarts_the_deployment_with_it(monkeypatch, tmp_path):
+    """A person points the task at the folder of a newer backtest; the run takes it from there, and one that names no file at all changes nothing."""
+    newer = DeploymentAPI.parse(_floor_(tmp_path / "New", FLOOR.replace("[EURUSD, USDJPY]", "[USDJPY, EURUSD]")))
+    paths = []
+    monkeypatch.setattr(DeploymentServiceAPI, "_parameters_", lambda service, root: paths.append(Path(service._settings_.portfolio).parent.name))
+    seen = _supervised_(monkeypatch, tmp_path / "Old", lambda service: setattr(service, "Asked", DeploymentAPI.parse(ARGUMENTS)), lambda service: setattr(service, "Asked", newer), _rest_)
+    assert seen.Charts == ["EURUSD", "USDJPY"] and paths == ["Old", "New"]
+    assert seen.Told == ["Floor · Its change of mandates waits · The task names no file of mandates", "Floor · Restarting with its change of mandates"]
+
+def test_changed_parameters_of_a_mandate_are_a_change(monkeypatch, tmp_path):
+    """What a mandate runs with counts like the file that names it, and a refusal leaves the run with the settings it began with."""
+    change = lambda service: (tmp_path / "Parameters" / "Fast USDJPY.yml").write_text("MoneyManagement: {RiskPercentage: 3.0}", encoding="utf-8") and None
+    seen = _supervised_(monkeypatch, tmp_path, change, lambda service: setattr(service, "Asked", DeploymentAPI.parse(_floor_(tmp_path / "New", LATE))), refusals=[["No backtest"]])
+    assert seen.Charts == ["EURUSD"] and seen.Checks == 3 and Path(seen.Service._settings_.portfolio).parent == tmp_path
+
+@pytest.mark.parametrize("text", [FLOOR + "# A note\n", FLOOR + "  Late: {Strategy: Trend, Products: [GBPUSD], Timeframe: H1, Trial: 2023-01-04}\n"], ids=["note", "trial"])
+def test_a_file_that_trades_the_same_restarts_nothing(monkeypatch, tmp_path, text):
+    """A comment or a mandate on trial changes nothing of what runs, so nothing is even checked."""
+    seen = _supervised_(monkeypatch, tmp_path, _written_(tmp_path, text), _rest_)
+    assert (seen.Charts, seen.Checks, seen.Told) == (["EURUSD"], 1, [])
+
+def test_a_changed_file_that_may_not_run_waits_until_it_may(monkeypatch, tmp_path):
+    """While a check refuses it the run goes on with the old one and each reason is told once; once nothing does, it is taken."""
+    seen = _supervised_(monkeypatch, tmp_path, _written_(tmp_path, LATE), _rest_, _rest_, _rest_, refusals=[["No backtest"], ["No backtest"], ["No password"], []])
+    assert seen.Charts == ["EURUSD", "EURUSD"] and seen.Checks == 5
+    assert seen.Told == ["Floor · Its change of mandates waits · No backtest", "Floor · Its change of mandates waits · No password", "Floor · Restarting with its change of mandates"]
+
+def test_a_file_that_is_broken_or_gone_stops_nothing(monkeypatch, tmp_path):
+    """A half-written file or a missing one is told, and the old one put back is no change."""
+    seen = _supervised_(monkeypatch, tmp_path, _written_(tmp_path, "Mandates: {Fast: "), lambda service: (tmp_path / "Portfolio.yml").unlink(), _written_(tmp_path, FLOOR), _rest_)
+    assert seen.Charts == ["EURUSD"] and len(seen.Told) == 2 and all(text.startswith("Floor · Its change of mandates waits · ") for text in seen.Told)
+
+HELD = [{"Mandate": "Fast EURUSD", "Positions": [], "Orders": []}, {"Mandate": "Fast USDJPY", "Positions": [{"UID": 1}], "Orders": []}]
+
+@pytest.mark.parametrize("text, mandates, stopped, told", [
+    (FLOOR.replace(", USDJPY", ""), HELD, ["Fast USDJPY"], "Fast USDJPY left the file and still has 1 position"),
+    (FLOOR.replace(", USDJPY", ""), [HELD[0], {**HELD[1], "Positions": []}], [], "Fast USDJPY left the file and was not suspended before"),
+    (FLOOR.replace(", USDJPY", ""), [HELD[0], {**HELD[1], "Positions": []}], ["Fast USDJPY"], None),
+    (FLOOR.replace("Test", "Trend"), HELD, [], "Fast EURUSD has another strategy · A new one needs a name of its own · Fast USDJPY has another strategy · A new one needs a name of its own"),
+    ("Portfolio: {Strategy: Exposure}\n" + FLOOR, HELD, [], "Another portfolio · It cannot go on from what this one remembers")
+], ids=["holding", "not suspended", "gone", "another strategy", "another portfolio"])
+def test_a_change_the_snapshot_would_not_fit_is_not_taken(monkeypatch, tmp_path, text, mandates, stopped, told):
+    """What a restart would halt on is found while the old run still goes on."""
+    seen = _supervised_(monkeypatch, tmp_path, _written_(tmp_path, text), _rest_, snapshot={"Mandates": mandates, "Stopped": stopped})
+    assert (seen.Charts, seen.Told) == ((["EURUSD"], [f"Floor · Its change of mandates waits · {told}"]) if told else (["EURUSD", "EURUSD"], ["Floor · Restarting with its change of mandates"]))
+
+def test_a_judgment_that_takes_long_is_not_repeated_at_once(monkeypatch, tmp_path):
+    """A replay of ten minutes in the checks of a live account is not started again every minute."""
+    def slow(service) -> None:
+        """Has each check take ten minutes."""
+        check = service._preflight_
+        def long(*args) -> list:
+            """Spends the time, then checks."""
+            service.Clock[0] += 600.0
+            return check(*args)
+        service._preflight_ = long
+        (tmp_path / "Portfolio.yml").write_text(LATE, encoding="utf-8")
+    seen = _supervised_(monkeypatch, tmp_path, slow, *[_rest_] * 5, refusals=[["The replay differs"]])
+    assert seen.Checks == 2 and seen.Charts == ["EURUSD"]
+
+def test_a_cbot_that_ends_by_itself_is_still_a_failure(monkeypatch, tmp_path):
+    """With or without a changed file nobody accepted, a run that ends is for the Scheduler to retry; a single strategy has no file to look at."""
+    text = (tmp_path / "One").as_posix()
+    seen = _supervised_(monkeypatch, tmp_path / "Two", _written_(tmp_path / "Two", LATE), lambda service: "Crash", refusals=[["No backtest"]])
+    assert seen.Error == "Run ended while the deployment was on · Exit 0" and seen.Charts == ["EURUSD"]
+    alone = _supervised_(monkeypatch, tmp_path, _rest_, lambda service: "Crash", arguments=ARGUMENTS)
+    assert alone.Error == seen.Error and alone.Charts == ["GBPUSD"] and alone.Checks == 1
 
 def test_a_single_strategy_is_not_tested_by_a_run_of_several(monkeypatch, tmp_path):
     """The parameters of one mandate of a file say nothing of a deployment that names the strategy itself."""

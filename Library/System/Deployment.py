@@ -4,7 +4,7 @@ import sys
 from argparse import ArgumentParser, Namespace
 from datetime import datetime
 from pathlib import Path
-from typing import Union
+from typing import Collection, Union
 
 from Library.Recovery.Snapshot import CatchUp
 from Library.Scheduler.Task import TaskAPI
@@ -101,6 +101,27 @@ class DeploymentAPI:
             settings: The parsed settings.
         """
         return cls._listed_(settings.suspended)
+
+    @staticmethod
+    def leaving(state: dict, outbox: list[dict], present: Collection[str]) -> list[str]:
+        """Tells what keeps the mandates that left the file from leaving the run: nobody would manage what they hold or have on its way.
+
+        Args:
+            state: The state of the last snapshot.
+            outbox: The actions sent with it.
+            present: The names of the mandates in the file.
+
+        Returns:
+            The reasons, none when they may leave.
+        """
+        reasons, stopped = [], state.get("Stopped", ())
+        for record in state["Mandates"]:
+            if (name := record["Mandate"]) in present: continue
+            sent = sum(action["Mandate"] == name for action in outbox)
+            held = [f"{count} {what}{'s' if count > 1 else ''}" for count, what in ((len(record["Positions"]), "position"), (len(record["Orders"]), "order"), (sent, "unanswered action")) if count]
+            if held: reasons.append(f"{name} left the file and still has {' and '.join(held)}")
+            elif name not in stopped: reasons.append(f"{name} left the file and was not suspended before")
+        return reasons
 
     @classmethod
     def tickers(cls, settings: Namespace) -> list[str]:
