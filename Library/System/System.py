@@ -127,11 +127,12 @@ from Library.Protocol.Update import (
     DeniedUpdateAPI,
     ExceptionUpdateAPI
 )
-from Library.Strategy.Markets import MarketsAPI
+from Library.Strategy.Markets import MarketSpecAPI, MarketsAPI
 from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
+from Library.Universe.Ticker import TickerAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import STAMP, datetime_to_epoch, epoch_to_datetime, parse_datetime, utc_now
 from Library.Utility.Enumeration import EnumerationAPI
@@ -323,13 +324,13 @@ class SystemAPI(ServiceAPI, ABC):
         """Reads every mandate's markets and checks they can run together; mandate 0's are the run's own.
 
         Raises:
-            ValueError: If a market names several securities or one that the run does not trade, or spans several timeframes.
+            ValueError: If a market spans several securities or timeframes, or the first one is not of the security traded.
         """
         self._declared_ = [self._markets_of_(security, timeframe, parameters) for security, timeframe, parameters in zip(self._securities_, self._mandate_timeframes_, self._mandate_parameters_ if self._several_ else (self._parameters_,))]
         self._markets_, self._timeframes_, self._settling_, self._deciding_ = self._declared_[0]
 
     def _markets_of_(self, security: SecurityAPI, timeframe: TimeframeAPI, parameters: Parameter) -> tuple:
-        """Reads the markets of one mandate.
+        """Reads the markets of one mandate. One of another security than the mandate trades keeps its name in `Securities`, and is only read.
 
         Args:
             security: The security it trades.
@@ -340,18 +341,27 @@ class SystemAPI(ServiceAPI, ABC):
             Its markets, their timeframes by name, and the places by name in which bars of one instant are settled (finest first) and decided on (as declared).
 
         Raises:
-            ValueError: If a market names several securities or one that the mandate does not trade, or spans several timeframes.
+            ValueError: If a market spans several securities or timeframes, or the first one is not of the security traded.
         """
-        markets = MarketsAPI.declare(parameters.MarketManagement, timeframe.UID)
         ticker = security.Ticker.UID if security is not None and security.Ticker else None
+        markets = tuple(replace(market, Securities=()) if [TickerAPI.normalize(each) for each in market.Securities] == [ticker] else market for market in MarketsAPI.declare(parameters.MarketManagement, timeframe.UID))
+        # The first market is the one the run steps, prices and reports the mandate by
+        if markets[0].Securities: raise ValueError(f"Market {markets[0].Name}: Refused · The first market must be of the security traded, {ticker}")
         for market in markets:
-            if len(market.Securities) > 1: raise ValueError(f"Market {market.Name}: Refused · Several securities in one strategy are not supported yet")
-            if market.Securities and self._several_: raise ValueError(f"Market {market.Name}: Refused · Names {market.Securities[0]} in a run of several securities · a market follows the run's securities")
-            if market.Securities and market.Securities[0] != ticker: raise ValueError(f"Market {market.Name}: Refused · Declares {market.Securities[0]} but the run trades {ticker}")
+            if len(market.Securities) > 1: raise ValueError(f"Market {market.Name}: Refused · One market on several securities is not supported yet · declare one market per security")
             if len(market.Timeframes) > 1: raise ValueError(f"Market {market.Name}: Refused · One market on several timeframes is not supported yet · declare one market per timeframe")
         timeframes = {market.Name: TimeframeAPI(UID=market.Timeframes[0]) for market in markets}
         settling = {name: rank for rank, name in enumerate(sorted(timeframes, key=lambda name: timeframes[name]))}
         return markets, timeframes, settling, {market.Name: rank for rank, market in enumerate(markets)}
+
+    @staticmethod
+    def _reads_(markets: Sequence[MarketSpecAPI]) -> dict[str, str]:
+        """Lists the securities a mandate reads and does not trade, by the name of their market.
+
+        Args:
+            markets: The mandate's markets.
+        """
+        return {market.Name: TickerAPI.normalize(market.Securities[0]) for market in markets if market.Securities}
 
     @staticmethod
     def _section_(parameter: Union[Parameter, None], names: list, name: str) -> Union[Parameter, None]:
@@ -422,7 +432,7 @@ class SystemAPI(ServiceAPI, ABC):
         book = BookAPI()
         book.RiskFree = self._risk_free_
         first = names[0]
-        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Timeframes=timeframes, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
+        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Timeframes=timeframes, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first], Reads=self._reads_(declared))
 
     def _assemble_(self) -> None:
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
@@ -821,7 +831,8 @@ class SystemAPI(ServiceAPI, ABC):
             The largest window among the markets on that timeframe.
         """
         clock = timeframe if timeframe is not MISSING else self._timeframe_.UID
-        return max((self._measure_(self.indicators[name]) for name, each in self._timeframes_.items() if each.UID == clock), default=self._measure_(self.indicator))
+        reads = self._reads_(self._markets_)
+        return max((self._measure_(self.indicators[name]) for name, each in self._timeframes_.items() if each.UID == clock and name not in reads), default=self._measure_(self.indicator))
 
     def _benchmarks_(self, start, stop, holds: list) -> dict:
         """Builds the benchmark series of the report.
@@ -1876,11 +1887,12 @@ class SystemAPI(ServiceAPI, ABC):
         Raises:
             ValueError: If no mandate has that name or trades that security, or if several trade it.
         """
-        if not self._several_: return self.mandates[0]
+        if not self._several_ and action.Security in (None, self.mandates[0].Ticker): return self.mandates[0]
         if action.Mandate is not None: named, wanted, known = [mandate for mandate in self.mandates if mandate.Name == action.Mandate], action.Mandate, "mandates"
         else: named, wanted, known = [mandate for mandate in self.mandates if mandate.Ticker == action.Security], action.Security, "securities"
         if len(named) > 1: raise ValueError(f"Action Routing: Refused · {wanted} is traded by several mandates · {' · '.join(mandate.Name for mandate in named)}")
         if not named: raise ValueError(f"Action Routing: Refused · {wanted} is not one of the run's {known} · {' · '.join(mandate.Name if action.Mandate is not None else mandate.Ticker for mandate in self.mandates)}")
+        if action.Security not in (None, named[0].Ticker): raise ValueError(f"Action Routing: Refused · {named[0].Name} trades {named[0].Ticker} and not {action.Security}")
         return named[0]
 
     def _parameters_of_(self, action: ActionAPI) -> Parameter:
@@ -2047,12 +2059,12 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _quote_of_(mandate: MandateAPI) -> Union[TickAPI, None]:
-        """Returns the last quote a mandate has seen: that of its last tick update or of the last bar that closed on any of its markets.
+        """Returns the last quote a mandate has seen: that of its last tick update or of the last bar that closed on any market of its security.
 
         Args:
             mandate: The mandate.
         """
-        seen = [market.Bar.ClosePoint.BidTick for market in mandate.Markets.values() if market.Bar is not None]
+        seen = [market.Bar.ClosePoint.BidTick for name, market in mandate.Markets.items() if market.Bar is not None and name not in mandate.Reads]
         if mandate.Tick is not None: seen.append(mandate.Tick)
         return max(seen, key=lambda tick: tick.Timestamp.DateTime, default=None)
 
@@ -2390,7 +2402,8 @@ class SystemAPI(ServiceAPI, ABC):
             risk_machine=first.risk_management(),
             portfolio_machine=self.portfolio.portfolio_management() if self.portfolio is not None else None,
             mandates=[(mandate.Strategy.strategy_management(), mandate.Strategy.signal_management(), mandate.Strategy.risk_management()) for mandate in self.mandates[1:]],
-            tags=[(mandate.Name, mandate.Ticker) for mandate in self.mandates] if self._several_ else ()
+            tags=[(mandate.Name, mandate.Ticker) for mandate in self.mandates] if self._several_ else (),
+            reads=[frozenset(mandate.Reads.values()) for mandate in self.mandates]
         )
 
     def capture(self) -> dict:

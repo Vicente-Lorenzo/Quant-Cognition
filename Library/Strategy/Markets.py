@@ -13,7 +13,7 @@ class MarketSpecAPI:
     """
     One declared market.
 
-    `Name` is the attribute the strategy reaches it by, `Securities` the tickers or categories it covers (empty for the run's own security)
+    `Name` is the attribute the strategy reaches it by, `Securities` the tickers or categories it covers (empty for the security the strategy trades)
     and `Timeframes` the timeframes it reads.
     """
 

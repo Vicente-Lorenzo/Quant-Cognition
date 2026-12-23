@@ -91,13 +91,13 @@ def test_securities_of_a_live_run_declare_the_same_markets():
     system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=securities, timeframe=TimeframeAPI(UID="H1"), parameters=parameters, iid="12345", database="Quant")
     with pytest.raises(ValueError, match="Every security of a live run declares the same markets"): system._declare_()
 
-@pytest.mark.parametrize("sections, refusal", [({"MarketManagement": {"Signal": [["EURUSD", "GBPUSD"], "H1"]}}, "Several securities"),
+@pytest.mark.parametrize("sections, refusal", [({"MarketManagement": {"Signal": "H1", "Pair": [["EURUSD", "GBPUSD"], "H1"]}}, "One market on several securities"),
                                                ({"MarketManagement": {"Signal": "D1"}}, "must be the finest declared · D1"),
                                                ({"MarketManagement": {"Signal": "H1", "Daily": "D1"}, "TechnicalManagement": {"ATR": ["ATR", 14]}}, "every indicator nests under its market"),
                                                ({"MarketManagement": {"Signal": "M45", "Hour": "H1"}}, "must be the finest declared · M45"),
                                                ({"MarketManagement": {"Signal": "H1", "Ticks": "T10"}}, "must be the finest declared · T10"),
                                                ({"MarketManagement": {"Context": ["EURUSD", ["H1", "D1"]]}}, "One market on several timeframes"),
-                                               ({"MarketManagement": {"Signal": ["GBPUSD", "H1"]}}, "Declares GBPUSD but the run trades EURUSD"),
+                                               ({"MarketManagement": {"Signal": ["GBPUSD", "H1"]}}, "Market Signal: Refused · The first market must be of the security traded, EURUSD"),
                                                ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Daily": {"ATR": ["ATR", 14]}}}, "Daily names no market"),
                                                ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Signal": {"ATR": ["ATR", 14]}, "SMA": ["SMA", 20]}}, "SMA names no market")])
 def test_what_one_market_cannot_hold_yet_is_refused_by_name(sections, refusal):

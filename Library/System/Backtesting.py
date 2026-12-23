@@ -10,7 +10,7 @@ import contextlib
 
 from copy import copy
 from pathlib import Path
-from itertools import count
+from itertools import count, groupby
 from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -64,8 +64,8 @@ if TYPE_CHECKING:
 class DatasetAPI:
     """Everything one run reads from the database: the bars, the tape and the rates that convert P&L.
 
-    `WarmupBars` and `MarketBars` hold, by timeframe, the bars known when the walk starts and those that follow. `Clock` tells when each
-    is known, and `ExecutionBars` are the steps walked between its moments: the run's own bars unless another market adds a moment.
+    `WarmupBars` and `MarketBars` hold, by timeframe, the bars known when the walk starts and those that follow; those of a product that is
+    only read go by its ticker and the timeframe. `Clock` tells when each is known, and `ExecutionBars` are the steps walked between its moments: the run's own bars unless another market adds a moment.
     `Ticks` is the tape walked, `Conversions` the base, quote and minimum-commission rate sources, `Points` the points of a finer
     resolution, and `IndicatorResults` the values of the indicators by timeframe and settings, filled as runs ask for them.
     """
@@ -226,6 +226,7 @@ class BacktestingAPI(SystemAPI):
         self._running_: int = 0
         self._resend_: dict[int, int] = {}
         self._siblings_: list[BacktestingAPI] = []
+        self._foreign_: list[BacktestingAPI] = []
         self._pids_: count = count(start=-1, step=-1)
         self._tids_: count = count(start=-1, step=-1)
         self._positions_: dict[int, PositionAPI] = {}
@@ -273,7 +274,10 @@ class BacktestingAPI(SystemAPI):
             ValueError: If the resolution is coarser than the execution timeframe, cuts bricks or leaves out ticks a machine waits for, or the account digits are neither given nor stored.
         """
         # A run that fans out publishes its tapes first, so the parent holds no private copy and workers attach to the shared ones
-        if self._spawns_(): self._shelve_()
+        if self._spawns_():
+            # The markets say which tapes those are
+            self._declare_()
+            self._shelve_()
         if self._stack_ is None:
             self._stack_ = contextlib.ExitStack()
             self._stack_.__enter__()
@@ -317,7 +321,7 @@ class BacktestingAPI(SystemAPI):
             self._hangup_()
             raise
         if not self._several_: self._reset_()
-        self._feed_ = self._merge_() if self._several_ else self._generate_()
+        self._feed_ = self._merge_() if self._several_ or self._dataset_.Clock.Read else self._generate_()
         super()._connect_()
 
     def _ready_(self) -> None:
@@ -333,7 +337,8 @@ class BacktestingAPI(SystemAPI):
         self._base_asset_ = ticker.BaseAsset if ticker else None
         self._quote_asset_ = ticker.QuoteAsset if ticker else None
         self._needs_conversion_ = self._account_asset_ not in (self._base_asset_, self._quote_asset_)
-        self._windows_ = {timeframe: self._indicator_window_(timeframe) for timeframe in self._clocks_()}
+        self._foreign_ = self._loaders_(self._db_)
+        for engine in (self, *self._foreign_): engine._windows_ = {timeframe: engine._indicator_window_(timeframe) for timeframe in engine._clocks_()}
         self._rolls_ = self._schedule_()
 
     def _reset_(self) -> None:
@@ -386,6 +391,37 @@ class BacktestingAPI(SystemAPI):
         executor._ready_()
         return executor
 
+    def _loaders_(self, db: PostgresDatabaseAPI) -> list[BacktestingAPI]:
+        """Builds an engine for each product the mandate only reads, which does no more than load it: a copy that has that product for its own.
+
+        Args:
+            db: The database.
+
+        Raises:
+            ValueError: If the provider has no such product.
+        """
+        loaders, reads = [], self._reads_(self._markets_)
+        for ticker in dict.fromkeys(reads.values()):
+            markets = [market for market in self._markets_ if reads.get(market.Name) == ticker]
+            security = next((each for each in self._securities_ if self._ticker_(each) == ticker), None)
+            if security is None:
+                try: security = SecurityAPI(Provider=self._security_.Provider, Ticker=ticker, db=db, autoload=True)
+                except ValueError: security = None
+                if security is None or security.UID is None: raise ValueError(f"Market {markets[0].Name}: Refused · {ticker} is not a product of {self._security_.Provider.Name}")
+            engine = object.__new__(BacktestingAPI)
+            engine.__dict__.update(self.__dict__)
+            engine._security_, engine._contract_, engine._foreign_ = security, security.Contract, []
+            engine._base_asset_, engine._quote_asset_ = security.Ticker.BaseAsset, security.Ticker.QuoteAsset
+            engine._markets_ = tuple(replace(market, Securities=()) for market in markets)
+            engine._timeframes_ = {market.Name: self._timeframes_[market.Name] for market in markets}
+            # The timeframe of the run and that of the mandate say how the traded product is walked, and this one is not
+            engine._timeframe_ = min(engine._timeframes_.values())
+            engine._mandate_timeframes_ = (engine._timeframe_,) * len(self._mandate_timeframes_)
+            # The bars and the warmup that workers share are those of the product they trade
+            engine._spans_, engine._history_ = {}, {}
+            loaders.append(engine)
+        return loaders
+
     def _gather_(self) -> dict[int, TapeAPI]:
         """Reads every tape the mandates need in one go, each once over the widest window any of them asks for, warmup included.
 
@@ -396,7 +432,7 @@ class BacktestingAPI(SystemAPI):
         """
         if not self._walks_ticks_(): return {}
         firsts = {}
-        for executor in self._executors_:
+        for executor in [engine for executor in self._executors_ for engine in (executor, *executor._foreign_)]:
             wanted = executor._needs_(self._db_, self._start_)
             for name, timeframe in executor._clocks_().items():
                 if executor._windows_[name] <= 0: continue
@@ -478,9 +514,23 @@ class BacktestingAPI(SystemAPI):
         ticker = self._security_.Ticker
         return None if contract.MinCommissionAsset in (self._account_asset_, ticker.BaseAsset, ticker.QuoteAsset) else contract.MinCommissionAsset
 
+    def _own_(self) -> dict:
+        """Lists the timeframes of the markets of the product the mandate trades, by market name."""
+        reads = self._reads_(self._markets_)
+        return {name: timeframe for name, timeframe in self._timeframes_.items() if name not in reads}
+
     def _clocks_(self) -> dict:
-        """Lists the timeframes the mandate is walked on by UID: the run's first, then its own and those of its markets."""
-        return {timeframe.UID: timeframe for timeframe in (self._timeframe_, self._mandate_timeframes_[self._mandate_], *self._timeframes_.values())}
+        """Lists the timeframes the mandate is walked on by UID: the run's first, then its own and those of the markets of the product it trades."""
+        return {timeframe.UID: timeframe for timeframe in (self._timeframe_, self._mandate_timeframes_[self._mandate_], *self._own_().values())}
+
+    def _key_(self, name: str) -> str:
+        """Returns what the dataset knows the bars of a market by: the timeframe, after the ticker when the product is only read.
+
+        Args:
+            name: The market.
+        """
+        ticker, timeframe = self._reads_(self._markets_).get(name), self._timeframes_[name].UID
+        return timeframe if ticker is None else f"{ticker} {timeframe}"
 
     def _quiet_(self) -> frozenset:
         """Finds the timeframes whose closed bars no machine waits for, which are read without making a moment of their own.
@@ -490,11 +540,12 @@ class BacktestingAPI(SystemAPI):
         Returns:
             Their UIDs.
         """
-        others = {timeframe.UID for timeframe in self._timeframes_.values()} - {self._timeframe_.UID, self._mandate_timeframes_[self._mandate_].UID}
+        own = self._own_()
+        others = {timeframe.UID for timeframe in own.values()} - {self._timeframe_.UID, self._mandate_timeframes_[self._mandate_].UID}
         if not others: return frozenset()
         names = self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened)
         if self.portfolio is not None and self.portfolio.portfolio_management() is not None: names.add(self._markets_[0].Name)
-        return frozenset(others - {self._timeframes_[name].UID for name in names})
+        return frozenset(others - {timeframe.UID for name, timeframe in own.items() if name in names})
 
     def _waiting_(self, event: UpdateID, strategy: Union[StrategyAPI, Missing] = MISSING) -> list[MachineAPI]:
         """Lists the machines of a strategy and of the portfolio that wait for an event.
@@ -569,7 +620,7 @@ class BacktestingAPI(SystemAPI):
     def _share_(self, start: datetime, stop: datetime) -> ShareAPI:
         """Reads the tapes of the whole run into shared memory.
 
-        The traded tape covers the run and each conversion leg a week more, so a worker can cut any window of it.
+        The traded tape and those only read cover the run and each conversion leg a week more, so a worker can cut any window of it.
 
         Args:
             start: The run's first moment.
@@ -579,7 +630,9 @@ class BacktestingAPI(SystemAPI):
             The block owner; its handles go to the workers.
         """
         with PostgresDatabaseAPI(database="Quant") as db:
-            windows = {security: (first, stop) for security, first in self._needs_(db, start).items()}
+            windows = {}
+            for engine in (self, *self._loaders_(db)):
+                for security, first in engine._needs_(db, start).items(): windows[security] = (min(windows.get(security, (first, stop))[0], first), stop)
             share = ShareAPI(list(TapeAPI.gather(db, windows, self._readers_, shared=True).values()))
         self._log_.debug(lambda: f"Shared Tapes: Published · {len(windows)} Tapes · {memory_to_string(share.size())}")
         return share
@@ -676,6 +729,53 @@ class BacktestingAPI(SystemAPI):
         asks, bids = TapeAPI.rates(stamps, source)
         return TapeAPI(Security=source[0].Security, Stamps=stamps, Asks=asks, Bids=bids, Volumes=np.zeros(stamps.size)), False
 
+    def _frames_(self, tape: TapeAPI) -> dict[str, pl.DataFrame]:
+        """Builds the bars of every timeframe of a window, as tick indexes of its tape, but for those complete at the start, which come with the history.
+
+        Args:
+            tape: The tape, which reaches back to the earliest bar any timeframe needs.
+        """
+        frames = {}
+        for name, timeframe in self._clocks_().items():
+            shared = self._spans_.get((*tape.Bounds, name))
+            frame = shared if shared is not None else self._index_(tape, timeframe, self._stop_)
+            frames[name] = frame.filter(~tape.settled(frame, timeframe, self._start_))
+        return frames
+
+    def _sources_(self, tape: TapeAPI) -> tuple:
+        """Finds the rates that convert the assets of a security into the account's: the base, the quote and that of a minimum commission.
+
+        Args:
+            tape: The security's tape.
+        """
+        if not tape.Stamps.size: return None, None, None
+        minimum = self._minimum_asset_(self._contract_)
+        return self._source_(self._base_asset_, tape), self._source_(self._quote_asset_, tape), self._source_(minimum, tape) if minimum else None
+
+    def _load_foreign_(self, clock: ClockAPI, known: dict, bars: dict) -> None:
+        """Reads the products the mandate only reads and adds their bars to those of its own.
+
+        Args:
+            clock: The clock, which learns when each bar became known.
+            known: The bars known when the walk starts, filled in place.
+            bars: Those that follow, filled in place.
+
+        Raises:
+            ValueError: If a machine waits for the opening of a brick, whose first tick its bars do not hold.
+        """
+        if not self._foreign_: return
+        bricks = [name for engine in self._foreign_ for name, timeframe in engine._timeframes_.items() if timeframe.IsRenko and name in self._awaited_(UpdateID.BarOpened)]
+        if bricks: raise ValueError(f"Market {bricks[0]}: Refused · The opening of a brick is told only of the security traded")
+        awaited = {self._key_(name) for name in self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened)}
+        for engine in self._foreign_:
+            tape = engine._bounded_(self._db_, self._start_, self._stop_, self._shelf_.get(engine._security_.UID, MISSING))
+            if not tape.Stamps.size: self._log_.warning(lambda ticker=self._ticker_(engine._security_): f"Phase Preload: Short · {ticker} has no Ticks to read{self._mandate_note_()}")
+            frames, sources = engine._frames_(tape), engine._sources_(tape)
+            for name, timeframe in {self._key_(name): timeframe for name, timeframe in engine._timeframes_.items()}.items():
+                table = BarsAPI.cut(tape, frames[timeframe.UID], engine._security_, timeframe, *sources[:2])
+                clock.join(name, ClockAPI.completed(tape, frames[timeframe.UID]), name not in awaited)
+                known[name], bars[name] = table.slice(0, clock.known(name)), table.slice(clock.known(name))
+
     def _load_tape_(self) -> tuple:
         """Reads the run's tape and builds everything the walk needs from it.
 
@@ -685,19 +785,13 @@ class BacktestingAPI(SystemAPI):
         """
         clocks, start = self._clocks_(), datetime_to_epoch(self._start_)
         tape = self._bounded_(self._db_, self._start_, self._stop_, self._shelf_.get(self._security_.UID, MISSING))
-        frames = {}
-        for name, timeframe in clocks.items():
-            shared = self._spans_.get((*tape.Bounds, name))
-            frame = shared if shared is not None else self._index_(tape, timeframe, self._stop_)
-            # The tape reaches back to the earliest bar any timeframe needs; the bars complete at the start come with the history
-            frames[name] = frame.filter(~tape.settled(frame, timeframe, self._start_))
-        minimum = self._minimum_asset_(self._contract_)
-        conversions = (self._source_(self._base_asset_, tape), self._source_(self._quote_asset_, tape), self._source_(minimum, tape) if minimum else None) if tape.Stamps.size else (None, None, None)
+        frames, conversions = self._frames_(tape), self._sources_(tape)
         # A mandate begins at its own first bar, as it does alone, however fine the bars are that the run steps on
-        clock = ClockAPI(tape, frames, start, self._quiet_(), {self._mandate_timeframes_[self._mandate_].UID, *(timeframe.UID for timeframe in self._timeframes_.values())})
+        clock = ClockAPI(tape, frames, start, self._quiet_(), {self._mandate_timeframes_[self._mandate_].UID, *(timeframe.UID for timeframe in self._own_().values())})
         tables = {name: BarsAPI.cut(tape, frame, self._security_, clocks[name], *conversions[:2]) for name, frame in frames.items()}
         known = {name: table.slice(0, clock.known(name)) for name, table in tables.items()}
         bars = {name: table.slice(clock.known(name)) for name, table in tables.items()}
+        self._load_foreign_(clock, known, bars)
         run, first = self._timeframe_.UID, clock.known(self._timeframe_.UID)
         if not clock.Moments.size: return clock, known, bars, bars[run], TapeAPI.empty(tape.Security), (None, None), None, {}
         # A brick's prices are the levels of its box, so a run on bricks walks steps cut from the ticks, never its own bars
@@ -746,9 +840,11 @@ class BacktestingAPI(SystemAPI):
         """Builds the key that identifies the data of a run.
 
         Returns:
-            The security, the window, the timeframes and the quiet ones, the resolution, the account asset and the bridge; everything the data depends on except the warmups.
+            The security, the window, the timeframes and the quiet ones, what is only read and which of it a machine waits for, the resolution, the account asset and the bridge; everything the data depends on except the warmups.
         """
-        return self._security_.UID, self._start_, self._stop_, tuple(self._clocks_()), self._mandate_timeframes_[self._mandate_].UID, self._quiet_(), self._resolution_.UID, self._account_asset_, self._bridge_ or None
+        reads = self._reads_(self._markets_)
+        foreign = tuple(self._key_(name) for name in reads), frozenset(reads) & (self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened)) if reads else None
+        return self._security_.UID, self._start_, self._stop_, tuple(self._clocks_()), self._mandate_timeframes_[self._mandate_].UID, self._quiet_(), foreign, self._resolution_.UID, self._account_asset_, self._bridge_ or None
 
     def extract(self) -> DatasetAPI:
         """Returns the run's loaded dataset, to reuse it in another run."""
@@ -791,6 +887,9 @@ class BacktestingAPI(SystemAPI):
         """Builds the dataset of the run from its tape data and its warmup."""
         clock, known, bars, steps, window, conversions, points, histories = self._tape_()
         warmups = {name: self._load_warmup_(timeframe, known[name], histories) for name, timeframe in self._clocks_().items()}
+        for engine in self._foreign_:
+            past = histories.setdefault(engine._security_.UID, {})
+            warmups.update({self._key_(name): engine._load_warmup_(timeframe, known[self._key_(name)], past) for name, timeframe in engine._timeframes_.items()})
         return DatasetAPI(WarmupBars=warmups, MarketBars=bars, ExecutionBars=steps, Clock=clock, Ticks=window, Conversions=conversions, Points=points)
 
     def _metric_(self, label: str, column: str = NET_TOTAL_AGGREGATED) -> float:
@@ -1003,7 +1102,7 @@ class BacktestingAPI(SystemAPI):
             self._dataset_ = self._injected_
             outcome = "Injected"
         else:
-            self._dataset_, reused = self._memoize_(self._PRELOAD_CACHE_, self._PRELOAD_LOCK_, (*self._scope_(), tuple(self._windows_.items())), self._build_dataset_)
+            self._dataset_, reused = self._memoize_(self._PRELOAD_CACHE_, self._PRELOAD_LOCK_, (*self._scope_(), *(tuple(engine._windows_.items()) for engine in (self, *self._foreign_))), self._build_dataset_)
             outcome = "Reused" if reused else "Completed"
         watch.stop()
         self._preload_seconds_ = watch.delta()
@@ -1910,15 +2009,16 @@ class BacktestingAPI(SystemAPI):
         """Lists the openings the run tells of, in time order: those of the markets some machine waits for, from the first bar told closed on.
 
         A bar of time or ticks opens at the tick that made the one before it known, a brick one tick later. One that opens and closes at
-        the same tick is only told closed.
+        the same tick is only told closed. Those of a product that is only read are told by `_overhear_`.
 
         Returns:
             Each opening's instant, its market's place in the run and its row in the market's bars.
         """
         names, clock, openings = self._awaited_(UpdateID.BarOpened), self._dataset_.Clock, []
         if clock.Moments.size < 2: return deque()
+        reads = self._reads_(self._markets_)
         for place, (name, timeframe) in enumerate(self._timeframes_.items()):
-            if name not in names: continue
+            if name not in names or name in reads: continue
             stamps, known = self._dataset_.MarketBars[timeframe.UID].Stamps[1], clock.Known[timeframe.UID][clock.known(timeframe.UID):]
             openings.extend((int(stamps[row]), place, int(row)) for row in np.flatnonzero((stamps >= clock.Moments[1]) & (stamps < known)))
         return deque(sorted(openings))
@@ -3016,19 +3116,20 @@ class BacktestingAPI(SystemAPI):
         """
         stamps, asks, bids = self._span_(self._walked_)
         index = int(np.searchsorted(stamps, stamp, side="right" if heard else "left")) - 1
-        if index < 0 or stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime): return self._tick_
+        if index < 0 or (self._tick_ is not None and stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime)): return self._tick_
         raw_ask, raw_bid = float(asks[index]), float(bids[index])
         ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
         return self._synth_tick_(stamp, ask, bid, raw_ask, raw_bid)
 
-    def _catch_up_(self, stamp: int, security: SecurityAPI) -> None:
-        """Brings the mandate's tick and book to an instant that another mandate has reached.
+    def _catch_up_(self, stamp: int, security: Union[SecurityAPI, Missing]) -> None:
+        """Brings the mandate's tick and book to an instant that another mandate, or a product it only reads, has reached.
 
         Args:
             stamp: The instant.
-            security: The security whose tick is being handled. As in cTrader, an order for another one fills at the quote before that instant.
+            security: The security whose tick is being handled; `MISSING` for one that is only read. As in cTrader, an order for another one fills at the
+                quote before that instant.
         """
-        tick = self._tick_at_(stamp, security.UID == self._security_.UID)
+        tick = self._tick_at_(stamp, security is not MISSING and security.UID == self._security_.UID)
         if tick is self._tick_: return
         self._tick_ = tick
         self._cut_(stamp)
@@ -3061,10 +3162,10 @@ class BacktestingAPI(SystemAPI):
         bars = self._dataset_.ExecutionBars
         total = len(bars)
         clock, names, heard = self._dataset_.Clock, {}, []
-        for name, timeframe in self._timeframes_.items(): names.setdefault(timeframe.UID, []).append(name)
+        for name in self._timeframes_: names.setdefault(self._key_(name), []).append(name)
         self._behind_ = [[names[uid], self._dataset_.MarketBars[uid], clock.Known[uid][clock.known(uid):], 0] for uid in names if uid in clock.Quiet]
         for uid in names:
-            if uid not in clock.Quiet: heard.append((names[uid], self._dataset_.MarketBars[uid], (clock.Revealed[uid] - clock.known(uid)).tolist()))
+            if uid not in clock.Quiet | clock.Read: heard.append((names[uid], self._dataset_.MarketBars[uid], (clock.Revealed[uid] - clock.known(uid)).tolist()))
         following = bars[0] if total else MISSING
         if total: self._walked_, self._mark_, self._passed_ = following, following.marks().Opened, 0
         for index in range(total):
@@ -3110,6 +3211,35 @@ class BacktestingAPI(SystemAPI):
                         yield
             self._walking_ = False
 
+    def _overhear_(self) -> Iterator[Union[int, None]]:
+        """Tells the mandate of the bars of the products it only reads, each at its own instant, which lies between two ticks of the traded one.
+
+        What the mandate then asks for fills at its product's last quote before that instant, as in cTrader.
+
+        Yields:
+            The time of the next bar, then `None` once it is queued.
+        """
+        clock, opened, tables, events = self._dataset_.Clock, self._awaited_(UpdateID.BarOpened), {}, []
+        for name in self._timeframes_:
+            key = self._key_(name)
+            if key not in clock.Read: continue
+            table, moments = self._dataset_.MarketBars[key], clock.Known[key][clock.known(key):]
+            tables[name] = table
+            events.extend((int(moments[row]), 0, name, int(row)) for row in np.flatnonzero(moments < clock.never()))
+            if name in opened: events.extend((int(stamp), 1, name, row) for row, stamp in enumerate(table.Stamps[1].tolist()) if clock.Moments[0] < stamp < moments[row])
+        # What one instant completes comes before what it opens, and a product's bars in their own order
+        for stamp, group in groupby(sorted(events, key=lambda event: event[:2]), key=lambda event: event[0]):
+            yield stamp
+            self._catch_up_(stamp, MISSING)
+            self._resend_[self._mandate_] = stamp
+            self._unveil_(stamp)
+            bars = ([], [])
+            for _, kind, name, row in group:
+                table = tables[name]
+                bars[kind].append((name, table.opening(row, table[row].OpenPoint.BidTick) if kind else table[row]))
+            self._enqueue_bars_(*bars)
+            yield
+
     def _refilter_(self) -> None:
         """Has the mandates that hold positions look again for the ticks that matter to them, after another one's volume changed.
 
@@ -3122,36 +3252,39 @@ class BacktestingAPI(SystemAPI):
             else: self._resend_.setdefault(executor._mandate_, datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime) - 1)
 
     def _merge_(self) -> Iterator:
-        """Generates the updates of a run of several securities on one clock.
+        """Generates the updates of a run of several mandates, or of one that waits for the bars of a product it only reads, on one clock.
 
-        Each mandate announces the time of its next event, the earliest goes first and ties go in run order. A mandate that another's
-        action reached is asked to announce again.
+        Each mandate announces the time of its next event, the earliest goes first and ties go in run order, after the bars that are only
+        read. A mandate that another's action reached is asked to announce again.
         """
+        executors = self._executors_ or [self]
         self._enqueue_(UpdateID.Account, self.account)
         yield
-        for executor in self._executors_:
+        for executor in executors:
             executor._enqueue_(UpdateID.Security, executor.security)
             yield
         self._enqueue_(UpdateID.Execution)
         yield
-        tracker = ProgressAPI(sum(len(executor._dataset_.ExecutionBars) for executor in self._executors_), label=self._identity_(), unit="bars")
-        for executor in self._executors_: executor._limit_ = self._limit_
-        feeds = [executor._traverse_(tracker, True) for executor in self._executors_]
+        tracker = ProgressAPI(sum(len(executor._dataset_.ExecutionBars) for executor in executors), label=self._identity_(), unit="bars")
+        for executor in executors: executor._limit_ = self._limit_
+        listening = [executor for executor in executors if executor._dataset_.Clock.Read and executor._dataset_.Clock.Moments.size]
+        feeds = [*(executor._traverse_(tracker, True) for executor in executors), *(executor._overhear_() for executor in listening)]
+        owners = [executor._mandate_ for executor in (*executors, *listening)]
         times = [next(feed, None) for feed in feeds]
         # Nothing is walked yet, so nobody has to look again at what the first cycles changed
         self._resend_.clear()
         while True:
-            mandate = min((index for index, time in enumerate(times) if time is not None), key=times.__getitem__, default=None)
-            if mandate is None: break
-            times[mandate], self._running_ = None, mandate
-            for value in feeds[mandate]:
+            source = min((index for index, time in enumerate(times) if time is not None), key=lambda index: (times[index], index < len(executors)), default=None)
+            if source is None: break
+            times[source], self._running_ = None, owners[source]
+            for value in feeds[source]:
                 if value is None:
                     yield
                     self._refilter_()
                 for other, stamp in list(self._resend_.items()): times[other] = self._advance_(feeds[other], stamp)
                 self._resend_.clear()
                 if value is not None:
-                    times[mandate] = value
+                    times[source] = value
                     break
         tracker.close()
 
@@ -3315,8 +3448,9 @@ class BacktestingAPI(SystemAPI):
                 self._enter_(executor._mandate_)
                 dataset = executor._dataset_
                 self._log_.debug(lambda dataset=dataset: f"Phase Warmup: Completed · {dataset.WarmupBars[self._timeframe_.UID].height} Bars{self._mandate_note_()}")
-                for name, timeframe in self._timeframes_.items():
-                    self._reveal_(name, dataset.WarmupBars[timeframe.UID], dataset.MarketBars[timeframe.UID], dataset.IndicatorResults.setdefault(timeframe.UID, {}))
+                for name in self._timeframes_:
+                    key = executor._key_(name)
+                    self._reveal_(name, dataset.WarmupBars[key], dataset.MarketBars[key], dataset.IndicatorResults.setdefault(key, {}))
             self._transition_(self._initialization_timer_, "Initialization", self._execution_timer_)
 
         def advance(update: BarUpdateAPI):

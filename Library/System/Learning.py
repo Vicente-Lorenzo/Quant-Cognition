@@ -268,6 +268,8 @@ class LearningAPI(BacktestingAPI):
     def _mirror_dataset_(self, dataset: DatasetAPI) -> DatasetAPI:
         """Builds the mirrored version of a dataset: the warmups, the bars and the steps of every timeframe with inverted prices.
 
+        A product that is only read is mirrored around its own prices, so it still moves with or against the traded one as it did.
+
         Args:
             dataset: The dataset.
 
@@ -275,18 +277,24 @@ class LearningAPI(BacktestingAPI):
             The mirrored dataset, without indicator values.
         """
         run = self._timeframe_.UID
-        warmup = dataset.WarmupBars[run]
-        source = warmup if warmup.height else dataset.ExecutionBars.frame()
-        anchor_price = source[str(BarAPI.OID.ClosePoint.BidTick.Bid)][0] if source.height else 1.0
-        # Mirroring prices as anchor / price keeps the first close at the same level, so only the direction of the moves flips
-        anchor = anchor_price * anchor_price
-        base, quote = self._account_asset_ == self._quote_asset_, self._account_asset_ == self._base_asset_
-        def mirrored(bars: BarsAPI) -> BarsAPI:
+        def turn(engine: BacktestingAPI, warmup: pl.DataFrame, bars: BarsAPI) -> tuple:
+            """Finds what mirrors a product's prices: the square of the first close and which conversions follow it."""
+            source = warmup if warmup.height else bars.frame()
+            # Mirroring prices as anchor / price keeps the first close at the same level, so only the direction of the moves flips
+            price = source[str(BarAPI.OID.ClosePoint.BidTick.Bid)][0] if source.height else 1.0
+            return price * price, self._account_asset_ == engine._quote_asset_, self._account_asset_ == engine._base_asset_
+        def mirrored(bars: BarsAPI, turned: tuple) -> BarsAPI:
             """Mirrors a table of bars."""
-            return BarsAPI.of(self._mirror_frame_(bars.frame(), anchor, base, quote), self._security_, bars.Timeframe)
-        bars = {name: mirrored(table) for name, table in dataset.MarketBars.items()}
-        steps = bars[run] if dataset.ExecutionBars is dataset.MarketBars[run] else mirrored(dataset.ExecutionBars)
-        return replace(dataset, WarmupBars={name: self._mirror_frame_(frame, anchor, base, quote) for name, frame in dataset.WarmupBars.items()}, MarketBars=bars, ExecutionBars=steps, IndicatorResults={})
+            return BarsAPI.of(self._mirror_frame_(bars.frame(), *turned), bars.Security, bars.Timeframe)
+        own = turn(self, dataset.WarmupBars[run], dataset.ExecutionBars)
+        turns = dict.fromkeys(dataset.MarketBars, own)
+        for engine in self._foreign_:
+            keys = {timeframe.UID: self._key_(name) for name, timeframe in engine._timeframes_.items()}
+            finest = keys[engine._timeframe_.UID]
+            turns.update(dict.fromkeys(keys.values(), turn(engine, dataset.WarmupBars[finest], dataset.MarketBars[finest])))
+        bars = {name: mirrored(table, turns[name]) for name, table in dataset.MarketBars.items()}
+        steps = bars[run] if dataset.ExecutionBars is dataset.MarketBars[run] else mirrored(dataset.ExecutionBars, own)
+        return replace(dataset, WarmupBars={name: self._mirror_frame_(frame, *turns[name]) for name, frame in dataset.WarmupBars.items()}, MarketBars=bars, ExecutionBars=steps, IndicatorResults={})
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
         """Sets the strategy up for training.

@@ -434,7 +434,9 @@ class StrategyAPI(ABC):
             update.Technical.update_data(update.Market)
             update.Fundamental.update_data(update.Market)
             update.Sentimental.update_data(update.Market)
-            update.Book.update_data(update.Bar)
+            spec = self.Markets.get(update.Market.Name)
+            # The bars of a product that is only read say nothing of what the positions are worth
+            if spec is None or not spec.Securities: update.Book.update_data(update.Bar)
 
         def update_target(update: TickUpdateAPI):
             """Refreshes the book with the tick."""

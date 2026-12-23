@@ -556,7 +556,7 @@ def test_a_run_with_nothing_open_builds_no_tick_until_one_is_read(monkeypatch):
     engine, bars = _walk_engine_(), _table_(30)
     engine._dataset_, engine._timeframe_ = _dataset_(ExecutionBars=bars), TimeframeAPI(UID="M1")
     engine.book = BookAPI()
-    engine._timeframes_, engine._auto_, engine._resolution_, engine._tag_ = {"Market": engine._timeframe_}, False, engine._timeframe_, None
+    engine._timeframes_, engine._markets_, engine._auto_, engine._resolution_, engine._tag_ = {"Market": engine._timeframe_}, (), False, engine._timeframe_, None
     engine._roll_index_, engine._segmented_, engine._uid_queue_, engine._arg_queue_ = engine._rolls_[0].size, False, deque(), deque()
     walk, seen = engine._traverse_(ProgressAPI(30, label="Test", unit="bars"), False), []
     for index, _ in enumerate(walk):
@@ -630,7 +630,7 @@ def _preload_stub_(window: int = 20):
     engine._windows_ = {"D1": window}
     engine._security_ = type("S", (), {"UID": 1, "Contract": None})()
     engine._timeframe_ = type("T", (), {"UID": "D1"})()
-    engine._timeframes_, engine._mandate_timeframes_, engine._mandate_ = {}, (engine._timeframe_,), 0
+    engine._timeframes_, engine._mandate_timeframes_, engine._mandate_, engine._markets_, engine._foreign_ = {}, (engine._timeframe_,), 0, (), []
     engine._start_ = datetime(2023, 1, 1)
     engine._stop_ = datetime(2024, 1, 1)
     engine._resolution_, engine._auto_ = type("R", (), {"UID": "T1"})(), True

@@ -13,7 +13,7 @@ class DispatcherAPI(EngineAPI):
     return is tagged with its security.
     """
 
-    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_")
+    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_")
 
     def __init__(self,
                  system_machine: Union[MachineAPI, None] = None,
@@ -22,7 +22,8 @@ class DispatcherAPI(EngineAPI):
                  risk_machine: Union[MachineAPI, None] = None,
                  portfolio_machine: Union[MachineAPI, None] = None,
                  mandates: Sequence[tuple] = (),
-                 tags: Sequence[tuple] = ()) -> None:
+                 tags: Sequence[tuple] = (),
+                 reads: Sequence[frozenset] = ()) -> None:
         """Builds the engine and the route of every mandate.
 
         Args:
@@ -33,6 +34,7 @@ class DispatcherAPI(EngineAPI):
             portfolio_machine: The portfolio machine, when the run has one.
             mandates: The `(strategy, signal, risk)` machines of every mandate after the first; a missing machine becomes a dummy.
             tags: The `(name, security)` of each mandate, mandate 0 first; empty leaves the actions untagged.
+            reads: The products each mandate reads and does not trade, mandate 0 first.
 
         Raises:
             ValueError: If the logic of a machine is badly defined.
@@ -54,7 +56,8 @@ class DispatcherAPI(EngineAPI):
         # Termination looks at every machine of every mandate, not only the focused route
         self._every_ = self._machines_ if len(self._routes_) == 1 else [*self._machines_, *(machine for route in self._routes_[1:] for machine in route[1:4])]
         self._tags_ = tuple(tags) if tags else (None,)
-        self._tag_ = self._tags_[0]
+        self._reads_ = tuple(reads) if reads else (frozenset(),) * len(self._tags_)
+        self._tag_, self._read_ = self._tags_[0], self._reads_[0]
 
     @property
     def Deciders(self) -> list[MachineAPI]:
@@ -84,19 +87,24 @@ class DispatcherAPI(EngineAPI):
         """Whether every machine of every mandate has reached its end state."""
         return all(machine.At.End for machine in self._every_)
 
-    def _mark_(self, actions: list, tag: Union[tuple, None]) -> list:
+    def _mark_(self, actions: list, tag: Union[tuple, None], reads: frozenset) -> list:
         """Tags the actions that name neither a mandate nor a security with the mandate's.
 
         Args:
             actions: The actions a mandate produced.
             tag: The mandate's name and security, or `None` to leave them as they are.
+            reads: The products the mandate only reads.
 
         Returns:
             The same list.
+
+        Raises:
+            ValueError: If an action that names no mandate is for a product this one only reads, which another may well trade.
         """
-        if tag is not None:
-            for action in actions:
-                if action.Mandate is None and action.Security is None: action.Mandate, action.Security = tag
+        for action in actions if tag is not None or reads else ():
+            if action.Mandate is not None: continue
+            if action.Security in reads: raise ValueError(f"Action Routing: Refused · {action.Security} is only read{f' by {tag[0]}' if tag is not None else ''}")
+            if tag is not None and action.Security is None: action.Mandate, action.Security = tag
         return actions
 
     def focus(self, mandate: int) -> None:
@@ -106,7 +114,7 @@ class DispatcherAPI(EngineAPI):
             mandate: The mandate's position.
         """
         self._route_ = self._routes_[mandate]
-        self._tag_ = self._tags_[mandate]
+        self._tag_, self._read_ = self._tags_[mandate], self._reads_[mandate]
 
     def perform(self, event: Any, args: Any, source: Any = MISSING) -> list:
         """Hands an event to every machine of the focused mandate.
@@ -123,7 +131,7 @@ class DispatcherAPI(EngineAPI):
         for machine in self._route_:
             result = machine.perform(event, args, source)
             if result: actions.extend(result)
-        return self._mark_(actions, self._tag_) if self._tag_ is not None else actions
+        return self._mark_(actions, self._tag_, self._read_) if self._tag_ is not None or self._read_ else actions
 
     def broadcast(self, event: Any, updates: list) -> list:
         """Hands an event to every mandate at once, each with its own update.
@@ -137,7 +145,7 @@ class DispatcherAPI(EngineAPI):
         """
         actions = list(self._machines_[0].perform(event, updates[0]))
         for mandate, route in enumerate(self._routes_):
-            for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[mandate])), self._tags_[mandate]))
+            for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[mandate])), self._tags_[mandate], self._reads_[mandate]))
         for machine in self._machines_[4:]: actions.extend(machine.perform(event, updates[0]))
         return actions
 
@@ -154,7 +162,7 @@ class DispatcherAPI(EngineAPI):
         """
         actions = []
         for machine in self._route_[:2]: actions.extend(machine.perform(event, args, source))
-        return self._mark_(actions, self._tag_)
+        return self._mark_(actions, self._tag_, self._read_)
 
     def review(self, event: Any, args: Any) -> list:
         """Lets the portfolio machine review the proposals of the mandates.
@@ -182,7 +190,7 @@ class DispatcherAPI(EngineAPI):
         """
         actions = []
         for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))
-        return self._mark_(actions, self._tag_)
+        return self._mark_(actions, self._tag_, self._read_)
 
     @staticmethod
     def _dummy_() -> MachineAPI:
