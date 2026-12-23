@@ -99,6 +99,7 @@ class ActionAPI(DataclassAPI):
     Direction: ClassVar[Direction] = Direction.Neutral
     Security: Union[str, None] = field(default=None, kw_only=True)
     Mandate: Union[str, None] = field(default=None, kw_only=True)
+    Own: bool = field(default=MISSING, kw_only=True, repr=False, compare=False)
 
     def serialize(self) -> bytes:
         """Packs the command for the wire.

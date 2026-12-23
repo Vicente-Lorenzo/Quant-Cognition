@@ -145,6 +145,8 @@ SCENARIOS = {
     "bricks": (("3 Buy 10000 Stop 10 Target 10", "9 SellStop 10000 3"), {"timeframe": "R5", "stop": "2023-01-10"}),
     "two securities": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30", "9 BuyLimit 10000 5"), {"ticker": "EURUSD,USDJPY"}),
     "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [1]}}),
+    "a portfolio answered": (("2 Buy 10000", "4 Sell 20000", "9 Buy 10000"), {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Close P1", Approved="Buy 3000"), "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [2]}}),
+    "approvals answered": (("2 Buy 10000 Stop 30 Target 30", "5 SellLimit 10000 300", "8 Close P1"), {"strategy": _replying_(Approved="Buy 5000")}),
     "exits answered": (("2 Buy 10000 Stop 10 Target 10", "2 Sell 10000 Stop 10 Target 10", "6 Sell 10000", "8 Close P3"), {"strategy": _replying_(StopLossBuyPosition="Buy 5000", StopLossSellPosition="Sell 5000", TakeProfitBuyPosition="Buy 6000 Stop 10", TakeProfitSellPosition="Sell 6000 Stop 10", ClosedSellPosition="Buy 7000")}),
     "orders answered": (("2 BuyLimit 10000 5", "2 SellLimit 10000 300 Expiry 200", "2 Buy 10000 Stop 10 Trail"), {"strategy": _replying_(FilledBuyLimitOrder="Sell 5000", ExpiredSellLimitOrder="Buy 6000", ModifiedBuyPositionStopLoss="Sell 7000")}),
     "limit of volume": (("2 Buy 10000", "3 Buy 20000", "4 Increase P1 15000", "5 Increase P1 25000"), {"limits": {"Volume": [15000.0]}}),
@@ -232,7 +234,8 @@ class _NotesAPI_:
         if trade is not None: facts["Trade"] = (trade.Direction, trade.Volume, *self.figures(trade, "EntryPrice", "ExitPrice", "GrossPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin"), self._moment_(trade.EntryTimestamp), self._moment_(trade.ExitTimestamp))
         if tick is not None: facts["Tick"] = (self._moment_(tick.Timestamp), *self.figures(tick, "Ask", "Bid"))
         if event in (UpdateID.BarOpened, UpdateID.BarClosed): facts["Bar"] = (update.Market.Name, self._moment_(update.Bar.Timestamp), *(self.figures(getattr(update.Bar, point), "Ask", "Bid") for point in ("OpenPoint", "HighPoint", "LowPoint", "ClosePoint")), update.Bar.Volume)
-        if event is UpdateID.Denied: facts["Refusal"] = (update.ActionID.name, update.Reason)
+        if event is UpdateID.Denied: facts["Refusal"] = (update.ActionID.name, update.Reason, update.Action is None)
+        if event is UpdateID.Approved: facts["Approval"] = (update.Action.ActionID.name, getattr(update.Action, "Volume", None))
         if event is UpdateID.MarginCallTrigger: facts["Level"] = (update.Level, update.Threshold)
         if event is UpdateID.Proposals: facts["Proposals"] = [(proposal.Mandate, proposal.Action.ActionID.name) for proposal in update.Proposals]
         elif update.Book is not None and update.Book.Account is not None: facts["Book"] = (len(update.Book.BuyPositions), len(update.Book.SellPositions), len(update.Book.BuyOrders), len(update.Book.SellOrders), *self.figures(update.Book.Account, "Balance"), *self.figures(update.Book, "UnrealizedPnL"))

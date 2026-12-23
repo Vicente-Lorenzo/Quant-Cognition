@@ -281,7 +281,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine._standing_, engine._weight_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._weight_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
-    engine._answer_ = lambda action, reason: answered.append((action.ActionID.name, reason))
+    engine._warn_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
 
 def test_a_paused_deployment_refuses_new_risk_and_still_manages_what_it_holds():

@@ -6,7 +6,7 @@ the markets of its own.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Union, TYPE_CHECKING
+from typing import Any, Callable, ClassVar, Union, TYPE_CHECKING
 
 from Library.Engine import MachineAPI
 from Library.Protocol.Action import ActionID
@@ -14,6 +14,7 @@ from Library.Protocol.Update import UpdateID
 from Library.Strategy.Machine import MarketMachineAPI
 from Library.Utility.Math import EPSILON
 from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
     from Library.Book.Book import BookAPI
@@ -192,9 +193,12 @@ class PortfolioAPI:
         target = self._target_(update, proposal)
         return target is not None and proposal.Action.ActionID.name.endswith("Volume") and proposal.Action.Volume > target.Volume + EPSILON
 
-    def _reviewer_(self) -> MarketMachineAPI:
+    def _reviewer_(self, closed: Callable = MISSING) -> MarketMachineAPI:
         """
         Builds the portfolio machine: initializing, then reviewing every proposals update until shutdown.
+
+        Args:
+            closed: What to do as a bar closes; nothing when missing.
 
         Returns:
             The portfolio machine, which reviews through `review`.
@@ -208,6 +212,7 @@ class PortfolioAPI:
         initialization.on(event=UpdateID.Execution, to=execution, reason="Initialized")
         initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")
 
+        if closed is not MISSING: execution.on(event=UpdateID.BarClosed, action=closed)
         execution.on(event=UpdateID.Proposals, action=self.review)
         execution.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 

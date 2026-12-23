@@ -268,6 +268,7 @@ class ExposureAPI(PortfolioAPI):
         for proposal, (risk, needed, adds) in self._rank_([(proposal, cost) for proposal, cost in costs if cost is not None]):
             reason = self._breach_(update, proposal, count, adds, risks, margin + needed, risk)
             if reason is not None:
+                proposal.Reason = reason
                 self._log_.info(lambda proposal=proposal, reason=reason: f"Portfolio Operation: Rejected ({proposal.Action.ActionID.name} · {proposal.Mandate} · {reason})")
                 continue
             approved.append(proposal.Action)

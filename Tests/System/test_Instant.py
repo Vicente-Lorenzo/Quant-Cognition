@@ -208,7 +208,7 @@ def test_a_tick_of_the_instant_of_anothers_order_is_still_walked(market):
 
 @pytest.mark.parametrize("tickers", [("EURUSD", "GBPUSD"), ("GBPUSD", "EURUSD")], ids="-".join)
 def test_the_order_of_one_instant(market, monkeypatch, tickers):
-    """Each product's bar is applied and decided as it comes, then the portfolio judges their orders in the run's order whichever product ticked first, the limits check what it let through, the orders go out and the answers come back."""
+    """Each product's bar is applied, decided, judged by the portfolio and then by the limits, and answered as it comes, whichever product the run names first; what was let through goes out and its fill is told, before the next product's bar."""
     steps, review = [], ExposureAPI.review
     def judged(portfolio, update) -> list:
         """Note the orders the portfolio is handed."""
@@ -230,12 +230,13 @@ def test_the_order_of_one_instant(market, monkeypatch, tickers):
         noted("_bar_update_", after=lambda update, closed: steps.append(f"Applied {update.Security.Ticker.UID}"))
         noted("_enforce_", after=lambda kept, actions: steps.append(f"Limits {len(kept)} of {len(actions)}") if actions else None)
         noted("_process_actions_", before=lambda actions, terminated: steps.extend(f"Sent {action.Security}" for action in actions if action.ActionID is ActionID.OpenBuyPosition))
+        noted("_tell_", before=lambda engine, action, reason: steps.append(f"Denied {reason}"))
         noted("receive_update_id", after=lambda event: steps.append(event.name) if event in (UpdateID.OpenedBuyPosition, UpdateID.Denied) else None)
     # At six in the morning of that day GBPUSD ticks 22 seconds before EURUSD
     _listen_(market, "5 Buy 10000", events=(), tickers=tickers, portfolio={"Portfolio": ["Exposure"]}, answer=lambda event, update: steps.append(f"Decided {update.Security.Ticker.UID}"), arrange=arrange, limits={"Positions": 1})
     judged = next(place for place, step in enumerate(steps) if step.startswith("Portfolio"))
-    assert sorted((steps[judged - 4:judged - 2], steps[judged - 2:judged])) == [[f"Applied {ticker}", f"Decided {ticker}"] for ticker in sorted(tickers)]
-    assert steps[judged:judged + 5] == [f"Portfolio {' '.join(tickers)}", "Limits 1 of 2", f"Sent {tickers[0]}", "Denied", "OpenedBuyPosition"]
+    assert steps[judged - 2:judged + 4] == ["Applied GBPUSD", "Decided GBPUSD", "Portfolio GBPUSD", "Limits 1 of 1", "Sent GBPUSD", "OpenedBuyPosition"]
+    assert steps[judged + 4:judged + 9] == ["Applied EURUSD", "Decided EURUSD", "Portfolio EURUSD", "Limits 0 of 1", "Denied Positions 1 at 1"]
 
 def test_a_bar_is_decided_before_the_orders_its_next_tick_fills(market):
     """The tick that ends a bar can also reach a waiting order: the strategy decides on the bar first, so an order it takes back there does not fill."""

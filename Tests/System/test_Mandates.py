@@ -494,8 +494,8 @@ def test_the_margin_of_a_fill_inside_a_bar_belongs_to_that_bar(quant):
     tracks = [_scripted_(quant, mandates).portfolio.Book.MarginTrack for mandates in ({"Busy": ("EURUSD", steps)}, {"Busy": ("EURUSD", steps), "Idle": ("GBPUSD", ())}, {"Idle": ("GBPUSD", ()), "Busy": ("EURUSD", steps)})]
     assert tracks[0] == tracks[1] == tracks[2] and max(used for _, used in tracks[0]) > 15_000.0
 
-def test_the_proposals_of_a_bar_wait_only_for_mandates_of_its_timeframe(quant):
-    """Under a portfolio the hourly mandates are judged together at their bar's end, and nobody waits for the daily one, whose bar ends much later."""
+def test_a_portfolio_judges_each_mandate_at_its_own_bar_and_lets_it_trade_as_without_one(quant):
+    """Under a portfolio with nothing to refuse every mandate is judged alone as its own bar closes, whatever the timeframes beside it, so it trades to the cent as without one."""
     judged, mandates = [], _floor_()
     mandates["Script USDJPY"] = ("USDJPY", *mandates["Script EURUSD"][1:])
     asked = {name: (ticker, strategy, timeframe, {**parameters, "PortfolioManagement": {"PositionMode": ["Native"], "Portfolio": ["Exposure"]}}) for name, (ticker, strategy, timeframe, parameters) in mandates.items()}
@@ -503,11 +503,8 @@ def test_the_proposals_of_a_bar_wait_only_for_mandates_of_its_timeframe(quant):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ExposureAPI, "review", lambda self, update: (judged.append({proposal.Mandate for proposal in update.Proposals}), review(self, update))[1])
         together = _dealt_(_mixed_(quant, asked, until="2023-01-20"))
-    assert {"Script EURUSD", "Script USDJPY"} in judged and {"Script GBPUSD"} in judged
-    assert all(len({mandates[name][2] for name in names}) <= 1 for names in judged)
-    apart = _dealt_(_mixed_(quant, mandates, until="2023-01-20"))
-    # Those with a timeframe to themselves have nobody to wait for, so they trade as without a portfolio
-    assert [deals for name, deals in zip(mandates, together) if not name.startswith("Script") or name == "Script GBPUSD"] == [deals for name, deals in zip(mandates, apart) if not name.startswith("Script") or name == "Script GBPUSD"]
+    assert {name for names in judged for name in names} == set(mandates) and all(len(names) == 1 for names in judged)
+    assert together == _dealt_(_mixed_(quant, mandates, until="2023-01-20")) and all(together)
 
 @pytest.mark.parametrize("given, refusal", [({"strategy": [ScriptStrategyAPI]}, "2 securities but 1 strategies"), ({"timeframe": [TimeframeAPI(UID="H1")] * 3}, "2 securities but 3 timeframes"), ({"parameters": []}, "2 securities but 0 parameter sets")], ids=["strategies", "timeframes", "parameters"])
 def test_a_list_that_does_not_hold_one_for_each_mandate_is_refused(quant, given, refusal):

@@ -119,6 +119,7 @@ class UpdateID(EnumerationAPI):
     MarginCallDecreasedSellPositionVolume = 90
     MarginCallTrigger = 91
     Proposals = 92
+    Approved = 93
 
 @dataclass(slots=True)
 class UpdateAPI(DataclassAPI):

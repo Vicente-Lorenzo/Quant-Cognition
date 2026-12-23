@@ -10,6 +10,7 @@ import bisect
 import hashlib
 
 from abc import ABC, abstractmethod
+from collections import deque
 from contextlib import contextmanager
 from enum import Enum
 from dataclasses import fields, replace
@@ -124,6 +125,7 @@ from Library.Protocol.Update import (
     ModifiedSellLimitOrderExpiryUpdateAPI,
     ModifiedBuyStopLimitOrderExpiryUpdateAPI,
     ModifiedSellStopLimitOrderExpiryUpdateAPI,
+    ApprovedUpdateAPI,
     DeniedUpdateAPI,
     ExceptionUpdateAPI
 )
@@ -279,13 +281,8 @@ class SystemAPI(ServiceAPI, ABC):
         self.strategy: Union[StrategyAPI, None] = None
         self.portfolio: Union[PortfolioAPI, None] = None
         self._reviewing_: bool = False
-        self._proposed_: dict = {}
-        self._boundary_: dict = {}
-        self._released_: dict = {}
-        self._frontier_: list = []
-        self._closures_: list = []
+        self._approving_: bool = False
         self._underway_: list = []
-        self._outgoing_: list = []
         self._refused_: list = []
         self._answered_: tuple = ()
         self._event_: Union[UpdateID, None] = None
@@ -1455,7 +1452,6 @@ class SystemAPI(ServiceAPI, ABC):
                         # The answers to a mandate's orders come before its next bar, so what none came for is on its way no more
                         if self._underway_: self._underway_ = [order for order in self._underway_ if order[0] != self._mandate_]
                         closed.append(self._bar_update_(True))
-                        if self._reviewing_ and closed[-1].Market.Name == self._markets_[0].Name: self._closures_.append((self._mandate_, closed[-1].Bar.Timestamp.DateTime))
                         update_id = self.receive_update_id()
                         if self._several_ and update_id is UpdateID.BarClosed: self._enter_(self._receive_update_mandate_())
                     # The update that ended the group of closed bars is handled on the next turn
@@ -1955,23 +1951,6 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return []
 
-    def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
-        """Submits the proposed actions to the portfolio machine for review, in the run's order of mandates: which product ticked first never decides who gets the room.
-
-        Args:
-            engine: The dispatcher engine.
-            actions: The proposed trading actions.
-            event: The update they answer.
-
-        Returns:
-            The actions the portfolio lets through.
-        """
-        owned = sorted(((self._mandate_at_(action), action) for action in actions), key=lambda pair: pair[0].Index)
-        proposals = [ProposalAPI(Mandate=mandate.Name, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in owned]
-        update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.portfolio.Book, Event=event, Proposals=proposals,
-                                    Books={mandate.Name: mandate.Book for mandate in self.mandates}, Markets={mandate.Name: mandate.Market for mandate in self.mandates}, Securities={mandate.Name: mandate.Security for mandate in self.mandates})
-        return engine.review(UpdateID.Proposals, update)
-
     @staticmethod
     def _trading_(action: ActionAPI) -> bool:
         """Tells whether an action opens, changes or closes a position or an order.
@@ -1982,55 +1961,93 @@ class SystemAPI(ServiceAPI, ABC):
         return action.ActionID.name.startswith(("Open", "Modify", "Close", "Increase", "Decrease"))
 
     def _review_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
-        """Passes the trading actions of a run with a portfolio machine through its review.
-
-        Actions proposed as bars close are held until every mandate of that timeframe has reached that bar, then reviewed together. Bars that last no fixed time
-        never close together, so theirs are reviewed at once.
+        """Has the portfolio machine approve or refuse the orders of the mandates, in the run's order; what it orders itself is not asked about.
 
         Args:
             engine: The dispatcher engine.
-            actions: The strategy's actions.
+            actions: The actions of the mandates and of the portfolio.
+
+        Returns:
+            The actions that may go on to the hard limits.
+        """
+        asked = [action for action in actions if self._trading_(action) and not action.Own]
+        if not asked: return actions
+        owned = sorted(((self._mandate_at_(action), action) for action in asked), key=lambda pair: pair[0].Index)
+        proposals = [ProposalAPI(Mandate=mandate.Name, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in owned]
+        update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.portfolio.Book, Event=self._event_, Proposals=proposals,
+                                    Books={mandate.Name: mandate.Book for mandate in self.mandates}, Markets={mandate.Name: mandate.Market for mandate in self.mandates}, Securities={mandate.Name: mandate.Security for mandate in self.mandates})
+        approved = engine.review(UpdateID.Proposals, update)
+        for proposal in proposals:
+            if not any(action is proposal.Action for action in approved): self._refuse_order_(proposal.Action, proposal.Reason or "Portfolio")
+        return [action for action in actions if not self._trading_(action)] + approved + [action for action in actions if self._trading_(action) and action.Own]
+
+    def _decide_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Passes a cycle's actions through the portfolio and the hard limits, and tells every mandate at once what became of its orders.
+
+        What a mandate answers takes the same way in the same instant, until nobody has anything to add; only then does everything that was let through leave,
+        in the order it was decided. The refusals of a round are told before its approvals.
+
+        Args:
+            engine: The dispatcher engine.
+            actions: The actions the machines produced.
 
         Returns:
             The actions to send.
         """
-        reviewed = [action for action in actions if not self._trading_(action)]
-        trading = [action for action in actions if self._trading_(action)]
-        if not self._closures_: return reviewed + (self._judge_(engine, trading, self._event_) if trading else [])
-        clocks = [next(iter(each.Timeframes.values())) for each in self.mandates]
-        clock = clocks[self._closures_[0][0]]
-        if clock.Seconds is None: return reviewed + self._judge_(engine, trading, UpdateID.BarClosed)
-        proposed = self._proposed_.setdefault(clock.UID, [])
-        for mandate, stamp in self._closures_:
-            boundary = self._boundary_.get(clock.UID)
-            if boundary is not None and stamp > boundary:
-                reviewed += self._judge_(engine, proposed, UpdateID.BarClosed)
-                proposed = self._proposed_[clock.UID] = []
-                self._released_[clock.UID] = boundary
-            self._boundary_[clock.UID] = self._frontier_[mandate] = stamp
-        proposed += trading
-        boundary, released = self._boundary_[clock.UID], self._released_.get(clock.UID)
-        # The review waits until every mandate of that timeframe has closed the boundary bar, so the portfolio judges their proposals together
-        peers = [closed for closed, each in zip(self._frontier_, clocks) if each.UID == clock.UID]
-        if all((closed is not None and closed >= boundary) or (released is not None and (closed is None or closed < released)) for closed in peers):
-            reviewed += self._judge_(engine, proposed, UpdateID.BarClosed)
-            self._proposed_[clock.UID], self._released_[clock.UID] = [], self._boundary_.pop(clock.UID)
-        return reviewed
+        self._answered_, self._refused_ = (), []
+        allowed = self._limited_(self._review_(engine, actions) if self._reviewing_ else actions)
+        # Most cycles order nothing, and most runs have nobody who waits for an approval
+        if not self._refused_ and not (allowed and self._approving_): return allowed
+        running, leaving, answers = self._mandate_, [], deque()
+        while True:
+            leaving += allowed
+            answers.extend((action, reason, (*self._answered_, action)) for action, reason in self._refused_)
+            if self._heeding_(): answers.extend((action, None, ()) for action in allowed if self._trading_(action))
+            actions = []
+            while answers and not actions and not engine.IsTerminated:
+                action, reason, self._answered_ = answers.popleft()
+                actions = self._tell_(engine, action, reason)
+            if not actions: break
+            self._refused_ = []
+            allowed = self._limited_(self._review_(engine, actions) if self._reviewing_ else actions)
+        if self._several_: self._enter_(running)
+        return leaving
+
+    def _heeding_(self) -> bool:
+        """Tells whether what is let through is told as approved: some machine waits for it, and it will be sent."""
+        return self._approving_ and self._engine_.System.At.Name == "Execution"
+
+    def _tell_(self, engine: DispatcherAPI, action: ActionAPI, reason: Union[str, None]) -> list[ActionAPI]:
+        """Tells the mandate an order is for, and the portfolio, what was decided on it.
+
+        Args:
+            engine: The dispatcher engine.
+            action: The order.
+            reason: Why it was refused, or `None` when it was let through.
+
+        Returns:
+            What they order in answer.
+        """
+        self._enter_(self._mandate_at_(action).Index)
+        if reason is None:
+            self._event_ = UpdateID.Approved
+            return engine.perform(UpdateID.Approved, ApprovedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Action=action))
+        self._event_ = UpdateID.Denied
+        self._log_.debug(lambda: f"Action Operation: Denied ({action.ActionID.name} · {self._where_()} · {reason})")
+        return engine.perform(UpdateID.Denied, DeniedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ActionID=action.ActionID, Reason=reason, Action=action))
 
     @abstractmethod
     def _now_(self) -> datetime:
         """Returns the moment of the running cycle, naive and in UTC."""
         raise NotImplementedError
 
-    @abstractmethod
-    def _answer_(self, action: ActionAPI, reason: str) -> None:
-        """Refuses an action and tells its strategy.
+    def _warn_(self, action: ActionAPI, reason: str) -> None:
+        """Reports an order that a hard limit refused to whoever runs the system; its mandate is told by `_decide_`.
 
         Args:
             action: The action.
             reason: Why.
         """
-        raise NotImplementedError
 
     def _worth_(self, mandate: Union[MandateAPI, None] = None) -> float:
         """Returns the equity at the moment of the running cycle, for the limits.
@@ -2218,20 +2235,21 @@ class SystemAPI(ServiceAPI, ABC):
         action = (OpenBuyPositionActionAPI if order.Direction == Direction.Buy else OpenSellPositionActionAPI)(PositionType=PositionType.Normal, Volume=order.Volume, StopLoss=None, TakeProfit=None, Mandate=self.mandates[self._mandate_].Name)
         if LimitAPI.adds(action, self.book): self._await_(action, self._weight_(action, self._now_()) if self._limit_.Weighing else None, LimitAPI.opens(action, self.book))
 
-    def _refuse_order_(self, action: ActionAPI, reason: str) -> None:
-        """Refuses an action before it is sent and tells its strategy, unless it is the order whose refusal the strategy is answering: it would be refused and answered without end.
+    def _refuse_order_(self, action: ActionAPI, reason: str) -> bool:
+        """Refuses an action before it is sent, to be told to its mandate, unless it is the order whose refusal the mandate is answering: it would be refused and answered without end.
 
         Args:
             action: The action.
             reason: Why.
+
+        Returns:
+            Whether its mandate will be told.
         """
         if action in self._answered_:
             self._log_.warning(lambda: f"Limit Operation: Refused Again · The same order was refused at this instant ({action.ActionID.name} · {reason})")
-            return
-        self._refused_.append((*self._answered_, action))
-        # Its refusal is told before the answers to the orders on their way, so it is the first one a refusal of the same kind settles
-        self._underway_.insert(0, (self._mandate_at_(action).Index, action.ActionID, None, False))
-        self._answer_(action, reason)
+            return False
+        self._refused_.append((action, reason))
+        return True
 
     def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Refuses the actions that raise exposure while the run is blocked or a limit would be broken, and every one but an exit once the minute's requests are spent.
@@ -2243,8 +2261,6 @@ class SystemAPI(ServiceAPI, ABC):
             The actions that may go.
         """
         kept, blocked, now = [], self._blocked_(), self._now_()
-        # The refusals decided here are told first and in their order, so this cycle answers the oldest
-        self._answered_ = self._refused_.pop(0) if self._event_ is UpdateID.Denied and self._refused_ else ()
         equity = self._worth_() if self._limit_.Watching or self._limit_.Weighing else 0.0
         # The limits follow the account on every cycle, so a loss booked while nothing opens still counts in its day
         if self.account is not None:
@@ -2264,7 +2280,7 @@ class SystemAPI(ServiceAPI, ABC):
             own = self._mandate_at_(action).Limit
             if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now) or own.full(now)
             if reason is not None:
-                self._refuse_order_(action, reason)
+                if self._refuse_order_(action, reason): self._warn_(action, reason)
                 continue
             kept.append(action)
             self._limit_.count(now)
@@ -2458,16 +2474,12 @@ class SystemAPI(ServiceAPI, ABC):
         """Captures the state of the run, from which `restore` can bring it back.
 
         Returns:
-            Every mandate's state, the portfolio machine's state and the proposals held for review.
+            Every mandate's state and the portfolio machine's.
         """
         portfolio = self._engine_.Portfolio
         return {
             "Mandates": [self._mandate_state_(mandate) for mandate in self.mandates],
-            "Portfolio": portfolio.At.Name if portfolio is not None else None,
-            "Proposed": {clock: [action.record() for action in actions] for clock, actions in self._proposed_.items() if actions},
-            "Boundary": {clock: stamp.isoformat() for clock, stamp in self._boundary_.items()},
-            "Released": {clock: stamp.isoformat() for clock, stamp in self._released_.items()},
-            "Frontier": [each.isoformat() if each is not None else None for each in self._frontier_]
+            "Portfolio": portfolio.At.Name if portfolio is not None else None
         }
 
     def restore(self, state: dict, book: bool = True) -> None:
@@ -2484,10 +2496,6 @@ class SystemAPI(ServiceAPI, ABC):
             if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]])
         portfolio = self._engine_.Portfolio
         if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
-        self._proposed_ = {clock: [ActionAPI.parse(each) for each in actions] for clock, actions in (state["Proposed"] or {}).items()}
-        self._boundary_ = {clock: self._moment_(stamp) for clock, stamp in (state["Boundary"] or {}).items()}
-        self._released_ = {clock: self._moment_(stamp) for clock, stamp in (state["Released"] or {}).items()}
-        self._frontier_ = [self._moment_(each) for each in state["Frontier"]]
 
     @staticmethod
     def _jsonable_(value):
@@ -2563,7 +2571,7 @@ class SystemAPI(ServiceAPI, ABC):
             mandate.Strategy._long_bars_ = 0
             mandate.Strategy._short_bars_ = 0
         engine = self._dispatcher_(self.system_management())
-        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, {}, {}, {}, [None] * len(self.mandates)
+        self._reviewing_, self._approving_ = engine.Portfolio is not None, engine.hears(UpdateID.Approved)
         self._engine_ = engine
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
@@ -2575,12 +2583,12 @@ class SystemAPI(ServiceAPI, ABC):
         self._shutdown_ = False
         while not self._engine_.IsTerminated:
             engine = self._engine_
-            self._closures_, self._event_ = [], None
+            self._event_ = None
             actions = self._process_updates_(engine)
             # A machine that never ends would make the loop wait for updates that never come
             if self._shutdown_ and not engine.IsTerminated: raise RuntimeError(f"Strategy Shutdown: Failed · {' · '.join(machine.Name for machine in engine._machines_ if not machine.At.End)} never reached an end state")
-            if self._reviewing_: actions = self._review_(engine, actions + (self._brief_(engine) if self.portfolio.Products and not self._shutdown_ else []))
-            self._process_actions_(self._limited_(actions), engine.IsTerminated)
+            if self.portfolio.Products and not self._shutdown_: actions += self._brief_(engine)
+            self._process_actions_(self._decide_(engine, actions), engine.IsTerminated)
             if self._revival_ and not engine.IsTerminated and engine.System.At.Name == "Execution":
                 self._cycles_ += 1
                 if self._cycles_ % self._revival_ == 0: self.revive()

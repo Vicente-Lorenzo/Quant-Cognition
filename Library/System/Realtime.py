@@ -184,6 +184,7 @@ class RealtimeAPI(SystemAPI):
         self._replaying_: bool = False
         self._detached_: bool = False
         self._recovering_: bool = False
+        self._outgoing_: list = []
         self._restored_: bool = False
         self._missed_: list = []
         self._agenda_: deque = deque()
@@ -1220,7 +1221,7 @@ class RealtimeAPI(SystemAPI):
         return actions + self._retarget_()
 
     def _answer_(self, action: ActionAPI, reason: str) -> None:
-        """Refuses an action: queues a denial for the strategy, logs it and notifies.
+        """Refuses an action that was already let through: queues a denial for its mandate and reports it.
 
         Args:
             action: The action.
@@ -1228,6 +1229,19 @@ class RealtimeAPI(SystemAPI):
         """
         mandate = self._mandate_at_(action) if action.Mandate or action.Security else self.mandates[0]
         self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, reason), False)
+        self._warn_(action, reason)
+
+    def _heeding_(self) -> bool:
+        """Tells whether what is let through will be sent: not while the run replays or recovers."""
+        return super()._heeding_() and not self._detached_ and not self._recovering_
+
+    def _warn_(self, action: ActionAPI, reason: str) -> None:
+        """Logs an order that a hard limit refused and notifies.
+
+        Args:
+            action: The action.
+            reason: Why.
+        """
         self._log_.warning(lambda: f"Deployment Limit: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 

@@ -1868,40 +1868,13 @@ class BacktestingAPI(SystemAPI):
             else: self._resend_.setdefault(executor._mandate_, datetime_to_epoch(now) - 1)
         return closing
 
-    def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
-        """Passes a cycle's actions through the limits; a refusal decided here is told after the earlier ones and before every other update that waits, as it is live.
-
-        Args:
-            actions: The actions.
-
-        Returns:
-            The actions that may go.
-        """
-        before = len(self._uid_queue_)
-        kept = super()._enforce_(actions)
-        refusals = (len(self._uid_queue_) - before) // 2
-        if refusals:
-            earlier = len(self._refused_) - refusals
-            # Each refusal is its update and `Complete`, with the action and the reason as arguments, after the mandate when there are several
-            for queue, size in ((self._uid_queue_, 2), (self._arg_queue_, 3 if self._several_ else 2)):
-                fresh = [queue.pop() for _ in range(refusals * size)]
-                queue.rotate(-earlier * size)
-                queue.extendleft(fresh)
-                queue.rotate(earlier * size)
-        return kept
-
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
-        """Executes a cycle's actions, once every refusal decided here has been told, together with what the strategy answers to them.
-
-        An order executes at once, so a refusal told after it would show an account that nobody could know of yet.
+        """Executes a cycle's actions.
 
         Args:
             actions: The actions.
             terminated: Whether the strategy has terminated.
         """
-        self._outgoing_ += actions
-        if self._refused_ and not terminated: return
-        actions, self._outgoing_ = self._outgoing_, []
         # A market order executes here, so from now on the account's margin holds it
         if self._underway_: self._underway_ = [(mandate, asked, replace(weight, Margin=0.0) if weight is not None and "Order" not in asked.name else weight, opening) for mandate, asked, weight, opening in self._underway_]
         super()._process_actions_(actions, terminated)
@@ -2001,15 +1974,6 @@ class BacktestingAPI(SystemAPI):
         if quote is mandate.Tick: return super()._spread_of_(mandate, quote)
         bid, _, ask = (self._executors_[mandate.Index] if self._executors_ else self)._effective_bounds_(quote.Ask.Price, quote.Bid.Price)
         return ask - bid
-
-    def _answer_(self, action: ActionAPI, reason: str) -> None:
-        """Refuses an action before it is sent, as the engine of its mandate would refuse it itself.
-
-        Args:
-            action: The action.
-            reason: Why.
-        """
-        self._executor_of_(action)._deny_(action, reason)
 
     def _lots_of_(self, position: PositionAPI) -> list:
         """Returns a position's lots, the fills it is made of, creating the record from the position on first use.
@@ -3410,7 +3374,7 @@ class BacktestingAPI(SystemAPI):
                 market.update_data(bar)
                 indicator.update_data(market)
                 updates.append(BarUpdateAPI(Account=self.account, Security=product.Security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.portfolio.Book, Bar=bar))
-            for update in updates: actions.extend(engine.Portfolio.perform(UpdateID.BarClosed, update, update.Market.Name))
+            for update in updates: actions.extend(engine.oversee(UpdateID.BarClosed, update, update.Market.Name))
         return actions
 
     def _refilter_(self) -> None:

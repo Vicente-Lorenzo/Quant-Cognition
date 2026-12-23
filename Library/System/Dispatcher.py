@@ -13,7 +13,7 @@ class DispatcherAPI(EngineAPI):
     return is tagged with its security.
     """
 
-    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_", "_apart_")
+    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_", "_portfolio_", "_apart_")
 
     def __init__(self,
                  system_machine: Union[MachineAPI, None] = None,
@@ -53,8 +53,9 @@ class DispatcherAPI(EngineAPI):
             risk_machine or self._dummy_(),
             *portfolio
         ])
-        self._routes_ = [self._machines_, *([system, strategy or self._dummy_(), signal or self._dummy_(), risk or self._dummy_(), *portfolio] for strategy, signal, risk in mandates)]
-        self._route_ = self._machines_
+        self._routes_ = [self._machines_[:4], *([system, strategy or self._dummy_(), signal or self._dummy_(), risk or self._dummy_()] for strategy, signal, risk in mandates)]
+        self._route_ = self._routes_[0]
+        self._portfolio_ = portfolio_machine
         # Termination looks at every machine of every mandate, not only the focused route
         self._every_ = self._machines_ if len(self._routes_) == 1 else [*self._machines_, *(machine for route in self._routes_[1:] for machine in route[1:4])]
         self._tags_ = tuple(tags) if tags else (None,)
@@ -75,7 +76,7 @@ class DispatcherAPI(EngineAPI):
     @property
     def Portfolio(self) -> Union[MachineAPI, None]:
         """The portfolio machine, or `None` when the run has none."""
-        return self._machines_[4] if len(self._machines_) > 4 else None
+        return self._portfolio_
 
     def mandate(self, index: int) -> list[MachineAPI]:
         """Returns the strategy, signal and risk machines of a mandate.
@@ -89,6 +90,14 @@ class DispatcherAPI(EngineAPI):
     def IsTerminated(self) -> bool:
         """Whether every machine of every mandate has reached its end state."""
         return all(machine.At.End for machine in self._every_)
+
+    def hears(self, event: Any) -> bool:
+        """Tells whether any machine of the run waits for an event.
+
+        Args:
+            event: The event.
+        """
+        return any(machine.wiring(event) for machine in self._every_)
 
     def _mark_(self, actions: list, tag: Union[tuple, None], reads: frozenset) -> list:
         """Tags the actions that name neither a mandate nor a security with the mandate's.
@@ -131,9 +140,10 @@ class DispatcherAPI(EngineAPI):
             The actions the machines produced, tagged with the mandate's name and security.
         """
         actions = []
-        for machine in self._route_[:4] if self._apart_ and event in (UpdateID.BarClosed, UpdateID.BarOpened) else self._route_:
+        for machine in self._route_:
             result = machine.perform(event, args, source)
             if result: actions.extend(result)
+        if self._portfolio_ is not None and not (self._apart_ and event in (UpdateID.BarClosed, UpdateID.BarOpened)): actions.extend(self.oversee(event, args, source))
         return self._mark_(actions, self._tag_, self._read_) if self._tag_ is not None or self._read_ else actions
 
     def broadcast(self, event: Any, updates: list) -> list:
@@ -149,7 +159,22 @@ class DispatcherAPI(EngineAPI):
         actions = list(self._machines_[0].perform(event, updates[0]))
         for mandate, route in enumerate(self._routes_):
             for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[mandate])), self._tags_[mandate], self._reads_[mandate]))
-        for machine in self._machines_[4:]: actions.extend(machine.perform(event, updates[0]))
+        if self._portfolio_ is not None: actions.extend(self.oversee(event, updates[0]))
+        return actions
+
+    def oversee(self, event: Any, args: Any, source: Any = MISSING) -> list:
+        """Hands an event to the portfolio machine.
+
+        Args:
+            event: The event.
+            args: The event's payload.
+            source: Who raised the event, when it matters.
+
+        Returns:
+            What it orders, marked as its own so that it is not asked to approve it.
+        """
+        actions = self._portfolio_.perform(event, args, source)
+        for action in actions: action.Own = True
         return actions
 
     def settle(self, event: Any, args: Any, source: Any = MISSING) -> list:
@@ -177,8 +202,8 @@ class DispatcherAPI(EngineAPI):
         Returns:
             The portfolio machine's actions, or every proposal's action unchanged when the run has no portfolio machine.
         """
-        if len(self._machines_) < 5: return [proposal.Action for proposal in args.Proposals]
-        return list(self._machines_[4].perform(event, args))
+        if self._portfolio_ is None: return [proposal.Action for proposal in args.Proposals]
+        return list(self._portfolio_.perform(event, args))
 
     def decide(self, event: Any, args: Any, source: Any = MISSING) -> list:
         """Hands a closed bar to the signal, risk and portfolio machines of the focused mandate.
@@ -192,7 +217,8 @@ class DispatcherAPI(EngineAPI):
             The actions produced, tagged with the mandate's name and security.
         """
         actions = []
-        for machine in self._route_[2:4] if self._apart_ else self._route_[2:]: actions.extend(machine.perform(event, args, source))
+        for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))
+        if self._portfolio_ is not None and not self._apart_: actions.extend(self.oversee(event, args, source))
         return self._mark_(actions, self._tag_, self._read_)
 
     @staticmethod

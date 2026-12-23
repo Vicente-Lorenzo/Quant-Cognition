@@ -369,7 +369,7 @@ def test_every_update_names_the_stream_that_carries_it():
     from Library.Protocol.Action import Stream
     from Library.Protocol.Update import UpdateID
     streams = {update.name: Stream.of(update.name) for update in UpdateID}
-    always = {"Init", "Account", "Security", "Execution", "AskAboveTarget", "AskBelowTarget", "BidAboveTarget", "BidBelowTarget", "Denied", "Exception", "MarginCallTrigger", "Complete", "Shutdown", "Proposals"}
+    always = {"Init", "Account", "Security", "Execution", "AskAboveTarget", "AskBelowTarget", "BidAboveTarget", "BidBelowTarget", "Denied", "Exception", "MarginCallTrigger", "Complete", "Shutdown", "Proposals", "Approved"}
     assert {name for name, stream in streams.items() if stream is None} == always
     assert {name for name, stream in streams.items() if stream is Stream.Trade} == {f"{verb}{side}Position{what}" for side in ("Buy", "Sell") for verb, what in (("Decreased", "Volume"), ("Closed", ""), ("StopLoss", ""), ("TakeProfit", ""), ("MarginCall", ""), ("MarginCallDecreased", "Volume"))}
     assert {name for name, stream in streams.items() if stream is Stream.Position} == {f"{verb}{side}Position{what}" for side in ("Buy", "Sell") for verb, what in (("Opened", ""), ("Increased", "Volume"), ("Modified", "StopLoss"), ("Modified", "TakeProfit"))}

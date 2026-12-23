@@ -1,4 +1,4 @@
-"""Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Exposure` and `Rotation` reviews and the system's holding of mandate proposals."""
+"""Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Exposure` review and what `Rotation` holds and when it rotates."""
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -220,19 +220,33 @@ def test_a_stop_beyond_the_entry_risks_nothing():
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.1020))}
     assert [action.Security for action in _exposure_(MaxCurrencyRisk=0.6).review(_update_([_open_("EURJPY", stop=50.0)], held))] == ["EURJPY"]
 
-def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the_mandates_opens():
-    """`Rotation` opens the strongest and shorts the weakest instruments, closes the held ones outside them, ignores the mandates' own opens, and rebalances only on its period."""
-    rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1], "Volume": [20_000.0]}, "test.yml"))
-    held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
+def _rotation_(books: dict = MISSING, stamp: datetime = datetime(2024, 1, 2), **settings) -> tuple:
+    """Builds a running `Rotation` over the three `PAIRS`, of which EURUSD is the strongest and GBPUSD the weakest.
+
+    Args:
+        books: The books by ticker; a ticker without one gets an empty book.
+        stamp: The time of the bar each mandate closed last.
+        **settings: What it is given beside a lookback of two bars.
+
+    Returns:
+        The portfolio, its machine and its mandates by ticker.
+    """
+    rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], **settings}, "test.yml"))
     closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
-    actions = rotation.review(_update_([_open_("EURUSD")], held, closes=closes))
-    assert [(action.ActionID, action.Security) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD"), (ActionID.CloseBuyPosition, "EURJPY"), (ActionID.OpenSellPosition, "GBPUSD")]
-    assert actions[0].Volume == 20_000.0 and rotation.review(_update_([_open_("EURUSD")], held, event=UpdateID.Tick, closes=closes)) == []
-    daily = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Period": [24]}, "test.yml"))
-    update = _update_([], held, closes=closes)
-    assert daily.review(update)
-    update.Markets["EURUSD"].Bar.Timestamp.DateTime = datetime(2024, 1, 2, 5)
-    assert daily.review(update) == []
+    mandates = {ticker: SimpleNamespace(Name=f"Mandate {ticker}", Ticker=ticker, Market=_market_(closes[ticker]), Book=(books or {}).get(ticker, _book_()), Timeframes={"Main": TimeframeAPI(UID="H1")}) for ticker in PAIRS}
+    for mandate in mandates.values(): mandate.Market.Bar.Timestamp.DateTime = stamp
+    rotation.Mandates = list(mandates.values())
+    machine = rotation.portfolio_management()
+    machine.perform(UpdateID.Execution, None)
+    return rotation, machine, mandates
+
+def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_refuses_the_mandates_opens():
+    """`Rotation` opens the strongest and shorts the weakest instruments, closes the held ones outside them and refuses the mandates' own opens."""
+    rotation, machine, _ = _rotation_({"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}, Volume=[20_000.0])
+    actions = machine.perform(UpdateID.BarClosed, None)
+    assert [(action.ActionID, action.Security, action.Mandate) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD", "Mandate EURUSD"), (ActionID.CloseBuyPosition, "EURJPY", "Mandate EURJPY"), (ActionID.OpenSellPosition, "GBPUSD", "Mandate GBPUSD")]
+    opening = _open_("EURUSD")
+    assert actions[0].Volume == 20_000.0 and rotation.review(_update_([opening])) == [] and opening.Reason == "Held by Rotation"
 
 @pytest.mark.parametrize("timeframes, refusal", [(("H1", "H1"), None), (("T100",), "T100"), (("H1", "R10"), "H1 · R10"), (("H4", "M30", "H4"), "H4 · M30")])
 def test_a_rotation_refuses_mandates_that_share_no_bar_of_fixed_time(timeframes, refusal):
@@ -244,60 +258,33 @@ def test_a_rotation_refuses_mandates_that_share_no_bar_of_fixed_time(timeframes,
     else: assert rotation.portfolio_management() is not None
 
 def test_a_rotation_passes_the_mandates_protective_actions_unless_it_closes_their_position():
-    """`Rotation` passes the mandates' protective actions between rebalances, except those on a position it closes, and drops volume increases and opens."""
-    rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1]}, "test.yml"))
+    """`Rotation` passes the mandates' protective actions, except those on a position it closes, and refuses volume increases and opens."""
     held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
-    closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
-    tighten = _change_("EURJPY", ModifyBuyPositionStopLossActionAPI(PositionID=7, StopLoss=149.5, Security="EURJPY"))
-    close = _change_("EURJPY", CloseBuyPositionActionAPI(PositionID=7, Security="EURJPY"))
-    grow = _change_("EURJPY", IncreaseBuyPositionVolumeActionAPI(PositionID=7, Volume=20_000.0, Security="EURJPY"))
-    assert [action.ActionID for action in rotation.review(_update_([tighten, close, grow, _open_("GBPUSD")], held, event=UpdateID.Tick, closes=closes))] == [ActionID.ModifyBuyPositionStopLoss, ActionID.CloseBuyPosition]
-    actions = rotation.review(_update_([tighten, close], held, closes=closes))
-    assert [(action.ActionID, action.Security) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD"), (ActionID.CloseBuyPosition, "EURJPY"), (ActionID.OpenSellPosition, "GBPUSD")]
+    rotation, machine, _ = _rotation_(held)
+    def proposals() -> list:
+        """Builds what the mandate asks for on its position, and an open."""
+        return [_change_("EURJPY", ModifyBuyPositionStopLossActionAPI(PositionID=7, StopLoss=149.5, Security="EURJPY")), _change_("EURJPY", CloseBuyPositionActionAPI(PositionID=7, Security="EURJPY")),
+                _change_("EURJPY", IncreaseBuyPositionVolumeActionAPI(PositionID=7, Volume=20_000.0, Security="EURJPY")), _open_("GBPUSD")]
+    asked = proposals()
+    assert [action.ActionID for action in rotation.review(_update_(asked, held))] == [ActionID.ModifyBuyPositionStopLoss, ActionID.CloseBuyPosition]
+    assert [proposal.Reason for proposal in asked] == [None, None, "Held by Rotation", "Held by Rotation"]
+    machine.perform(UpdateID.BarClosed, None)
+    asked = proposals()
+    assert rotation.review(_update_(asked, held)) == [] and [proposal.Reason for proposal in asked] == ["Closed by Rotation", "Closed by Rotation", "Held by Rotation", "Held by Rotation"]
 
-def test_the_system_holds_bar_proposals_until_every_active_mandate_has_closed_the_boundary():
-    """The system holds closed-bar proposals until every active mandate has closed the boundary and releases proposals of other events at once."""
-    from Library.System.Backtesting import BacktestingAPI
-    system = object.__new__(BacktestingAPI)
-    judged = []
-    system._judge_ = lambda engine, actions, event: judged.append((list(actions), event)) or list(actions)
-    system.mandates = [SimpleNamespace(Timeframes={"Default": TimeframeAPI(UID="H1")})] * 3
-    system._proposed_, system._boundary_, system._released_, system._frontier_ = {}, {}, {}, [None, None, None]
-    first, second, third, fourth = (datetime(2024, 1, 1, hour) for hour in (10, 11, 12, 13))
-    def exchange(mandate: int, stamp: datetime, actions: list) -> list:
-        """Runs one mandate's closed bar through the system review and returns the proposals the system releases.
-
-        Args:
-            mandate: The mandate that closed the bar.
-            stamp: The bar boundary.
-            actions: The names of the actions that mandate proposes.
-
-        Returns:
-            The released actions.
-        """
-        system._closures_, system._event_ = [(mandate, stamp)], UpdateID.BarClosed
-        return system._review_(None, [SimpleNamespace(ActionID=ActionID.OpenBuyPosition, Name=name) for name in actions])
-    names = lambda actions: [action.Name for action in actions]
-    assert exchange(0, first, ["a"]) == [] and exchange(1, first, ["b"]) == []
-    assert names(exchange(2, first, ["c"])) == ["a", "b", "c"]
-    assert exchange(0, second, ["d"]) == [] and exchange(1, second, ["e"]) == []
-    assert names(exchange(2, second, ["f"])) == ["d", "e", "f"]
-    assert exchange(0, third, ["g"]) == [] and exchange(1, third, ["h"]) == []
-    assert names(exchange(0, fourth, ["i"])) == ["g", "h"]
-    assert names(exchange(1, fourth, ["j"])) == ["i", "j"]
-    system._closures_, system._event_ = [], UpdateID.StopLossBuyPosition
-    assert names(system._review_(None, [SimpleNamespace(ActionID=ActionID.OpenBuyPosition, Name="f")])) == ["f"] and judged[-1][1] == UpdateID.StopLossBuyPosition
-
-@pytest.mark.parametrize("timeframe", ["T100", "R10"])
-def test_the_system_judges_at_once_the_proposals_of_bars_that_last_no_fixed_time(timeframe):
-    """Tick and Renko bars of two securities never close together, so the portfolio answers each mandate's proposals as its bar closes and holds none back."""
-    from Library.System.Backtesting import BacktestingAPI
-    system = object.__new__(BacktestingAPI)
-    judged = []
-    system._judge_ = lambda engine, actions, event: judged.append((mandate, event)) or list(actions)
-    system.mandates = [SimpleNamespace(Timeframes={"Default": TimeframeAPI(UID=timeframe)})] * 2
-    system._proposed_, system._boundary_, system._released_, system._frontier_ = {}, {}, {}, [None, None]
-    for mandate, hour in ((0, 10), (0, 11), (1, 9), (0, 12)):
-        system._closures_, system._event_ = [(mandate, datetime(2024, 1, 1, hour))], UpdateID.BarClosed
-        assert [action.Name for action in system._review_(None, [SimpleNamespace(ActionID=ActionID.CloseBuyPosition, Name=hour)])] == [hour]
-    assert judged == [(0, UpdateID.BarClosed), (0, UpdateID.BarClosed), (1, UpdateID.BarClosed), (0, UpdateID.BarClosed)]
+def test_a_rotation_waits_for_every_mandate_but_a_silent_one():
+    """A rotation is due on the bars its period names and comes once every mandate has closed that bar; one that already let the bar before pass is not waited for, and a later bar ends the wait."""
+    _, machine, mandates = _rotation_(stamp=datetime(2024, 1, 1, 22), Period=[24])
+    def closed(ticker: str, day: int, hour: int) -> bool:
+        """Closes a bar of one mandate and tells whether the portfolio rotated."""
+        mandates[ticker].Market.Bar.Timestamp.DateTime = datetime(2024, 1, day, hour)
+        return bool(machine.perform(UpdateID.BarClosed, None))
+    # Every mandate closes the bar before, then the due one, and the last to close it brings the rotation
+    assert [closed(ticker, 1, 23) for ticker in PAIRS] == [False, False, False]
+    assert [closed(ticker, 2, 0) for ticker in PAIRS] == [False, False, True]
+    assert [closed(ticker, 2, hour) for hour in range(1, 24) for ticker in PAIRS] == [False] * 69
+    # The third one closed the bar before, so it is awaited until a later bar shows that it had none
+    assert [closed("EURUSD", 3, 0), closed("EURJPY", 3, 0), closed("EURUSD", 3, 1), closed("EURJPY", 3, 1)] == [False, False, True, False]
+    assert not any([closed(ticker, 3, hour) for hour in range(2, 24) for ticker in ("EURUSD", "EURJPY")])
+    # By now it has been silent for a day, so nobody waits for it
+    assert [closed("EURUSD", 4, 0), closed("EURJPY", 4, 0), closed("GBPUSD", 4, 0)] == [False, True, False]

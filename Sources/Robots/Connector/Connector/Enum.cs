@@ -136,6 +136,7 @@ public enum UpdateID
     MarginCallDecreasedSellPositionVolume = 90,
     MarginCallTrigger = 91,
     Proposals = 92,
+    Approved = 93,
 }
 
 public enum ActionID

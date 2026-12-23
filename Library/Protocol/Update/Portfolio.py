@@ -13,11 +13,13 @@ class ProposalAPI:
         Mandate: The name of the mandate that proposed it.
         Action: The proposed action.
         Signal: The strength of the signal behind it, or `None`.
+        Reason: Why the portfolio refuses it, which its mandate is told; `None` until then.
     """
 
     Mandate: str
     Action: ActionAPI
     Signal: Union[float, None] = None
+    Reason: Union[str, None] = None
 
 @dataclass(slots=True)
 class ProposalsUpdateAPI(UpdateAPI):

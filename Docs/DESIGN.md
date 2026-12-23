@@ -71,9 +71,9 @@ cautious.on(event=UpdateID.Proposals, action=self.review_cautiously)
 1. A mandate orders. Its weight is applied as the order leaves, so the portfolio judges the final volume.
 2. The portfolio answers in the same instant: yes or no, never a changed order, and it never holds one back.
 3. Approved, it goes through the hard limits to the broker in the same cycle.
-4. The mandate is told at once, whatever the answer. `Approved`: the portfolio and the limits let it through and it has left. `Denied`: the reason, and it may order again. The answer is an event of its own that waits for no other, and there may be any number of them in one instant. The broker's own events, a fill or a rejection, follow as today.
+4. The mandate is told at once, whatever the answer. `Approved`: the portfolio and the limits let it through and it leaves in this instant. `Denied`: the reason, and it may order again. The answer is an event of its own that waits for no other, and there may be any number of them in one instant. The broker's own events, a fill or a rejection, follow as today.
 
-- **No waiting for other products.** Today every order of a time bar, closes included, waits until each product has closed the same bar, up to a whole bar when one is silent. Over three weeks of 2024 the last of seven USD pairs ticked 0.6 s after the first in the median hour, over 5.7 s after in one hour of twenty, and never in the same instant.
+- **No waiting for other products.** Orders of a time bar once waited until each product had closed the same bar, up to a whole bar when one was silent. Over three weeks of 2024 the last of seven USD pairs ticked 0.6 s after the first in the median hour, over 5.7 s after in one hour of twenty, and never in the same instant.
 - **A limit, stop or stop-limit entry is judged when it is placed** and counts in full from then on, since the broker fills it without asking. A portfolio that suspends a mandate, or a limit that is breached, cancels its waiting entries.
 - **What already stands at the broker fills without asking:** stop losses and take profits. The portfolio judges a change to them, not their fill. A hard limit that closes, and a person's buttons, ask nobody.
 - **Protecting a hedge:** `Exposure` measures each side of a currency alone, so a close always looks like less risk. A new setting, `MaxNetCurrencyRisk`, measures both sides together and refuses the close that would pass it. When two mandates hold the two sides and neither may leave alone, the portfolio closes both.
@@ -185,6 +185,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A trade closed inside a bar replaces the last point of the equity curve,** as before.
 - **Live, until step 6:** every product needs the same markets, and neither a read product nor a portfolio's own market is allowed.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
+- **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own.
 - The portfolio can read every message; mandates read only those sent to them.
 - A total loss limit, once breached, stays until a person lifts it.
 - An opening stop inside the spread is left out by the broker, which says nothing: 8 positions of the demo ran without one, all in the hour after the daily rollover. Both engines do the same, and the strategy sees a position without a stop; the `Spread` limit of section 6 is what prevents it. The other way would be to refuse such an order.
