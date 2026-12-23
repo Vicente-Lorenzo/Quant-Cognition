@@ -1,4 +1,4 @@
-"""Tests for `CalendarAPI` and its service: reading the weekly export and a saved page, value decoding, storage with revision history, the UID a release keeps, and the figures and weeks filled later."""
+"""Tests for `CalendarAPI` and its service: reading the weekly export and the page of a week, value decoding, storage with revision history, the UID a release keeps, and the figures and weeks filled later."""
 import json
 import pytest
 from datetime import date, datetime, timedelta, timezone
@@ -98,6 +98,12 @@ def probe(previous: str, moment: str = "2031-01-06T08:30:00-05:00", title: str =
     """Builds the rows of one test release with the given previous value and time."""
     return CalendarAPI._rows_([release(moment, title, "USD", "High", "1.0%", previous)])
 
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    """Keeps every test from asking the real source."""
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: pytest.fail("A test asked the real source"))
+
 @pytest.fixture
 def calendar():
     """Provides a test database with the calendar tables, cleared of the test releases, all in 2031, before and after the test."""
@@ -184,7 +190,7 @@ def test_the_weeks_without_a_release_are_named(calendar):
     assert held(datetime(2031, 2, 20)) == [date(2031, 1, 19), date(2031, 1, 26), date(2031, 2, 9)]
 
 def page(*events: dict) -> str:
-    """Builds a saved page of the calendar around its releases."""
+    """Builds a page of the calendar around its releases."""
     days = [{"date": "Mon", "events": [event]} for event in events]
     return f"<html><script>window.calendarComponentStates = {{}};window.calendarComponentStates[1] = {{\n days: {json.dumps(days)},\n time: 1 }};</script></html>"
 
@@ -193,21 +199,51 @@ def printed(uid: int, moment: datetime, **fields) -> dict:
     return {"id": uid, "ebaseId": 77, "name": "History Probe", "dateline": int(moment.replace(tzinfo=timezone.utc).timestamp()), "country": "US", "currency": "USD", "impactClass": "icon--ff-impact-red",
             "actual": "1.5%", "forecast": "1.0%", "previous": "1.2%", "revision": "1.3%", "actualBetterWorse": 1, "revisionBetterWorse": 2, **fields}
 
-def test_a_saved_page_fills_a_week_with_its_figures(calendar):
-    """A page a person saved holds a week with everything, the figures too, whether the calendar lacked that week or had it from the export."""
-    moment = datetime(2031, 1, 6, 13, 30)
+def test_a_page_gives_a_week_its_figures(calendar, monkeypatch):
+    """A page holds a week with everything, the figures too, and is stored once whether the calendar lacked that week or had it from the export."""
+    moment, week = datetime(2031, 1, 6, 13, 30), date(2031, 1, 5)
     CalendarAPI.store(calendar, probe("1.2%"), "Tester")
     text = page(printed(5, moment), printed(6, moment + timedelta(days=1), name="Holiday Probe [x]", impactClass="icon--ff-impact-gra", actual="", forecast="", previous="", revision=""))
-    assert CalendarAPI.store(calendar, CalendarAPI.page(text), "Page") == (2, 2)
+    asked = reading(monkeypatch, text, text)
+    assert CalendarAPI.store(calendar, CalendarAPI.page(week), "Page") == (2, 2) and asked == ["https://www.forexfactory.com/calendar?week=jan5.2031"]
     held = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 1, 1))
     assert held.select("UID", "Event", "Title", "Impact", "Actual", "ActualValue", "Revision", "ActualBetter", "RevisionBetter").rows() == [
         (probe("")[0]["UID"], 77, "History Probe", "High", "1.5%", 1.5, "1.3%", 1, -1), (6, 77, "Holiday Probe [x]", "Holiday", None, None, None, None, None)]
-    assert CalendarAPI.store(calendar, CalendarAPI.page(text), "Page") == (2, 0)
+    assert CalendarAPI.store(calendar, CalendarAPI.page(week), "Page") == (2, 0)
 
-@pytest.mark.parametrize("text", ["<html>Just a moment...</html>", "calendarComponentStates[1] = {days: []}", "calendarComponentStates[1] = {days: [{"])
-def test_a_page_without_releases_fails_loudly(text):
-    """A page that is no calendar is refused, never taken for an empty week."""
-    with pytest.raises(ValueError, match="Calendar Page: Failed"): CalendarAPI.page(text)
+@pytest.mark.parametrize("text", ["<html>Just a moment...</html>", "calendarComponentStates[1] = {days: []}", "calendarComponentStates[1] = {days: [{", None])
+def test_a_page_without_the_releases_of_its_week_fails_loudly(monkeypatch, text):
+    """A page that is no calendar, or that of another week, is refused, never taken for an empty week."""
+    reading(monkeypatch, page(printed(5, datetime(2031, 1, 13, 13, 30))) if text is None else text)
+    with pytest.raises(ValueError, match="Calendar Read: Failed · The page of 2031-01-05"): CalendarAPI.page(date(2031, 1, 5))
+
+def test_a_source_that_refuses_is_asked_once(monkeypatch):
+    """A refusal is never answered with another request at once, unlike a connection that broke."""
+    import urllib.request
+    from urllib.error import HTTPError, URLError
+    asked = []
+    def broken(error):
+        """Has every request fail with an error."""
+        def request(request, timeout):
+            """Notes the client's name and fails."""
+            asked.append(request.get_header("User-agent"))
+            raise error
+        monkeypatch.setattr(urllib.request, "urlopen", request)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    broken(HTTPError("", 403, "Forbidden", None, None))
+    with pytest.raises(HTTPError): CalendarAPI._request_("https://nowhere")
+    assert asked == ["Calendar/1.0"]
+    broken(URLError("Down"))
+    with pytest.raises(URLError): CalendarAPI._request_("https://nowhere")
+    assert len(asked) == 4
+
+def test_the_weeks_that_owe_a_figure_are_named(calendar):
+    """A week owes one when a release that was forecast is out for ten minutes without it; what nobody forecast, such as a speech, owes nothing."""
+    rows = series(909, [None, "2", None, None], ["1", "1", "2", "3"], [0, 1, 2, 3])
+    for row in rows[:3]: row["Forecast"] = "2"
+    CalendarAPI.store(calendar, rows, "Tester")
+    held = lambda now: [week for week in CalendarAPI.owing(calendar, now) if week.year == 2031]
+    assert held(datetime(2031, 1, 20, 13, 35)) == [date(2031, 1, 5)] and held(datetime(2031, 2, 20)) == [date(2031, 1, 5), date(2031, 1, 19)]
 
 def serving(patch, service, rounds: int) -> tuple:
     """Runs a side of the service until it waited so many times, and returns how long each time and what it logged."""
@@ -240,39 +276,49 @@ def test_a_refused_request_never_ends_the_live_side_which_asks_again_sooner(cale
     assert waits == [300.0, 300.0, 900.0]
     assert [each[0] for each in notes if each != "Ready"] == ["warning", "warning", "info"] and notes.index("Ready") == 3
 
-def test_the_history_side_fills_what_is_missing_and_names_the_gaps_once(calendar, monkeypatch):
-    """It never asks the source for anything, says what it filled and which weeks are missing, speaks again only when that changes, and outlives a failure."""
+@pytest.fixture
+def past(calendar, monkeypatch):
+    """Provides a history side that sees only the test releases, and a clock that gives it these moments."""
     import Script.Data.Calendar as module
-    asked = reading(monkeypatch)
-    CalendarAPI.store(calendar, series(907, ["1", "2", None, None], [None, "1", "2", "5"], [0, 1, 2, 3]) + series(908, ["1"], [None], [5]), "Tester")
-    clock = iter([datetime(2031, 2, 12), datetime(2031, 2, 13), OSError("Down"), datetime(2031, 2, 20)])
-    def now():
-        """Returns the next moment, or raises it."""
-        moment = next(clock)
-        if isinstance(moment, Exception): raise moment
-        return moment
-    monkeypatch.setattr(module, "utc_now", now)
-    monkeypatch.setattr(CalendarAPI, "gaps", classmethod(lambda cls, db, now, real=CalendarAPI.gaps.__func__: [gap for gap in real(cls, db, now) if gap.year == 2031]))
-    waits, notes = serving(monkeypatch, module.PastServiceAPI(database="Tests", vault="Tests"), 4)
-    assert waits == [3600.0, 3600.0, 300.0, 3600.0] and asked == [] and figures(calendar, 907)[2] == ("5", 5.0)
-    assert [note for note in notes if note != "Ready"] == [
-        ("info", "Calendar History: Filled · 1 Actual Values"),
-        ("warning", "Calendar History: Missing · 1 Weeks · 2031-02-02 · Load Their Saved Pages With --pages"),
-        ("warning", "Calendar History: Failed · Down")]
+    for name in ("gaps", "owing"):
+        monkeypatch.setattr(CalendarAPI, name, classmethod(lambda cls, db, now, real=getattr(CalendarAPI, name).__func__: [week for week in real(cls, db, now) if week.year == 2031]))
+    def of(*moments):
+        """Builds the side."""
+        clock = iter(moments)
+        monkeypatch.setattr(module, "utc_now", lambda: next(clock))
+        return module.PastServiceAPI(database="Tests", vault="Tests")
+    return of
 
-@pytest.mark.parametrize("encoding", ["utf-8", "windows-1252"])
-def test_saved_pages_are_loaded_all_or_none(calendar, monkeypatch, tmp_path, encoding):
-    """The weeks of the files are stored, whichever encoding they were saved in; one file that is missing or no page stores none of them."""
-    from Script.Data.Calendar import PastServiceAPI
-    good, bad = tmp_path / "dec6.html", tmp_path / "dec13.html"
-    good.write_text(page(printed(5, datetime(2031, 1, 6, 13, 30), name="Cr\u00e9dit Probe")).replace("\\u00e9", "\u00e9"), encoding=encoding)
-    bad.write_text("<html>Just a moment...</html>", encoding="utf-8")
-    service, notes = PastServiceAPI(database="Tests", vault="Tests"), []
-    for level in ("info", "failure"): monkeypatch.setattr(service._log_, level, lambda message, level=level: notes.append((level, message())))
-    assert not service.load([str(good), str(bad)]) and not service.load([str(good), str(tmp_path / "none.html")])
-    assert [level for level, _ in notes] == ["failure"] * 2 and CalendarAPI.releases(calendar, datetime(2031, 1, 1), datetime(2031, 2, 1)).is_empty()
-    assert service.load([str(good)]) and notes[2] == ("info", "Calendar Page: Stored (dec6.html) · Week 2031-01-05 · 1 Changed Of 1 Releases")
-    assert CalendarAPI.releases(calendar, datetime(2031, 1, 1), datetime(2031, 2, 1))["Title"].to_list() == ["Cr\u00e9dit Probe"]
+def test_the_history_side_downloads_what_is_missing(calendar, monkeypatch, past):
+    """It asks for the weeks without a release and for those that owe a figure, oldest first with a pause between, and an old one only once however little its page gave."""
+    rows = series(910, ["1", None, "3"], [None, "1", "2"], [0, 1, 3])
+    rows[1]["Forecast"] = "2"
+    CalendarAPI.store(calendar, rows, "Tester")
+    asked = reading(monkeypatch, page(printed(910001, datetime(2031, 1, 13, 13, 30), ebaseId=910, actual="")), page(printed(7, datetime(2031, 1, 21, 13, 30), ebaseId=911)))
+    waits, notes = serving(monkeypatch, past(datetime(2031, 2, 5), datetime(2031, 2, 6)), 3)
+    assert [each.rsplit("=")[-1] for each in asked] == ["jan12.2031", "jan19.2031"] and waits == [5.0, 3600.0, 3600.0]
+    assert ("info", "Calendar History: Downloaded · Week 2031-01-19 · 1 Changed Of 1 Releases") in notes and CalendarAPI.gaps(calendar, datetime(2031, 2, 5)) == []
+
+def test_a_refused_page_leaves_the_rest_of_the_round_and_tells_the_gap_once(calendar, monkeypatch, past):
+    """The figures are then taken from the next releases, the missing weeks are named once, and the source is asked again only at the next round."""
+    CalendarAPI.store(calendar, series(907, ["1", "2", None, None], [None, "1", "2", "5"], [0, 1, 2, 3]) + series(908, ["1"], [None], [5]), "Tester")
+    asked = reading(monkeypatch, OSError("HTTP Error 403: Forbidden"), "<html>Just a moment...</html>")
+    waits, notes = serving(monkeypatch, past(datetime(2031, 2, 12), datetime(2031, 2, 13)), 2)
+    assert len(asked) == 2 and waits == [3600.0, 3600.0] and figures(calendar, 907)[2] == ("5", 5.0)
+    assert [note for note in notes if note != "Ready"][:3] == [("warning", "Calendar History: Not Downloaded · HTTP Error 403: Forbidden"),
+        ("info", "Calendar History: Filled · 1 Actual Values From The Next Release"), ("warning", "Calendar History: Missing · 1 Weeks · 2031-02-02")]
+    assert len(notes) == 6 and notes[4][1].startswith("Calendar History: Not Downloaded")
+
+def test_a_failure_of_the_database_is_tried_again_sooner(calendar, monkeypatch, past):
+    """Whatever else goes wrong is a warning, and the round comes again within minutes."""
+    def broken(cls, db, by, now):
+        """Fails as a database that went away."""
+        raise ConnectionError("Down")
+    CalendarAPI.store(calendar, series(912, ["1"], [None]), "Tester")
+    asked = reading(monkeypatch)
+    monkeypatch.setattr(CalendarAPI, "settle", classmethod(broken))
+    waits, notes = serving(monkeypatch, past(datetime(2031, 1, 8)), 1)
+    assert asked == [] and waits == [300.0] and notes == [("warning", "Calendar History: Failed · Down")]
 
 def test_the_two_sides_run_apart(monkeypatch):
     """The service keeps one process for each side, so neither waits for the other."""

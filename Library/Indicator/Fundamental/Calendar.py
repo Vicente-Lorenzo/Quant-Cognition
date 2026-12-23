@@ -1,4 +1,4 @@
-"""The Forex Factory economic calendar: reads the current week from its weekly export or any week from a saved page, stores it with the history of its revisions, fills in the figures that came out later and reads it back.
+"""The Forex Factory economic calendar: reads the current week from its weekly export and any week from its page, stores it with the history of its revisions, fills in the figures that came out later and reads it back.
 
 Main classes: `CalendarAPI` (the releases table and its reader) and `CalendarHistoryAPI` (each release's changes of actual, forecast, previous and revision).
 """
@@ -37,6 +37,7 @@ class CalendarAPI(DatapointAPI):
     Table: ClassVar[str] = "Calendar"
 
     _SOURCE_: ClassVar[str] = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+    _PAGE_: ClassVar[str] = "https://www.forexfactory.com/calendar?week="
     _SCALE_: ClassVar[dict] = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
 
     UID: int | None = None
@@ -159,10 +160,13 @@ class CalendarAPI(DatapointAPI):
         """
         for attempt in range(1, retries + 1):
             try:
-                request = urllib.request.Request(url, headers={"User-Agent": "Calendar/1.0", "Accept": "application/json"})
-                with urllib.request.urlopen(request, timeout=30) as response: return response.read().decode("utf-8")
-            except Exception:
-                if attempt == retries: raise
+                request = urllib.request.Request(url, headers={"User-Agent": "Calendar/1.0", "Accept": "application/json, text/html"})
+                with urllib.request.urlopen(request, timeout=30) as response: raw = response.read()
+                try: return raw.decode("utf-8")
+                except UnicodeDecodeError: return raw.decode("windows-1252", "replace")
+            except Exception as error:
+                # A source that refuses is not asked again at once
+                if attempt == retries or getattr(error, "code", None) in (401, 403, 429): raise
                 time.sleep(backoff * attempt)
         return ""
 
@@ -276,26 +280,28 @@ class CalendarAPI(DatapointAPI):
         except (AttributeError, KeyError, TypeError, ValueError) as error: raise ValueError(f"Calendar Read: Failed · The export carries no releases · Blocked or changed · {error}") from error
 
     @classmethod
-    def page(cls, text: str) -> list:
+    def page(cls, week: date) -> list:
         """
-        Reads the releases of a page of the calendar that a person saved, which holds one week with its figures.
+        Reads the releases of any week, with the figures that are out.
 
         Args:
-            text: The page.
+            week: The Sunday that starts it.
 
         Returns:
             One row per release.
 
         Raises:
-            ValueError: The page holds no releases.
+            ValueError: The page holds no releases of that week (blocked or changed).
         """
+        text = cls._request_(f"{cls._PAGE_}{week.strftime('%b').lower()}{week.day}.{week.year}")
         try:
             # The page holds its days as one array inside a script, after which more script follows
             place = text.index("[", text.index("days:", text.index("calendarComponentStates[1]")))
             events = [event for day in json.JSONDecoder().raw_decode(text, place)[0] for event in day["events"]]
-            if not events: raise ValueError("Not a page of releases")
-            return cls._printed_(events)
-        except (AttributeError, KeyError, TypeError, ValueError) as error: raise ValueError(f"Calendar Page: Failed · It carries no releases · {error}") from error
+            rows = cls._printed_(events)
+            if not any(cls.sunday(row["Timestamp"]) == week for row in rows): raise ValueError("Not a page of that week")
+            return rows
+        except (AttributeError, KeyError, TypeError, ValueError) as error: raise ValueError(f"Calendar Read: Failed · The page of {week} carries no releases · Blocked or changed · {error}") from error
 
     @staticmethod
     def _terms_() -> tuple:
@@ -385,9 +391,24 @@ class CalendarAPI(DatapointAPI):
         return [week for week in (first + timedelta(days=7 * place) for place in range((cls.sunday(now) - first).days // 7)) if week not in weeks]
 
     @classmethod
+    def owing(cls, db: DatabaseAPI, now: datetime) -> list[date]:
+        """
+        Finds the weeks with a release that is out and was forecast but has no figure yet.
+
+        Args:
+            db: The database.
+            now: The moment, naive and in UTC; a release counts from ten minutes after its time.
+
+        Returns:
+            The Sunday that starts each of them.
+        """
+        rows = db.records(schema=cls.Schema, table=cls.Table, columns=["Timestamp"], condition='"Actual" IS NULL AND "Forecast" IS NOT NULL AND "Timestamp" < :now:', parameters={"now": now - timedelta(minutes=10)})
+        return sorted({cls.sunday(row["Timestamp"]) for row in rows})
+
+    @classmethod
     def settle(cls, db: DatabaseAPI, by: str, now: datetime) -> int:
         """
-        Fills in the figures of the releases that came out without one, since the export gives none: each is what the next release of its series calls the previous.
+        Fills in the figures of the releases that came out without one and whose page could not be read: each is what the next release of its series calls the previous.
 
         Some series call another estimate of the same period their previous. Those stay empty: only a series in which at least three of four figures known
         until now were repeated by the release after them is filled. So does a release whose next one may be missing, over a week the calendar lacks.

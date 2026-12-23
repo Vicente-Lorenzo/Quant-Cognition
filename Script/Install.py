@@ -114,7 +114,7 @@ WORKFLOWS = [
             {"uid": "Data.Universe", "name": "Universe Service", "path": "Script/Data/Universe.py", "kind": Kind.Service, "description": "Mirrors every current symbol of the broker with its dated term sheet into the Universe schema, daily and on every symbol change"},
             {"uid": "Data.Market", "name": "Market Service", "path": "Script/Data/Market.py", "kind": Kind.Service, "description": "Saves every tick of the tracked securities as it streams, and downloads the past and whatever the stream missed in a second process that never delays the first"},
             {"uid": "Data.Book", "name": "Book Service", "path": "Script/Data/Book.py", "kind": Kind.Service, "description": "Mirrors every tracked broker account (orders · positions · trades · cash flows) and derives each position's balances and excursions from the tick tape"},
-            {"uid": "Data.Calendar", "name": "Economic Calendar", "path": "Script/Data/Calendar.py", "kind": Kind.Service, "description": "Keeps the Forex Factory economic calendar: one process reads the current week every quarter of an hour and records every change, another fills in the actual values once they are known and names the weeks that are missing"}
+            {"uid": "Data.Calendar", "name": "Economic Calendar", "path": "Script/Data/Calendar.py", "kind": Kind.Service, "description": "Keeps the Forex Factory economic calendar: one process reads the current week every quarter of an hour and records every change, another downloads the weeks that are missing and the actual values once they are out"}
         ],
         "edges": [
             ("Data.Credential", "Data.Universe"),
