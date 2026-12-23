@@ -30,7 +30,7 @@ Nothing is dropped: every section, machine, event and setting of today stays.
 
 Offline every bar and every mix run, in a backtest, an optimization and a learning run (`ARCHITECTURE.md`: `Library/Market`, the strategy definition). Left for live:
 
-- **Live:** time bars come from cTrader, checked equal to ours; one cTrader does not offer (`M90`) is made from its `M1` bars. Tick and Renko bars are built by our own rule in the Connector, seeded from the warm-up, because users report that cTrader's live and backtest bricks differ. `M7`, `D2` and `D3` are compared with cTrader's before they are allowed.
+- **Live:** time bars come from cTrader, checked equal to ours; any other (`M90`, `M7`, `D2`, `D3`, tick and Renko bars) is built from the ticks by our own rule in Python, seeded from the tape, because users report that cTrader's live and backtest bricks differ.
 - **When a bar becomes known** is the same as offline, and the order fills at that tick's real price. One jump may complete several bricks: all are applied, then one decision.
 - **The refusals left in `RealtimeAPI` go:** those of `_declare_`, with `_nests_`, and the stored warm-up of a tick run.
 - **To measure on demo:** the live feed may count ticks differently from the stored tape. Tick bars start again each day, which keeps such a difference within one day; Renko does not depend on the count.
