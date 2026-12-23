@@ -1577,3 +1577,10 @@ too, and the first 72 opens are identical, up to a volume one step apart from co
 
 Products that tick in the same millisecond are answered in the run's order by the engine and in cTrader's own order by
 cTrader; before that first decision it changed no answer.
+
+## The averages of the several mandates' golden — recorded again, 2026-12-23
+
+`Consistency/Mandates` moved in its average run-up, average drawdown and Sterling ratio, by 0.13 % at most; no trade,
+decision, equity point or maximum did. Each moment a mandate has to look again hands the account one more part of a bar,
+whose high and low enter the averages. A loss limit now moves its level at the end of a cycle, not inside it, which makes
+338 such moments instead of 330 beside the 9 483 closed bars.
