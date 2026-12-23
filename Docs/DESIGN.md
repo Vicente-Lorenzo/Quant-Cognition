@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 5 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 6 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
@@ -28,16 +28,13 @@ Nothing is dropped: every section, machine, event and setting of today stays.
 
 ## 3. Any bar, any mix
 
-Offline every bar and every mix run, in a backtest, an optimization and a learning run (`ARCHITECTURE.md`: `Library/Market`, the strategy definition). Left for live:
+Every bar and every mix run in all engines (`ARCHITECTURE.md`: `Library/Market`, the strategy definition). Left:
 
-- **Live:** time bars come from cTrader, checked equal to ours; any other (`M90`, `M7`, `D2`, `D3`, tick and Renko bars) is built from the ticks by our own rule in Python, seeded from the tape, because users report that cTrader's live and backtest bricks differ.
-- **When a bar becomes known** is the same as offline, and the order fills at that tick's real price. One jump may complete several bricks: all are applied, then one decision.
-- **The refusals left in `RealtimeAPI` go:** those of `_declare_`, with `_nests_`, and the stored warm-up of a tick run.
 - **To measure on demo:** the live feed may count ticks differently from the stored tape. Tick bars start again each day, which keeps such a difference within one day; Renko does not depend on the count.
 
 ## 5. The portfolio: soft limits
 
-Built in both engines, and one runs in the backtest (`ARCHITECTURE.md`, `Library/Strategy`). Live from step 6. Left:
+Built, and one runs in both engines (`ARCHITECTURE.md`, `Library/Strategy`). Left:
 
 - **Weights that follow performance** (step 9): a setting, off by default. On, the portfolio moves each weight from the one in the file over time, on its own clock, between a smallest and a largest weight, with performance measured per unit of risk so that a small share is no handicap. Equal weights are the start it must beat.
 
@@ -46,16 +43,13 @@ Built in both engines, and one runs in the backtest (`ARCHITECTURE.md`, `Library
 
 ## 6. The limit: hard limits
 
-The account's limits work in both engines and a mandate's own in the backtest (`ARCHITECTURE.md`, "Hard limits"); live, a mandate's own must also survive a restart (step 6). Still to come:
+The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`, "Hard limits"). Still to come:
 
 | Limit | Scope |
 |---|---|
 | News windows (section 9) | Account |
 
-- **A loss limit live is still checked once a cycle, and `Close` is refused there** (step 6): the Connector then watches its level of equity on every tick, as the backtest does.
-- **`Spread` and `Age` read the last price the run has seen:** the last tick it was told, or the last closed bar of any market. At step 6 the Connector checks both again at the moment the order goes out.
 - **cTrader's own cap:** a demo account that passes 500 new orders, 100 changes or 100 cancellations in a minute stops trading for a minute, closes included, so `Requests` keeps room for exits.
-- **People keep their buttons, live:** pausing a deployment, and the kill switch (`Script/Trading/Kill.py`), which flattens everything. A person can also suspend one mandate.
 
 ## 8. The backtest as a mirror
 
@@ -65,7 +59,7 @@ The account's limits work in both engines and a mandate's own in the backtest (`
 | Costs chosen from fixed lists | Spread, commission, swap and slippage become one small class each, so a new model is one class. Today's choices keep their names and results |
 | Only the first leverage tier | Every tier of the contract |
 
-- **`Tests/System/test_Mirror.py` compares both engines** and lists what stands in one alone, with its reason (`APART`); each step empties what it closes: bricks at step 6.
+- **`Tests/System/test_Mirror.py` compares both engines** and lists what stands in one alone, with its reason (`APART`); each step empties what it closes.
 
 ## 9. Later steps, designed now
 
@@ -84,11 +78,10 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 
 - **Steps 3 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
-- **The first restart of a deployment on the new names** reads a snapshot saved with the old ones. Once it has recovered, step 6 deletes `RealtimeAPI._renamed_`.
+- **Waiting for the user's yes:** the demo restarted on the new live engine, against its twin. Its snapshot names no mandates yet; once it has recovered, the fallback to `Ticker` goes.
 
 | Step | What | Proof |
 |---|---|---|
-| 6 | The same live, with the Connector's tick and Renko bars, the equity watched on every tick so a loss limit can `Close`, and `mandate` where it still says `lane`: orders carry their mandate, restarts find it, a person can suspend one mandate | Crash laboratory, then a demo against its twin |
 | 7 | Costs as classes, delay and slippage, leverage tiers | The demo's fills reproduced within what was measured |
 | 8 | Risk measures, then news windows | Against an independent calculation; the news window against a calendar case by hand |
 | 9 | Weights by optimization | The chosen weights, run in full, give what the proposal promised within a named margin |
@@ -122,8 +115,10 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A live run starts from the stored ticks,** which `Data.Market` keeps. Without them it waits for the platform's bars as before, or is refused with the reason when it hears anything those cannot give.
 - **A live tick bar can drift from the stored one** by the ticks the platform does not deliver, until the session day ends. To measure on the demo.
 - **A market may name any whole number of a unit** (`H5`, `M90`), not only cTrader's timeframes.
-- **cTrader's backtester no longer rounds commissions to the cent** (seen 2026-12-23), while the committed online goldens hold rounded ones; for step 7.
-- **cTrader's equity counts the commission of closing too,** at the rate of the opening one, while a position is open (measured 2026-12-23: equity less balance is gross plus twice `Commissions` plus swap). Ours counts only the one paid, so a loss limit or a stop-out acts a little late: with it counted, a total loss closes at cTrader's millisecond. It moves the equity curve of every golden; for step 7.
+- **Commissions stay in whole cents,** as all 1,069 trades of the demo have them; cTrader's backtester stopped rounding them (seen 2026-12-23), so its goldens recorded before then stand.
+- **Equity counts only the commission already paid,** as the broker's server does (measured on the demo, 2026-12-23), though cTrader shows a cBot a net with the one of closing taken off too. To check on the demo: that `Commissions` of a live position holds the opening one alone, as in the backtester.
+- **The average run-up and drawdown, and the Sterling ratio, depend on how many times a bar is marked,** once more for each moment a mandate has to look again (330 or 338 times in 9,483 bars moved them by up to 0.13 %). The curve and its worst point do not. Marking closed bars alone would end it, and move goldens; for step 7.
+- **Products that tick in the same millisecond** are handled in the run's order here and in cTrader's own order there: 7 of 470 entries of a trial were priced one quote apart, none lost.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own. Live, an order that adds may be told `Approved` and then `Denied` (`Snapshot Unsaved`), when that state cannot be saved.
 - The portfolio can read every message; mandates read only those sent to them.
@@ -134,18 +129,23 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A refused close is wanted until the mandate's next bar.** When the other side asks to leave in that time, both go; after it, the mandate must ask again.
 - **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
 - **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
-- **A paused deployment keeps its waiting orders,** which may still fill; step 6 can have a pause cancel them, as a suspension does.
-- **A restart gives each mandate its state back by its place in the run,** so a deployment whose products changed or moved halts and says so. Step 6 saves the names and can then match them.
+- **A paused deployment keeps its waiting orders,** which may still fill; a mandate a person suspends loses them. The pause could do the same.
+- **An unknown name in `--suspended`** refuses the start, and only warns every 10 s once the run is going, since stopping it would be worse.
+- **A deployment whose mandates changed name or product halts at its restart** and says so; it is not matched by guess.
+- **After a downtime, closes, price targets and what the broker did are replayed; bars' opens and plain ticks are not.** Missed bars of a product that is only read carry no conversion rates, and the other rates are the last live ones.
+- **Nobody watches the loss limits while a live run is down.** The stops at the broker still hold.
+- **A close the broker refuses at a loss limit** is asked again at the next ticks of its own product. A reached limit is only logged; nobody is notified yet.
+- **A live start waits 10 to 20 s for the stored ticks,** which run that far behind the clock, and reads its history inside the 180 s of the handshake.
+- **With `Spread` or `Age` set, an order the broker side refused and that is sent again at once, unchanged,** is refused without being told, or the two would answer each other without end. The next event may send it again.
 - **The record of a live run's decisions begins with its process;** what was decided before a restart is in the log.
 - **No golden holds a message or a suspension,** since no strategy of the library uses them; the tests of both do.
-- **What a portfolio itself remembers is not saved yet** (the clock of `Rotation`, a close `Exposure` refused): step 6, which lets one run live.
 - **`RoundsPerInstant` counts the answers given before the orders leave.** A strategy that opens again on every fill is not stopped by it, but by the other limits. Past it a close still goes.
 - A total loss limit, once breached, stays until a person lifts it.
 - An opening stop inside the spread is left out by the broker, which says nothing: 8 positions of the demo ran without one, all in the hour after the daily rollover. Both engines do the same, and the strategy sees a position without a stop; the `Spread` limit of section 6 is what prevents it. The other way would be to refuse such an order.
 - **Margin** counts an order at the margin it would hold alone, though a hedge may need less (`Max`), so the limit is on the safe side.
 - **A refusal of a hard limit is answered before the cycle's other orders leave,** in both engines, so the answers leave together with them. The same order sent again in answer to its refusal is logged and not told a second time, since nothing changed and the run would never go on.
 - **The requests of the last minute are forgotten at a restart.**
-- **A bar that opens and closes on one tick is only told closed,** and when one tick completes several bricks, only the last one is decided on. An opened brick shows the real tick and volume 0; step 6's Connector does the same.
+- **A bar that opens and closes on one tick is only told closed,** and when one tick completes several bricks, only the last one is decided on. An opened brick shows the real tick and volume 0, live too.
 - Range bars would be one more way to cut the tape, not planned unless asked.
 - The equity curve keeps one point per bar of the run's timeframe, whatever other bars are used.
 
