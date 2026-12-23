@@ -8,10 +8,12 @@ import hashlib
 import json
 import time
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
-from typing import ClassVar, TYPE_CHECKING
+from itertools import count
+from typing import ClassVar, Iterator, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from Library.Database.Dataframe import pl
@@ -111,13 +113,13 @@ class CalendarAPI(DatapointAPI):
     @staticmethod
     def _uid_(sunday: date, currency: str, title: str, place: int) -> int:
         """
-        Names a release, for which the export gives no UID, by what stays when it moves within its week.
+        Names a release for which the export gives no UID.
 
         Args:
             sunday: The day that starts its week.
             currency: Its currency.
             title: Its title.
-            place: How many of that currency and title come before it in the week.
+            place: How many UIDs of that week, currency and title are taken.
 
         Returns:
             The same number every time, from 2 to the power of 48 on, far above the UIDs of the releases the source numbered itself.
@@ -179,54 +181,49 @@ class CalendarAPI(DatapointAPI):
             events: The releases, each with its title, its currency as `country`, its time as `date`, its impact, forecast and previous.
 
         Returns:
-            One row per release in the order of time, keyed by column, with empty values as None and without what the export does not give.
+            One row per release in the order of time, keyed by column, with empty values as None and without what the export does not give, the UID included.
 
         Raises:
             ValueError: A time says no offset.
         """
-        moments, rows, places = [], [], Counter()
+        moments, rows = [], []
         for event in events:
             moment = iso_to_datetime(event["date"].replace("Z", "+00:00"))
             if moment.tzinfo is None: raise ValueError(f"{event['date']} has no offset")
             moments.append((moment.astimezone(timezone.utc).replace(tzinfo=None), event))
         for moment, event in sorted(moments, key=lambda each: each[0]):
-            currency, title, forecast, previous = event["country"], event["title"], event.get("forecast") or None, event.get("previous") or None
-            series = cls.sunday(moment), currency, title
+            forecast, previous = event.get("forecast") or None, event.get("previous") or None
             rows.append({
-                str(cls.ID.UID): cls._uid_(*series, places[series]),
                 str(cls.ID.Timestamp): moment,
-                str(cls.ID.Currency): currency,
-                str(cls.ID.Title): title,
+                str(cls.ID.Currency): event["country"],
+                str(cls.ID.Title): event["title"],
                 str(cls.ID.Impact): event["impact"] or None,
                 str(cls.ID.Forecast): forecast,
                 str(cls.ID.Previous): previous,
                 str(cls.ID.ForecastValue): cls._value_(forecast),
                 str(cls.ID.PreviousValue): cls._value_(previous)
             })
-            places[series] += 1
         return rows
 
     @classmethod
     def _printed_(cls, events: list) -> list:
         """
-        Turns the releases of a page into table rows, each under the UID it has when the export gives it, so a week read both ways is stored once.
+        Turns the releases of a page into table rows.
 
         Args:
             events: The releases as the page holds them.
 
         Returns:
-            One row per release in the order of time, keyed by column, with empty values as None; `Number` is the source's own number for it.
+            One row per release in the order of time, keyed by column, with empty values as None and without its UID; `Number` is the source's own number for it.
         """
         impacts = {"icon--ff-impact-red": "High", "icon--ff-impact-ora": "Medium", "icon--ff-impact-yel": "Low", "icon--ff-impact-gra": "Holiday"}
         # The page calls a figure better, neither or worse than expected 1, 0 and 2
-        better, rows, places = {1: 1, 0: 0, 2: -1}, [], Counter()
+        better, rows = {1: 1, 0: 0, 2: -1}, []
         for event in sorted(events, key=lambda each: each["dateline"]):
             moment = timestamp_to_datetime(event["dateline"])
             actual, forecast, previous, revision = (event.get(name) or None for name in ("actual", "forecast", "previous", "revision"))
-            series = cls.sunday(moment), event["currency"], event["name"]
             rows.append({
                 "Number": event["id"],
-                str(cls.ID.UID): cls._uid_(*series, places[series]),
                 str(cls.ID.Timestamp): moment,
                 str(cls.ID.Currency): event["currency"],
                 str(cls.ID.Country): event.get("country") or None,
@@ -244,7 +241,6 @@ class CalendarAPI(DatapointAPI):
                 str(cls.ID.ActualBetter): better.get(event.get("actualBetterWorse")) if actual else None,
                 str(cls.ID.RevisionBetter): better.get(event.get("revisionBetterWorse")) if revision else None
             })
-            places[series] += 1
         return rows
 
     @classmethod
@@ -333,20 +329,92 @@ class CalendarAPI(DatapointAPI):
         return [row if row.get("Event") is not None else {**row, **known.get((row["Currency"], row["Title"]), {})} for row in rows]
 
     @classmethod
-    def _numbered_(cls, db: DatabaseAPI, rows: list) -> list:
+    def _week_(cls, db: DatabaseAPI, rows: list) -> list:
         """
-        Gives the releases of a page the UID they are stored under: the source's own number for the weeks once stored by it, else the one the export's would have.
+        Reads the releases stored for the weeks of the rows and those stored under the number the source gives one of them.
 
         Args:
             db: The database.
-            rows: The rows, which are left as they are; one without a `Number` keeps its UID.
+            rows: The rows.
+
+        Returns:
+            The stored releases, ordered by time.
+        """
+        moments, day = [row["Timestamp"] for row in rows], timedelta(days=8)
+        found = db.records(schema=cls.Schema, table=cls.Table, columns=["UID", "Timestamp", "Currency", "Title", "Actual"], order='"Timestamp", "UID"', condition='"Timestamp" BETWEEN :start: AND :stop: OR "UID" = ANY(:numbers:)',
+                           parameters={"start": min(moments) - day, "stop": max(moments) + day, "numbers": [row["Number"] for row in rows if "Number" in row]})
+        weeks, numbers = {cls.sunday(moment) for moment in moments}, {row.get("Number") for row in rows}
+        return [row for row in found if row["UID"] in numbers or cls.sunday(row["Timestamp"]) in weeks]
+
+    @classmethod
+    def _named_(cls, stored: list, rows: list, now: datetime) -> list:
+        """
+        Gives the rows without a UID the one their release is stored under, else a new one.
+
+        A release may move, and others of its name come and go in its week. It is found again by the source's own number, else by its time, else by its order
+        among those of its week, currency and title that are left. One that has its figure is never taken for one still to come.
+
+        Args:
+            stored: The stored releases of their weeks, ordered by time.
+            rows: The rows, which are left as they are.
+            now: The moment, naive and in UTC.
 
         Returns:
             The rows, without `Number`.
         """
-        if not any("Number" in row for row in rows): return rows
-        held = {row["UID"] for row in db.records(schema=cls.Schema, table=cls.Table, columns=["UID"], condition='"UID" = ANY(:uids:)', parameters={"uids": [row["Number"] for row in rows if "Number" in row]})}
-        return [{**{key: value for key, value in row.items() if key != "Number"}, "UID": row["Number"] if row.get("Number") in held else row["UID"]} for row in rows]
+        series, uids = lambda row: (cls.sunday(row["Timestamp"]), row["Currency"], row["Title"]), {row["UID"] for row in stored}
+        named = [{**row, "UID": row["Number"]} if row.get("Number") in uids else dict(row) for row in rows]
+        taken, left = {row.get("UID") for row in named}, defaultdict(list)
+        for each in stored:
+            if each["UID"] not in taken: left[series(each)].append(each)
+        for alike in (lambda row, each: each["Timestamp"] == row["Timestamp"], lambda row, each: each["Actual"] is None or row["Timestamp"] <= now):
+            for row in named:
+                same = next((each for each in left[series(row)] if alike(row, each)), None) if "UID" not in row else None
+                if same is None: continue
+                left[series(row)].remove(same)
+                row["UID"] = same["UID"]
+        for row in named:
+            row.pop("Number", None)
+            if "UID" in row: continue
+            row["UID"] = next(uid for uid in (cls._uid_(*series(row), place) for place in count()) if uid not in uids)
+            uids.add(row["UID"])
+        return named
+
+    @classmethod
+    def _gone_(cls, stored: list, rows: list, named: list) -> list:
+        """
+        Finds the stored releases that the source no longer lists in the week it was read for.
+
+        Args:
+            stored: The stored releases of the week.
+            rows: The rows as they were read; only those without a UID are a read of the source.
+            named: The rows with the UID they are stored under.
+
+        Returns:
+            The UID of each. One that has its figure is only gone when the rows are of a page, which gives figures; a read that lists fewer than half of what is stored tells of none.
+        """
+        read = [row for row in rows if "UID" not in row]
+        if not read: return []
+        week = Counter(cls.sunday(row["Timestamp"]) for row in read).most_common(1)[0][0]
+        held, listed, page = [row for row in stored if cls.sunday(row["Timestamp"]) == week], {row["UID"] for row in named}, any("Number" in row for row in read)
+        if 2 * sum(row["UID"] in listed for row in held) < len(held): return []
+        return [row["UID"] for row in held if row["UID"] not in listed and (page or row["Actual"] is None)]
+
+    @staticmethod
+    @contextmanager
+    def _alone_(db: DatabaseAPI) -> Iterator[None]:
+        """
+        Lets one process at a time read what is stored and write what follows from it.
+
+        Args:
+            db: The database, whose session holds the lock.
+
+        Yields:
+            Once the lock is held.
+        """
+        db.executeone(QueryAPI("SELECT pg_advisory_lock(hashtext(:key:))"), key="Calendar Store")
+        try: yield
+        finally: db.executeone(QueryAPI("SELECT pg_advisory_unlock(hashtext(:key:))"), key="Calendar Store")
 
     @classmethod
     def store(cls, db: DatabaseAPI, rows: list, by: str) -> tuple[int, int]:
@@ -355,14 +423,30 @@ class CalendarAPI(DatapointAPI):
 
         Args:
             db: The database.
-            rows: The release rows.
+            rows: The release rows: a whole week as the source lists it now, whose releases it no longer lists are removed, or releases that carry a UID of their own.
             by: The name stored as the author of the update.
 
         Returns:
-            The number of releases stored and the number of them new or changed.
+            The number of releases stored and the number of those new, changed or removed.
         """
-        rows = cls._completed_(db, cls._numbered_(db, rows))
         if not rows: return 0, 0
+        with cls._alone_(db): return cls._store_(db, rows, by)
+
+    @classmethod
+    def _store_(cls, db: DatabaseAPI, rows: list, by: str) -> tuple[int, int]:
+        """
+        Stores releases, as `store` says, with nobody else writing meanwhile.
+
+        Args:
+            db: The database.
+            rows: The release rows.
+            by: The name stored as the author of the update.
+        """
+        held = cls._week_(db, rows)
+        named = cls._named_(held, rows, utc_now())
+        gone = cls._gone_(held, rows, named)
+        if gone: db.remove(schema=cls.Schema, table=cls.Table, condition='"UID" = ANY(:uids:)', parameters={"uids": gone})
+        rows = cls._completed_(db, named)
         terms, now, kept = cls._terms_(), utc_now(), ("Actual", "ActualValue", "ActualBetter", "Revision", "RevisionValue", "RevisionBetter")
         stored = {row["UID"]: row for row in db.records(schema=cls.Schema, table=cls.Table, columns=["UID", *dict.fromkeys((*terms, *kept))], condition='"UID" = ANY(:uids:)', parameters={"uids": [row["UID"] for row in rows]})}
         known = lambda row: {name: stored[row["UID"]][name] for name in kept if row.get(name) is None} if row["UID"] in stored else {}
@@ -370,7 +454,7 @@ class CalendarAPI(DatapointAPI):
         changed = [row for row in frame.iter_rows(named=True) if row["UID"] not in stored or any(row[term] != stored[row["UID"]][term] for term in terms)]
         cls.push(db, frame.with_columns(pl.lit(by).alias(str(cls.ID.UpdatedBy)), pl.lit(now).alias(str(cls.ID.UpdatedAt))))
         cls._date_(db, changed, by, now)
-        return frame.height, len(changed)
+        return frame.height, len(changed) + len(gone)
 
     @classmethod
     def gaps(cls, db: DatabaseAPI, now: datetime) -> list[date]:
@@ -411,7 +495,8 @@ class CalendarAPI(DatapointAPI):
         Fills in the figures of the releases that came out without one and whose page could not be read: each is what the next release of its series calls the previous.
 
         Some series call another estimate of the same period their previous. Those stay empty: only a series in which at least three of four figures known
-        until now were repeated by the release after them is filled. So does a release whose next one may be missing, over a week the calendar lacks.
+        until now were repeated by the release after them is filled. So does a release whose next one may be missing, over a week the calendar lacks, and one
+        whose next calls the previous what the release before it had: it may never have come out.
 
         Args:
             db: The database.
@@ -421,13 +506,25 @@ class CalendarAPI(DatapointAPI):
         Returns:
             The number of figures filled in.
         """
+        with cls._alone_(db): return cls._settle_(db, by, now)
+
+    @classmethod
+    def _settle_(cls, db: DatabaseAPI, by: str, now: datetime) -> int:
+        """
+        Fills in the figures, as `settle` says, with nobody else writing meanwhile.
+
+        Args:
+            db: The database.
+            by: The name stored as the author of the update.
+            now: The moment, naive and in UTC.
+        """
         # A series is one `Event`, whose releases follow each other in time
         frame = db.executeone(QueryAPI(f"""WITH "Pairs" AS (
                 SELECT "UID", "Event", "Timestamp", "Actual", "Forecast", "Previous", "Revision",
-                    LEAD("Timestamp") OVER "Series" AS "Next", LEAD("Previous") OVER "Series" AS "Figure", LEAD("PreviousValue") OVER "Series" AS "Value"
+                    LAG("Actual") OVER "Series" AS "Before", LEAD("Timestamp") OVER "Series" AS "Next", LEAD("Previous") OVER "Series" AS "Figure", LEAD("PreviousValue") OVER "Series" AS "Value"
                 FROM "{cls.Schema}"."{cls.Table}" WHERE "Event" IS NOT NULL WINDOW "Series" AS (PARTITION BY "Event" ORDER BY "Timestamp", "UID")),
             "Repeating" AS (SELECT "Event" FROM "Pairs" WHERE "Actual" IS NOT NULL AND "Figure" IS NOT NULL GROUP BY "Event" HAVING AVG(CASE WHEN "Actual" = "Figure" THEN 1.0 ELSE 0.0 END) >= 0.75)
-            SELECT "Pairs".* FROM "Pairs" JOIN "Repeating" ON "Repeating"."Event" = "Pairs"."Event" WHERE "Actual" IS NULL AND "Figure" IS NOT NULL AND "Timestamp" < :now: ORDER BY "Timestamp"
+            SELECT "Pairs".* FROM "Pairs" JOIN "Repeating" ON "Repeating"."Event" = "Pairs"."Event" WHERE "Actual" IS NULL AND "Figure" <> "Before" AND "Timestamp" < :now: ORDER BY "Timestamp"
         """), now=now).fetchall(legacy=False)
         gaps, moment = cls.gaps(db, max(now, frame["Next"].max())) if frame.height else [], utc_now()
         due = [row for row in frame.iter_rows(named=True) if not any(cls.sunday(row["Timestamp"]) < gap < cls.sunday(row["Next"]) for gap in gaps)]

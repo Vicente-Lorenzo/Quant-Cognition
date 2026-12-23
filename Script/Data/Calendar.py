@@ -102,6 +102,7 @@ class PastServiceAPI(CalendarSideAPI):
         super().__init__(cycle=cycle, **kwargs)
         self._pause_ = pause
         self._asked_: set[date] = set()
+        self._failed_: set[date] = set()
         self._gaps_: list[date] = []
 
     @staticmethod
@@ -110,18 +111,23 @@ class PastServiceAPI(CalendarSideAPI):
         return "History"
 
     def _download_(self, db: PostgresDatabaseAPI, now: datetime) -> None:
-        """Stores the pages of the weeks that miss something, the running and the coming one included, oldest first; the source refusing one ends it until the next round.
+        """Stores the pages of the weeks that miss something, the running and the coming one included, oldest first; one that fails ends it until the next round, in which it waits behind the others.
 
         Args:
             db: The database, with the tables in place.
             now: The moment.
+
+        Raises:
+            Exception: A page could not be read or stored.
         """
         # An older week that still misses a figure after its page was read will never have it, while those of the last days come one by one
         recent = CalendarAPI.sunday(now - timedelta(days=7))
         wanted = [week for week in sorted({*CalendarAPI.gaps(db, now + timedelta(days=14)), *CalendarAPI.owing(db, now)}) if week >= recent or week not in self._asked_]
-        for place, week in enumerate(wanted):
+        for place, week in enumerate(sorted(wanted, key=lambda week: (week in self._failed_, week))):
             if place and self.stopped(self._pause_): return
+            self._failed_.add(week)
             stored, changed = CalendarAPI.store(db, CalendarAPI.page(week), "Calendar")
+            self._failed_.remove(week)
             self._asked_.add(week)
             if changed: self._log_.info(lambda week=week, stored=stored, changed=changed: f"Calendar History: Downloaded · Week {week} · {changed} Changed Of {stored} Releases")
 

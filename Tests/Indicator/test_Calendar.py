@@ -2,8 +2,10 @@
 import json
 import pytest
 from datetime import date, datetime, timedelta, timezone
+from threading import Thread
 
 from Library.Database.Dataframe import pl
+from Library.Database.Query import QueryAPI
 from Library.Indicator.Fundamental.Calendar import CalendarAPI
 
 def release(moment: str, title: str = "CPI y/y", currency: str = "USD", impact: str = "High", forecast: str = "", previous: str = "") -> dict:
@@ -65,15 +67,6 @@ def test_a_release_is_stored_at_its_utc_instant(moment, utc):
     stamp = CalendarAPI._rows_([release(moment)])[0]["Timestamp"]
     assert stamp == utc and stamp.tzinfo is None
 
-def test_a_release_keeps_its_uid_when_it_moves_within_its_week():
-    """A release that moves, or whose values change, is the same one; another week, title, currency or a second one of the week is another, and none is a UID the source gave."""
-    held = CalendarAPI._rows_([release("2026-12-23T08:30:00-05:00")])[0]["UID"]
-    assert CalendarAPI._rows_([release("2026-12-24T10:00:00-05:00", forecast="2.0%")])[0]["UID"] == held
-    others = [CalendarAPI._rows_([each])[0]["UID"] for each in (release("2026-12-30T08:30:00-05:00"), release("2026-12-23T08:30:00-05:00", "CPI m/m"), release("2026-12-23T08:30:00-05:00", currency="CAD"))]
-    pair = [row["UID"] for row in CalendarAPI._rows_([release("2026-12-24T08:30:00-05:00"), release("2026-12-23T08:30:00-05:00")])]
-    assert pair[0] == held and len({held, *others, pair[1]}) == 5
-    assert all(2 ** 48 <= uid < 2 ** 63 for uid in (held, *others, *pair))
-
 @pytest.mark.parametrize("moment, sunday", [
     (datetime(2026, 12, 20, 4, 59), date(2026, 12, 13)),
     (datetime(2026, 12, 20, 5, 0), date(2026, 12, 20)),
@@ -117,24 +110,103 @@ def calendar():
         try: yield db
         finally: db.remove(schema=CalendarAPI.Schema, table=CalendarAPI.Table, condition=condition)
 
+def uid(title: str = "History Probe", place: int = 0) -> int:
+    """Returns the UID a test release of the first week of 2031 gets, the one of its title that is so many after the first."""
+    return CalendarAPI._uid_(date(2031, 1, 5), "USD", title, place)
+
+def held(db) -> list:
+    """Returns the UID, the time and the figure of the test releases, in the order of time."""
+    return CalendarAPI.pull(db).filter(pl.col("Timestamp") >= datetime(2031, 1, 1)).sort("Timestamp", "UID").select("UID", "Timestamp", "Actual").rows()
+
+def export(*moments, title: str = "History Probe") -> list:
+    """Builds the rows of the export for the releases of one title at these times of January 2031, `(day, hour, minute)` in UTC."""
+    return CalendarAPI._rows_([release(f"2031-01-{day:02d}T{hour:02d}:{minute:02d}:00Z", title) for day, hour, minute in moments])
+
+def test_a_release_keeps_its_uid_when_it_moves_within_its_week(calendar):
+    """A release that moves, or whose values change, is the same one; another week, title, currency or a second one of the week is another, and none is a UID the source gave."""
+    CalendarAPI.store(calendar, export((7, 13, 30)), "Tester")
+    CalendarAPI.store(calendar, CalendarAPI._rows_([release("2031-01-08T10:00:00-05:00", "History Probe", forecast="2.0%")]), "Tester")
+    assert held(calendar) == [(uid(), datetime(2031, 1, 8, 15), None)]
+    week = [release("2031-01-08T10:00:00-05:00", "History Probe"), release("2031-01-07T10:00:00-05:00", "History Probe"), release("2031-01-08T10:00:00-05:00", "Another Probe"), release("2031-01-08T10:00:00-05:00", "History Probe", "CAD")]
+    CalendarAPI.store(calendar, CalendarAPI._rows_(week), "Tester")
+    CalendarAPI.store(calendar, export((15, 15, 0)), "Tester")
+    rows = held(calendar)
+    assert (uid(), datetime(2031, 1, 8, 15), None) in rows and (uid(place=1), datetime(2031, 1, 7, 15), None) in rows
+    assert len({row[0] for row in rows}) == 5 and all(2 ** 48 <= row[0] < 2 ** 63 for row in rows)
+
+def out(db, monkeypatch, *moments, now: datetime = datetime(2031, 1, 8)) -> None:
+    """Stores the releases of one title at these times as a page gives them, the first with its figure, with the clock at this moment."""
+    import Library.Indicator.Fundamental.Calendar as module
+    monkeypatch.setattr(module, "utc_now", lambda: now)
+    stamps = [datetime(2031, 1, day, hour, minute) for day, hour, minute in moments]
+    CalendarAPI.store(db, CalendarAPI._printed_([printed(place, stamp, actual="" if place else "9.0K") for place, stamp in enumerate(stamps)]), "Page")
+
+@pytest.mark.parametrize("before, after, figures", [
+    (((7, 13, 15), (9, 13, 15)), ((9, 13, 15),), {(7, 13, 15): "9.0K", (9, 13, 15): None}),
+    (((7, 13, 15),), ((7, 13, 14), (7, 13, 15)), {(7, 13, 14): None, (7, 13, 15): "9.0K"}),
+    (((7, 13, 15), (9, 13, 15)), ((7, 13, 15), (10, 13, 15)), {(7, 13, 15): "9.0K", (10, 13, 15): None}),
+    (((7, 13, 15),), ((10, 13, 15),), {(7, 13, 15): "9.0K", (10, 13, 15): None}),
+    (((7, 13, 15),), ((7, 13, 16),), {(7, 13, 16): "9.0K"})
+], ids=["one out goes", "one comes before", "one to come moves", "one to come alone", "one out is corrected"])
+def test_a_figure_stays_with_its_release_when_others_of_its_name_come_and_go(calendar, monkeypatch, before, after, figures):
+    """Among the releases of one title in a week each is found again by its time, else by its order, and one that is out is never taken for one still to come."""
+    out(calendar, monkeypatch, *before)
+    CalendarAPI.store(calendar, export(*after), "Export")
+    assert {moment: figure for _, moment, figure in held(calendar)} == {datetime(2031, 1, day, hour, minute): figure for (day, hour, minute), figure in figures.items()}
+
+def test_a_release_the_source_no_longer_lists_goes(calendar, monkeypatch):
+    """One called off leaves the calendar and counts as a change; one that is out leaves it only when a page, which has the figures, lacks it too; other weeks stay."""
+    out(calendar, monkeypatch, (7, 13, 15), (9, 13, 15), (10, 13, 15))
+    for week in (((15, 13, 15),), ((7, 13, 15), (9, 13, 15), (10, 13, 15))): CalendarAPI.store(calendar, export(*week), "Export")
+    assert CalendarAPI.store(calendar, export((7, 13, 15), (9, 13, 15)), "Export") == (2, 1)
+    assert CalendarAPI.store(calendar, export((9, 13, 15)), "Export") == (1, 0)
+    assert [moment.day for _, moment, _ in held(calendar)] == [7, 9, 15]
+    CalendarAPI.store(calendar, CalendarAPI._printed_([printed(8, datetime(2031, 1, 9, 13, 15), actual="")]), "Page")
+    assert [moment.day for _, moment, _ in held(calendar)] == [9, 15]
+
+def test_a_read_that_lacks_most_of_its_week_takes_nothing_away(calendar):
+    """A read that lists fewer than half of the releases stored for its week is taken for a broken one: what it lists is stored, and nothing goes."""
+    CalendarAPI.store(calendar, export((6, 13, 0), (7, 13, 0), (8, 13, 0)), "Export")
+    assert CalendarAPI.store(calendar, export((6, 13, 0)), "Export") == (1, 0) and len(held(calendar)) == 3
+    assert CalendarAPI.store(calendar, export((6, 13, 0), (7, 13, 0)), "Export") == (2, 1) and len(held(calendar)) == 2
+
+def test_a_figure_stored_by_the_other_side_meanwhile_is_kept(calendar):
+    """One side stores at a time, so what the other one has just written is seen, never written over."""
+    from Library.Database.Postgres.Postgres import PostgresDatabaseAPI
+    CalendarAPI.store(calendar, probe(""), "Export")
+    def late() -> None:
+        """Stores the export's week from a connection of its own."""
+        with PostgresDatabaseAPI(database="Tests") as db: CalendarAPI.store(db, probe("1.2%"), "Export")
+    side = Thread(target=late, daemon=True)
+    calendar.executeone(QueryAPI("SELECT pg_advisory_lock(hashtext(:key:))"), key="Calendar Store")
+    try:
+        side.start()
+        side.join(1.0)
+        assert side.is_alive()
+        calendar.executeone(QueryAPI(f'UPDATE "{CalendarAPI.Schema}"."{CalendarAPI.Table}" SET "Actual" = :figure: WHERE "UID" = :uid:'), figure="1.5%", uid=uid())
+    finally: calendar.executeone(QueryAPI("SELECT pg_advisory_unlock(hashtext(:key:))"), key="Calendar Store")
+    side.join(20.0)
+    row = calendar.records(schema=CalendarAPI.Schema, table=CalendarAPI.Table, condition='"UID" = :uid:', parameters={"uid": uid()})[0]
+    assert not side.is_alive() and (row["Actual"], row["Previous"]) == ("1.5%", "1.2%")
+
 def test_a_release_is_stored_once_and_each_change_of_its_values_is_dated(calendar):
     """A release is stored once, each change of its values is dated in the history, and one that moves only changes its time."""
     from Library.Indicator.Fundamental.Calendar import CalendarHistoryAPI
     assert CalendarAPI.store(calendar, probe(""), "Tester") == (1, 1)
     assert CalendarAPI.store(calendar, probe(""), "Tester") == (1, 0)
     assert CalendarAPI.store(calendar, probe("1.2%", "2031-01-07T10:00:00-05:00"), "Tester") == (1, 1)
-    history = calendar.records(schema=CalendarHistoryAPI.Schema, table=CalendarHistoryAPI.Table, condition='"Calendar" = :uid:', parameters={"uid": probe("")[0]["UID"]}, order='"Timestamp"')
+    history = calendar.records(schema=CalendarHistoryAPI.Schema, table=CalendarHistoryAPI.Table, condition='"Calendar" = :uid:', parameters={"uid": uid()}, order='"Timestamp"')
     assert [row["Previous"] for row in history] == [None, "1.2%"]
-    held = CalendarAPI.releases(calendar, datetime(2031, 1, 1), datetime(2031, 2, 1))
-    assert held.select("Timestamp", "Currency", "Impact", "Title").rows() == [(datetime(2031, 1, 7, 15), "USD", "High", "History Probe")]
+    found = CalendarAPI.releases(calendar, datetime(2031, 1, 1), datetime(2031, 2, 1))
+    assert found.select("Timestamp", "Currency", "Impact", "Title").rows() == [(datetime(2031, 1, 7, 15), "USD", "High", "History Probe")]
 
 def test_a_release_takes_the_series_and_the_country_of_the_ones_before_it(calendar):
     """What the export leaves out and an earlier release of that currency and title has is filled in, the latest one's; what is known stays."""
     earlier = {**probe("", "2031-01-06T08:30:00-05:00")[0], "UID": 1, "Event": 77, "Country": "US"}
     CalendarAPI.store(calendar, [earlier], "Tester")
     CalendarAPI.store(calendar, probe("", "2031-02-05T08:30:00-05:00") + probe("", "2031-02-06T08:30:00-05:00", "Another Probe"), "Tester")
-    held = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 2, 1))
-    assert held.select("Title", "Event", "Country").rows() == [("History Probe", 77, "US"), ("Another Probe", None, None)]
+    found = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 2, 1))
+    assert found.select("Title", "Event", "Country").rows() == [("History Probe", 77, "US"), ("Another Probe", None, None)]
     assert "Event" not in probe("")[0]
 
 def test_the_releases_of_a_span_come_in_order_with_both_ends(calendar):
@@ -175,12 +247,19 @@ def test_a_figure_that_cannot_be_known_stays_empty(calendar):
     assert CalendarAPI.settle(calendar, "Backfill", datetime(2031, 1, 20)) == 0
     assert CalendarAPI.settle(calendar, "Backfill", datetime(2031, 1, 21)) == 1
 
+def test_a_release_that_may_never_have_happened_gets_no_figure(calendar):
+    """When the next release calls the previous what the one before had already said, nothing tells whether this one came out unchanged or never did."""
+    CalendarAPI.store(calendar, series(916, ["3.6%", "3.7%", None, None], [None, "3.6%", "3.7%", "3.7%"]), "Tester")
+    CalendarAPI.store(calendar, series(917, ["1", "2", None, None, None], [None, "1", "2", "2", "2"]), "Tester")
+    assert CalendarAPI.settle(calendar, "Backfill", datetime(2031, 4, 1)) == 0
+    assert figures(calendar, 916)[2] == figures(calendar, 917)[2] == figures(calendar, 917)[3] == (None, None)
+
 def test_the_export_never_empties_a_figure(calendar):
     """The export has no figures, so storing its week again keeps those known by now and records no change."""
     rows = probe("1.2%")
     CalendarAPI.store(calendar, [{**rows[0], "Actual": "1.5%", "ActualValue": 1.5}], "Tester")
     assert CalendarAPI.store(calendar, rows, "Tester") == (1, 0)
-    assert calendar.records(schema=CalendarAPI.Schema, table=CalendarAPI.Table, condition='"UID" = :uid:', parameters={"uid": rows[0]["UID"]})[0]["ActualValue"] == 1.5
+    assert calendar.records(schema=CalendarAPI.Schema, table=CalendarAPI.Table, condition='"UID" = :uid:', parameters={"uid": uid()})[0]["ActualValue"] == 1.5
 
 def test_the_weeks_without_a_release_are_named(calendar):
     """The gaps are the whole weeks between the first release and now in which nothing came out, never the one that still runs."""
@@ -206,9 +285,9 @@ def test_a_page_gives_a_week_its_figures(calendar, monkeypatch):
     text = page(printed(5, moment), printed(6, moment + timedelta(days=1), name="Holiday Probe [x]", impactClass="icon--ff-impact-gra", actual="", forecast="", previous="", revision=""))
     asked = reading(monkeypatch, text, text)
     assert CalendarAPI.store(calendar, CalendarAPI.page(week), "Page") == (2, 2) and asked == ["https://www.forexfactory.com/calendar?week=jan5.2031"]
-    held = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 1, 1))
-    assert held.select("UID", "Event", "Title", "Impact", "Actual", "ActualValue", "Revision", "ActualBetter", "RevisionBetter").rows() == [
-        (probe("")[0]["UID"], 77, "History Probe", "High", "1.5%", 1.5, "1.3%", 1, -1), (probe("", title="Holiday Probe [x]")[0]["UID"], 77, "Holiday Probe [x]", "Holiday", None, None, None, None, None)]
+    found = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 1, 1))
+    assert found.select("UID", "Event", "Title", "Impact", "Actual", "ActualValue", "Revision", "ActualBetter", "RevisionBetter").rows() == [
+        (uid(), 77, "History Probe", "High", "1.5%", 1.5, "1.3%", 1, -1), (uid("Holiday Probe [x]"), 77, "Holiday Probe [x]", "Holiday", None, None, None, None, None)]
     assert CalendarAPI.store(calendar, CalendarAPI.page(week), "Page") == (2, 0)
 
 def test_a_week_is_stored_once_whichever_way_it_is_read_first(calendar, monkeypatch):
@@ -218,8 +297,8 @@ def test_a_week_is_stored_once_whichever_way_it_is_read_first(calendar, monkeypa
     reading(monkeypatch, page(printed(5, moment), printed(9, moment, name="Old Probe", ebaseId=913)))
     CalendarAPI.store(calendar, CalendarAPI.page(date(2031, 1, 5)), "Page")
     CalendarAPI.store(calendar, probe("1.2%"), "Export")
-    held = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 1, 1)).sort("UID")
-    assert held.select("UID", "Title", "Actual").rows() == [(9, "Old Probe", "1.5%"), (probe("")[0]["UID"], "History Probe", "1.5%")]
+    found = CalendarAPI.pull(calendar).filter(pl.col("Timestamp") >= datetime(2031, 1, 1)).sort("UID")
+    assert found.select("UID", "Title", "Actual").rows() == [(9, "Old Probe", "1.5%"), (uid(), "History Probe", "1.5%")]
 
 @pytest.mark.parametrize("text", ["<html>Just a moment...</html>", "calendarComponentStates[1] = {days: []}", "calendarComponentStates[1] = {days: [{", None])
 def test_a_page_without_the_releases_of_its_week_fails_loudly(monkeypatch, text):
@@ -325,6 +404,14 @@ def test_a_refused_page_leaves_the_rest_of_the_round_and_tells_the_gap_once(cale
     assert [note for note in notes if note != "Ready"][:3] == [("warning", "Calendar History: Not Downloaded · HTTP Error 403: Forbidden"),
         ("info", "Calendar History: Filled · 1 Actual Values From The Next Release"), ("warning", "Calendar History: Missing · 1 Weeks · 2031-02-02")]
     assert len(notes) == 6 and notes[4][1].startswith("Calendar History: Not Downloaded")
+
+def test_a_week_whose_page_fails_waits_behind_the_others(calendar, monkeypatch, past):
+    """A page that cannot be read ends its round, and in the next one every other week goes before it."""
+    CalendarAPI.store(calendar, series(918, ["1"], [None], [0]) + series(919, ["1"], [None], [4]), "Tester")
+    good = [page(printed(20 + place, datetime(2031, 1, 1, 13, 30) + timedelta(days=day - 1), ebaseId=77 + place)) for place, day in enumerate((21, 28, 41))]
+    asked = reading(monkeypatch, "<html></html>", *good, "<html></html>")
+    serving(monkeypatch, past(datetime(2031, 2, 5), datetime(2031, 2, 6)), 5)
+    assert [each.rsplit("=")[-1] for each in asked] == ["jan12.2031", "jan19.2031", "jan26.2031", "feb9.2031", "jan12.2031"]
 
 def test_a_failure_of_the_database_is_tried_again_sooner(calendar, monkeypatch, past):
     """Whatever else goes wrong is a warning, and the round comes again within minutes."""
