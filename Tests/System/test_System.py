@@ -94,7 +94,7 @@ def _policy_(account_type, mode, book):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from Library.Book.Account import AccountAPI
-    return SimpleNamespace(account=AccountAPI(AccountType=account_type), book=book, _book_of_=lambda action: book, _parameters_of_=lambda action: None, _position_mode_=lambda parameters=None: mode, _log_=MagicMock())
+    return SimpleNamespace(_decisions_=None, account=AccountAPI(AccountType=account_type), book=book, _book_of_=lambda action: book, _parameters_of_=lambda action: None, _position_mode_=lambda parameters=None: mode, _log_=MagicMock())
 
 def test_a_position_mode_accepts_only_the_accounts_it_can_trade_on():
     """Each position mode accepts only the account types it can trade on and maps to the account type it needs."""
@@ -127,7 +127,7 @@ def test_each_security_is_offset_and_admitted_under_its_own_position_mode():
     from Library.Utility.Parameter import Parameter
     mandate = lambda index, ticker, mode, book: MandateAPI(Index=index, Name=ticker, Ticker=ticker, Security=None, Parameters=Parameter({"PortfolioManagement": {"PositionMode": [mode]}}, "."), Strategy=None, Markets={}, Timeframes={}, Indicators={}, Book=book)
     mandates = [mandate(0, "EURUSD", "Native", _book_((1, Direction.Buy, 10000.0, 0))), mandate(1, "GBPUSD", "Hybrid", _book_((2, Direction.Buy, 10000.0, 0)))]
-    system = SimpleNamespace(account=AccountAPI(AccountType=AccountType.Hedged), mandates=mandates, _several_=True, _mandate_parameters_=[each.Parameters for each in mandates], _log_=MagicMock())
+    system = SimpleNamespace(_decisions_=None, account=AccountAPI(AccountType=AccountType.Hedged), mandates=mandates, _several_=True, _mandate_parameters_=[each.Parameters for each in mandates], _log_=MagicMock())
     system._mandate_at_ = MethodType(SystemAPI._mandate_at_, system)
     system._parameters_of_ = MethodType(SystemAPI._parameters_of_, system)
     system._book_of_ = MethodType(SystemAPI._book_of_, system)

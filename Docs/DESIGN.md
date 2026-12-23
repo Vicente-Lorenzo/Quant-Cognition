@@ -194,6 +194,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
 - **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
 - **A paused deployment keeps its waiting orders,** which may still fill; step 6 can have a pause cancel them, as a suspension does.
+- **The record of a live run's decisions begins with its process;** what was decided before a restart is in the log.
 - **What a portfolio itself remembers is not saved yet** (the clock of `Rotation`, a close `Exposure` refused): step 6, which lets one run live.
 - **`RoundsPerInstant` counts the answers given before the orders leave.** A strategy that opens again on every fill is not stopped by it, but by the other limits. Past it a close still goes.
 - A total loss limit, once breached, stays until a person lifts it.

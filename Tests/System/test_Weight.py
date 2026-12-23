@@ -115,7 +115,7 @@ def _run_(quant: dict, mandates: dict, weights=MISSING, portfolio: dict = MISSIN
         portfolio: The settings of the portfolio, without one when missing.
         mode: The position mode.
         strategy: The strategy of every mandate.
-        **settings: The account's `kind`, its `limits`, the `own` ones of each mandate and the `revival`.
+        **settings: The account's `kind`, its `limits`, the `own` ones of each mandate, the `revival` and where to `export`.
 
     Returns:
         The finished engine.
@@ -124,7 +124,7 @@ def _run_(quant: dict, mandates: dict, weights=MISSING, portfolio: dict = MISSIN
     parameters = [Parameter({"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": [mode]}}, "Mandate.yml") for *_, steps in mandates.values()]
     system = BacktestingAPI(strategy=strategy, security=pick([quant[ticker] for ticker, *_ in mandates.values()]), timeframe=pick([TimeframeAPI(UID=timeframe) for _, timeframe, _ in mandates.values()]), resolution=MISSING,
                             start="2023-01-02", stop="2023-01-06", names=list(mandates), account=("USD", 100_000.0, 30.0, None, settings.get("kind", "Hedged")), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
-                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False, parameters=pick(parameters), weights=weights, limits=settings.get("limits"), mandate_limits=settings.get("own", MISSING), revival=settings.get("revival", 0), portfolio=MISSING if portfolio is MISSING else Parameter(portfolio, "Portfolio.yml"))
+                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=settings.get("export", False), parameters=pick(parameters), weights=weights, limits=settings.get("limits"), mandate_limits=settings.get("own", MISSING), revival=settings.get("revival", 0), portfolio=MISSING if portfolio is MISSING else Parameter(portfolio, "Portfolio.yml"))
     with system: system.run()
     return system
 

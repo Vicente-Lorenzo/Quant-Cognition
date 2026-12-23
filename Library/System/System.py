@@ -136,6 +136,7 @@ from Library.Strategy.Markets import MarketSpecAPI, MarketsAPI
 from Library.Strategy.Portfolio import ProductAPI
 from Library.System.Limit import LimitAPI, StandingAPI, AdditionAPI
 from Library.System.Mandate import MandateAPI
+from Library.System.Record import RecordAPI
 from Library.System.View import ViewAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
@@ -293,6 +294,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._underway_: list = []
         self._halting_: bool = True
         self._withdrawing_: dict = {}
+        self._decisions_: Union[RecordAPI, None] = None
         self._refused_: list = []
         self._answered_: tuple = ()
         self._event_: Union[UpdateID, None] = None
@@ -667,6 +669,26 @@ class SystemAPI(ServiceAPI, ABC):
         if request is None or request is False: return None
         if request is True and self._run_ is not None: return self._run_.joinpath(self.OUTPUT, scoped) if scoped else self._run_ / self.OUTPUT
         return inspect_destination(request, temporary)
+
+    def _decided_(self) -> dict:
+        """Returns the record of the decisions as a table to export, the account's in a run of several mandates; none when the run was not exporting."""
+        return {} if self._decisions_ is None else {f"{ACCOUNT_LABEL}/Decisions" if self._several_ else "Decisions": self._decisions_.table()}
+
+    def _note_(self, actions: list[ActionAPI], sender: Union[str, Missing] = MISSING, reason: Union[str, None] = None) -> None:
+        """Puts orders and what is said on record, the first time they are seen.
+
+        Args:
+            actions: The actions.
+            sender: Who asks for them; their mandate or the portfolio when missing.
+            reason: Why, when the sender says.
+        """
+        if self._decisions_ is None: return
+        for action in actions:
+            if not self._trading_(action) and action.ActionID not in (ActionID.Message, ActionID.Weigh, ActionID.Suspend, ActionID.Resume): continue
+            mandate = None if action.ActionID is ActionID.Message and action.Own else self._mandate_at_(action)
+            # The only mandate goes by its product, as everywhere else, whatever a file calls it
+            name, ticker = ("", "") if mandate is None else (mandate.Name if self._several_ else mandate.Ticker, mandate.Ticker)
+            self._decisions_.note(action, self._now_(), sender or ("Portfolio" if action.Own else name), name, ticker, reason or getattr(action, "Reason", None))
 
     def _export_(self, tables: dict) -> None:
         """Writes the tables as CSV files.
@@ -1123,7 +1145,7 @@ class SystemAPI(ServiceAPI, ABC):
         chart = self.mandates[0]
         self._plot_(total, account, start, stop, benchmarks, tables, holds[0][1], total.Trades, chart.Strategy, marks[chart.Name], travels)
         if self._reporting_: self._announce_(tables)
-        if self._exporting_: self._export_({**tables, **series})
+        if self._exporting_: self._export_({**tables, **series, **self._decided_()})
         self._delivered_()
 
     def _report_(self, book: BookAPI, account: Union[AccountAPI, None], start, stop) -> None:
@@ -1163,7 +1185,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._plot_(book, account, start, stop, benchmarks, tables, bars, view, self.strategy, marked, self._travels_(ticker, bars, marked, units[0] or ""))
         if self._reporting_: self._announce_({**tables, **self._analysis_()})
         if self._exporting_:
-            self._export_({**tables, **{name: denominate(frame, *units) for name, frame in self._series_(book, prices).items()}})
+            self._export_({**tables, **{name: denominate(frame, *units) for name, frame in self._series_(book, prices).items()}, **self._decided_()})
         self._delivered_()
 
     def _series_(self, book: BookAPI, prices: dict, strategy: Union[StrategyAPI, Missing] = MISSING) -> dict:
@@ -1655,6 +1677,7 @@ class SystemAPI(ServiceAPI, ABC):
                 case UpdateID.Denied:
                     action_id, reason = self.receive_update_denied()
                     if self._underway_: self._heard_(update_id, action_id)
+                    if self._decisions_ is not None: self._decisions_.deny(action_id.name, self._mandate_, reason)
                     self._log_.debug(lambda action_id=action_id, reason=reason: f"Action Operation: Denied ({action_id.name} · {self._where_()} · {reason})")
                     actions += engine.perform(update_id, DeniedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ActionID=action_id, Reason=reason))
                 case UpdateID.Exception:
@@ -1823,6 +1846,7 @@ class SystemAPI(ServiceAPI, ABC):
             The position.
         """
         self._log_.debug(lambda: self._position_line_(update_id, position))
+        if self._decisions_ is not None: self._decisions_.answer(update_id.name, self._mandate_, position.UID)
         return position
 
     def _traced_trade_(self, update_id: UpdateID, received: tuple) -> tuple:
@@ -1836,6 +1860,7 @@ class SystemAPI(ServiceAPI, ABC):
             The same pair.
         """
         self._log_.debug(lambda: self._trade_line_(update_id, *received))
+        if self._decisions_ is not None: self._decisions_.answer(update_id.name, self._mandate_, received[0].UID)
         return received
 
     def _traced_order_(self, update_id: UpdateID, order: OrderAPI) -> OrderAPI:
@@ -1849,6 +1874,7 @@ class SystemAPI(ServiceAPI, ABC):
             The order.
         """
         self._log_.debug(lambda: self._order_line_(update_id, order))
+        if self._decisions_ is not None: self._decisions_.answer(update_id.name, self._mandate_, order.UID)
         if self._limiting_ and update_id.name.startswith("Filled"): self._fill_(order)
         return order
 
@@ -1907,10 +1933,13 @@ class SystemAPI(ServiceAPI, ABC):
         """
         offset, taken = [], {}
         for action in actions:
+            start = len(offset)
             if not getattr(action, "Net", False) or self.account is None or self.account.AccountType is AccountType.Netted:
                 offset.append(action); continue
             if self._position_mode_(self._parameters_of_(action)) is not PositionMode.Hybrid:
-                self._log_.error(lambda action=action: f"Action Open: Failed · Due to Net outside the Hybrid position mode ({action.ActionID.name})"); continue
+                self._log_.error(lambda action=action: f"Action Open: Failed · Due to Net outside the Hybrid position mode ({action.ActionID.name})")
+                if self._decisions_ is not None: self._decisions_.refuse(action, "Limits", "Net outside the Hybrid position mode")
+                continue
             plan, left = self._book_of_(action).offsets(action.Direction, action.Volume, taken)
             for position, volume in plan:
                 taken[position.UID] = taken.get(position.UID, 0.0) + volume
@@ -1918,6 +1947,7 @@ class SystemAPI(ServiceAPI, ABC):
                 if remaining > EPSILON: offset.append(DecreaseBuyPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Mandate=action.Mandate, Security=action.Security) if position.Direction == Direction.Buy else DecreaseSellPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Mandate=action.Mandate, Security=action.Security))
                 else: offset.append(CloseBuyPositionActionAPI(PositionID=position.UID, Mandate=action.Mandate, Security=action.Security) if position.Direction == Direction.Buy else CloseSellPositionActionAPI(PositionID=position.UID, Mandate=action.Mandate, Security=action.Security))
             if left > EPSILON: offset.append(replace(action, Volume=left, Net=False))
+            if self._decisions_ is not None: self._decisions_.follow(action, offset[start:])
         return offset
 
     def _mandate_at_(self, action: ActionAPI) -> MandateAPI:
@@ -1991,7 +2021,8 @@ class SystemAPI(ServiceAPI, ABC):
                                     Books={mandate.Name: mandate.Book for mandate in self.mandates}, Markets={mandate.Name: mandate.Market for mandate in self.mandates}, Securities={mandate.Name: mandate.Security for mandate in self.mandates})
         approved = engine.review(UpdateID.Proposals, update)
         for proposal in proposals:
-            if not any(action is proposal.Action for action in approved): self._refuse_order_(proposal.Action, proposal.Reason or "Portfolio")
+            if not any(action is proposal.Action for action in approved): self._refuse_order_(proposal.Action, proposal.Reason or "Portfolio", "Portfolio")
+            elif self._decisions_ is not None: self._decisions_.approve(proposal.Action, "Portfolio")
         return [action for action in actions if not self._trading_(action)] + approved + [action for action in actions if self._trading_(action) and action.Own]
 
     def _decide_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
@@ -2061,6 +2092,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The other actions, and the messages.
         """
+        if self._decisions_ is not None and self._acting_(): self._note_(actions)
         inner = ActionID.Message, ActionID.Weigh, ActionID.Suspend, ActionID.Resume
         if not any(action.ActionID in inner for action in actions): return actions, []
         for action in actions:
@@ -2135,7 +2167,7 @@ class SystemAPI(ServiceAPI, ABC):
                 continue
             # What a `Net` order closes may go without what it would open
             for part in self._offset_([action]):
-                if LimitAPI.adds(part, mandate.Book): self._refuse_order_(part, " · ".join(filter(None, ("Suspended", mandate.Suspended))))
+                if LimitAPI.adds(part, mandate.Book): self._refuse_order_(part, " · ".join(filter(None, ("Suspended", mandate.Suspended))), "Portfolio")
                 else: kept.append(part)
         return kept
 
@@ -2159,6 +2191,8 @@ class SystemAPI(ServiceAPI, ABC):
             if key in asked or (key in before and before[key] == self._withdrawing_[key]): continue
             cancel = getattr(Actions, f"Close{'Buy' if order.IsBuy else 'Sell'}{order.OrderType.name}OrderActionAPI")
             actions.append(cancel(OrderID=order.UID, Mandate=mandate.Name, Security=mandate.Ticker, Own=True))
+            if mandate.Suspended is None: self._note_(actions[-1:], "Limits", "Loss Limit Reached")
+            else: self._note_(actions[-1:], "Portfolio", " · ".join(filter(None, ("Suspended", mandate.Suspended))))
             self._limit_.count(now)
             mandate.Limit.count(now)
         return actions
@@ -2187,8 +2221,12 @@ class SystemAPI(ServiceAPI, ABC):
             closed, weighted, smallest = action.Volume - opened, opened * mandate.Weight, contract.VolumeMin or 0.0
             # A decimal weight may land a hair below a whole step, which would lose one
             weighted = calculate_normalized_volume(weighted, contract, lambda steps: math.floor(steps + EPSILON)) if weighted >= smallest - EPSILON else 0.0
-            if closed + weighted > EPSILON: kept.append(replace(action, Volume=closed + weighted))
-            else: self._refuse_order_(action, f"Weight {mandate.Weight:g} leaves {opened * mandate.Weight:g} below {smallest:g}")
+            if self._decisions_ is not None: self._decisions_.weigh(action, closed + weighted)
+            if closed + weighted <= EPSILON:
+                self._refuse_order_(action, f"Weight {mandate.Weight:g} leaves {opened * mandate.Weight:g} below {smallest:g}", "Portfolio")
+                continue
+            kept.append(replace(action, Volume=closed + weighted))
+            if self._decisions_ is not None: self._decisions_.follow(action, kept[-1:])
         return kept
 
     def _curtail_(self, actions: list[ActionAPI], first: bool) -> tuple[list[ActionAPI], list[ActionAPI]]:
@@ -2202,6 +2240,8 @@ class SystemAPI(ServiceAPI, ABC):
             The actions that may go on, without what was said, and the orders to refuse.
         """
         late = [action for action in actions if self._trading_(action) and not LimitAPI.exits(action, self._book_of_(action))]
+        self._note_(late)
+        for action in late if self._decisions_ is not None else (): self._decisions_.refuse(action, "Limits", f"RoundsPerInstant {self._limit_.Rounds} reached")
         if first: self._log_.warning(lambda: f"Exchange Operation: Stopped · More than {self._limit_.Rounds} Rounds in one instant ({self._where_()})")
         return [action for action in actions if action.ActionID is not ActionID.Message and not any(action is each for each in late)], late if first else []
 
@@ -2449,16 +2489,18 @@ class SystemAPI(ServiceAPI, ABC):
         action = (OpenBuyPositionActionAPI if order.Direction == Direction.Buy else OpenSellPositionActionAPI)(PositionType=PositionType.Normal, Volume=order.Volume, StopLoss=None, TakeProfit=None, Mandate=self.mandates[self._mandate_].Name)
         if LimitAPI.adds(action, self.book): self._await_(action, self._addition_(action, self._now_()) if self._limit_.Measuring else None, LimitAPI.opens(action, self.book))
 
-    def _refuse_order_(self, action: ActionAPI, reason: str) -> bool:
+    def _refuse_order_(self, action: ActionAPI, reason: str, stage: str) -> bool:
         """Refuses an action before it is sent, to be told to its mandate, unless it is the order whose refusal the mandate is answering: it would be refused and answered without end.
 
         Args:
             action: The action.
             reason: Why.
+            stage: Who refuses it, for the record: `Portfolio` or `Limits`.
 
         Returns:
             Whether its mandate will be told.
         """
+        if self._decisions_ is not None: self._decisions_.refuse(action, stage, reason)
         if action in self._answered_:
             self._log_.warning(lambda: f"Limit Operation: Refused Again · The same order was refused at this instant ({action.ActionID.name} · {reason})")
             return False
@@ -2494,9 +2536,11 @@ class SystemAPI(ServiceAPI, ABC):
             own = self._mandate_at_(action).Limit
             if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now) or own.full(now)
             if reason is not None:
-                if self._refuse_order_(action, reason): self._warn_(action, reason)
+                if self._refuse_order_(action, reason, "Limits"): self._warn_(action, reason)
                 continue
             kept.append(action)
+            # A deployed run passes here without limits too, for its pause and its snapshot
+            if self._decisions_ is not None and self._limiting_: self._decisions_.approve(action, "Limits")
             self._limit_.count(now)
             own.count(now)
             if not adds: continue
@@ -2524,6 +2568,9 @@ class SystemAPI(ServiceAPI, ABC):
         """
         for action in self._offset_(actions):
             if action.ActionID is not ActionID.Complete: self._log_.debug(lambda action=action: self._action_line_(action))
+            if self._decisions_ is not None and self._trading_(action):
+                self._note_([action])
+                self._decisions_.send(action, self._mandate_at_(action).Index)
             self.send_action(action)
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())
 
@@ -2796,6 +2843,8 @@ class SystemAPI(ServiceAPI, ABC):
         engine = self._dispatcher_(self.system_management())
         self._reviewing_, self._approving_ = engine.Portfolio is not None, engine.hears(UpdateID.Approved)
         self._engine_ = engine
+        # Only a run that exports keeps its decisions, so a search costs nothing more
+        self._decisions_ = RecordAPI(self.account is not None and self.account.AccountType is AccountType.Netted) if self._exporting_ else None
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
         self._limit_, self._underway_ = LimitAPI(self._limits_), []

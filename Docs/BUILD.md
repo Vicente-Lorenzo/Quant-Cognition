@@ -9,10 +9,6 @@ The build plan of `DESIGN.md`, step 5 (sections 4, 5, 6 and 7). It is deleted wh
 
 ## Tasks
 
-### 6. The decisions on record
-- `Export/Decisions.csv` in both engines: one row for each order and each message, with the instant, who sent it, the volume asked and weighted, the portfolio's answer, the limits' and the broker's, and the reasons. Kept only when a run exports.
-- **Tests:** `test_every_order_is_on_record_once` (against the orders and deals) · `test_a_run_that_does_not_export_records_nothing`.
-
 ### 7. A report per mandate
 - `Export/Account/Mandates.csv` and the terminal: net result, return, worst drawdown, costs, share of the total, correlation with the others, orders refused, and the volume held against another mandate on the same product.
 - **Tests:** `test_the_report_adds_up_to_the_account` · `test_the_correlation_equals_numpys`.

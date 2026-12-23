@@ -282,6 +282,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine._standing_, engine._addition_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._addition_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
+    engine._decisions_ = None
     engine._warn_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
 

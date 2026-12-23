@@ -3,6 +3,8 @@
 The live engine runs on the simulated broker of the downtime tests, never down. What only one engine can have stands in `APART` with its reason, so nothing
 new can be left out of the other unseen. The tests need the `Quant` tape and skip when it is unavailable.
 """
+import re
+
 from argparse import ArgumentParser
 from datetime import datetime
 from functools import cache
@@ -11,6 +13,7 @@ from random import Random
 import pytest
 
 import Library.Protocol.Action as Actions
+from Library.Book.Account import AccountType
 from Library.Database import PostgresDatabaseAPI
 from Library.Protocol.Action import ActionID
 from Library.Protocol.Update import UpdateID
@@ -22,7 +25,8 @@ from Library.System.Deployment import DeploymentAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.System.Limit import LimitAPI
 from Library.System.Main import SystemCommandAPI
-from Library.System.System import SystemType
+from Library.System.Record import RecordAPI
+from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -311,6 +315,11 @@ class _NotesAPI_:
         Args:
             patch: The fixture that puts the notes in between.
         """
+        def recording(system, engine, wire=SystemAPI._wire_) -> None:
+            """Have the run keep its decisions as one that exports does, without writing anything."""
+            system._decisions_ = RecordAPI(system.account.AccountType is AccountType.Netted)
+            wire(system, engine)
+        patch.setattr(SystemAPI, "_wire_", recording)
         for name in ("perform", "decide", "broadcast", "review", "deliver"):
             def telling(engine, event, update, *rest, told=getattr(DispatcherAPI, name)):
                 """Note what the machines are told, then tell them."""
@@ -332,7 +341,7 @@ def _traced_(label: str, live: bool) -> tuple:
         live: Whether to run the live engine on the simulated broker instead of the backtest.
 
     Returns:
-        What was told, in order, the names of the actions sent, in order, and what the run ended with.
+        What was told, in order, the names of the actions sent, in order, and what the run ended with, its record of decisions included.
     """
     steps, given = SCENARIOS[label]
     given = {"strategy": _ProbeAPI_, "ticker": "EURUSD", "timeframe": "H1", "start": "2023-01-09", "stop": "2023-01-13", "account": ("USD", 10000.0, 30.0, None, "Hedged"), **given}
@@ -351,7 +360,9 @@ def _traced_(label: str, live: bool) -> tuple:
             with system: system.run()
     books = [mandate.Book for mandate in system.mandates]
     held, closed = [(len(book.BuyPositions), len(book.SellPositions), len(book.BuyOrders), len(book.SellOrders)) for book in books], [[notes.figures(trade, "NetPnL") for trade in book.BuyTrades + book.SellTrades] for book in books]
-    return notes.Told, notes.Sent, (notes.figures(system.account, "Balance"), notes.figures(system.portfolio.Book, "Equity"), held, closed)
+    # Each engine numbers positions and orders its own way
+    decided = [(each.Sender, each.Mandate, each.Action, re.sub(r"ID -?\d+", "ID", each.Details), each.Asked, each.Weighted, each.Portfolio, each.Limits, each.Broker, each.Reason) for each in system._decisions_.Decisions]
+    return notes.Told, notes.Sent, (notes.figures(system.account, "Balance"), notes.figures(system.portfolio.Book, "Equity"), held, closed, decided)
 
 @pytest.mark.parametrize("label", [label for label in SCENARIOS if label not in APART["scenario"]])
 def test_both_engines_give_the_same_answers(label):
