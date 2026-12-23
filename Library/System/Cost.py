@@ -1,7 +1,7 @@
 """The costs a backtest charges: `SpreadAPI`, `SlippageAPI`, `CommissionAPI` and `SwapAPI`, one class for each.
 
-Each computes its cost by the type the run chose, from the contract it is given. A new model is a subclass that answers the same
-questions, handed to the engine in place of the type and its numbers.
+Each computes its cost by the type the run chose, from the contract it is given. A new model is a subclass that gives its own `amount`
+(a spread its `bounds` too, which decide the ticks worth walking), handed to the engine in place of the type and its numbers.
 """
 import math
 
@@ -28,8 +28,8 @@ class SpreadAPI:
 
     @property
     def Accurate(self) -> bool:
-        """True when a quote keeps the spread it was stored with."""
-        return self._type_ == SpreadType.Accurate
+        """True when a quote keeps the spread it was stored with; never for a model of one's own."""
+        return self._type_ == SpreadType.Accurate and type(self).amount is SpreadAPI.amount
 
     def amount(self, contract: ContractAPI, ask: float, bid: float, stamp: int) -> float:
         """Computes the spread of a quote, in price.
@@ -78,14 +78,20 @@ class SlippageAPI:
             type: How the slippage is modeled.
             value: The points or the percentage of the type; for `Impact`, the points one lot costs, which grow with the square root of the lots.
             seed: The seed of a random slippage; without one every run draws differently.
+
+        Raises:
+            ValueError: If the type has no number, the number no type, or the number is negative.
         """
+        if type != SlippageType.Off and (value is MISSING or value is None): raise ValueError(f"Slippage {type.name}: Refused · No value")
         self._type_, self._value_ = type, value or 0.0
+        if self._value_ < 0.0: raise ValueError(f"Slippage {self._value_:g}: Refused · It always costs")
+        if type == SlippageType.Off and self._value_: raise ValueError(f"Slippage {self._value_:g}: Refused · No type")
         self._seed_: int = seed if isinstance(seed, int) else Random().getrandbits(63)
 
     @property
     def Off(self) -> bool:
-        """True when a deal gets the price of its quote."""
-        return self._type_ == SlippageType.Off
+        """True when a deal gets the price of its quote; never for a model of one's own."""
+        return self._type_ == SlippageType.Off and type(self).amount is SlippageAPI.amount
 
     def amount(self, contract: ContractAPI, volume: float, price: float, stamp: int) -> float:
         """Computes the slippage of a deal, in price.
@@ -117,8 +123,8 @@ class CommissionAPI:
 
     @property
     def Accurate(self) -> bool:
-        """True when the contract's own terms are charged, its minimum included."""
-        return self._type_ == CommissionType.Accurate
+        """True when the contract's own terms are charged, its minimum included; never for a model of one's own."""
+        return self._type_ == CommissionType.Accurate and type(self).amount is CommissionAPI.amount
 
     def amount(self, contract: ContractAPI, volume: float, price: float, base: float, quote: float, minimum: float = 0.0) -> float:
         """Computes the commission of a deal in the account's asset.

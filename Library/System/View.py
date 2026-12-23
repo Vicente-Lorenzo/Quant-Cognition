@@ -12,6 +12,7 @@ from typing import Callable, Union, TYPE_CHECKING
 
 from Library.Book.Position import PositionAPI
 from Library.Market.Price import Direction
+from Library.Utility.Typing import MISSING, Missing
 
 if TYPE_CHECKING:
     from Library.Book.Book import BookAPI
@@ -147,17 +148,26 @@ class ViewAPI:
         """
         return volume * self._rates_(name)[0]
 
-    def margin(self, name: str, volume: float) -> float:
-        """Returns the margin a further volume of a mandate's product takes, in the account's currency: that of the tiers beyond what the account holds of it on its larger side.
+    def held(self, name: str, direction: Direction) -> float:
+        """Returns the volume the account holds of a mandate's product on one side, whichever mandates hold it.
+
+        Args:
+            name: The mandate.
+            direction: The side.
+        """
+        books = [mandate.Book for mandate in self._mandates_.values() if mandate.Ticker == self._mandates_[name].Ticker]
+        return sum(position.Volume for book in books for position in (book.BuyPositions if direction is Direction.Buy else book.SellPositions))
+
+    def margin(self, name: str, volume: float, held: Union[float, Missing] = MISSING) -> float:
+        """Returns the margin a further volume of a mandate's product takes, in the account's currency: that of the leverage tiers beyond a volume already held.
 
         Args:
             name: The mandate.
             volume: The volume.
+            held: The volume to go on from; when missing, the larger side the account holds of the product.
         """
-        asked = self._mandates_[name]
-        books = [mandate.Book for mandate in self._mandates_.values() if mandate.Ticker == asked.Ticker]
-        held = max(sum(position.Volume for book in books for position in positions(book)) for positions in (lambda book: book.BuyPositions, lambda book: book.SellPositions))
-        return asked.Security.Contract.margin(volume, self._rates_(name)[0], self._book_.Account.Leverage, held)
+        if held is MISSING: held = max(self.held(name, Direction.Buy), self.held(name, Direction.Sell))
+        return self._mandates_[name].Security.Contract.margin(volume, self._rates_(name)[0], self._book_.Account.Leverage, held)
 
     def risk(self, name: str, direction: Direction, entry: Union[float, None], stop: Union[float, None], volume: float) -> float:
         """Returns what a volume of a mandate's product loses at its stop, in the account's currency: never below zero, and its margin when it has no entry or no stop.

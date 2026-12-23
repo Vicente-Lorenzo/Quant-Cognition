@@ -39,7 +39,7 @@ class TallyAPI:
     """
     What the mandates hold as the caps count it, waiting orders and what a review lets through included.
 
-    `Count` is the number of positions and orders, `Margins` the margin of each mandate and `Risks` the risk on each side of a currency by mandate;
+    `Count` is the number of positions and orders, `Volumes` the volume on each side of a product by mandate and `Risks` the risk on each side of a currency by mandate;
     a side lists every mandate whose product has that currency, at zero when it holds nothing of it.
     """
 
@@ -53,14 +53,26 @@ class TallyAPI:
         self._view_ = view
         self.Weights: dict[str, float] = {name: each.Weight for name, each in view.Mandates.items()}
         self.Count: int = 0
-        self.Margins: dict[str, float] = dict.fromkeys(self.Weights, 0.0)
+        self.Volumes: dict[tuple[str, Direction], dict[str, float]] = {}
         self.Risks: dict[tuple[str, Direction], dict[str, float]] = {}
         self._filled_: dict[tuple[str, Direction], float] = {}
         for name in self.Weights:
             for direction in (Direction.Buy, Direction.Sell):
                 for side in view.sides(name, direction): self.Risks.setdefault(side, {})[name] = 0.0
 
-    def add(self, mandate: str, direction: Direction, risk: float, margin: float, count: int, filled: bool = False) -> None:
+    @property
+    def Margins(self) -> dict[str, float]:
+        """
+        The margin of each mandate: its part, by volume, of what each side of its product takes as a whole, so that each leverage tier counts once and who came first does not matter.
+        """
+        margins = dict.fromkeys(self.Weights, 0.0)
+        for held in self.Volumes.values():
+            whole = sum(held.values())
+            for mandate, volume in held.items():
+                if volume: margins[mandate] += self._view_.margin(mandate, whole, 0.0) * volume / whole
+        return margins
+
+    def add(self, mandate: str, direction: Direction, risk: float, volume: float, count: int, filled: bool = False) -> None:
         """
         Adds something held, or takes it away with negative numbers.
 
@@ -68,12 +80,13 @@ class TallyAPI:
             mandate: The mandate.
             direction: The side of its product.
             risk: The risk.
-            margin: The margin.
+            volume: The volume.
             count: The positions and orders.
             filled: Whether it stands in the market, so that it covers the other side of its currencies.
         """
         self.Count += count
-        self.Margins[mandate] += margin
+        held = self.Volumes.setdefault((self._view_.Mandates[mandate].Ticker, direction), {})
+        held[mandate] = held.get(mandate, 0.0) + volume
         for side in self._view_.sides(mandate, direction):
             self.Risks[side][mandate] += risk
             if filled: self._filled_[side] = self._filled_.get(side, 0.0) + risk
@@ -86,7 +99,7 @@ class TallyAPI:
             changes: What `add` takes, for each.
         """
         later = copy(self)
-        later.Margins, later.Risks, later._filled_ = dict(self.Margins), {side: dict(held) for side, held in self.Risks.items()}, dict(self._filled_)
+        later.Volumes, later.Risks, later._filled_ = {side: dict(held) for side, held in self.Volumes.items()}, {side: dict(held) for side, held in self.Risks.items()}, dict(self._filled_)
         for change in changes: later.add(*change)
         return later
 
@@ -188,7 +201,7 @@ class ExposureAPI(PortfolioAPI):
 
     def _change_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI, item: Union[PositionAPI, OrderAPI]) -> tuple[float, float]:
         """
-        Computes the change a modification makes to the risk and the margin.
+        Computes the change a modification makes to the risk and the volume.
 
         Args:
             update: The proposals update.
@@ -196,15 +209,14 @@ class ExposureAPI(PortfolioAPI):
             item: The position or order it modifies.
 
         Returns:
-            The risk and the margin added (negative when reduced).
+            The risk and the volume added (negative when reduced).
         """
         action, mandate, view = proposal.Action, proposal.Mandate, update.Portfolio
         entry, stop = view.levels(item)
         volume = action.Volume if action.ActionID.name.endswith("Volume") else item.Volume
         level = action.StopLoss if action.ActionID.name.endswith("StopLoss") else stop
         risk = view.risk(mandate, item.Direction, entry, level, volume) - view.risk(mandate, item.Direction, entry, stop, item.Volume)
-        margin = view.margin(mandate, abs(volume - item.Volume))
-        return risk, margin if volume >= item.Volume else -margin
+        return risk, volume - item.Volume
 
     def _cost_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> Union[tuple[float, float, int], None]:
         """
@@ -215,16 +227,16 @@ class ExposureAPI(PortfolioAPI):
             proposal: The proposal.
 
         Returns:
-            The `(risk, margin, added positions)` of an opening proposal or of a modification that adds risk or margin;
+            The `(risk, volume, added positions)` of an opening proposal or of a modification that adds risk or volume;
             None for a proposal that needs no review.
         """
-        if self._opening_(proposal.Action): return self._risk_(update, proposal), update.Portfolio.margin(proposal.Mandate, proposal.Action.Volume), 1
+        if self._opening_(proposal.Action): return self._risk_(update, proposal), proposal.Action.Volume, 1
         item = self._target_(update, proposal)
         if item is None: return None
-        risk, margin = self._change_(update, proposal, item)
+        risk, volume = self._change_(update, proposal, item)
         # What cannot be measured for want of a rate is not a number, and is reviewed like what adds, unless it plainly takes away
-        if (risk <= EPSILON and margin <= EPSILON) or proposal.Action.ActionID.name.endswith("Volume") and proposal.Action.Volume <= item.Volume: return None
-        return risk, margin, 0
+        if (risk <= EPSILON and volume <= EPSILON) or proposal.Action.ActionID.name.endswith("Volume") and volume <= 0.0: return None
+        return risk, volume, 0
 
     def _rank_(self, costs: list) -> list:
         """
@@ -251,8 +263,8 @@ class ExposureAPI(PortfolioAPI):
         view = update.Portfolio
         tally = TallyAPI(view)
         for mandate, book in update.Books.items():
-            for item in (*book.BuyPositions, *book.SellPositions): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1, item.UID is not None)
-            for item in (*book.BuyOrders, *book.SellOrders): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1)
+            for item in (*book.BuyPositions, *book.SellPositions): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), item.Volume, 1, item.UID is not None)
+            for item in (*book.BuyOrders, *book.SellOrders): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), item.Volume, 1)
         return tally
 
     def _freed_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> Union[tuple, None]:
@@ -272,7 +284,7 @@ class ExposureAPI(PortfolioAPI):
         if name.startswith("Close"):
             held, uid = ((*book.BuyPositions, *book.SellPositions), action.PositionID) if filled else ((*book.BuyOrders, *book.SellOrders), action.OrderID)
             item = next((each for each in held if each.UID == uid), None)
-            return None if item is None else ((mandate, filled, uid), (mandate, item.Direction, -view.risk(mandate, item.Direction, *view.levels(item), item.Volume), -view.margin(mandate, item.Volume), -1, filled))
+            return None if item is None else ((mandate, filled, uid), (mandate, item.Direction, -view.risk(mandate, item.Direction, *view.levels(item), item.Volume), -item.Volume, -1, filled))
         item = self._target_(update, proposal) if name.endswith("Volume") else None
         return None if item is None else ((mandate, filled, item.UID), (mandate, item.Direction, *self._change_(update, proposal, item), 0, filled))
 
@@ -297,7 +309,7 @@ class ExposureAPI(PortfolioAPI):
                 if (not net <= room) if opening else net > room: return f"MaxNetCurrencyRisk {self.MaxNetCurrencyRisk:g}% on {'Long' if direction is Direction.Buy else 'Short'} {currency}"
         return None
 
-    def _breach_(self, update: ProposalsUpdateAPI, tally: TallyAPI, proposal: ProposalAPI, risk: float, margin: float, adds: int) -> Union[str, None]:
+    def _breach_(self, update: ProposalsUpdateAPI, tally: TallyAPI, proposal: ProposalAPI, risk: float, volume: float, adds: int) -> Union[str, None]:
         """
         Finds the limit a proposal would breach.
 
@@ -306,7 +318,7 @@ class ExposureAPI(PortfolioAPI):
             tally: What is held, including what was already approved.
             proposal: The proposal.
             risk: The risk it adds.
-            margin: The margin it adds.
+            volume: The volume it adds.
             adds: The positions and orders it adds.
 
         Returns:
@@ -320,9 +332,10 @@ class ExposureAPI(PortfolioAPI):
                 share = tally.share(mandate, tally.Risks[side], self.MaxCurrencyRisk / 100.0 * balance)
                 if not tally.Risks[side][mandate] + risk <= share + EPSILON: return f"MaxCurrencyRisk {self.MaxCurrencyRisk:g}% on {'Long' if side[1] is Direction.Buy else 'Short'} {side[0]} · Share {share / balance * 100.0 if balance else 0.0:.3g}%"
         if self.MaxMarginUsage is not None:
-            share = tally.share(mandate, tally.Margins, self.MaxMarginUsage / 100.0 * equity)
-            if not tally.Margins[mandate] + margin <= share + EPSILON: return f"MaxMarginUsage {self.MaxMarginUsage:g}% · Share {share / equity * 100.0:.3g}%"
-        return self._uncovered_(update, tally, [(mandate, direction, risk, margin, adds)], True)
+            margins = tally.after([(mandate, direction, risk, volume, adds)]).Margins
+            share = tally.share(mandate, margins, self.MaxMarginUsage / 100.0 * equity)
+            if not margins[mandate] <= share + EPSILON: return f"MaxMarginUsage {self.MaxMarginUsage:g}% · Share {share / equity * 100.0:.3g}%"
+        return self._uncovered_(update, tally, [(mandate, direction, risk, volume, adds)], True)
 
     def _reject_(self, proposal: ProposalAPI, reason: str) -> None:
         """
@@ -388,13 +401,13 @@ class ExposureAPI(PortfolioAPI):
         """
         tally, costs = self._tally_(update), [(proposal, self._cost_(update, proposal)) for proposal in update.Proposals]
         approved = self._release_(update, tally, [proposal for proposal, cost in costs if cost is None])
-        for proposal, (risk, margin, adds) in self._rank_([(proposal, cost) for proposal, cost in costs if cost is not None]):
-            reason = self._breach_(update, tally, proposal, risk, margin, adds)
+        for proposal, (risk, volume, adds) in self._rank_([(proposal, cost) for proposal, cost in costs if cost is not None]):
+            reason = self._breach_(update, tally, proposal, risk, volume, adds)
             if reason is not None:
                 self._reject_(proposal, reason)
                 continue
             approved.append(proposal.Action)
-            tally.add(proposal.Mandate, proposal.Action.Direction, risk, margin, adds)
+            tally.add(proposal.Mandate, proposal.Action.Direction, risk, volume, adds)
         return approved
 
     def portfolio_management(self) -> MachineAPI:

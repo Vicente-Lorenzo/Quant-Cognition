@@ -292,7 +292,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine._watch_, engine._follow_, engine._overrun_, engine._log_ = partial(RealtimeAPI._watch_, engine), partial(RealtimeAPI._follow_, engine), partial(RealtimeAPI._overrun_, engine), Mock()
     engine._worth_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
     engine._outlook_, engine._parts_ = partial(RealtimeAPI._outlook_, engine), partial(RealtimeAPI._parts_, engine)
-    engine._standing_, engine._addition_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._addition_, engine)
+    engine._standing_, engine._addition_, engine._taken_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._addition_, engine), partial(RealtimeAPI._taken_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
     engine._decisions_, engine._clock_ = None, None

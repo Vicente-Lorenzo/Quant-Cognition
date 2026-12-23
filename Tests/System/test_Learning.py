@@ -23,9 +23,10 @@ from Library.Statistic.Label import (
 )
 from Library.Strategy.Model.Reward import RewardType
 from Library.Strategy.Strategy import Threshold
+from Library.System.Cost import SlippageAPI
 from Library.System.Learning import LearningAPI
 from Library.System.System import SystemAPI
-from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Contract import CommissionType, SlippageType, SpreadType, SwapType
 from Library.Utility.IO import mkdir, read_json, read_yaml, write_json
 from Library.Utility.Path import traceback_root
 from Library.Utility.Typing import MISSING
@@ -508,9 +509,10 @@ def test_parallel_payload_is_picklable(tmp_path):
     assert restored["history"][folds[0][0][0]][0]["Close"].to_list() == [1.1, 1.2] and restored["history"][folds[0][0][0]][1] == 2
 
 def test_a_worker_seed_selects_and_elects_as_the_run_asked(tmp_path, monkeypatch):
-    """A worker seed receives the run's selection and election rules."""
+    """A worker seed receives the run's selection and election rules, its costs and its delay."""
     _reset_(tmp_path)
-    harness = _make_(episodes=1, training=12, validation=6, testing=0, seeds=2, workers=2, selection="Median", election="Mean")
+    costs = {"slippage": SlippageAPI(SlippageType.Impact, 0.54), "delay": 300}
+    harness = _make_(episodes=1, training=12, validation=6, testing=0, seeds=2, workers=2, selection="Median", election="Mean", **costs)
     payload = harness._payload_(43, tmp_path / "Seed 43", [], None, [], {})
     assert payload["selection"] == "Median" and payload["election"] == "Mean"
     captured = {}
@@ -531,6 +533,7 @@ def test_a_worker_seed_selects_and_elects_as_the_run_asked(tmp_path, monkeypatch
     monkeypatch.setattr(LearningAPI, "__init__", _capture_)
     with pytest.raises(RuntimeError): LearningAPI._learn_seed_(payload)
     assert captured["selection"] == "Median" and captured["election"] == "Mean"
+    assert captured["delay"] == 300 and all(captured[cost] is getattr(harness, f"_{cost}_cost_") for cost in ("spread", "commission", "swap", "slippage"))
 
 def test_a_serial_run_trains_on_the_threads_it_was_given(tmp_path, monkeypatch):
     """A serial run sets the torch thread count from its threads argument."""

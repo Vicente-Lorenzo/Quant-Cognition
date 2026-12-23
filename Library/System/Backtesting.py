@@ -203,8 +203,9 @@ class BacktestingAPI(SystemAPI):
         self._delay_: int = delay
         self._modeled_: bool = not self._slippage_cost_.Off or delay > 0
         self._busy_: list[int] = [0]
+        self._entered_: list[int] = [0]
         self._asked_: Union[TickAPI, None] = None
-        self._since_: dict = {}
+        self._former_: dict = {}
 
         self._resolution_arg_: Union[str, TimeframeAPI, Missing, None] = resolution
         self._auto_: bool = False
@@ -336,7 +337,7 @@ class BacktestingAPI(SystemAPI):
             else: self._preload_()
             self._agenda_, self._summoned_ = self._oversee_(tapes), 0
             # Mandates share one list of armed margin-call levels, so a level fired by one mandate is not fired again by another
-            for executor in self._executors_: executor._siblings_, executor._armed_, executor._busy_ = self._executors_, self._executors_[0]._armed_, self._executors_[0]._busy_
+            for executor in self._executors_: executor._siblings_, executor._armed_, executor._busy_, executor._entered_ = self._executors_, self._executors_[0]._armed_, self._executors_[0]._busy_, self._executors_[0]._entered_
         except Exception:
             self._hangup_()
             raise
@@ -380,7 +381,7 @@ class BacktestingAPI(SystemAPI):
         self._priced_ = {}
         self._armed_ = list(self._margin_calls_)
         self._lots_ = {}
-        self._since_, self._busy_, self._asked_ = {}, [0], None
+        self._former_, self._busy_, self._entered_, self._asked_ = {}, [0], [0], None
         self._ask_above_ = None
         self._ask_below_ = None
         self._bid_above_ = None
@@ -1589,6 +1590,7 @@ class BacktestingAPI(SystemAPI):
             for position in executor._positions_.values():
                 if position.Direction == direction: executor._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
         if changed is not None: changed.UsedMargin = truncate(self._priced_[changed.UID], self._account_digits_)
+        if changed is not None and self._delay_: self._entered_[0] = max(self._entered_[0], datetime_to_epoch(self._tick_.Timestamp.DateTime))
         # What the equity allows the other mandates to skip was worked out with this side's old volume
         self._bound_ = None
         for sibling in self._siblings_:
@@ -2134,29 +2136,63 @@ class BacktestingAPI(SystemAPI):
         for arg in args: self._arg_queue_.append(arg)
         self._uid_queue_.append(UpdateID.Complete)
 
-    def _arm_(self, item: Union[OrderAPI, PositionAPI]) -> None:
-        """Has what a position or an order has become looked at from the current tick on, and the walk look again for the ticks that matter.
+    def _defer_(self, item: Union[OrderAPI, PositionAPI], former: Union[OrderAPI, PositionAPI, None] = None) -> None:
+        """Keeps what a position or an order was until its change arrives, since the broker goes on with that.
+
+        Args:
+            item: The position or the order.
+            former: A copy of it from before the change; `None` when it is new, so there is nothing to reach until it arrives.
+        """
+        if self._delay_: self._former_.setdefault((type(item), item.UID), []).append((datetime_to_epoch(self._tick_.Timestamp.DateTime), former, set(self._relative_.get(item.UID, ()))))
+
+    def _in_force_(self, item: Union[OrderAPI, PositionAPI]) -> Union[OrderAPI, PositionAPI, None]:
+        """Returns a position or an order as the broker has it at the walked tick, `None` before it arrives.
 
         Args:
             item: The position or the order.
         """
-        if self._delay_: self._since_[type(item), item.UID] = datetime_to_epoch(self._tick_.Timestamp.DateTime)
-        self._arm_version_ += 1
+        changes = self._former_.get((type(item), item.UID))
+        return changes[0][1] if changes else item
+
+    def _revert_(self, item: Union[OrderAPI, PositionAPI]) -> None:
+        """Takes back the changes on their way to a position or an order that was reached before they arrived; of a position only the levels, since its volumes are already booked.
+
+        Args:
+            item: The position or the order.
+        """
+        changes = self._former_.pop((type(item), item.UID), None)
+        if not changes: return
+        _, former, relative = changes[0]
+        item.StopLossPrice, item.TakeProfitPrice = former.StopLossPrice, former.TakeProfitPrice
+        if isinstance(item, PositionAPI): return
+        item.Volume, item.StopPrice, item.LimitPrice = former.Volume, former.StopPrice, former.LimitPrice
+        item.ExpirationTimestamp, item.TimeInForce = former.ExpirationTimestamp, former.TimeInForce
+        self._relative_[item.UID] = relative
+
+    @staticmethod
+    def _frozen_(item: Union[OrderAPI, PositionAPI]) -> Union[OrderAPI, PositionAPI]:
+        """Copies an order or a position as it stands; prices, results and times are changed in place, so the copy gets its own.
+
+        Args:
+            item: The order or the position.
+        """
+        frozen = copy(item)
+        for name, value in vars(item).items():
+            if isinstance(value, (PriceAPI, PnLAPI, TimestampAPI)): setattr(frozen, name, copy(value))
+        return frozen
 
     def _freeze_(self, item: Union[OrderAPI, PositionAPI]) -> None:
-        """Gives the waiting updates their own copy of an order or a position that is about to change, so each shows the state it tells of.
+        """Keeps an order or a position as it was before it changes: for the waiting updates, so each shows the state it tells of, and for the walk until the change arrives.
 
         Called only once the change is certain: its own update then carries the item itself, which is what the books end up holding.
 
         Args:
             item: The order or the position.
         """
+        if self._delay_: self._defer_(item, self._frozen_(item))
         places = [place for place, argument in enumerate(self._arg_queue_) if argument is item]
         if not places: return
-        frozen = copy(item)
-        # Prices, results and times are changed in place, so the copy needs its own
-        for name, value in vars(item).items():
-            if isinstance(value, (PriceAPI, PnLAPI, TimestampAPI)): setattr(frozen, name, copy(value))
+        frozen = self._frozen_(item)
         for place in places: self._arg_queue_[place] = frozen
 
     def _net_position_(self) -> Union[PositionAPI, None]:
@@ -2195,7 +2231,7 @@ class BacktestingAPI(SystemAPI):
         position.SpreadPnL = (position.SpreadPnL.PnL if position.SpreadPnL else 0.0) + paid
         if self._modeled_: position.SlippagePnL = (position.SlippagePnL.PnL if position.SlippagePnL else 0.0) + lost
         self._hold_(direction, position)
-        self._arm_(position)
+        self._arm_version_ += 1
         update_id = UpdateID.IncreasedBuyPositionVolume if direction == Direction.Buy else UpdateID.IncreasedSellPositionVolume
         self._enqueue_(update_id, self._bar_, position)
 
@@ -2226,7 +2262,7 @@ class BacktestingAPI(SystemAPI):
         position.GrossPnL = net - position.CommissionPnL.PnL - position.SwapPnL.PnL
         position.NetPnL = net
         self._hold_(position.Direction, position)
-        self._arm_(position)
+        self._arm_version_ += 1
         update_id = update_id or (UpdateID.DecreasedBuyPositionVolume if position.Direction == Direction.Buy else UpdateID.DecreasedSellPositionVolume)
         self._enqueue_(update_id, position, trade, self._bar_)
 
@@ -2274,7 +2310,8 @@ class BacktestingAPI(SystemAPI):
             ask, bid = self._ask_bid_(self._tick_)
             self._trailing_[position.UID] = self._round_(abs((bid if direction == Direction.Buy else ask) - position.StopLossPrice.Price))
         self._hold_(direction, position)
-        self._arm_(position)
+        self._defer_(position)
+        self._arm_version_ += 1
         update_id = UpdateID.OpenedBuyPosition if direction == Direction.Buy else UpdateID.OpenedSellPosition
         self._enqueue_(update_id, self._bar_, position)
 
@@ -2362,27 +2399,28 @@ class BacktestingAPI(SystemAPI):
             ask, bid = self._ask_bid_(self._tick_)
             if level is None: self._trailing_.pop(position_id)
             else: self._trailing_[position_id] = self._round_(abs((bid if position.Direction == Direction.Buy else ask) - level))
-        self._arm_(position)
+        self._arm_version_ += 1
         self._enqueue_(update_id, self._bar_, position)
 
-    def _trail_(self, ask: float, bid: float, stamp: int) -> Iterator:
-        """Moves the trailing stops that the price has improved.
+    def _trail_(self, ask: float, bid: float) -> Iterator:
+        """Moves the trailing stops that the price has improved; one whose position has not opened yet, or whose stop is being changed, waits for that to arrive.
 
         Args:
             ask: The ask with the spread applied.
             bid: The bid with the spread applied.
-            stamp: The tick's time.
 
         Yields:
             After each stop moved, so the caller can process its update.
         """
         for uid, distance in list(self._trailing_.items()):
             position = self._positions_.get(uid)
-            if position is None or position.StopLossPrice is None or self._since_.get((PositionAPI, uid), 0) > stamp: continue
+            if position is None or position.StopLossPrice is None: continue
+            coming = [former for _, former, _ in self._former_.get((PositionAPI, uid), ())] if self._former_ else []
+            if any(former is None or self._stored_(former.StopLossPrice) != position.StopLossPrice.Price for former in coming): continue
             buy = position.Direction == Direction.Buy
             level = self._round_(bid - distance if buy else ask + distance)
             if (level <= position.StopLossPrice.Price + EPSILON) if buy else (level >= position.StopLossPrice.Price - EPSILON): continue
-            position.StopLossPrice = level
+            for held in (position, *coming): held.StopLossPrice = level
             self._arm_version_ += 1
             self._enqueue_(UpdateID.ModifiedBuyPositionStopLoss if buy else UpdateID.ModifiedSellPositionStopLoss, self._bar_, position)
             yield
@@ -2476,7 +2514,8 @@ class BacktestingAPI(SystemAPI):
                          LimitPrice=self._level_(getattr(action, "LimitPrice", None)), StopPrice=self._level_(getattr(action, "StopPrice", None)), StopLossPrice=self._level_(action.StopLoss), TakeProfitPrice=self._level_(action.TakeProfit),
                          EntryTimestamp=stamp, LastUpdateTimestamp=stamp, Label=self.__class__.__name__)
         self._orders_[order.UID] = order
-        self._arm_(order)
+        self._defer_(order)
+        self._arm_version_ += 1
         self._enqueue_(self._order_update_("Opened", order), self._bar_, order)
 
     def _emit_amend_(self, action: ActionAPI, field: str) -> None:
@@ -2508,7 +2547,7 @@ class BacktestingAPI(SystemAPI):
                 order.ExpirationTimestamp = action.Expiry
                 order.TimeInForce = TimeInForce.GoodTillDate if action.Expiry else TimeInForce.GoodTillCancel
         order.LastUpdateTimestamp = self._tick_.Timestamp.DateTime
-        self._arm_(order)
+        self._arm_version_ += 1
         self._enqueue_(self._order_update_("Modified", order, field), self._bar_, order)
 
     def _emit_cancel_(self, action: ActionAPI) -> None:
@@ -2536,9 +2575,15 @@ class BacktestingAPI(SystemAPI):
 
     def _expiry_(self) -> Union[int, None]:
         """Returns the first instant that must be walked whatever the prices do: the earliest expiration among the pending orders or, with positions open, the end of the day of a daily loss; `None` without either."""
-        moments = [order.ExpirationTimestamp.DateTime for order in self._orders_.values() if order.ExpirationTimestamp is not None]
-        instants = [datetime_to_epoch(moment) for moment in moments]
-        if self._positions_: instants += [until for _, until in self._equity_below_.values() if until is not None]
+        instants = []
+        for order in self._orders_.values():
+            since = 0
+            # A new time counts from the moment it arrives, and the former one until then
+            for until, former, _ in self._former_.get((OrderAPI, order.UID), ()):
+                if former is not None and former.ExpirationTimestamp is not None and datetime_to_epoch(former.ExpirationTimestamp.DateTime) < until: instants.append(datetime_to_epoch(former.ExpirationTimestamp.DateTime))
+                since = until
+            if order.ExpirationTimestamp is not None: instants.append(max(datetime_to_epoch(order.ExpirationTimestamp.DateTime), since))
+        if self._positions_: instants += [max(until, self._entered_[0]) for _, until in self._equity_below_.values() if until is not None]
         if self._openings_: instants.append(self._openings_[0][0])
         return min(instants, default=None)
 
@@ -2584,6 +2629,8 @@ class BacktestingAPI(SystemAPI):
         """
         buy = order.Direction == Direction.Buy
         self._tick_ = self._delayed_(timestamp) if self._delay_ else self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
+        # A roll before the fill is charged on what is held until then
+        if self._delay_: self._accrue_(datetime_to_epoch(self._tick_.Timestamp.DateTime))
         del self._orders_[order.UID]
         relative = self._relative_.pop(order.UID, set())
         self._arm_version_ += 1
@@ -2767,6 +2814,8 @@ class BacktestingAPI(SystemAPI):
             fill_ask, fill_bid = level, level - spread
         fill = self._delayed_(timestamp) if self._delay_ else self._synth_tick_(timestamp, fill_ask, fill_bid, raw_ask, raw_bid)
         self._tick_ = fill
+        # A roll before the fill is charged on what is held until then
+        if self._delay_: self._accrue_(datetime_to_epoch(fill.Timestamp.DateTime))
         self._emit_close_(position, fill, update_id, self._closing_(position, position.Volume, fill, level) if market else (level, 0.0))
 
     @staticmethod
@@ -2938,41 +2987,48 @@ class BacktestingAPI(SystemAPI):
         ask, bid = self._effective_ask_bid_(raw_ask, raw_bid, timestamp)
         stamp = self._epoch_(timestamp)
         spread = self._spread_cost_.amount(self._contract_, raw_ask, raw_bid, stamp)
+        if self._former_: self._former_ = {key: ahead for key, changes in self._former_.items() if (ahead := [change for change in changes if change[0] > stamp])}
         if self._openings_ and stamp >= self._openings_[0][0]:
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_bars_([], self._opened_by_(stamp, self._synth_tick_(timestamp, raw_ask, raw_bid, raw_ask, raw_bid))); yield
         if self._trailing_:
-            for _ in self._trail_(ask, bid, stamp):
+            for _ in self._trail_(ask, bid):
                 # What answers the moved stop is priced here
                 self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
                 yield
         for position in list(self._positions_.values()):
-            if position.UID not in self._positions_ or self._since_.get((PositionAPI, position.UID), 0) > stamp: continue
-            level, update_id = self._stop_level_(position, ask, bid)
+            held = self._in_force_(position) if self._former_ else position
+            if position.UID not in self._positions_ or held is None: continue
+            level, update_id = self._stop_level_(held, ask, bid)
             if level is not None:
                 buy = position.Direction == Direction.Buy
                 if update_id in (UpdateID.TakeProfitBuyPosition, UpdateID.TakeProfitSellPosition) and not self._holds_(Direction.Sell if buy else Direction.Buy, position.Volume, level, ask, bid, stamp): continue
                 self._cut_(stamp)
+                if held is not position: self._revert_(position)
                 self._fill_stop_(position, timestamp, level, raw_ask, raw_bid, ask, bid, spread, update_id)
-                if self._delay_: self._stay_(timestamp, ask, bid, raw_ask, raw_bid)
-                yield
+                yield from self._stay_(timestamp, ask, bid, raw_ask, raw_bid)
         for order in list(self._orders_.values()):
-            if order.UID not in self._orders_ or self._since_.get((OrderAPI, order.UID), 0) > stamp: continue
-            if order.ExpirationTimestamp is not None and stamp >= datetime_to_epoch(order.ExpirationTimestamp.DateTime):
+            held = self._in_force_(order) if self._former_ else order
+            if order.UID not in self._orders_ or held is None: continue
+            if held.ExpirationTimestamp is not None and stamp >= datetime_to_epoch(held.ExpirationTimestamp.DateTime):
                 self._cut_(stamp)
+                if held is not order: self._revert_(order)
                 self._expire_(order, timestamp)
                 self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
                 yield
                 continue
-            if not self._triggered_(order, ask, bid): continue
-            if order.OrderType == OrderType.Limit and not self._holds_(order.Direction, order.Volume, order.LimitPrice.Price, ask, bid, stamp): continue
+            if not self._triggered_(held, ask, bid): continue
+            if held.OrderType == OrderType.Limit and not self._holds_(held.Direction, held.Volume, held.LimitPrice.Price, ask, bid, stamp): continue
             self._cut_(stamp)
+            if held is not order: self._revert_(order)
             self._fill_order_(order, timestamp, raw_ask, raw_bid, ask, bid)
-            if self._delay_: self._stay_(timestamp, ask, bid, raw_ask, raw_bid)
-            yield
-        if self._positions_ and self._account_stop_out_: yield from self._liquidate_(timestamp, raw_ask, raw_bid, ask, bid)
-        if False in self._equity_below_ and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid, False)
-        if True in self._equity_below_ and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid, True)
+            yield from self._stay_(timestamp, ask, bid, raw_ask, raw_bid)
+        # The account is judged by what it holds, so not while a volume it counts is still on its way; the next tick is then looked at again
+        judged = self._entered_[0] <= stamp
+        if not judged: self._arm_version_ += 1
+        if judged and self._positions_ and self._account_stop_out_: yield from self._liquidate_(timestamp, raw_ask, raw_bid, ask, bid)
+        if judged and False in self._equity_below_ and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid, False)
+        if judged and True in self._equity_below_ and (self._positions_ or self._orders_): yield from self._breach_(timestamp, raw_ask, raw_bid, ask, bid, True)
         if self._ticking_:
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_(UpdateID.Tick, self._tick_); yield
@@ -2989,10 +3045,10 @@ class BacktestingAPI(SystemAPI):
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_(UpdateID.BidBelowTarget, self._tick_); yield
         # Last, as the Connector does: the broker has stopped out before the strategy hears of the tick
-        if self._positions_ and self._armed_: yield from self._alarm_(timestamp, raw_ask, raw_bid, ask, bid)
+        if judged and self._positions_ and self._armed_: yield from self._alarm_(timestamp, raw_ask, raw_bid, ask, bid)
 
-    def _stay_(self, timestamp: Union[int, datetime], ask: float, bid: float, raw_ask: float, raw_bid: float) -> None:
-        """Keeps the run at the walked tick after a deal the delay put later; what answers that deal leaves once it is done.
+    def _stay_(self, timestamp: Union[int, datetime], ask: float, bid: float, raw_ask: float, raw_bid: float) -> Iterator:
+        """Tells of a deal the broker made by itself. With a delay the run stays at the walked tick, though the deal is later: what answers it leaves once it is done, and nothing else waits for it.
 
         Args:
             timestamp: The tick's time.
@@ -3000,9 +3056,18 @@ class BacktestingAPI(SystemAPI):
             bid: The bid with the spread applied.
             raw_ask: The tape's ask.
             raw_bid: The tape's bid.
+
+        Yields:
+            Once, so the caller can hand the deal to the strategy.
         """
-        self._busy_[0] = max(self._busy_[0], self._epoch_(timestamp) + self._delay_)
+        if not self._delay_:
+            yield
+            return
+        free, done = self._busy_[0], max(self._busy_[0], self._epoch_(timestamp) + self._delay_)
+        self._busy_[0] = done
         self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
+        yield
+        if self._busy_[0] == done: self._busy_[0] = free
 
     @classmethod
     def _bounds_(cls, array: np.ndarray, open_ts: Union[int, datetime], close_ts: Union[int, datetime]) -> tuple[int, int]:
@@ -3036,12 +3101,15 @@ class BacktestingAPI(SystemAPI):
         """
         if self._ticking_: return np.ones(np.shape(bid_low), dtype=bool)
         pad, reach = 10.0 ** -self._digits_, False
+        orders, positions = list(self._orders_.values()), list(self._positions_.values())
+        # What the broker has until a change arrives can be reached as well
+        for (kind, _), changes in self._former_.items(): (positions if kind is PositionAPI else orders).extend(former for _, former, _ in changes if former is not None)
         # Each armed level is tested with a margin of one price digit, so rounding can only add ticks to walk, never drop one
         if self._ask_above_ is not None: reach = reach | (ask_high >= self._ask_above_ - pad)
         if self._ask_below_ is not None: reach = reach | (ask_low <= self._ask_below_ + pad)
         if self._bid_above_ is not None: reach = reach | (bid_high >= self._bid_above_ - pad)
         if self._bid_below_ is not None: reach = reach | (bid_low <= self._bid_below_ + pad)
-        for order in self._orders_.values():
+        for order in orders:
             buy, limit = order.Direction == Direction.Buy, order.OrderType == OrderType.Limit
             level = order.LimitPrice.Price if limit else order.StopPrice.Price
             if limit: reach = reach | ((ask_low <= level + pad) if buy else (bid_high >= level - pad))
@@ -3056,7 +3124,7 @@ class BacktestingAPI(SystemAPI):
         if exposure is not None:
             base, longs, shorts, floor = exposure
             reach = reach | (base + longs * bid_low - shorts * ask_high <= floor)
-        for position in self._positions_.values():
+        for position in positions:
             sl = self._stored_(position.StopLossPrice)
             tp = self._stored_(position.TakeProfitPrice)
             if position.Direction == Direction.Buy:

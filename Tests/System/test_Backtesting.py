@@ -135,7 +135,7 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._start_, engine._stop_ = datetime(2015, 1, 1), datetime(2024, 1, 1)
     engine._rolls_ = engine._schedule_()
     engine._spread_cost_, engine._commission_cost_, engine._swap_cost_ = SpreadAPI(*spread), CommissionAPI(*commission), SwapAPI(*swap)
-    engine._slippage_cost_, engine._modeled_, engine._delay_, engine._asked_, engine._since_ = SlippageAPI(), False, 0, None, {}
+    engine._slippage_cost_, engine._modeled_, engine._delay_, engine._asked_, engine._former_, engine._entered_ = SlippageAPI(), False, 0, None, {}, [0]
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
     engine._digits_, engine._account_digits_ = 5, 2
     engine._orders_, engine._relative_, engine._account_stop_out_, engine._trailing_, engine._armed_, engine._margin_calls_ = {}, {}, 0.0, {}, [], ()

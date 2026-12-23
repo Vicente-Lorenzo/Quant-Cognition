@@ -13,8 +13,10 @@ from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CloseSe
 from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI, UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
+from Library.Strategy.Portfolio.Exposure import TallyAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.System.View import ViewAPI
+from Library.Universe.Contract import ContractAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
@@ -325,6 +327,35 @@ def test_a_larger_volume_counts_in_the_margin_usage_but_not_in_the_position_coun
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
     assert len(_exposure_(MaxMarginUsage=50.0, MaxPositions=1).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=150_000.0, Security="EURUSD"))], held, traded=("EURUSD",)))) == 1
     assert _exposure_(MaxMarginUsage=50.0).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=151_000.0, Security="EURUSD"))], held, traded=("EURUSD",))) == []
+
+def _tiered_(update: ProposalsUpdateAPI, tiers: str) -> ProposalsUpdateAPI:
+    """Gives every product of an update leverage tiers.
+
+    Args:
+        update: The proposals update.
+        tiers: The tiers.
+
+    Returns:
+        The update.
+    """
+    for mandate in update.Portfolio._mandates_.values(): mandate.Security.Contract = ContractAPI(PipSize=0.0001, Leverage=tiers)
+    return update
+
+def test_the_margin_usage_counts_each_tier_once():
+    """What is held is measured in its own tiers and not beyond them, and each order of a review goes on where the one before it ended."""
+    tiers, held = "10000:30|1000000:3", {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
+    review = lambda usage, held, *volumes: _asked_(_exposure_(MaxMarginUsage=usage), _tiered_(_update_([_open_("EURUSD", volume=volume) for volume in volumes], held, traded=("EURUSD",)), tiers))
+    assert review(5.0, held, 100.0) == [True] and review(5.0, held, 600.0) == ["MaxMarginUsage 5% · Share 5%"]
+    assert review(40.0, None, 10_000.0, 10_000.0, 10_000.0) == [True, True, "MaxMarginUsage 40% · Share 40%"]
+
+def test_two_mandates_on_one_product_share_its_tiers_by_volume():
+    """The margin of a side belongs to its holders by what each holds, whoever came first, and adds up to what the account holds; one that leaves takes nothing of the other's."""
+    security = SimpleNamespace(Contract=ContractAPI(Leverage="1000000:500|5000000:200|10000000:100"), Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"))
+    mandates = [SimpleNamespace(Name=name, Ticker="EURUSD", Security=security, Book=_book_(), Weight=1.0, Halt=None, Markets={"Main": _market_()}, Reads={}, Tick=None) for name in ("Fast", "Slow")]
+    tally = TallyAPI(ViewAPI(mandates, SimpleNamespace(Account=SimpleNamespace(Leverage=1_000.0))))
+    for name in ("Fast", "Slow"): tally.add(name, Direction.Buy, 0.0, 1e6, 1)
+    assert tally.Margins == {"Fast": pytest.approx(3_500.0), "Slow": pytest.approx(3_500.0)}
+    assert tally.after([("Fast", Direction.Buy, 0.0, -1e6, -1)]).Margins == {"Fast": 0.0, "Slow": pytest.approx(2_000.0)}
 
 def test_a_wider_or_removed_stop_counts_in_the_currency_risk_and_a_tighter_one_passes():
     """A wider or removed stop counts toward the currency risk and a tighter one passes."""

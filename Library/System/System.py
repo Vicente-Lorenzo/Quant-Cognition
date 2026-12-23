@@ -2570,9 +2570,26 @@ class SystemAPI(ServiceAPI, ABC):
         if not self._limit_.Measuring: return standing
         standing.Margin += self.account.MarginUsed or 0.0
         for asset, amount in self._view_.Currencies.items(): standing.Exposure[asset] = standing.Exposure.get(asset, 0.0) + amount.Total
+        taken = {}
         for mandate in self.mandates:
-            for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders): standing.Margin += self._view_.margin(mandate.Name, order.Volume)
+            for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders):
+                # Each goes on through the leverage tiers where the ones before it on its side end
+                side = mandate.Ticker, order.Direction
+                held = taken[side] if side in taken else self._view_.held(mandate.Name, order.Direction)
+                standing.Margin += self._view_.margin(mandate.Name, order.Volume, held)
+                taken[side] = held + order.Volume
         return standing
+
+    def _taken_(self, mandate: MandateAPI, direction: Direction) -> float:
+        """Returns the volume the account has on one side of a mandate's product: held, waiting in an order, or let through with no answer yet.
+
+        Args:
+            mandate: The mandate.
+            direction: The side.
+        """
+        waiting = sum(order.Volume for each in self.mandates if each.Ticker == mandate.Ticker for order in (each.Book.BuyOrders if direction is Direction.Buy else each.Book.SellOrders))
+        underway = sum(order.Addition.Volume for order in self._underway_ if order.Addition is not None and order.Action.Direction is direction and self.mandates[order.Mandate].Ticker == mandate.Ticker)
+        return self._view_.held(mandate.Name, direction) + waiting + underway
 
     def _addition_(self, action: ActionAPI, book: Union[BookAPI, OutlookAPI], now: datetime) -> Union[AdditionAPI, None]:
         """Works out what an action that raises exposure adds to the account, and the quote it was decided on.
@@ -2591,7 +2608,8 @@ class SystemAPI(ServiceAPI, ABC):
         (before, after), ticker = LimitAPI.moves(action, book), mandate.Security.Ticker
         # A position turned around may end smaller than it was, which frees nothing: what an action gives back counts once it is told
         added = max(abs(after) - before, 0.0)
-        return AdditionAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=self._view_.value(mandate.Name, added), Margin=self._view_.margin(mandate.Name, added), Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
+        margin = self._view_.margin(mandate.Name, added, self._taken_(mandate, action.Direction))
+        return AdditionAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Volume=added, Exposure=self._view_.value(mandate.Name, added), Margin=margin, Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
                          Age=(now - quote.Timestamp.DateTime).total_seconds())
 
     @staticmethod

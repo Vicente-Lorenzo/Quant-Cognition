@@ -16,7 +16,7 @@ from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
 from Library.Strategy.Rule.Trend import TrendStrategyAPI
 from Library.Strategy.Syntax import SweepAPI
 from Library.System import BacktestingAPI, LearningAPI, OptimizationAPI
-from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Contract import CommissionType, SlippageType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.IO import write_yaml
@@ -194,6 +194,21 @@ def test_a_learning_run_trains_on_its_first_market_and_observes_the_others(secur
     # The brick's average gives two features and its pace one
     assert seen["First"][1] == seen["Alone"][1] + 3
     assert _different_(tmp_path / "First", tmp_path / "Again") == [] and seen["First"] == seen["Again"]
+
+def test_the_workers_of_a_search_pay_what_the_search_pays(security, monkeypatch):
+    """Two workers score the candidates as a search without workers does, each cost and the delay included."""
+    scores, sweep = {}, OptimizationAPI._sweep_
+    monkeypatch.setattr(OptimizationAPI, "_sweep_", lambda self, *arguments: scores.setdefault(name, sweep(self, *arguments)))
+    costs = {"spread": (SpreadType.Markup, 4.0), "commission": (CommissionType.Lots, 3.0), "swap": (SwapType.Amount, -0.5, -0.5), "slippage": (SlippageType.Impact, 9.0), "delay": 2_000}
+    plain = {"slippage": (SlippageType.Off, 0.0), "delay": 0}
+    for name, workers, changes in (("Alone", 1, {}), ("Workers", 2, {}), ("Free", 1, {"slippage": plain["slippage"]}), ("Instant", 1, {"delay": plain["delay"]})):
+        search = OptimizationAPI(strategy=TrendStrategyAPI, security=security, timeframe=_timeframe_("H1"), resolution=MISSING, parameters=Parameter(TrendStrategyAPI.defaults("Backtesting"), "."),
+                                 space=Parameter({"MarketManagement": {"Signal": [SweepAPI("M30", "H1")]}}, "."), start="2023-01-02", stop="2023-01-14", account=("USD", 10000.0, 30.0, None), fitness="AccountReturn",
+                                 workers=workers, report=False, export=False, **{**COSTS, **costs, **changes})
+        with search: search.run()
+    found = {name: sorted((candidate.index, fitness) for candidate, fitness in pairs) for name, pairs in scores.items()}
+    assert len(found["Alone"]) == 2 and None not in [fitness for _, fitness in found["Alone"]]
+    assert found["Workers"] == found["Alone"] and found["Free"] != found["Alone"] != found["Instant"]
 
 def test_an_optimization_scores_its_candidates_under_the_files_limits(security, tmp_path):
     """A daily loss limit in the parameters changes the candidates' scores, and a backtest of the winner under the same file reproduces the search's exports."""

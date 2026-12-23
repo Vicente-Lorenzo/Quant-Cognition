@@ -76,10 +76,23 @@ def test_a_swap_in_the_quote_currency_is_converted():
     assert SwapAPI().amount(_terms_(), True, 10_000.0, 1.1, 1, 0.5) == pytest.approx(10_000.0 * -2.445 * 0.0001 * 0.5)
 
 @pytest.mark.parametrize("kind, value, volume, amount", [
-    (SlippageType.Points, 2.0, 100_000.0, 0.00002), (SlippageType.Percentage, 0.01, 100_000.0, 0.00011), (SlippageType.Impact, 0.5, 400_000.0, 0.00001), (SlippageType.Impact, 0.5, 1_600_000.0, 0.00002), (SlippageType.Off, 9.0, 100_000.0, 0.0)])
+    (SlippageType.Points, 2.0, 100_000.0, 0.00002), (SlippageType.Percentage, 0.01, 100_000.0, 0.00011), (SlippageType.Impact, 0.5, 400_000.0, 0.00001), (SlippageType.Impact, 0.5, 1_600_000.0, 0.00002), (SlippageType.Off, 0.0, 100_000.0, 0.0)])
 def test_a_slippage_is_what_its_type_says(kind, value, volume, amount):
     """Points, a percentage of the price, points by the square root of the lots, and none."""
     assert SlippageAPI(kind, value).amount(_terms_(), volume, 1.1, 0) == pytest.approx(amount) and SlippageAPI(kind, value).Off is (kind is SlippageType.Off)
+
+@pytest.mark.parametrize("kind, value, reason", [
+    (SlippageType.Points, MISSING, "Slippage Points: Refused · No value"), (SlippageType.Impact, None, "Slippage Impact: Refused · No value"),
+    (SlippageType.Off, 3.0, "Slippage 3: Refused · No type"), (SlippageType.Random, -1.0, "Slippage -1: Refused · It always costs")])
+def test_a_slippage_that_would_be_ignored_or_pay_is_refused(kind, value, reason):
+    """A type without its number, a number without its type and a negative number never pass in silence."""
+    with pytest.raises(ValueError, match=reason): SlippageAPI(kind, value)
+
+@pytest.mark.parametrize("base, answer", [(SpreadAPI, "Accurate"), (SlippageAPI, "Off"), (CommissionAPI, "Accurate")])
+def test_a_model_of_ones_own_is_never_taken_for_the_plain_one(base, answer):
+    """A subclass that works out its own amount is asked for it, though it chose no type."""
+    model = type("Own", (base,), {"amount": lambda self, *arguments: 0.001})
+    assert getattr(base(), answer) is True and getattr(model(), answer) is False
 
 def test_a_random_slippage_belongs_to_its_deal():
     """The seed, the moment and the volume decide it, between nothing and the value, apart from the spread drawn from the same seed at the same moment."""

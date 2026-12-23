@@ -20,11 +20,12 @@ from Library.Utility.Parameter import Parameter
 class AdditionAPI:
     """What one action adds to the account, and the quote it was decided on.
 
-    `Assets` are the two currencies its `Exposure` counts against; `Exposure` and `Margin` are in the account's currency, `Spread`
-    in pips and `Age` in seconds.
+    `Volume` is in units and `Assets` are the two currencies its `Exposure` counts against; `Exposure` and `Margin` are in the account's
+    currency, `Spread` in pips and `Age` in seconds.
     """
 
     Assets: tuple = ()
+    Volume: float = 0.0
     Exposure: float = 0.0
     Margin: float = 0.0
     Spread: float = 0.0

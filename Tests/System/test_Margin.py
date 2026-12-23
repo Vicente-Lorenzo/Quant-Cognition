@@ -14,6 +14,7 @@ from Library.System.Cost import CommissionAPI
 from Library.Universe.Contract import CommissionType, ContractAPI
 from Library.Universe.Security import SecurityAPI
 from Tests.System.test_Hedging import _hedging_, _open_
+from Tests.System.test_Mandates import _scripted_, quant
 from Tests.System.test_Netting import _Tick_
 
 def _account_(engine, equity: float, asset: str = "EUR", mode: MarginMode = MarginMode.Max, digits: int = 2):
@@ -376,3 +377,11 @@ def test_the_gate_walks_a_bar_that_reaches_an_armed_margin_call_level():
     assert not engine._reachable_(1.0670, 1.0681, 1.0671, 1.0682)
     engine = _alarmed_((100.0,))
     assert engine._reachable_(1.0670, 1.0681, 1.0671, 1.0682)
+
+@pytest.mark.parametrize("margin, held", [(20.0, 1), (60.0, 2), (100.0, 3)])
+@pytest.mark.parametrize("steps", [("2 Buy 20000", "3 Buy 20000", "4 Buy 20000"), ("2 Buy 20000",) * 3, ("2 BuyLimit 20000 90", "3 BuyLimit 20000 90", "4 BuyLimit 20000 90"), ("2 BuyLimit 20000 90",) * 3], ids=["filled", "together", "waiting", "waiting together"])
+def test_orders_go_on_through_the_tiers_whether_they_have_filled_or_not(quant, monkeypatch, steps, margin, held):
+    """The margin limit lets as many orders through one after the other as at once or while they wait, since each goes on where the others end."""
+    monkeypatch.setattr(quant[0][0].Contract, "Leverage", "20000:30|100000:5|1000000:4")
+    book = _scripted_(quant, {"First": ("EURUSD", steps)}, balance=10_000.0, limits={"Margin": margin}).book
+    assert len(book.BuyPositions) + len(book.BuyOrders) == held

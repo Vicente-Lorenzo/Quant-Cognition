@@ -271,7 +271,7 @@ class LearningAPI(BacktestingAPI):
         return frame.with_columns(columns)
 
     def _mirror_dataset_(self, dataset: DatasetAPI) -> DatasetAPI:
-        """Builds the mirrored version of a dataset: the warmups, the bars and the steps of every timeframe with inverted prices.
+        """Builds the mirrored version of a dataset: the warmups, the bars and the steps of every timeframe, and the ticks a delay walks, with inverted prices.
 
         A product that is only read is mirrored around its own prices, so it still moves with or against the traded one as it did.
 
@@ -303,7 +303,8 @@ class LearningAPI(BacktestingAPI):
             turns.update(dict.fromkeys(keys.values(), turn(engine, dataset.WarmupBars[finest], dataset.MarketBars[finest])))
         bars = {name: mirrored(table, turns[name]) for name, table in dataset.MarketBars.items()}
         steps = bars[run] if dataset.ExecutionBars is dataset.MarketBars[run] else mirrored(dataset.ExecutionBars, own)
-        return replace(dataset, WarmupBars={name: self._mirror_frame_(frame, *turns[name]) for name, frame in dataset.WarmupBars.items()}, MarketBars=bars, ExecutionBars=steps, IndicatorResults={})
+        ticks = replace(dataset.Ticks, Asks=own[0] / dataset.Ticks.Bids, Bids=own[0] / dataset.Ticks.Asks)
+        return replace(dataset, WarmupBars={name: self._mirror_frame_(frame, *turns[name]) for name, frame in dataset.WarmupBars.items()}, MarketBars=bars, ExecutionBars=steps, Ticks=ticks, IndicatorResults={})
 
     def _configure_(self, seed: Union[int, None], weights: Path) -> None:
         """Sets the strategy up for training.

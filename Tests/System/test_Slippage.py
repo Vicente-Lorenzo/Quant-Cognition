@@ -27,7 +27,7 @@ def _slipping_(engine, kind: SlippageType = SlippageType.Points, value: float = 
         value: Its number.
     """
     engine._account_asset_, engine._needs_conversion_ = "USD", False
-    engine._slippage_cost_, engine._modeled_ = SlippageAPI(kind, value), kind is not SlippageType.Off
+    engine._slippage_cost_, engine._modeled_ = SlippageAPI(kind, value), value > 0.0
     return engine
 
 @pytest.mark.parametrize("direction, entry, exit, gross", [(Direction.Buy, 1.10005, 1.10097, 92.0), (Direction.Sell, 1.09997, 1.10105, -108.0)])
@@ -71,7 +71,7 @@ def test_a_stop_is_measured_from_its_level():
 
 def test_a_run_without_slippage_says_nothing_of_it():
     """The field stays empty when nothing is modeled."""
-    engine = _slipping_(_hedging_(), SlippageType.Off)
+    engine = _slipping_(_hedging_(), SlippageType.Off, 0.0)
     position = engine._positions_[_open_(engine, Direction.Buy, 100_000.0)]
     engine._emit_close_(position, engine._tick_, UpdateID.ClosedBuyPosition)
     assert position.SlippagePnL is None and _trades_(engine)[0].SlippagePnL is None and position.EntryPrice.Price == 1.10002
@@ -133,6 +133,19 @@ def test_on_bars_a_target_fills_at_its_level(quant):
     system = _scripted_(quant, {"First": ("EURUSD", ("2 Buy 10000 Target 6",))}, slippage=(SlippageType.Points, 4.0), resolution="M1")
     trade, = system.book.BuyTrades
     assert trade.ExitPrice.Price == trade.TakeProfitPrice.Price
+
+def test_a_stop_out_is_worse_than_its_quote_by_the_slippage(quant, tape):
+    """The broker closes at the market like anyone, so what it closes pays the slippage too."""
+    system = _scripted_(quant, {"First": ("EURUSD", ("30 Buy 30000",))}, balance=1_090.0, stop=90.0, slippage=(SlippageType.Points, 9.0))
+    trade, = system.book.BuyTrades
+    bids = _quotes_(tape, trade.ExitTimestamp.DateTime)[1]
+    assert system.portfolio.Book.StopOuts == 1 and round(trade.ExitPrice.Price + 0.00009, 5) in bids
+
+def test_a_run_takes_a_model_of_ones_own(quant):
+    """A slippage of ten pips written as a subclass is what every deal of the run pays."""
+    own = type("Own", (SlippageAPI,), {"amount": lambda self, contract, volume, price, stamp: 0.0010})
+    plain, slipped = (_scripted_(quant, {"First": ("EURUSD", ("2 Buy 10000", "9 Close P1"))}, slippage=slippage).book.BuyTrades[0] for slippage in ((SlippageType.Off, 0.0), own()))
+    assert slipped.EntryPrice.Price - plain.EntryPrice.Price == pytest.approx(0.0010) and plain.ExitPrice.Price - slipped.ExitPrice.Price == pytest.approx(0.0010)
 
 def test_the_report_shows_the_slippage_of_a_run_that_has_it(quant):
     """The tables gain a column and the report a row, whose total is that of every deal; a run without slippage keeps its tables and rows.
