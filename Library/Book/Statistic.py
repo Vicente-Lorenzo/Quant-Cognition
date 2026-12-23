@@ -10,7 +10,7 @@ import math
 from datetime import date
 from typing import Union, TYPE_CHECKING
 
-from Library.Database.Dataframe import pl
+from Library.Database.Dataframe import np, pl
 from Library.Market.Price import Direction
 from Library.Book.Order import OrderAPI
 from Library.Book.Position import PositionAPI
@@ -894,6 +894,71 @@ def generate_net_report(positions_df: pl.DataFrame, trades_df: pl.DataFrame, acc
         net_df = safe_positions
     columns = (NET_BUY_INDIVIDUAL, NET_SELL_INDIVIDUAL, NET_TOTAL_INDIVIDUAL, NET_BUY_AGGREGATED, NET_SELL_AGGREGATED, NET_TOTAL_AGGREGATED)
     return _report_(initial_balance, start, stop, realize_items(net_df), realize_items(aggregate_items(net_df)), columns, curves)
+
+def opposed_volumes(mandates: dict) -> dict:
+    """
+    Measures how much of what each mandate holds another one holds against it, on the same product and at the same time.
+
+    Args:
+        mandates: The product of each mandate by its name, and what it held: `(start, stop, direction, volume)`, the stop left out of the span.
+
+    Returns:
+        By name, the largest volume opposed at once and the share of all it held that was opposed, in percent of volume times time.
+    """
+    peaks, opposed, held, products = dict.fromkeys(mandates, 0.0), dict.fromkeys(mandates, 0.0), dict.fromkeys(mandates, 0.0), {}
+    for name, (product, _) in mandates.items(): products.setdefault(product, []).append(name)
+    for names in products.values():
+        changes = sorted(((stamp, name, direction, change) for name in names for start, stop, direction, volume in mandates[name][1] for stamp, change in ((start, volume), (stop, -volume))), key=lambda change: change[0])
+        longs, shorts = dict.fromkeys(names, 0.0), dict.fromkeys(names, 0.0)
+        for place, (stamp, name, direction, change) in enumerate(changes):
+            side = longs if direction == Direction.Buy else shorts
+            side[name] += change
+            # All that changes at one instant counts together, and nothing is held after the last change
+            if place + 1 == len(changes) or changes[place + 1][0] == stamp: continue
+            seconds, bought, sold = (changes[place + 1][0] - stamp).total_seconds(), sum(longs.values()), sum(shorts.values())
+            for each in names:
+                against = min(longs[each], sold - shorts[each]) + min(shorts[each], bought - longs[each])
+                peaks[each] = max(peaks[each], against)
+                opposed[each] += against * seconds
+                held[each] += (longs[each] + shorts[each]) * seconds
+    return {name: (peaks[name], 100.0 * opposed[name] / held[name] if held[name] else 0.0) for name in mandates}
+
+def generate_mandate_report(mandates: dict, total: pl.DataFrame, track: list, refused: Union[dict, None] = None, currency: Union[str, None] = None) -> pl.DataFrame:
+    """
+    Compares the mandates of a run: what each made and cost, its share of the total, how it goes with the others, and what stood in its way.
+
+    Args:
+        mandates: By name, each mandate's product, net report, equity track and what it held (see `opposed_volumes`).
+        total: The net report of the account.
+        track: The equity track of the account.
+        refused: The orders refused to each mandate by name; `None` when they were not counted.
+        currency: The account currency, for the money columns.
+
+    Returns:
+        One row per mandate and the account's last. The correlation is that of the daily results of the mandate and of all the others together, empty when either never moved.
+    """
+    def _figures_(net: pl.DataFrame) -> dict:
+        """Reads the figures of a net report that the comparison shows."""
+        metrics = dict(zip(net[STATISTICS_METRICS_LABEL], net[NET_TOTAL_AGGREGATED]))
+        return {label: metrics.get(label) for label in (TOTALTRADESVALUE, NETPNLVALUE, NETRETURNPERC, MAXEQUITYDRAWDOWNPERC, SPREADSPNLVALUE, COMMISSIONSPNLVALUE, SWAPSPNLVALUE)}
+    account, against = _figures_(total), opposed_volumes({name: (product, spans) for name, (product, _, _, spans) in mandates.items()})
+    spine, whole = [stamp for stamp, _ in track], np.array(daily_series([stamp for stamp, _ in track], [value for _, value in track]))
+    rows = []
+    # Adding zero turns the minus zero of a mandate that did nothing, in a run that lost, into zero
+    for name, (product, net, curve, _) in mandates.items():
+        made, correlation = _figures_(net), None
+        # Before its first point a mandate stands at the balance it opens with
+        own = np.array(daily_series(spine, [curve[0][1] if value is None else value for value in align_series(spine, curve)]))
+        if own.size == whole.size > 2:
+            changes, others = np.diff(own), np.diff(whole - own)
+            if changes.std() > 0.0 and others.std() > 0.0: correlation = float(np.corrcoef(changes, others)[0, 1])
+        rows.append({MANDATE_LABEL: name, "Security": product, **made, MANDATE_SHARE: 100.0 * made[NETPNLVALUE] / account[NETPNLVALUE] + 0.0 if account[NETPNLVALUE] else None, BENCHMARK_CORRELATION: correlation,
+                     MANDATE_REFUSED: None if refused is None else refused.get(name, 0), MANDATE_OPPOSED: against[name][0], MANDATE_OPPOSEDSHARE: against[name][1]})
+    rows.append({MANDATE_LABEL: ACCOUNT_LABEL, "Security": None, **account, MANDATE_SHARE: 100.0 if account[NETPNLVALUE] else None, BENCHMARK_CORRELATION: None,
+                 MANDATE_REFUSED: None if refused is None else sum(refused.get(name, 0) for name in mandates), MANDATE_OPPOSED: None, MANDATE_OPPOSEDSHARE: None})
+    report = pl.DataFrame(rows, infer_schema_length=None).with_columns(pl.col(TOTALTRADESVALUE).cast(pl.Int64))
+    units = {label: metric_unit(label, currency) for label in report.columns if label in MONEY_METRICS or label in PERCENT_METRICS}
+    return report.rename({label: f"{label} ({unit})" for label, unit in units.items() if unit})
 
 def generate_benchmark_report(equity: Union[list, None], benchmarks: Union[dict, None], start: date, stop: date, trading_days: int = 365, risk_free: float = 0.0) -> pl.DataFrame:
     """

@@ -9,10 +9,6 @@ The build plan of `DESIGN.md`, step 5 (sections 4, 5, 6 and 7). It is deleted wh
 
 ## Tasks
 
-### 7. A report per mandate
-- `Export/Account/Mandates.csv` and the terminal: net result, return, worst drawdown, costs, share of the total, correlation with the others, orders refused, and the volume held against another mandate on the same product.
-- **Tests:** `test_the_report_adds_up_to_the_account` · `test_the_correlation_equals_numpys`.
-
 ### 8. Close
 - The golden `Mandates` with weights, messages and a suspension; Goldens 35 and 36 through cTrader's command line, both halves; an independent review; the speed of the five-product loop and of a single run against step 4; documents, push, cleanup.
 

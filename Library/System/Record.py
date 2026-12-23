@@ -1,8 +1,8 @@
 """The record of a run's decisions: each order and message once, who sent it and what the portfolio, the limits and the broker answered.
 
-Main classes: `RecordAPI`, which a run that exports keeps and writes as `Decisions.csv`; `DecisionAPI`, one row of it.
+Main classes: `RecordAPI`, which a run that delivers keeps and exports as `Decisions.csv`; `DecisionAPI`, one row of it.
 """
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import astuple, dataclass
 from datetime import datetime
 from typing import Union
@@ -194,6 +194,10 @@ class RecordAPI:
             reason: Why.
         """
         if waiting := self._sent_.get((mandate, asked)): self._answer_(waiting.popleft()[1], "Broker", "Refused", reason)
+
+    def refused(self) -> dict:
+        """Counts the orders of each sender that were refused, wholly or in part, at any stage."""
+        return dict(Counter(decision.Sender for decision in self.Decisions if any(answer in ("Refused", "Partly") for answer in (decision.Portfolio, decision.Limits, decision.Broker))))
 
     def table(self) -> pl.DataFrame:
         """Returns the decisions as a table, one row each."""

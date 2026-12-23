@@ -362,7 +362,7 @@ def test_a_run_of_several_tickers_ends_its_report_with_the_account_totals_and_be
     assert excursion["columns"][0]["name"] == "Security" and {row[0] for row in excursion["rows"]} == {"EURUSD", "USDJPY"}
     export = tmp_path / "Run" / "Output" / "Export"
     mandates = [f"{ticker}/{name}.csv" for ticker in ("EURUSD", "USDJPY") for name in ("Orders", "Positions", "Trades", "Deals", "Net", "Equity", "Prices", "Signals")]
-    assert sorted(path.relative_to(export).as_posix() for path in export.rglob("*.csv")) == sorted([*mandates, "Account/Net.csv", "Account/Margin.csv", "Account/Benchmark.csv", "Account/Equity.csv", "Account/Decisions.csv"])
+    assert sorted(path.relative_to(export).as_posix() for path in export.rglob("*.csv")) == sorted([*mandates, "Account/Mandates.csv", "Account/Net.csv", "Account/Margin.csv", "Account/Benchmark.csv", "Account/Equity.csv", "Account/Decisions.csv"])
 
 def test_a_run_of_several_timeframes_exports_the_bars_of_each_market(tmp_path):
     """A run with several markets exports one prices file per market."""

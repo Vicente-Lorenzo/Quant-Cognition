@@ -104,8 +104,8 @@ def test_every_order_is_on_record_once(quant, tmp_path, kind, seed):
         orders = mandate.Book.Orders
         assert waited == sorted(str(uid) for uid in ([] if orders.is_empty() else orders["UID"]))
 
-def test_a_run_that_does_not_export_records_nothing(quant):
-    """A search or a run without exports keeps nothing in memory."""
+def test_a_run_that_delivers_nothing_records_nothing(quant):
+    """A search keeps nothing in memory."""
     assert _run_(quant, {"First": ("EURUSD", "H1", ("2 Buy 10000",))})._decisions_ is None
 
 @pytest.mark.parametrize("told, netted, asked", [

@@ -35,7 +35,7 @@ from Library.Book.PnL import PnLAPI
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
 from Library.Book.Sizing import calculate_normalized_volume
-from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
+from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_mandate_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
 import Library.Protocol.Action as Actions
 from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI, ShutdownActionAPI, Stream
@@ -671,7 +671,7 @@ class SystemAPI(ServiceAPI, ABC):
         return inspect_destination(request, temporary)
 
     def _decided_(self) -> dict:
-        """Returns the record of the decisions as a table to export, the account's in a run of several mandates; none when the run was not exporting."""
+        """Returns the record of the decisions as a table to export, the account's in a run of several mandates; none when the run kept none."""
         return {} if self._decisions_ is None else {f"{ACCOUNT_LABEL}/Decisions" if self._several_ else "Decisions": self._decisions_.table()}
 
     def _note_(self, actions: list[ActionAPI], sender: Union[str, Missing] = MISSING, reason: Union[str, None] = None) -> None:
@@ -1108,10 +1108,25 @@ class SystemAPI(ServiceAPI, ABC):
             if table.is_empty(): continue
             self._log_.info(lambda n=name, t=table: f"Report {n}: {self._render_(t)}")
 
+    @staticmethod
+    def _holdings_(book: BookAPI, stop: Union[datetime, None]) -> list:
+        """Lists what a book held and when, each trade and each position still open; an enlarged position counts from its first fill.
+
+        Args:
+            book: The book.
+            stop: When the run ended.
+
+        Returns:
+            The `(start, stop, direction, volume)` of each.
+        """
+        spans = [(trade.EntryTimestamp.DateTime, trade.ExitTimestamp.DateTime, trade.Direction, trade.Volume) for trade in book.closed()]
+        spans += [(position.EntryTimestamp.DateTime, stop, position.Direction, position.Volume) for position in book.BuyPositions + book.SellPositions if stop is not None]
+        return [span for span in spans if span[0] < span[1]]
+
     def _report_mandates_(self, account: Union[AccountAPI, None], start, stop) -> None:
         """Reports a run of several securities: each mandate's tables and series, then the account's.
 
-        The account's tables (net, margin, benchmark and equity) come last, so the terminal report ends on its totals.
+        The account's tables (mandates, net, margin, benchmark and equity) come last, so the terminal report ends on its totals.
 
         Args:
             account: The account.
@@ -1123,7 +1138,7 @@ class SystemAPI(ServiceAPI, ABC):
         self.statistics, self.benchmarks = net, None
         if not (self._reporting_ or self._exporting_ or self._plotting_): return
         currency = getattr(account, "Asset", None) or None
-        tables, series, holds, marks, travels, benchmarks = {}, {}, [], {}, [], {}
+        tables, series, holds, marks, travels, benchmarks, compared = {}, {}, [], {}, [], {}, {}
         for mandate in self.mandates:
             book, units, prices = mandate.Book, self._units_(account, mandate.Security), self._prices_(mandate.Markets)
             bars = next(iter(prices.values()), [])
@@ -1133,11 +1148,13 @@ class SystemAPI(ServiceAPI, ABC):
             travels.extend(self._travels_(mandate.Name, bars, marks[mandate.Name], currency or ""))
             mandate_net = generate_net_report(book.Positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
             for name, table in self._tables_(book, trades, mandate_net, mandate.Ticker, units).items(): tables[f"{mandate.Name}/{name}"] = table
+            compared[mandate.Name] = mandate.Ticker, mandate_net, book.EquityCurve.Track, self._holdings_(book, total.EquityCurve.Stop)
             for name, frame in self._series_(book, prices, mandate.Strategy).items(): series[f"{mandate.Name}/{name}"] = denominate(frame, *units)
         if self._benchmarking_:
             try: benchmarks = self._benchmarks_(start, stop, holds)
             except Exception as error: self._log_.error(lambda error=error: f"Benchmark Operation: Failed · {error}")
             self.benchmarks = generate_benchmark_report(total.EquityCurve.Track, benchmarks, start, stop, risk_free=self._risk_free_)
+        tables[f"{ACCOUNT_LABEL}/Mandates"] = generate_mandate_report(compared, net, total.EquityCurve.Track, None if self._decisions_ is None else self._decisions_.refused(), currency)
         tables[f"{ACCOUNT_LABEL}/Net"] = unitize(net, currency)
         tables[f"{ACCOUNT_LABEL}/Margin"] = unitize(generate_margin_report(total), currency)
         if self.benchmarks is not None and not self.benchmarks.is_empty(): tables[f"{ACCOUNT_LABEL}/{BENCHMARK_LABEL}"] = self.benchmarks
@@ -2843,8 +2860,8 @@ class SystemAPI(ServiceAPI, ABC):
         engine = self._dispatcher_(self.system_management())
         self._reviewing_, self._approving_ = engine.Portfolio is not None, engine.hears(UpdateID.Approved)
         self._engine_ = engine
-        # Only a run that exports keeps its decisions, so a search costs nothing more
-        self._decisions_ = RecordAPI(self.account is not None and self.account.AccountType is AccountType.Netted) if self._exporting_ else None
+        # Only a run that delivers something keeps its decisions, so a search costs nothing more
+        self._decisions_ = RecordAPI(self.account is not None and self.account.AccountType is AccountType.Netted) if self._reporting_ or self._exporting_ or self._plotting_ else None
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
         self._limit_, self._underway_ = LimitAPI(self._limits_), []
