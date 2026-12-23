@@ -83,11 +83,6 @@ class ReconcileAPI:
         parts = (row.get("Comment") or "").split("|")
         return parts[2] if len(parts) > 2 else self._symbols_.get(row["Symbol"])
 
-    @staticmethod
-    def _name_(record: dict) -> str:
-        """Returns the name of a mandate of the snapshot; one saved before mandates had names goes by its product."""
-        return record.get("Mandate") or record["Ticker"]
-
     def _quantity_(self, mandate: str, volume: float) -> float:
         """Converts a volume to a quantity in lots, leaving it as it is for a mandate without a lot size."""
         lot = self._lots_.get(mandate)
@@ -522,7 +517,7 @@ class ReconcileAPI:
         Returns:
             A denial for every action whose effect the broker does not show, so the strategy learns it never took place.
         """
-        events, default = [], self._name_(self._state_["Mandates"][0])
+        events, default = [], self._state_["Mandates"][0]["Mandate"]
         for index, record in enumerate(self._outbox_, -len(self._outbox_)):
             if not record["ActionID"].startswith(("Open", "Modify", "Close", "Increase", "Decrease")): continue
             mandate = record.get("Mandate") or record.get("Security") or default
@@ -564,12 +559,12 @@ class ReconcileAPI:
         Returns:
             The denials first, then the mandate events in time order.
         """
-        events, names = [], {self._name_(saved) for saved in self._state_["Mandates"]}
+        events, names = [], {saved["Mandate"] for saved in self._state_["Mandates"]}
         # A person or a later run may have taken a mandate away, and what it left would then be managed by nobody
         self.Problems += [f"Position {uid}: opened by {self._owner_(row)}, which the run does not have" for uid, row in self._positions_.items() if self._owner_(row) not in names]
         self.Problems += [f"Order {uid}: placed by {self._owner_(row)}, which the run does not have" for uid, row in self._orders_.items() if self._owner_(row) not in names]
         for saved in self._state_["Mandates"]:
-            mandate = self._name_(saved)
+            mandate = saved["Mandate"]
             moved, filled = self._mandate_positions_(mandate, saved, created)
             events += moved + self._mandate_orders_(mandate, saved, filled, created)
         return self._settle_(created, events) + self._threaded_(sorted(events, key=lambda event: (event["Time"], event["Deal"])))

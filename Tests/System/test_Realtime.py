@@ -443,6 +443,30 @@ def test_a_batch_ends_with_the_platforms_time_and_what_each_mandate_is_worth():
     system.receive_update_id()
     assert system._now_() == datetime(2024, 2, 1, 0, 0, 1) and system._worth_() == 10025.0 and system._worth_(system.mandates[0]) == 5000.0
 
+def test_a_live_book_is_charged_the_swap_of_each_roll_as_it_passes():
+    """The platform sends a position again only when it changes, so the book charges each roll itself, by the contract's terms, once, and to what was held then; a platform position replaces it."""
+    from datetime import datetime, timezone
+    from Library.Universe.Contract import ContractAPI, SwapMode
+    from Library.Utility.Datetime import Weekday
+    system = _mandates_system_()
+    system.account = AccountAPI(Balance=10000.0, Asset="EUR", AssetDigits=2)
+    system.mandates[0].Security.Contract = ContractAPI(UID=1, PointSize=0.00001, PipSize=0.0001, LotSize=100000, SwapLong=-1.0, SwapShort=0.5, SwapMode=SwapMode.Pips, SwapPeriod=24, SwapTime=1290, SwapSkip=0, SwapExtraDay=Weekday.Wednesday)
+    stamp = lambda day, hour: int(datetime(2024, 1, day, hour, tzinfo=timezone.utc).timestamp() * 1000)
+    held = lambda uid, day, hour, direction: PositionAPI(UID=uid, Type="Normal", Direction=direction, Volume=100_000.0, EntryPrice=1.1, EntryTimestamp=datetime(2024, 1, day, hour), GrossPnL=0.0, CommissionPnL=-3.0, SwapPnL=0.0, NetPnL=-3.0, Security=system.mandates[0].Security)
+    book, moments = system.mandates[0].Book, [(8, 20), (8, 21), (8, 22), (9, 10), (9, 22), (10, 22)]
+    book.Account = system.account
+    system._receive_ = MagicMock(side_effect=[_complete_(stamp(*moment), (0, 0.0, 1.1001, 1.1)) for moment in moments])
+    charged = []
+    system.receive_update_id()
+    book.open_position(None, held(1, 8, 15, "Buy"))
+    for day, _ in moments[1:]:
+        system.receive_update_id()
+        charged.append([round(position.SwapPnL.PnL, 2) for position in (*book.BuyPositions, *book.SellPositions)])
+        if day == 9 and len(book.SellPositions) == 0: book.open_position(None, held(2, 9, 11, "Sell"))
+    # A pip on a hundred thousand is worth ten dollars, nine euros at the rate of these quotes; Wednesday the 10th counts three days
+    assert charged == [[0.0], [-9.0], [-9.0], [-18.0, 4.5], [-45.0, 18.0]]
+    assert book.position(1).NetPnL.PnL == pytest.approx(-48.0) and system.mandates[1].Book.Equity is not None
+
 def test_a_refused_run_reads_the_handshake_and_answers_shutdown(realtime_system):
     """A refused run reads the handshake, arms the watchdog and answers shutdown, and tolerates a transport timeout."""
     from Library.Protocol.Update import UpdateID

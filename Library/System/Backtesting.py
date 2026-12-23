@@ -3516,9 +3516,12 @@ class BacktestingAPI(SystemAPI):
         source = self.portfolio.Products[self._agenda_[0][4]].Security
         for executor in self._executors_ or [self]:
             # The mandate whose cycle this is stands at its own tick already
-            if executor._mandate_ == self._running_ and self._summoned_ < now: continue
-            executor._catch_up_(now, source)
-            self._resend_[executor._mandate_] = now
+            if executor._mandate_ != self._running_ or self._summoned_ >= now:
+                executor._catch_up_(now, source)
+                self._resend_[executor._mandate_] = now
+            executor._accrue_(now)
+            # A walked bar ends with its last tick, while the platform values what is held at the one that ended it
+            if executor._positions_: executor.book.update_data(executor._tick_)
         while self._agenda_ and self._agenda_[0][0] <= now:
             stamp, told = self._agenda_[0][0], []
             while self._agenda_ and self._agenda_[0][0] == stamp:

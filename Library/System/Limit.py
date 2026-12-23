@@ -350,16 +350,16 @@ class LimitAPI:
         A reached total loss stays until a person gives another percentage or another starting balance; giving none keeps the remembered one.
 
         Args:
-            memory: The dictionary `memory` returned; a start balance of `None` keeps the one the limits gave, and an older one may lack the last balance and what follows it.
+            memory: The dictionary `memory` returned; a start balance of `None` keeps the one the limits gave.
         """
-        same = self._given_ is None or memory.get("Given", self._given_) == self._given_
+        same = self._given_ is None or memory["Given"] == self._given_
         self._day_ = date.fromisoformat(memory["Day"]) if memory["Day"] else None
         self._opening_ = memory["Opening"]
-        self._balance_ = memory.get("Balance")
+        self._balance_ = memory["Balance"]
         if memory["Start"] is not None and same: self._start_ = memory["Start"]
-        self._daily_reached_ = self._daily_ is not None and memory.get("Daily") == self._daily_
-        self._total_reached_ = same and self._total_ is not None and memory.get("Total") == self._total_
-        self._sent_ = deque(datetime.fromisoformat(moment) for moment in memory.get("Sent", ()))
+        self._daily_reached_ = self._daily_ is not None and memory["Daily"] == self._daily_
+        self._total_reached_ = same and self._total_ is not None and memory["Total"] == self._total_
+        self._sent_ = deque(datetime.fromisoformat(moment) for moment in memory["Sent"])
         self._midnight_ = None
 
     @staticmethod

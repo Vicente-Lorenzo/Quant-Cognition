@@ -31,7 +31,7 @@ def _history_(order: int, position: int, kind: str, status: str = "Filled", clos
 
 def _reconcile_(positions: list = (), orders: list = (), live: list = (), pending: list = (), deals: list = (), history: list = (), outbox: list = ()) -> ReconcileAPI:
     """Build a ReconcileAPI over one EURUSD mandate holding the given snapshot positions and orders and the given broker data."""
-    state = {"Mandates": [{"Ticker": "EURUSD", "Machines": ["Execution", "Waiting Signal", "Waiting TSL"], "Memory": {}, "Positions": list(positions), "Orders": list(orders), "Bars": {}}], "Portfolio": None, "Proposed": [], "Boundary": None, "Released": None, "Frontier": [None]}
+    state = {"Mandates": [{"Mandate": "EURUSD", "Ticker": "EURUSD", "Machines": ["Execution", "Waiting Signal", "Waiting TSL"], "Memory": {}, "Positions": list(positions), "Orders": list(orders), "Bars": {}}], "Portfolio": None, "Proposed": [], "Boundary": None, "Released": None, "Frontier": [None]}
     return ReconcileAPI(state=state, outbox=list(outbox), positions=list(live), orders=list(pending), deals=list(deals), history=list(history), symbols={1: "EURUSD"}, lots={"EURUSD": 100000.0}, points={"EURUSD": 0.00001}, label=LABEL, moment=NOW)
 
 def _updates_(reconcile: ReconcileAPI) -> list:

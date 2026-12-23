@@ -3015,12 +3015,12 @@ class SystemAPI(ServiceAPI, ABC):
 
     @staticmethod
     def _by_name_(state: dict) -> dict[str, dict]:
-        """Returns the mandates of a captured state by name; one saved before mandates had names goes by its product.
+        """Returns the mandates of a captured state by name.
 
         Args:
             state: What `capture` returned.
         """
-        return {record.get("Mandate") or record["Ticker"]: record for record in state["Mandates"]}
+        return {record["Mandate"]: record for record in state["Mandates"]}
 
     def restore(self, state: dict, book: bool = True) -> None:
         """Brings the run back to a captured state.
@@ -3036,12 +3036,12 @@ class SystemAPI(ServiceAPI, ABC):
             for machine, name in zip(self._engine_.mandate(mandate.Index), record["Machines"]): machine.restore(name)
             mandate.Strategy.recall(record["Memory"])
             # A weight a person has since written in the file wins over what the portfolio made of the earlier one
-            if record.get("Given") == self._mandate_weights_[mandate.Index]: mandate.Weight = self.portfolio.bound(record["Weight"])
-            mandate.Suspended = record.get("Suspended")
-            if record.get("Limits"): mandate.Limit.recall(record["Limits"])
-            if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]], record.get("Balance"))
+            if record["Given"] == self._mandate_weights_[mandate.Index]: mandate.Weight = self.portfolio.bound(record["Weight"])
+            mandate.Suspended = record["Suspended"]
+            if record["Limits"]: mandate.Limit.recall(record["Limits"])
+            if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]], record["Balance"])
         self._halting_ = True
-        if state.get("PortfolioMemory"): self.portfolio.recall(state["PortfolioMemory"])
+        if state["PortfolioMemory"]: self.portfolio.recall(state["PortfolioMemory"])
         portfolio = self._engine_.Portfolio
         if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
 

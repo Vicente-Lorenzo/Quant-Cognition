@@ -63,6 +63,14 @@ class _BrokerAPI_(BacktestingAPI):
         # The list is shared by all of them
         self._called_[:] = [line.split("|")[0] for line in RealtimeAPI._roster_(self).split("\n")]
 
+    def _charge_(self) -> None:
+        """Applies the next swap roll, also to the position a restarted strategy took back, which is another object than the broker's."""
+        owed = self._owed_(self._roll_index_)
+        super()._charge_()
+        held = {position.UID: position for position in self.book.BuyPositions + self.book.SellPositions}
+        for position, swap in owed:
+            if held.get(position.UID, position) is not position: self.book.charge(held[position.UID], swap=swap)
+
     def send_action(self, action) -> None:
         """Executes an action, remembering the reference an opening one carries, which the broker keeps in the comment.
 
@@ -514,9 +522,9 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
     def _state_(self) -> dict:
         """Returns what must be the same in both strategies: machines, memory, positions, orders, last bars, the trades since the crash and the balance.
 
-        The running P&L of an open position is left out: the broker reports it again with the next change of the position.
+        The running P&L of an open position is left out, since the next tick works it out again, but for its swap, which nothing tells again before the position changes.
         """
-        state, floating = self._saved_state_(), ("GrossPnL", "SpreadPnL", "NetPnL", "SwapPnL", "CommissionPnL", "UsedMargin", "Comment", "Label")
+        state, floating = self._saved_state_(), ("GrossPnL", "SpreadPnL", "NetPnL", "CommissionPnL", "UsedMargin", "Comment", "Label")
         for mandate in state["Mandates"]:
             # The limits follow the account again once the run is back, and what is refused while it is down is no request
             mandate.pop("Limits", None)
@@ -590,6 +598,11 @@ def _agree_(system: _DowntimeAPI_) -> None:
 # Each scenario: the script, when the strategy is down, what the broker does meanwhile and the other arguments of the downtime
 SCENARIOS = {
     "nothing happened": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), [], {}),
+    "held over a night": (("2 Buy 100000 Stop 900",), _at_(9, 5), _at_(10, 9), [], {}),
+    "opened and held over a night": (("2 SellLimit 100000 30 Stop 900 Target 900",), _at_(9, 5), _at_(10, 9), ["FilledSellLimitOrder", "OpenedSellPosition"], {}),
+    "reduced and held over a night": (("2 Buy 100000 Stop 900", "5 Decrease P1 40000"), _at_(9, 6), _at_(10, 9), ["DecreasedBuyPositionVolume"], {}),
+    "sent and held over a night": (("2 Buy 100000 Stop 900",), _at_(9, 3), _at_(10, 9), ["OpenedBuyPosition"], {}),
+    "stop moved by hand after a night": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(10, 21), ["ModifiedBuyPositionStopLoss"], {"hand": lambda positions: ModifyBuyPositionStopLossActionAPI(PositionID=positions[0].UID, StopLoss=round(positions[0].EntryPrice.Price - 0.03, 5))}),
     "stop loss": (("2 Sell 10000 Stop 30 Target 400",), _at_(9, 5), _at_(10, 20), ["StopLossSellPosition"], {}),
     "take profit": (("2 Buy 10000 Stop 200 Target 20",), _at_(9, 4), _at_(9, 20), ["TakeProfitBuyPosition"], {}),
     "close by hand": (("2 Buy 10000 Stop 200",), _at_(9, 5), _at_(9, 15), ["ClosedBuyPosition"], {"hand": lambda positions: CloseBuyPositionActionAPI(PositionID=positions[0].UID)}),
@@ -627,6 +640,19 @@ def test_a_restarted_strategy_arrives_where_one_that_stayed_connected_is(monkeyp
     assert system.Missed == missed
     assert system.Replayed.count("Denied") == (1 if extra.get("lost") else 0)
     _agree_(system)
+
+@pytest.mark.parametrize("quoted, down", [(False, _at_(9, 5)), (True, _at_(9, 21) + timedelta(minutes=31))], ids=["no quote for the night", "a clock behind the platform's at the roll"])
+def test_the_swap_of_the_broker_is_the_last_word_of_a_recovery(monkeypatch, quoted, down):
+    """A night the replay cannot price, or one it charges again because this computer's clock was behind the platform's when the strategy went down, is put right by what the broker says was paid."""
+    crash = _DowntimeAPI_._crash_
+    def late(self, actions):
+        crash(self, actions)
+        self._latest_["CreatedAt"] -= timedelta(seconds=90)
+    if quoted: monkeypatch.setattr(_DowntimeAPI_, "_crash_", late)
+    else: monkeypatch.setattr(_DowntimeAPI_, "_quoted_", lambda self, moment: {})
+    system = _run_(monkeypatch, ScriptStrategyAPI, _script_("2 Buy 100000 Stop 900"), "2023-01-09", "2023-01-12", (down, _at_(10, 9)), timeframe="M1")
+    paid = [state["Mandates"][0]["Positions"][0]["SwapPnL"] for state in (system.Recovered[0], system.Expected[0])]
+    assert paid[0] == paid[1] < 0.0
 
 @pytest.mark.parametrize("policy, entry, leave", [("Wait", [], ["CloseBuyPosition"]), ("Act", ["OpenBuyPosition"], ["CloseBuyPosition"]), ("Alert", [], [])])
 def test_the_policy_decides_which_signals_of_the_downtime_are_sent(monkeypatch, policy, entry, leave):
@@ -751,9 +777,18 @@ PORTFOLIOS = {
     "a portfolio with markets of its own": (
         [("First", "EURUSD", "H1", _script_("2 Buy 10000 Stop 90", "7 Buy 3000", "13 Buy 2000 Stop 100", "20 Sell 1000", "26 Buy 4000")), ("USDJPY", "USDJPY", "H1", _script_("3 Sell 10000 Stop 30", "9 Buy 5000"))],
         {"Portfolio": ["_CountingAPI_"], "MarketManagement": {"Hours": "H1", "Yen": ["USDJPY", "M90"], "Steps": ["EURUSD", "R10"]}}, _at_(9, 5), _at_(9, 19), {}),
+    "markets that had heard no bar yet": (
+        [("First", "EURUSD", "H1", _reading_("2 Buy 10000 Stop 300", "9 Buy 1000", Signal="H1", Days="D1", Yen=["USDJPY", "H12"]))],
+        {"Portfolio": ["_CountingAPI_"], "MarketManagement": {"Days": "D1", "Slow": ["USDJPY", "T100000"]}}, _at_(9, 8), _at_(10, 2), {}),
+    "a position reduced and an order filled, both held for nights": (
+        [("First", "EURUSD", "H1", _script_("2 Buy 200000 Stop 900", "28 SellLimit 100000 30 Stop 900 Target 900", "29 Decrease P1 80000"))],
+        {"Portfolio": ["_CountingAPI_"], "MarketManagement": {"Days": "D1"}}, _at_(10, 6), _at_(11, 23), {}),
     "a rotation": (
         [("First", "EURUSD", "H1", _reading_(Signal="H1", Wall=["USDJPY", "R10"])), ("USDJPY", "USDJPY", "H1", _script_("40 Close P1"))],
         {"Portfolio": ["Rotation"], "Lookback": [5], "Period": [4]}, _at_(9, 9), _at_(9, 19), {}),
+    "weights that follow what each made": (
+        [("Fast", "EURUSD", "H1", _script_("2 Buy 50000", "28 Close P1", "30 Buy 10000 Stop 60", "50 Sell 10000")), ("Slow", "EURUSD", "M30", _script_("7 Sell 60000", "60 Buy 20000 Stop 90"))],
+        {"Portfolio": ["Exposure"], "Tilt": [0.3], "Lookback": [2], "Period": [1], "MinWeight": [0.1]}, _at_(9, 20), _at_(10, 23), {"stop": "2023-01-13"}),
     "a close that waits for another mandate's": (
         [("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 200", "8 Close P1")), ("Slow", "EURUSD", "M30", _script_("7 Sell 20000 Stop 200", "18 Close P1"))],
         {"Portfolio": ["Exposure"], "MaxNetCurrencyRisk": [0.25]}, _at_(9, 9), datetime(2023, 1, 9, 9, 45), {}),
@@ -788,6 +823,13 @@ def test_a_portfolio_recovers_mandate_by_mandate(monkeypatch, label):
     _agree_(system)
     assert system.Missed or system.Wanted[0] or system.Replayed, "Nothing happened while it was down"
     assert all(mandate.Book.BuyTrades or mandate.Book.SellTrades or mandate.Book.BuyPositions or mandate.Book.SellPositions for mandate in system.mandates), "A mandate never traded"
+
+def test_a_market_without_a_bar_is_still_without_one_after_a_second_crash(monkeypatch):
+    """Down twice before the first bar of the slow markets, the second restart does not take the last bar before the run for one that was heard."""
+    mandates, portfolio, down, up, extra = PORTFOLIOS["markets that had heard no bar yet"]
+    system = _crew_(monkeypatch, mandates, portfolio, (down, _at_(9, 10)), (_at_(9, 12), up), **extra)
+    _agree_(system)
+    assert [set(state["PortfolioMemory"]["Bars"]) for state in system.Expected] == [set(), {"Days", "Slow"}]
 
 def test_the_only_mandate_of_a_file_recovers_what_it_holds(monkeypatch):
     """A mandate with a name of its own is found again after a restart, also when it is alone in the run."""

@@ -49,6 +49,7 @@ from Library.Universe.Security import SecurityAPI
 from Library.Universe.Ticker import TickerAPI
 from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime, timestamp_to_datetime, utc_now, Weekday
 from Library.Utility.File import PruneAPI
+from Library.Utility.Math import quantize
 from Library.Utility.Profiler import timer
 from Library.Utility.Typing import MISSING, Missing
 
@@ -210,6 +211,8 @@ class RealtimeAPI(SystemAPI):
         self._briefs_: dict = {}
         self._tapes_: dict = {}
         self._reached_: Union[datetime, None] = None
+        self._rolled_: Union[datetime, None] = None
+        self._charged_swaps_: dict[int, Union[float, None]] = {}
         self._horizon_: Union[datetime, None] = None
         self._crossings_: int = 0
         self._fired_: dict = {}
@@ -482,6 +485,11 @@ class RealtimeAPI(SystemAPI):
         # Replayed updates are done: the actions wanted while down are decided now, before the first live update
         if self._restored_:
             self._restored_, self._tapes_ = False, {}
+            # What the broker charged by the restart is worth more than what the replay worked out, which a night without a stored quote leaves short
+            for mandate in self.mandates:
+                for position in (*mandate.Book.BuyPositions, *mandate.Book.SellPositions):
+                    if (paid := self._charged_swaps_.get(position.UID)) is not None: mandate.Book.charge(position, swap=paid - (position.SwapPnL.PnL if position.SwapPnL else 0.0))
+            self._rolled_ = self._horizon_
             self._pending_ = self._resume_() + self._pending_
             self._announced_ = True
             self._log_.info(lambda: f"Recovery Operation: Completed · {self._crossings_} Targets Crossed · {len(self._intercepted_)} Actions Wanted While Down · {len(self._pending_)} To Send")
@@ -589,6 +597,7 @@ class RealtimeAPI(SystemAPI):
         for start in range(offset + 8, len(self._last_update_data_), self._binary_held_._size_):
             index, result = self._binary_held_.unpack(self._last_update_data_, start)[:2]
             self._results_[index], self._quotes_[index] = result, self._deserialize_tick_(self._last_update_data_, start + 9, self.mandates[index].Security)
+        self._overnight_(self._clock_)
 
     def _receive_update_mandate_(self) -> int:
         """Returns the mandate the update belongs to: from the queue when replaying, otherwise from the message."""
@@ -1148,10 +1157,12 @@ class RealtimeAPI(SystemAPI):
         for ticker, uid in histories:
             alike, security = [each for each in listeners if (each[2], each[3].UID) == (ticker, uid)], self._reading_[ticker]
             timeframe, widest, marks = alike[0][3], max(each[4] for each in alike), [each[5] for each in alike if each[5] is not None]
+            # A market that was empty when the run went down missed every bar that became known since
+            emptied = self._latest_["CreatedAt"] if self._saved_ is not None and len(marks) < len(alike) else None
             count = widest + 2
             while True:
                 tape, bars = self._recent_bars_(ticker, timeframe, moment, count)
-                since = max(int((~tape.settled(bars, timeframe, start)).sum()), *(int((bars["Timestamp"] > datetime_to_epoch(mark)).sum()) for mark in marks), 0)
+                since = max(int((~tape.settled(bars, timeframe, start)).sum()), *(int((bars["Timestamp"] > datetime_to_epoch(mark)).sum()) for mark in marks), sum(told > emptied for told in self._told_at_(tape, bars)) if emptied is not None else 0)
                 # A bar more than asked for shows that none since the start is missing
                 if widest + since < count or bars.height < count: break
                 count = max(widest + since + 1, 2 * count)
@@ -1199,7 +1210,7 @@ class RealtimeAPI(SystemAPI):
         for place, (ticker, name, timeframe) in enumerate(self._briefed_()):
             product, frame, mark = self.portfolio.Products[ticker], self._overview_.Frames[place], self._seen_by_portfolio_(ticker, name)
             product.Security = self._reading_[ticker]
-            if mark is not None: frame = self._part_(frame, mark, self._overview_.Moments[place], product.Security, timeframe, len(self.mandates), place, product.Markets[name])
+            if self._saved_ is not None: frame = self._part_(frame, mark, self._overview_.Moments[place], product.Security, timeframe, len(self.mandates), place, product.Markets[name])
             warmups[ticker][name] = frame
         for ticker, product in self.portfolio.Products.items(): self._warm_(product.Markets, product.Indicators, warmups[ticker])
 
@@ -1355,12 +1366,12 @@ class RealtimeAPI(SystemAPI):
                 events.append({"Time": moment, "Mandate": mandate.Name, "Update": name, "Position": None, "Trade": None, "Order": None, "Action": None, "Tick": tick})
         return events
 
-    def _part_(self, frame: pl.DataFrame, mark: datetime, moments: list, security: SecurityAPI, timeframe: TimeframeAPI, index: int, name: Union[str, int], market: MarketAPI) -> pl.DataFrame:
+    def _part_(self, frame: pl.DataFrame, mark: Union[datetime, None], moments: list, security: SecurityAPI, timeframe: TimeframeAPI, index: int, name: Union[str, int], market: MarketAPI) -> pl.DataFrame:
         """Parts the history of a market at the last bar the snapshot saw: that one is the market's last again, and those after it are lined up to be replayed.
 
         Args:
             frame: The history.
-            mark: When that bar opened.
+            mark: When that bar opened; `None` for a market that was still empty, which is so again and is told all that became known since.
             moments: When each bar became known; empty when the platform's own bars warmed the run up, which became known at the first tick after them.
             security: The product.
             timeframe: The timeframe.
@@ -1372,13 +1383,14 @@ class RealtimeAPI(SystemAPI):
             The history up to that bar.
         """
         opens = frame[str(BarAPI.ID.Timestamp)].to_list()
-        count = sum(opened <= mark for opened in opens)
+        known = moments or [opened + timedelta(seconds=timeframe.Seconds) for opened in opens]
+        count = sum(opened <= mark for opened in opens) if mark is not None else sum(moment <= self._latest_["CreatedAt"] for moment in known)
         for place, row in enumerate(frame.slice(count).iter_rows(named=True), start=count):
-            moment = moments[place] if moments else opens[place] + timedelta(seconds=timeframe.Seconds)
-            self._missed_.append((moment, not moments, security, index, name, self._rated_(BarAPI.row(row, security, timeframe))))
+            self._missed_.append((known[place], security, index, name, self._rated_(BarAPI.row(row, security, timeframe))))
         # The stream that preceded the execution left a newer bar on the market; the replay starts from the one the snapshot saw
-        if count: market.Bar = self._rated_(BarAPI.row(frame.row(count - 1, named=True), security, timeframe))
-        return frame.head(count)
+        if mark is None: market.Bar = None
+        elif count: market.Bar = self._rated_(BarAPI.row(frame.row(count - 1, named=True), security, timeframe))
+        return frame.head(count if mark is not None else 0)
 
     def _split_(self, index: int, warmups: dict) -> dict:
         """Splits a mandate's warmup frames at the last bar the snapshot saw of each market.
@@ -1394,7 +1406,7 @@ class RealtimeAPI(SystemAPI):
         marks, moments = self._by_name_(self._saved_).get(mandate.Name, {}).get("Bars", {}), self._warmups_[index].Moments
         for name, frame in warmups.items():
             mark = self._moment_(marks.get(name))
-            if mark is None or frame is None or not frame.height: continue
+            if frame is None or not frame.height: continue
             security = self._reading_[mandate.Reads[name]] if name in mandate.Reads else mandate.Security
             kept[name] = self._part_(frame, mark, moments.get(name, []), security, self._timeframes_[name], index, name, mandate.Markets[name])
             if kept[name].height and name == self._markets_[0].Name: self._last_bar_[index] = mandate.Markets[name].Bar
@@ -1457,8 +1469,12 @@ class RealtimeAPI(SystemAPI):
         if update is UpdateID.Denied: args = (ActionID[event["Action"]], "Recovery")
         elif event.get("Tick") is not None: args = (event["Tick"],)
         elif event["Order"] is not None: args = (bar, self._order_of_(mandate, event["Order"]))
-        elif event["Trade"] is not None: args = (self._position_of_(mandate, event["Position"]), self._trade_of_(mandate, event["Trade"]), bar)
-        else: args = (bar, self._position_of_(mandate, event["Position"]))
+        else:
+            # The broker's record holds the swap of every night up to now, while the replay charges each as it comes to it, so the position keeps what it has paid by then
+            record, held = event["Position"], mandate.Book.position(event["Position"]["UID"])
+            paid = held.SwapPnL.PnL * min(record["Volume"] / held.Volume, 1.0) if held is not None and held.SwapPnL is not None and held.Direction.name == record["Direction"] else 0.0
+            position = self._position_of_(mandate, {**record, "SwapPnL": paid})
+            args = (position, self._trade_of_(mandate, event["Trade"]), bar) if event["Trade"] is not None else (bar, position)
         self._queue_(update, mandate.Index, args, True)
 
     def _replay_bars_(self, bars: list) -> None:
@@ -1494,12 +1510,34 @@ class RealtimeAPI(SystemAPI):
         if not self._backlog_: return False
         moment, item = self._backlog_.popleft()
         self._reached_ = max(self._reached_, moment)
+        self._overnight_(moment)
         if told := self._briefs_.pop(moment, None):
             # The portfolio hears its bars in the first cycle of their instant, with every book worth what it was then
             self._briefing_, self._quotes_ = told, self._quoted_(moment)
         if isinstance(item, list): self._replay_bars_(item)
         else: self._replayed_(item)
         return True
+
+    def _overnight_(self, moment: datetime) -> None:
+        """Charges what is held the swap of every roll up to a moment, by the contract's terms, as a backtest does.
+
+        The platform sends a position again only when it changes, and none while the run is down; the swap it then brings takes the place of this one.
+
+        Args:
+            moment: The moment.
+        """
+        since, self._rolled_ = self._rolled_, moment if self._rolled_ is None else max(self._rolled_, moment)
+        if since is None: return
+        for mandate in self.mandates:
+            book = mandate.Book
+            if not (book.BuyPositions or book.SellPositions) or (contract := mandate.Security.Contract) is None: continue
+            for roll, days in contract.rolls(since, self._rolled_ + timedelta(microseconds=1)):
+                tick = (self._quoted_(roll) if self._restored_ else self._quotes_).get(mandate.Index)
+                rate = getattr(tick.BidQuoteConversion, "Price", tick.BidQuoteConversion) if tick is not None else None
+                for position in (*book.BuyPositions, *book.SellPositions) if rate is not None else ():
+                    entry = position.EntryTimestamp.DateTime
+                    if entry >= roll or len(contract.rolls(entry, roll)) < int(contract.SwapSkip or 0): continue
+                    book.charge(position, swap=quantize(contract.swap(position.Direction is Direction.Buy, position.Volume, tick.Bid.Price, days) * rate, self.account.AssetDigits))
 
     def _quoted_(self, moment: datetime) -> dict[int, TickAPI]:
         """Returns the quote in force at a moment the run was down for each mandate that holds a position; one whose product had none since is left as it is.
@@ -1540,10 +1578,10 @@ class RealtimeAPI(SystemAPI):
         reconcile = ReconcileAPI(state=self._saved_, outbox=outbox, positions=data["Positions"], orders=data["Orders"], deals=data["Deals"], history=data["History"], symbols=symbols, lots=lots, points=points, label=self.label(), moment=utc_now())
         events = reconcile.events(created)
         if reconcile.Problems: self._halt_(" · ".join(reconcile.Problems))
-        self._tapes_, self._fired_, self._crossings_ = {}, {}, 0
-        self._reached_, self._horizon_ = created, utc_now() + timedelta(milliseconds=1)
+        self._tapes_, self._fired_, self._crossings_, self._charged_swaps_ = {}, {}, 0, {row["PositionID"]: row.get("SwapPnL") for row in data["Positions"]}
+        self._reached_, self._rolled_, self._horizon_ = created, created, utc_now() + timedelta(milliseconds=1)
         # A bar may have closed on another security in the very millisecond the run went down, so this tape starts there
-        bars = [(self._closes_at_(security, moment) if ended else moment, index, name, bar) for moment, ended, security, index, name, bar in sorted(self._missed_, key=lambda item: (item[3], item[0]))]
+        bars = [(self._closes_at_(security, moment), index, name, bar) for moment, security, index, name, bar in sorted(self._missed_, key=lambda item: (item[2], item[0]))]
         # The targets are looked for from the next millisecond on, since the strategy already answered the tick it went down on
         self._reached_ += timedelta(milliseconds=1)
         # The account's balance already includes the trades closed while down, which replay as updates, so they are taken out to avoid counting them twice

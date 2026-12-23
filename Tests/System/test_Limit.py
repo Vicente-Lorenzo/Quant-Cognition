@@ -144,13 +144,6 @@ def test_a_loss_taken_before_the_days_first_order_counts_as_the_days():
         assert _refuse_(each, _open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 22, 10)).startswith("Daily Loss")
         assert _refuse_(each, _open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 23, 10)) is None
 
-def test_a_snapshot_saved_before_the_last_balance_was_kept_is_still_read():
-    """A memory without the last balance restores the day, and the next day opens with the balance then seen."""
-    limit = LimitAPI({"DailyLoss": 3.0})
-    limit.recall({"Day": "2026-10-21", "Opening": 10000.0, "Start": 10000.0})
-    assert _refuse_(limit, _open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 21, 12)).startswith("Daily Loss")
-    assert _refuse_(limit, _open_(), 0, 9600.0, 9600.0, datetime(2026, 10, 22, 12)) is None
-
 @pytest.mark.parametrize("limits,under,over,reason", [
     ({"Exposure": 200.0}, {"Assets": ("EUR", "USD"), "Exposure": 5000.0}, {"Assets": ("EUR", "USD"), "Exposure": 5001.0}, "Exposure USD 200.01% above 200%"),
     ({"Margin": 40.0}, {"Margin": 1000.0}, {"Margin": 1001.0}, "Margin 40.01% above 40%"),
@@ -185,15 +178,12 @@ def test_requests_count_over_the_last_minute():
     assert LimitAPI({"Positions": 1}).full(start) is None
 
 def test_the_requests_of_the_last_minute_outlive_a_restart():
-    """A run that keeps falling and coming back sends no more in a minute than one that stays up; a state saved before they were kept has none."""
+    """A run that keeps falling and coming back sends no more in a minute than one that stays up."""
     limit, restarted, start = LimitAPI({"Requests": 2}), LimitAPI({"Requests": 2}), datetime(2026, 10, 21, 12, 0, 50)
     for seconds in (0, 20): limit.count(start + timedelta(seconds=seconds))
     memory = json.loads(json.dumps(limit.memory()))
     restarted.recall(memory)
     assert restarted.full(start + timedelta(seconds=59)) == "Requests 2 at 2 a minute" and restarted.full(start + timedelta(seconds=60)) is None
-    del memory["Sent"]
-    restarted.recall(memory)
-    assert restarted.full(start + timedelta(seconds=59)) is None
 
 def test_a_loss_limit_tells_the_equity_it_acts_at_and_when_its_day_ends():
     """The highest loss limit not yet reached is the one to watch, and the day ends at the midnight of its zone."""

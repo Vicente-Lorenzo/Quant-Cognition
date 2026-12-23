@@ -147,23 +147,6 @@ def test_a_saved_weight_gives_way_to_a_new_one_in_the_file(quant):
         system._mandate_weights_, mandate.Weight, mandate.Suspended = (given,), given, None
         system.restore(state, book=False)
         assert (mandate.Weight, mandate.Suspended) == (weight, "Weak")
-    del state["Mandates"][0]["Weight"], state["Mandates"][0]["Suspended"]
-    mandate.Weight, mandate.Suspended = 2.0, None
-    system.restore(state, book=False)
-    assert (mandate.Weight, mandate.Suspended) == (2.0, None)
-
-def test_a_state_saved_before_mandates_had_names_goes_back_by_product(quant):
-    """An earlier snapshot knows a mandate by its product and lacks its limits, its balance and what the portfolio remembers, which then stay as they are."""
-    mandates = {"EURUSD": ("EURUSD", "H1", ("2 Buy 1000",)), "USDJPY": ("USDJPY", "H1", ("2 Sell 2000",))}
-    system = _run_(quant, mandates, [0.5, 2.0], {"Portfolio": ["Steering"], "Plan": ["4 USDJPY Suspend Weak"]})
-    state = system._saved_state_()
-    for key in ("PortfolioMemory", "PortfolioBars"): del state[key]
-    for record in state["Mandates"]:
-        for key in ("Mandate", "Limits", "Balance"): del record[key]
-    state["Mandates"].reverse()
-    for mandate in system.mandates: mandate.Suspended = None
-    system.restore(state, book=False)
-    assert [(mandate.Name, mandate.Weight, mandate.Suspended) for mandate in system.mandates] == [("EURUSD", 0.5, None), ("USDJPY", 2.0, "Weak")] and system.portfolio._bars_ > 4
 
 def test_only_a_portfolio_that_remembers_something_shows_in_the_fingerprint(quant):
     """The fingerprint of a run with the plain portfolio stays what it was, so the snapshots of the runs that are up today still fit."""
