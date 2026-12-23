@@ -53,6 +53,11 @@ class MandateAPI:
     Stopped: bool = False
 
     @property
+    def Assets(self) -> tuple[str, str]:
+        """The two assets of its product, the base first."""
+        return self.Security.Ticker.BaseAsset, self.Security.Ticker.QuoteAsset
+
+    @property
     def Halt(self) -> Union[str, None]:
         """Why it may open nothing for now, because of a person or of the portfolio; `None` while it may."""
         return "By a Person" if self.Stopped else self.Suspended

@@ -13,6 +13,7 @@ from typing import Any, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from Library.Book.Account import AccountType
+from Library.System.News import NewsAPI
 from Library.Utility.Math import EPSILON
 from Library.Utility.Parameter import Parameter
 
@@ -67,6 +68,7 @@ class LimitAPI:
     - `Spread` in pips and `Age` in seconds: the widest and the oldest quote an order may be decided on, the last one the run has seen, and leave on, which the broker side checks.
     - `Requests`: the most a minute may hold. Changes stop too; exits count but always go.
     - `RoundsPerInstant`: how often what was answered may be answered again within one instant, orders and messages alike; the account's only, and kept by `SystemAPI._decide_`.
+    - `News`: the smallest impact and the minutes before and after a release of it (`NewsAPI`, kept in the attribute of that name). In between nothing new opens on a product of its currency, the orders waiting are cancelled and, with `Close`, what is held closes; the account's only.
     - `DailyLoss` and `TotalLoss`: a percent of the day's opening balance and of the starting one. Reached, nothing new opens and, with `Close`, everything held closes.
 
     It follows the balance (`track`) and the equity (`breach`), and remembers the day and
@@ -90,12 +92,13 @@ class LimitAPI:
         self._age_: Union[float, None] = limits.get("Age")
         self._requests_: Union[int, None] = limits.get("Requests")
         self._rounds_: Union[int, None] = limits.get("RoundsPerInstant")
+        self.News: Union[NewsAPI, None] = NewsAPI(limits["News"]) if limits.get("News") else None
         self._sent_: deque = deque()
         self._given_: Union[float, None] = limits.get("StartBalance")
         self._start_: Union[float, None] = self._given_
         self._zone_ = ZoneInfo(limits.get("Zone") or "UTC")
         self._measuring_: bool = any(limit is not None for limit in (self._exposure_, self._margin_, self._spread_, self._age_))
-        self._active_: bool = self._measuring_ or any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_, self._requests_))
+        self._active_: bool = self._measuring_ or self.News is not None or any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_, self._requests_))
         self._day_: Union[date, None] = None
         self._opening_: Union[float, None] = None
         self._balance_: Union[float, None] = None
@@ -198,7 +201,7 @@ class LimitAPI:
 
     @staticmethod
     def _entries_() -> tuple:
-        """Lists every setting as its key in the parameter file, its flag and its type; a `list` is a loss limit (`_loss_`)."""
+        """Lists every setting as its key in the parameter file, its flag and its type; a `list` is one of several words (`_listed_`)."""
         return (("Volume", "--max-volume", float),
                 ("Positions", "--max-positions", int),
                 ("Exposure", "--max-exposure", float),
@@ -207,10 +210,28 @@ class LimitAPI:
                 ("Age", "--max-age", float),
                 ("Requests", "--max-requests", int),
                 ("RoundsPerInstant", "--max-rounds", int),
+                ("News", "--news", list),
                 ("DailyLoss", "--daily-loss", list),
                 ("TotalLoss", "--total-loss", list),
                 ("StartBalance", "--start-balance", float),
                 ("Zone", "--zone", str))
+
+    @classmethod
+    def _listed_(cls, key: str, value: Any) -> Union[float, list]:
+        """Reads a setting of several words.
+
+        Args:
+            key: Its key.
+            value: What was given for it.
+
+        Returns:
+            The setting as the constructor reads it.
+        """
+        match key:
+            case "News": return NewsAPI.read(value)
+            case _:
+                percent, closes = cls._loss_(key, value)
+                return [percent, "Close"] if closes else percent
 
     @classmethod
     def declare(cls, parser: ArgumentParser) -> None:
@@ -229,7 +250,7 @@ class LimitAPI:
 
         Args:
             settings: The parsed flags, any of which may be absent.
-            section: The `LimitManagement` section of the parameter file, each value alone or as a list's first element; a loss limit's list may add `Close`.
+            section: The `LimitManagement` section of the parameter file, each value alone or as a list's first element; the list of a loss limit may add `Close`, and `News` is a list of its own.
 
         Returns:
             The limits given, keyed as the constructor reads them; a flag wins over the file.
@@ -246,9 +267,7 @@ class LimitAPI:
             if value is None: value = given.get(key)
             if isinstance(value, (list, tuple)) and not value: value = None
             if value is None: continue
-            if kind is list:
-                percent, closes = cls._loss_(key, value)
-                limits[key] = [percent, "Close"] if closes else percent
+            if kind is list: limits[key] = cls._listed_(key, value)
             else: limits[key] = cls._read_(key, kind, value[0] if isinstance(value, (list, tuple)) else value)
         return limits
 

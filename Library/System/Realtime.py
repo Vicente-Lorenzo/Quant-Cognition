@@ -195,6 +195,7 @@ class RealtimeAPI(SystemAPI):
         self._paused_: bool = False
         self._announced_: bool = False
         self._checked_: float = 0.0
+        self._looked_: float = time.monotonic()
         self._notification_: Union[NotificationAPI, None] = None
         self._unsaved_: bool = False
         self._uids_: deque = deque()
@@ -1703,7 +1704,16 @@ class RealtimeAPI(SystemAPI):
             actions: The actions the machines produced.
         """
         if self._task_ is not None and self._acting_(): self._refresh_()
+        if self._limit_.News is not None and self._acting_(): self._look_again_()
         return super()._judge_(engine, actions)
+
+    def _look_again_(self) -> None:
+        """Reads the calendar again at most every fifteen minutes, since a release may move or be added; while it cannot be read, what was known stays."""
+        now = time.monotonic()
+        if now - self._looked_ < 900.0: return
+        self._looked_ = now
+        try: self._look_ahead_()
+        except Exception as error: self._log_.warning(lambda error=error: f"Limit News: Not Refreshed · {error}")
 
     def _waited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Returns what was wanted while the run was down and is still to be sent, once it is sent again.

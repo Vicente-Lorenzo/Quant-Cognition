@@ -1938,6 +1938,10 @@ class BacktestingAPI(SystemAPI):
         self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self._free_():.2f}")
         self._enqueue_(UpdateID.Denied, action.ActionID, reason)
 
+    def _extent_(self) -> tuple[datetime, datetime]:
+        """Returns the first and the last moment of the run."""
+        return self._start_, self._stop_
+
     def _now_(self) -> datetime:
         """Returns the time the run has reached: that of its last tick or of the last bar only the portfolio reads, or its start before the first one."""
         tick = (self._executors_[self._running_] if self._executors_ else self)._tick_
@@ -2574,7 +2578,7 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
 
     def _expiry_(self) -> Union[int, None]:
-        """Returns the first instant that must be walked whatever the prices do: the earliest expiration among the pending orders or, with positions open, the end of the day of a daily loss; `None` without either."""
+        """Returns the first instant that must be walked whatever the prices do: the earliest expiration among the pending orders or, with something held or waiting, the end of the day of a daily loss or the start of a news window; `None` without either."""
         instants = []
         for order in self._orders_.values():
             since = 0
@@ -2583,7 +2587,7 @@ class BacktestingAPI(SystemAPI):
                 if former is not None and former.ExpirationTimestamp is not None and datetime_to_epoch(former.ExpirationTimestamp.DateTime) < until: instants.append(datetime_to_epoch(former.ExpirationTimestamp.DateTime))
                 since = until
             if order.ExpirationTimestamp is not None: instants.append(max(datetime_to_epoch(order.ExpirationTimestamp.DateTime), since))
-        if self._positions_: instants += [max(until, self._entered_[0]) for _, until in self._equity_below_.values() if until is not None]
+        if self._positions_ or self._orders_: instants += [max(until, self._entered_[0]) for _, until in self._equity_below_.values() if until is not None]
         if self._openings_: instants.append(self._openings_[0][0])
         return min(instants, default=None)
 

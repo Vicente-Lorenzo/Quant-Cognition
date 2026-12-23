@@ -229,6 +229,8 @@ SCENARIOS = {
     "limit of spread": (tuple(f"{bar} Buy 10000" for bar in range(2, 24)), {"limits": {"Spread": [0.05]}}),
     "limit of age": (("10 Buy 10000", "21 Buy 10000", "22 Buy 10000"), {"start": "2023-01-06", "stop": "2023-01-10", "limits": {"Age": [3600.0]}}),
     "limit of requests": (("2 Buy 10000", "2 Buy 10000", "2 Buy 10000", "3 StopLoss P1 50", "3 StopLoss P2 50", "3 StopLoss P1 60", "3 Close P1", "3 Close P2"), {"limits": {"Requests": [2]}}),
+    "limit of news": (("80 Buy 20000 Stop 200", "81 BuyLimit 10000 300", "81 SellStop 10000 300", "85 Buy 10000", "85 Decrease P1 10000", "86 Buy 10000", "87 Buy 10000"), {"ticker": "EURUSD,GBPUSD", "limits": {"News": ["High", 40, 45]}}),
+    "news that closes": (("60 Buy 20000 Stop 200", "61 BuyLimit 10000 300", "80 Sell 10000", "86 Buy 10000", "100 BuyStop 10000 300"), {"ticker": "EURUSD,GBPUSD", "strategy": _replying_(ClosedBuyPosition="Buy 5000", Denied="Sell 5000"), "limits": {"News": ["Medium", 17, 12, "Close"], "DailyLoss": [2.0], "Zone": ["Asia/Kolkata"]}}),
     "daily loss": (("2 Sell 100000", "30 Buy 10000", "30 Close P1", "60 Buy 10000"), {"limits": {"DailyLoss": [2.0], "Zone": ["Europe/Prague"]}}),
     "total loss": (("2 Sell 100000", "60 Buy 10000", "60 Close P1", "80 Buy 10000"), {"limits": {"TotalLoss": [2.0], "StartBalance": [9900.0]}}),
     "total loss that closes": (("2 Sell 100000", "3 Buy 10000 Stop 200", "4 BuyLimit 10000 300", "5 SellStop 10000 300", "80 Buy 10000"), {"limits": {"TotalLoss": [2.0, "Close"]}}),
@@ -403,11 +405,13 @@ def _random_(seed: int) -> tuple:
     limits = {"Positions": source.randint(1, 4), "Exposure": source.choice([150.0, 400.0, 900.0]), "Margin": source.choice([5.0, 15.0, 40.0]), "TotalLoss": source.choice([1.0, 3.0]), "DailyLoss": source.choice([0.5, 2.0])}
     steps = tuple(f"{bar} {_order_(source, True)}" for bar in sorted(source.randint(1, 60) for _ in range(source.randint(2, 9))))
     closing = source.random() < 0.5
-    return steps, {
+    drawn = {
         "strategy": _replying_(**{event: _order_(source, False) for event in source.sample(events, source.randint(0, 4))}),
         "limits": {name: [limit, "Close"] if closing and name.endswith("Loss") else [limit] for name, limit in limits.items() if source.random() < 0.35},
         "ticker": source.choice(["EURUSD", "USDJPY", "EURUSD,USDJPY", "EURUSD,GBPUSD"]),
         "account": (source.choice(["USD", "EUR"]), 10000.0, 30.0, None, source.choice(["Hedged", "Netted"]))}
+    if source.random() < 0.4: drawn["limits"]["News"] = [source.choice(["Low", "Medium", "High"]), source.choice([0, 7, 45]), source.choice([1, 20, 90]), source.choice(["Stop", "Close"])]
+    return steps, drawn
 
 @pytest.mark.parametrize("seed", range(20))
 def test_both_engines_give_the_same_answers_to_a_random_script(monkeypatch, seed):
