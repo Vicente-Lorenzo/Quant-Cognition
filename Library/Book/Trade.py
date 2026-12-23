@@ -108,6 +108,7 @@ class TradeAPI(PositionAPI):
                       exit_price: Union[float, PriceAPI, None],
                       gross_pnl: Union[float, PnLAPI, None],
                       spread_pnl: Union[float, PnLAPI, None],
+                      slippage_pnl: Union[float, PnLAPI, None],
                       commission_pnl: Union[float, PnLAPI, None],
                       swap_pnl: Union[float, PnLAPI, None],
                       net_pnl: Union[float, PnLAPI, None],
@@ -141,6 +142,7 @@ class TradeAPI(PositionAPI):
             exit_price: The exit price, as a number or a price.
             gross_pnl: The gross P&L, as a number or a P&L.
             spread_pnl: The spread P&L, as a number or a P&L.
+            slippage_pnl: The slippage P&L, as a number or a P&L.
             commission_pnl: The commission P&L, as a number or a P&L.
             swap_pnl: The swap P&L, as a number or a P&L.
             net_pnl: The net P&L, as a number or a P&L.
@@ -179,6 +181,7 @@ class TradeAPI(PositionAPI):
                               exit_price=exit_price,
                               gross_pnl=gross_pnl,
                               spread_pnl=spread_pnl,
+                              slippage_pnl=slippage_pnl,
                               commission_pnl=commission_pnl,
                               swap_pnl=swap_pnl,
                               net_pnl=net_pnl)

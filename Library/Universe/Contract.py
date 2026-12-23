@@ -30,6 +30,15 @@ class SpreadType(EnumerationAPI):
     Accurate = 4
     Off = 5
 
+class SlippageType(EnumerationAPI):
+    """How the slippage of a deal is modeled."""
+
+    Points = 0
+    Percentage = 1
+    Random = 2
+    Impact = 3
+    Off = 4
+
 class CommissionType(EnumerationAPI):
     """How a commission is modeled."""
 

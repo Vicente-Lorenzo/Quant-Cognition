@@ -18,7 +18,7 @@ from Library.Book.Trade import TradeAPI
 from Library.Database.Dataframe import np
 from Library.Protocol.Action import OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.System.Backtesting import BacktestingAPI
-from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
+from Library.System.Cost import CommissionAPI, SlippageAPI, SpreadAPI, SwapAPI
 from Library.System.Limit import LimitAPI
 from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SwapType
 from Library.Universe.Security import SecurityAPI
@@ -104,6 +104,7 @@ def _engine_(commission=(CommissionType.Points, 3.5)):
     engine = object.__new__(BacktestingAPI)
     engine._contract_ = _Contract_()
     engine._spread_cost_, engine._commission_cost_, engine._swap_cost_ = SpreadAPI(), CommissionAPI(*commission), SwapAPI(SwapType.Points, 0.0, 0.0)
+    engine._slippage_cost_, engine._modeled_ = SlippageAPI(), False
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
     engine._digits_, engine._account_digits_ = 5, 2
     engine._positions_, engine._lots_, engine._orders_, engine._relative_, engine._trailing_ = {}, {}, {}, {}, {}

@@ -76,6 +76,7 @@ MetricGroups = [
     [
         GROSSPNLVALUE,
         SPREADSPNLVALUE,
+        SLIPPAGESPNLVALUE,
         COMMISSIONSPNLVALUE,
         SWAPSPNLVALUE,
         NETPNLVALUE,
@@ -173,6 +174,7 @@ PositionView = {
     str(PositionAPI.ID.RiskAdjustedReturn): pl.Float64(),
     str(PositionAPI.ID.GrossPnL): pl.Float64(),
     str(PositionAPI.ID.SpreadPnL): pl.Float64(),
+    str(PositionAPI.ID.SlippagePnL): pl.Float64(),
     str(PositionAPI.ID.CommissionPnL): pl.Float64(),
     str(PositionAPI.ID.SwapPnL): pl.Float64(),
     str(PositionAPI.ID.NetPnL): pl.Float64()
@@ -199,6 +201,7 @@ TradeView = {
     str(TradeAPI.ID.RiskAdjustedReturn): pl.Float64(),
     str(TradeAPI.ID.GrossPnL): pl.Float64(),
     str(TradeAPI.ID.SpreadPnL): pl.Float64(),
+    str(TradeAPI.ID.SlippagePnL): pl.Float64(),
     str(TradeAPI.ID.CommissionPnL): pl.Float64(),
     str(TradeAPI.ID.SwapPnL): pl.Float64(),
     str(TradeAPI.ID.NetPnL): pl.Float64()
@@ -225,10 +228,14 @@ DealView = {
     str(TradeAPI.ID.RiskAdjustedReturn): pl.Float64(),
     str(TradeAPI.ID.GrossPnL): pl.Float64(),
     str(TradeAPI.ID.SpreadPnL): pl.Float64(),
+    str(TradeAPI.ID.SlippagePnL): pl.Float64(),
     str(TradeAPI.ID.CommissionPnL): pl.Float64(),
     str(TradeAPI.ID.SwapPnL): pl.Float64(),
     str(TradeAPI.ID.NetPnL): pl.Float64()
 }
+
+# The columns a view shows only when a row has a value, as no run has to model them
+ModeledColumns = frozenset({str(TradeAPI.ID.SlippagePnL)})
 
 # The columns that carry each unit: the account currency, the quote currency and the base asset
 AccountColumns = frozenset({
@@ -237,6 +244,7 @@ AccountColumns = frozenset({
     str(TradeAPI.ID.ExitBalance),
     str(TradeAPI.ID.GrossPnL),
     str(TradeAPI.ID.SpreadPnL),
+    str(TradeAPI.ID.SlippagePnL),
     str(TradeAPI.ID.CommissionPnL),
     str(TradeAPI.ID.SwapPnL),
     str(TradeAPI.ID.NetPnL),
@@ -330,9 +338,19 @@ def unitize(report: pl.DataFrame, currency: Union[str, None] = None) -> pl.DataF
     units = pl.DataFrame({UNIT_LABEL: [metric_unit(label, currency) for label in report[STATISTICS_METRICS_LABEL]]})
     return pl.concat([report.select(STATISTICS_METRICS_LABEL), units, report.drop(STATISTICS_METRICS_LABEL)], how="horizontal_extend")
 
+def carries(df: pl.DataFrame, column: str) -> bool:
+    """
+    Tells whether any row of a table has a value in a column.
+
+    Args:
+        df: The table.
+        column: The column, which the table may lack.
+    """
+    return column in df.columns and df[column].null_count() < df.height
+
 def reporting_view(df: pl.DataFrame, schema: dict) -> pl.DataFrame:
     """
-    Selects the columns of a view in the view's order, ignoring those the table lacks.
+    Selects the columns of a view in the view's order, ignoring those the table lacks and the modeled ones it has no value of.
 
     Args:
         df: The table.
@@ -341,8 +359,8 @@ def reporting_view(df: pl.DataFrame, schema: dict) -> pl.DataFrame:
     Returns:
         The selection, or an empty table with the schema when there are no rows.
     """
-    if df.is_empty(): return pl.DataFrame(schema=schema)
-    return df.select([col for col in schema if col in df.columns])
+    if df.is_empty(): return pl.DataFrame(schema={col: kind for col, kind in schema.items() if col not in ModeledColumns})
+    return df.select([col for col in schema if col in df.columns and (col not in ModeledColumns or carries(df, col))])
 
 def order_view(df: pl.DataFrame) -> pl.DataFrame:
     """Returns the orders in the reporting view."""
@@ -420,6 +438,7 @@ def aggregate_items(df: pl.DataFrame) -> pl.DataFrame:
         _take_(str(PositionAPI.ID.EntryBalance), lambda x: x.first()),
         _take_(str(PositionAPI.ID.MidBalance), lambda x: x.last()),
     ]
+    agg_exprs.extend(pl.col(col).sum() for col in sorted(ModeledColumns) if carries(df, col))
     exit_ts = str(TradeAPI.ID.ExitTimestamp)
     if exit_ts in df.columns:
         agg_exprs.extend([
@@ -575,6 +594,7 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
     net_pnl = str(PositionAPI.ID.NetPnL)
     gross_pnl_col = str(PositionAPI.ID.GrossPnL)
     spread_pnl_col = str(PositionAPI.ID.SpreadPnL)
+    slippage_pnl_col = str(PositionAPI.ID.SlippagePnL)
     commission_pnl_col = str(PositionAPI.ID.CommissionPnL)
     swap_pnl_col = str(PositionAPI.ID.SwapPnL)
 
@@ -598,6 +618,7 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
 
     gross_pnl = calculate_sum(df, gross_pnl_col)
     spread_pnl = calculate_sum(df, spread_pnl_col)
+    slippage_pnl = calculate_sum(df, slippage_pnl_col)
     comm_pnl = calculate_sum(df, commission_pnl_col)
     swap_pnl = calculate_sum(df, swap_pnl_col)
     win_pnl = calculate_sum(win_df, net_pnl)
@@ -670,6 +691,7 @@ def independent_metrics(initial_balance: float, start: date, stop: date, df: pl.
 
         GROSSPNLVALUE: gross_pnl,
         SPREADSPNLVALUE: spread_pnl,
+        SLIPPAGESPNLVALUE: slippage_pnl,
         COMMISSIONSPNLVALUE: comm_pnl,
         SWAPSPNLVALUE: swap_pnl,
         NETPNLVALUE: total_pnl,
@@ -799,7 +821,7 @@ def _balance_(account: Union[AccountAPI, None], curves: tuple = MISSING) -> floa
 
 def _report_(initial_balance: float, start: date, stop: date, individual: pl.DataFrame, aggregated: pl.DataFrame, columns: tuple, curves: tuple = MISSING) -> pl.DataFrame:
     """
-    Builds the report with the metrics of the individual and the aggregated trades.
+    Builds the report with the metrics of the individual and the aggregated trades. The slippage has a row only when the trades carry one.
 
     Args:
         initial_balance: The initial balance.
@@ -813,7 +835,8 @@ def _report_(initial_balance: float, start: date, stop: date, individual: pl.Dat
     ind_df = dependent_metrics(initial_balance, start, stop, individual, *columns[:3], curves)
     agg_df = dependent_metrics(initial_balance, start, stop, aggregated, *columns[3:], curves)
     labels_df = pl.DataFrame({STATISTICS_METRICS_LABEL: Metrics})
-    return pl.concat([labels_df, ind_df, agg_df], how="horizontal_extend")
+    report = pl.concat([labels_df, ind_df, agg_df], how="horizontal_extend")
+    return report if carries(individual, str(PositionAPI.ID.SlippagePnL)) else report.filter(pl.col(STATISTICS_METRICS_LABEL) != SLIPPAGESPNLVALUE)
 
 def generate_realized_report(trades_df: pl.DataFrame, account: AccountAPI, start: date, stop: date) -> pl.DataFrame:
     """
@@ -940,7 +963,8 @@ def generate_mandate_report(mandates: dict, total: pl.DataFrame, track: list, re
     def _figures_(net: pl.DataFrame) -> dict:
         """Reads the figures of a net report that the comparison shows."""
         metrics = dict(zip(net[STATISTICS_METRICS_LABEL], net[NET_TOTAL_AGGREGATED]))
-        return {label: metrics.get(label) for label in (TOTALTRADESVALUE, NETPNLVALUE, NETRETURNPERC, MAXEQUITYDRAWDOWNPERC, SPREADSPNLVALUE, COMMISSIONSPNLVALUE, SWAPSPNLVALUE)}
+        return {label: metrics.get(label, 0.0) for label in (TOTALTRADESVALUE, NETPNLVALUE, NETRETURNPERC, MAXEQUITYDRAWDOWNPERC, SPREADSPNLVALUE, *slippage, COMMISSIONSPNLVALUE, SWAPSPNLVALUE)}
+    slippage = (SLIPPAGESPNLVALUE,) if SLIPPAGESPNLVALUE in total[STATISTICS_METRICS_LABEL] else ()
     account, against = _figures_(total), opposed_volumes({name: (product, spans) for name, (product, _, _, spans) in mandates.items()})
     spine, whole = [stamp for stamp, _ in track], np.array(daily_series([stamp for stamp, _ in track], [value for _, value in track]))
     rows = []

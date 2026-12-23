@@ -87,7 +87,8 @@ class PositionAPI(DatapointAPI):
         MaxEquityRunupPnL: The best P&L while open.
         ExitPrice: The latest or closing price.
         GrossPnL: The P&L before costs.
-        SpreadPnL: The cost of the spread.
+        SpreadPnL: The cost of the spread, already inside the gross P&L.
+        SlippagePnL: What the deals lost between the prices asked and the prices got, already inside the gross P&L; only a run that models it has one, and it is not stored.
         CommissionPnL: The commission.
         SwapPnL: The swap.
         NetPnL: The P&L after costs.
@@ -123,6 +124,7 @@ class PositionAPI(DatapointAPI):
     ExitPrice: InitVar[Union[float, PriceAPI, None]] = field(default=MISSING)
     GrossPnL: InitVar[Union[float, PnLAPI, None]] = field(default=MISSING)
     SpreadPnL: InitVar[Union[float, PnLAPI, None]] = field(default=MISSING)
+    SlippagePnL: InitVar[Union[float, PnLAPI, None]] = field(default=MISSING)
     CommissionPnL: InitVar[Union[float, PnLAPI, None]] = field(default=MISSING)
     SwapPnL: InitVar[Union[float, PnLAPI, None]] = field(default=MISSING)
     NetPnL: InitVar[Union[float, PnLAPI, None]] = field(default=MISSING)
@@ -152,6 +154,7 @@ class PositionAPI(DatapointAPI):
     _exit_price_: Union[PriceAPI, None] = field(default=None, init=False, repr=False)
     _gross_pnl_: Union[PnLAPI, None] = field(default=None, init=False, repr=False)
     _spread_pnl_: Union[PnLAPI, None] = field(default=None, init=False, repr=False)
+    _slippage_pnl_: Union[PnLAPI, None] = field(default=None, init=False, repr=False)
     _commission_pnl_: Union[PnLAPI, None] = field(default=None, init=False, repr=False)
     _swap_pnl_: Union[PnLAPI, None] = field(default=None, init=False, repr=False)
     _net_pnl_: Union[PnLAPI, None] = field(default=None, init=False, repr=False)
@@ -221,6 +224,7 @@ class PositionAPI(DatapointAPI):
                       exit_price: Union[float, PriceAPI, None],
                       gross_pnl: Union[float, PnLAPI, None],
                       spread_pnl: Union[float, PnLAPI, None],
+                      slippage_pnl: Union[float, PnLAPI, None],
                       commission_pnl: Union[float, PnLAPI, None],
                       swap_pnl: Union[float, PnLAPI, None],
                       net_pnl: Union[float, PnLAPI, None]) -> None:
@@ -251,6 +255,7 @@ class PositionAPI(DatapointAPI):
             exit_price: The exit price, as a number or a price.
             gross_pnl: The gross P&L, as a number or a P&L.
             spread_pnl: The spread P&L, as a number or a P&L.
+            slippage_pnl: The slippage P&L, as a number or a P&L.
             commission_pnl: The commission P&L, as a number or a P&L.
             swap_pnl: The swap P&L, as a number or a P&L.
             net_pnl: The net P&L, as a number or a P&L.
@@ -276,6 +281,7 @@ class PositionAPI(DatapointAPI):
         exit_price = coerce(exit_price)
         gross_pnl = coerce(gross_pnl)
         spread_pnl = coerce(spread_pnl)
+        slippage_pnl = coerce(slippage_pnl)
         commission_pnl = coerce(commission_pnl)
         swap_pnl = coerce(swap_pnl)
         net_pnl = coerce(net_pnl)
@@ -303,6 +309,7 @@ class PositionAPI(DatapointAPI):
         self._exit_price_ = PriceAPI.make(exit_price, ep, contract)
         self._gross_pnl_ = self._make_pnl_(gross_pnl, reference=eb)
         self._spread_pnl_ = self._make_pnl_(spread_pnl, reference=eb)
+        self._slippage_pnl_ = self._make_pnl_(slippage_pnl, reference=eb)
         self._commission_pnl_ = self._make_pnl_(commission_pnl, reference=eb)
         self._swap_pnl_ = self._make_pnl_(swap_pnl, reference=eb)
         self._net_pnl_ = self._make_pnl_(net_pnl, reference=eb)
@@ -422,7 +429,7 @@ class PositionAPI(DatapointAPI):
     def EntryBalance(self, val: Union[float, None]) -> None:
         """Sets the entry balance."""
         self._entry_balance_ = val
-        for backing in (self._stop_loss_pnl_, self._take_profit_pnl_, self._max_equity_drawdown_pnl_, self._max_equity_runup_pnl_, self._gross_pnl_, self._spread_pnl_, self._commission_pnl_, self._swap_pnl_, self._net_pnl_):
+        for backing in (self._stop_loss_pnl_, self._take_profit_pnl_, self._max_equity_drawdown_pnl_, self._max_equity_runup_pnl_, self._gross_pnl_, self._spread_pnl_, self._slippage_pnl_, self._commission_pnl_, self._swap_pnl_, self._net_pnl_):
             if backing: backing.Reference = val
 
     @property
@@ -558,6 +565,16 @@ class PositionAPI(DatapointAPI):
     def SpreadPips(self) -> Union[float, None]:
         """Returns the spread P&L in pips."""
         return self._per_unit_(self.SpreadPnL, "PipSize")
+
+    @property
+    @overridefield
+    def SlippagePnL(self) -> Union[PnLAPI, None]:
+        """Returns the slippage P&L; `None` when the run models none."""
+        return self._slippage_pnl_
+    @SlippagePnL.setter
+    def SlippagePnL(self, val: Union[float, PnLAPI, None]) -> None:
+        """Sets the slippage P&L from a number or a P&L."""
+        self._slippage_pnl_ = self._assign_pnl_(self._slippage_pnl_, val)
 
     @property
     @overridefield

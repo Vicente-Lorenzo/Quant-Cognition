@@ -1,13 +1,15 @@
-"""The costs a backtest charges: `SpreadAPI`, `CommissionAPI` and `SwapAPI`, one class for each.
+"""The costs a backtest charges: `SpreadAPI`, `SlippageAPI`, `CommissionAPI` and `SwapAPI`, one class for each.
 
 Each computes its cost by the type the run chose, from the contract it is given. A new model is a subclass that answers the same
 questions, handed to the engine in place of the type and its numbers.
 """
+import math
+
 from random import Random
 from typing import Union
 
 from Library.Database.Dataframe import np
-from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SpreadType, SwapType
+from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SlippageType, SpreadType, SwapType
 from Library.Utility.Typing import MISSING, Missing
 
 class SpreadAPI:
@@ -65,6 +67,41 @@ class SpreadAPI:
             case SpreadType.Off: highest = lowest = bid
             case _: highest = lowest = ask
         return bid, lowest, highest
+
+class SlippageAPI:
+    """The slippage of a run: how much worse than its quote a deal is priced. It always costs."""
+
+    def __init__(self, type: SlippageType = SlippageType.Off, value: Union[float, Missing, None] = MISSING, seed: Union[int, Missing, None] = None) -> None:
+        """Keeps the type and its numbers.
+
+        Args:
+            type: How the slippage is modeled.
+            value: The points or the percentage of the type; for `Impact`, the points one lot costs, which grow with the square root of the lots.
+            seed: The seed of a random slippage; without one every run draws differently.
+        """
+        self._type_, self._value_ = type, value or 0.0
+        self._seed_: int = seed if isinstance(seed, int) else Random().getrandbits(63)
+
+    @property
+    def Off(self) -> bool:
+        """True when a deal gets the price of its quote."""
+        return self._type_ == SlippageType.Off
+
+    def amount(self, contract: ContractAPI, volume: float, price: float, stamp: int) -> float:
+        """Computes the slippage of a deal, in price.
+
+        Args:
+            contract: The contract's terms.
+            volume: The deal's volume in units.
+            price: The price of the quote.
+            stamp: The deal's moment, which with the seed and the volume decides a random slippage.
+        """
+        match self._type_:
+            case SlippageType.Points: return self._value_ * contract.PointSize
+            case SlippageType.Percentage: return self._value_ / 100.0 * price
+            case SlippageType.Random: return Random(hash((self._seed_, stamp, volume))).random() * self._value_ * contract.PointSize
+            case SlippageType.Impact: return self._value_ * math.sqrt(contract.lots(volume)) * contract.PointSize
+            case _: return 0.0
 
 class CommissionAPI:
     """The commission of a run, charged on every deal."""

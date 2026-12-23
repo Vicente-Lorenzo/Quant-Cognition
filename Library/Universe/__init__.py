@@ -15,6 +15,7 @@ from Library.Universe.Timeframe import (
 )
 from Library.Universe.Contract import (
     ContractAPI,
+    SlippageType,
     SpreadType,
     CommissionType,
     CommissionMode,
@@ -40,6 +41,7 @@ __all__ = [
     "Timeframe",
     "TimeframeAPI",
     "ContractAPI",
+    "SlippageType",
     "SpreadType",
     "CommissionType",
     "CommissionMode",

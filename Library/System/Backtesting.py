@@ -43,7 +43,7 @@ from Library.Book.Position import PositionAPI, PositionType
 from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import ActionAPI, ActionID, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID, BarUpdateAPI, CompleteUpdateAPI, InitUpdateAPI
-from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Contract import CommissionType, SlippageType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime, parse_datetime
@@ -52,7 +52,7 @@ from Library.Utility.Memory import memory_to_string
 from Library.Utility.Progress import ProgressAPI
 from Library.Utility.Profiler import Timer, timer
 from Library.Utility.Typing import MISSING, Missing
-from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
+from Library.System.Cost import CommissionAPI, SlippageAPI, SpreadAPI, SwapAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode
 from Library.System.System import SystemAPI
 
@@ -119,6 +119,7 @@ class BacktestingAPI(SystemAPI):
                  spread: Union[tuple[SpreadType, Union[float, Missing, None]], SpreadAPI],
                  commission: Union[tuple[CommissionType, Union[float, Missing, None]], CommissionAPI],
                  swap: Union[tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]], SwapAPI],
+                 slippage: Union[tuple[SlippageType, Union[float, Missing, None]], SlippageAPI, Missing] = MISSING,
                  risk_free: float = 0.0,
                  benchmark: Union[str, list, None] = None,
                  report: bool = True,
@@ -151,6 +152,7 @@ class BacktestingAPI(SystemAPI):
             spread: The spread type, its value and optionally a seed for the `Random` type, or a model of its own.
             commission: The commission type and its value, or a model.
             swap: The swap type and the long and short values, or a model.
+            slippage: The slippage type, its value and optionally a seed for the `Random` type, or a model; none when missing.
             risk_free: The annual risk-free rate the ratios use.
             benchmark: The benchmark securities of the report.
             report: Whether to print the report.
@@ -195,6 +197,8 @@ class BacktestingAPI(SystemAPI):
         self._spread_cost_: SpreadAPI = spread if isinstance(spread, SpreadAPI) else SpreadAPI(*spread)
         self._commission_cost_: CommissionAPI = commission if isinstance(commission, CommissionAPI) else CommissionAPI(*commission)
         self._swap_cost_: SwapAPI = swap if isinstance(swap, SwapAPI) else SwapAPI(*swap)
+        self._slippage_cost_: SlippageAPI = slippage if isinstance(slippage, SlippageAPI) else SlippageAPI(*(slippage or ()))
+        self._modeled_: bool = not self._slippage_cost_.Off
 
         self._resolution_arg_: Union[str, TimeframeAPI, Missing, None] = resolution
         self._auto_: bool = False
@@ -1138,6 +1142,7 @@ class BacktestingAPI(SystemAPI):
             "spread": self._spread_cost_,
             "commission": self._commission_cost_,
             "swap": self._swap_cost_,
+            "slippage": self._slippage_cost_,
             "contract": self._security_.Contract.snapshot() if self._security_.Contract is not None else None,
             "risk_free": self._risk_free_,
         }
@@ -1262,6 +1267,64 @@ class BacktestingAPI(SystemAPI):
         """
         return self._effective_ask_bid_(tick.Ask.Price, tick.Bid.Price, tick.Timestamp.DateTime) if tick is self._raw_ else (tick.Ask.Price, tick.Bid.Price)
 
+    def _slipped_(self, direction: Direction, volume: float, ask: float, bid: float, timestamp: Union[int, datetime]) -> float:
+        """Prices a deal at a quote: a buy pays the ask and a sell gets the bid, made worse by the run's slippage.
+
+        Args:
+            direction: The side of the deal; a position is closed by one of the other side.
+            volume: The volume of the whole deal, whatever positions it ends up in.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+            timestamp: The deal's time.
+        """
+        sign, price = (1.0, ask) if direction == Direction.Buy else (-1.0, bid)
+        if self._slippage_cost_.Off: return price
+        return self._round_(price + sign * self._slippage_cost_.amount(self._contract_, volume, price, self._epoch_(timestamp)))
+
+    def _deal_(self, direction: Direction, volume: float, tick: TickAPI, asked: Union[float, Missing] = MISSING) -> tuple[float, float]:
+        """Prices a deal and measures what it lost.
+
+        Args:
+            direction: The side of the deal.
+            volume: The volume of the whole deal.
+            tick: The tick it is made at.
+            asked: The price it was wanted at; that of the tick when missing.
+
+        Returns:
+            The price, and by how much it is worse than the one asked, negative when it is better.
+        """
+        ask, bid = self._ask_bid_(tick)
+        price = self._slipped_(direction, volume, ask, bid, tick.Timestamp.DateTime)
+        return price, price - (asked or ask) if direction == Direction.Buy else (asked or bid) - price
+
+    def _closing_(self, position: PositionAPI, volume: float, tick: TickAPI, asked: Union[float, Missing] = MISSING) -> tuple[float, float]:
+        """Prices the deal that closes a volume of a position, as `_deal_` does.
+
+        Args:
+            position: The position.
+            volume: The volume closed.
+            tick: The tick it is made at.
+            asked: The price it was wanted at; that of the tick when missing.
+        """
+        return self._deal_(Direction.Sell if position.Direction == Direction.Buy else Direction.Buy, volume, tick, asked)
+
+    def _holds_(self, direction: Direction, volume: float, level: float, ask: float, bid: float, timestamp: Union[int, datetime]) -> bool:
+        """Tells whether a deal that may not be worse than a level still is not once its slippage is taken.
+
+        A walk of bars knows that the level was reached and not at which prices, so there it always is.
+
+        Args:
+            direction: The side of the deal.
+            volume: The volume of the deal.
+            level: The price of the target or of the limit order.
+            ask: The ask with the spread applied.
+            bid: The bid with the spread applied.
+            timestamp: The tick's time.
+        """
+        if self._slippage_cost_.Off or not self._walks_ticks_(): return True
+        price = self._slipped_(direction, volume, ask, bid, timestamp)
+        return price <= level + EPSILON if direction == Direction.Buy else price >= level - EPSILON
+
     def _charged_(self, tick: TickAPI) -> TickAPI:
         """Returns a tick with the run's spread, to price what is held.
 
@@ -1385,7 +1448,7 @@ class BacktestingAPI(SystemAPI):
         """
         return self._contract_.lots(volume)
 
-    def _build_position_(self, direction: Direction, position_type: PositionType, volume: float, tick: TickAPI, sl_price: Union[float, None], tp_price: Union[float, None]) -> PositionAPI:
+    def _build_position_(self, direction: Direction, position_type: PositionType, volume: float, tick: TickAPI, sl_price: Union[float, None], tp_price: Union[float, None], deal: Union[tuple[float, float], Missing] = MISSING) -> PositionAPI:
         """Builds a position as it opens, charged its spread and commission.
 
         Args:
@@ -1395,14 +1458,15 @@ class BacktestingAPI(SystemAPI):
             tick: The tick it opens on.
             sl_price: The stop loss price, if any.
             tp_price: The take profit price, if any.
+            deal: The price of the deal and what it lost, when the deal is larger than the position.
 
         Returns:
-            The position, with the spread as its first loss.
+            The position, with the spread and the slippage as its first loss.
         """
         ask, bid = self._ask_bid_(tick)
-        entry_price = ask if direction == Direction.Buy else bid
+        entry_price, lost = deal or self._deal_(direction, volume, tick)
         quote_conversion = self._conversions_(tick)[1]
-        gross = (bid - ask) * volume * quote_conversion
+        gross = (bid - entry_price if direction == Direction.Buy else entry_price - ask) * volume * quote_conversion
         commission = self._fee_(volume, tick)
         return PositionAPI(
             UID=self._next_pid_(),
@@ -1415,7 +1479,8 @@ class BacktestingAPI(SystemAPI):
             Volume=volume,
             Quantity=self._quantity_(volume),
             GrossPnL=gross,
-            SpreadPnL=gross,
+            SpreadPnL=(bid - ask) * volume * quote_conversion,
+            SlippagePnL=-lost * volume * quote_conversion if self._modeled_ else None,
             CommissionPnL=commission,
             SwapPnL=0.0,
             NetPnL=gross + commission,
@@ -1904,13 +1969,13 @@ class BacktestingAPI(SystemAPI):
             position: The position.
 
         Returns:
-            The lots, oldest first, each `[time, price, volume, commission, spread]`.
+            The lots, oldest first, each `[time, price, volume, commission, spread, slippage]`.
         """
         lots = self._lots_.get(position.UID)
-        if lots is None: lots = self._lots_[position.UID] = [[position.EntryTimestamp.DateTime, position.EntryPrice.Price, position.Volume, position.CommissionPnL.PnL if position.CommissionPnL else 0.0, position.SpreadPnL.PnL if position.SpreadPnL else 0.0]]
+        if lots is None: lots = self._lots_[position.UID] = [[position.EntryTimestamp.DateTime, position.EntryPrice.Price, position.Volume, position.CommissionPnL.PnL if position.CommissionPnL else 0.0, position.SpreadPnL.PnL if position.SpreadPnL else 0.0, position.SlippagePnL.PnL if position.SlippagePnL else 0.0]]
         return lots
 
-    def _consume_(self, position: PositionAPI, volume: float) -> tuple[datetime, float, float, float]:
+    def _consume_(self, position: PositionAPI, volume: float) -> tuple[datetime, float, float, float, float]:
         """Takes a volume from the oldest lots of a position, first in first out.
 
         Args:
@@ -1918,21 +1983,21 @@ class BacktestingAPI(SystemAPI):
             volume: The volume to take.
 
         Returns:
-            The first lot's opening time, the average entry price of the lots taken, and their commission and spread.
+            The first lot's opening time, the average entry price of the lots taken, and their commission, spread and slippage.
         """
-        lots, left, portions, commission, spread = self._lots_of_(position), volume, [], 0.0, 0.0
+        lots, left, portions, commission, spread, slippage = self._lots_of_(position), volume, [], 0.0, 0.0, 0.0
         while left > EPSILON and lots:
-            stamp, price, size, fee, paid = lots[0]
+            stamp, price, size, fee, paid, lost = lots[0]
             taken = min(size, left)
             portions.append((stamp, price, taken))
             share = quantize(fee * (taken / size), self._account_digits_) if taken < size - EPSILON else fee
-            commission, spread, left = commission + share, spread + paid * (taken / size), left - taken
-            if taken < size - EPSILON: lots[0] = [stamp, price, size - taken, quantize(fee - share, self._account_digits_), paid * ((size - taken) / size)]
+            commission, spread, slippage, left = commission + share, spread + paid * (taken / size), slippage + lost * (taken / size), left - taken
+            if taken < size - EPSILON: lots[0] = [stamp, price, size - taken, quantize(fee - share, self._account_digits_), paid * ((size - taken) / size), lost * ((size - taken) / size)]
             else: lots.pop(0)
         entry = portions[0][1] if len(portions) == 1 else sum(price * taken for _, price, taken in portions) / sum(taken for _, _, taken in portions)
-        return portions[0][0], entry, commission, spread
+        return portions[0][0], entry, commission, spread, slippage
 
-    def _build_trade_(self, position: PositionAPI, volume: float, tick: TickAPI, exit_price: float) -> TradeAPI:
+    def _build_trade_(self, position: PositionAPI, volume: float, tick: TickAPI, deal: tuple[float, float]) -> TradeAPI:
         """Builds the trade a close or reduction makes.
 
         The entry is the average of the lots consumed; the commission adds the closing fee and the conversion fee of the contract. The margin is the share of the volume closed.
@@ -1941,11 +2006,11 @@ class BacktestingAPI(SystemAPI):
             position: The position.
             volume: The volume closed.
             tick: The tick it closes on.
-            exit_price: The closing price.
+            deal: The closing price and what the deal lost.
         """
-        direction = position.Direction
+        direction, (exit_price, lost) = position.Direction, deal
         quote_conversion = self._conversions_(tick)[1]
-        opened, entry, commission, spread = self._consume_(position, volume)
+        opened, entry, commission, spread, slippage = self._consume_(position, volume)
         delta = (exit_price - entry) if direction == Direction.Buy else (entry - exit_price)
         gross = quantize(delta * volume * quote_conversion, self._account_digits_)
         ratio = volume / position.Volume if position.Volume else 1.0
@@ -1968,22 +2033,13 @@ class BacktestingAPI(SystemAPI):
             UsedMargin=quantize((position.UsedMargin or 0.0) * ratio, self._account_digits_),
             GrossPnL=gross,
             SpreadPnL=spread,
+            SlippagePnL=slippage - lost * volume * quote_conversion if self._modeled_ else None,
             CommissionPnL=commission,
             SwapPnL=swap,
             NetPnL=gross + commission + swap,
             Label=self.__class__.__name__,
             Comment=position.Type.name
         )
-
-    def _exit_price_(self, position: PositionAPI, tick: TickAPI) -> float:
-        """Returns the price a position closes at: the bid for a buy, the ask for a sell.
-
-        Args:
-            position: The position.
-            tick: The tick.
-        """
-        ask, bid = self._ask_bid_(tick)
-        return bid if position.Direction == Direction.Buy else ask
 
     def _unveil_(self, stamp: int) -> None:
         """Brings the markets that no machine waits for up to an instant, so whoever reads them there finds every bar known by then.
@@ -2084,7 +2140,7 @@ class BacktestingAPI(SystemAPI):
         """Returns the single position of a netted account, or `None`."""
         return next(iter(self._positions_.values()), None)
 
-    def _emit_increase_(self, action: ActionAPI, position: PositionAPI, direction: Direction, volume: float, sl_price: Union[float, None], tp_price: Union[float, None]) -> None:
+    def _emit_increase_(self, action: ActionAPI, position: PositionAPI, direction: Direction, volume: float, sl_price: Union[float, None], tp_price: Union[float, None], deal: Union[tuple[float, float], Missing] = MISSING) -> None:
         """Adds volume to an open position of a netted account.
 
         The new volume must be affordable; otherwise the action is denied. The entry price becomes the volume-weighted average.
@@ -2096,16 +2152,17 @@ class BacktestingAPI(SystemAPI):
             volume: The volume to add.
             sl_price: The stop loss price, if any.
             tp_price: The take profit price, if any.
+            deal: The price of the deal and what it lost; priced at the current tick when missing.
         """
         if not self._affords_(direction, volume): self._deny_(action, "NoMoney"); return
         self._freeze_(position)
         if sl_price is not None: position.StopLossPrice = sl_price
         if tp_price is not None: position.TakeProfitPrice = tp_price
         ask, bid = self._ask_bid_(self._tick_)
-        fill = ask if direction == Direction.Buy else bid
+        fill, lost = deal or self._deal_(direction, volume, self._tick_)
         quote_conversion = self._conversions_(self._tick_)[1]
-        fee, paid = self._fee_(volume, self._tick_), (bid - ask) * volume * quote_conversion
-        self._lots_of_(position).append([self._tick_.Timestamp.DateTime, fill, volume, fee, paid])
+        fee, paid, lost = self._fee_(volume, self._tick_), (bid - ask) * volume * quote_conversion, -lost * volume * quote_conversion
+        self._lots_of_(position).append([self._tick_.Timestamp.DateTime, fill, volume, fee, paid, lost])
         total = position.Volume + volume
         position._average_price_ = ((position._average_price_ or position.EntryPrice.Price) * position.Volume + fill * volume) / total
         position.EntryPrice.Price = quantize(position._average_price_, self._digits_)
@@ -2113,22 +2170,24 @@ class BacktestingAPI(SystemAPI):
         position.Quantity = self._quantity_(total)
         position.CommissionPnL = quantize((position.CommissionPnL.PnL if position.CommissionPnL else 0.0) + fee, self._account_digits_)
         position.SpreadPnL = (position.SpreadPnL.PnL if position.SpreadPnL else 0.0) + paid
+        if self._modeled_: position.SlippagePnL = (position.SlippagePnL.PnL if position.SlippagePnL else 0.0) + lost
         self._hold_(direction, position)
         self._arm_version_ += 1
         update_id = UpdateID.IncreasedBuyPositionVolume if direction == Direction.Buy else UpdateID.IncreasedSellPositionVolume
         self._enqueue_(update_id, self._bar_, position)
 
-    def _emit_reduce_(self, position: PositionAPI, volume: float, update_id: Union[UpdateID, Missing] = MISSING) -> None:
+    def _emit_reduce_(self, position: PositionAPI, volume: float, update_id: Union[UpdateID, Missing] = MISSING, deal: Union[tuple[float, float], Missing] = MISSING) -> None:
         """Closes part of a position.
 
         Args:
             position: The position.
             volume: The volume to close.
             update_id: The update to send; the plain decrease when missing.
+            deal: The price of the deal and what it lost; priced at the current tick when missing.
         """
         self._freeze_(position)
         remaining = position.Volume - volume
-        trade = self._build_trade_(position, volume, self._tick_, self._exit_price_(position, self._tick_))
+        trade = self._build_trade_(position, volume, self._tick_, deal or self._closing_(position, volume, self._tick_))
         self._earned_ += trade.NetPnL.PnL
         lots = self._lots_of_(position)
         position._average_price_ = None if len(lots) == 1 else sum(lot[1] * lot[2] for lot in lots) / sum(lot[2] for lot in lots)
@@ -2137,6 +2196,7 @@ class BacktestingAPI(SystemAPI):
         position.Quantity = self._quantity_(remaining)
         position.CommissionPnL = quantize(sum(lot[3] for lot in lots), self._account_digits_)
         position.SpreadPnL = sum(lot[4] for lot in lots)
+        if self._modeled_: position.SlippagePnL = sum(lot[5] for lot in lots)
         position.SwapPnL = (position.SwapPnL.PnL if position.SwapPnL else 0.0) * (remaining / (remaining + volume))
         # The position is repriced at the tick, so its gross is what remains after its commission and swap
         net = self._pnl_at_(position, self._tick_, self._conversions_(self._tick_)[1])
@@ -2147,7 +2207,7 @@ class BacktestingAPI(SystemAPI):
         update_id = update_id or (UpdateID.DecreasedBuyPositionVolume if position.Direction == Direction.Buy else UpdateID.DecreasedSellPositionVolume)
         self._enqueue_(update_id, position, trade, self._bar_)
 
-    def _emit_net_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction, volume: float, sl_price, tp_price) -> None:
+    def _emit_net_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction, volume: float, sl_price, tp_price, deal: Union[tuple[float, float], Missing] = MISSING) -> None:
         """Opens on a netted account, where an open nets against the position.
 
         Same side increases it, a smaller opposite volume reduces it, and a larger one closes it and opens the remainder.
@@ -2158,21 +2218,22 @@ class BacktestingAPI(SystemAPI):
             volume: The volume.
             sl_price: The stop loss price, if any.
             tp_price: The take profit price, if any.
+            deal: The price of the deal and what it lost; priced at the current tick when missing. An open that closes one position and opens another is one deal, at one price.
         """
-        position = self._net_position_()
+        position, deal = self._net_position_(), deal or self._deal_(direction, volume, self._tick_)
         if position is None:
-            self._emit_plain_open_(action, direction, volume, sl_price, tp_price); return
+            self._emit_plain_open_(action, direction, volume, sl_price, tp_price, deal); return
         if position.Direction == direction:
-            self._emit_increase_(action, position, direction, volume, sl_price, tp_price); return
+            self._emit_increase_(action, position, direction, volume, sl_price, tp_price, deal); return
         if volume < position.Volume - EPSILON:
-            self._emit_reduce_(position, volume); return
+            self._emit_reduce_(position, volume, deal=deal); return
         closed = UpdateID.ClosedBuyPosition if position.Direction == Direction.Buy else UpdateID.ClosedSellPosition
         remainder = volume - position.Volume
-        self._emit_close_(position, self._tick_, closed)
+        self._emit_close_(position, self._tick_, closed, deal)
         if remainder > EPSILON:
-            self._emit_plain_open_(action, direction, remainder, sl_price, tp_price)
+            self._emit_plain_open_(action, direction, remainder, sl_price, tp_price, deal)
 
-    def _emit_plain_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction, volume: float, sl_price, tp_price) -> None:
+    def _emit_plain_open_(self, action: Union[OpenBuyPositionActionAPI, OpenSellPositionActionAPI], direction: Direction, volume: float, sl_price, tp_price, deal: Union[tuple[float, float], Missing] = MISSING) -> None:
         """Opens a new position if the account affords it, denying the action otherwise.
 
         Args:
@@ -2181,9 +2242,10 @@ class BacktestingAPI(SystemAPI):
             volume: The volume.
             sl_price: The stop loss price, if any.
             tp_price: The take profit price, if any.
+            deal: The price of the deal and what it lost; priced at the current tick when missing.
         """
         if not self._affords_(direction, volume): self._deny_(action, "NoMoney"); return
-        position = self._build_position_(direction, action.PositionType, volume, self._tick_, sl_price, tp_price)
+        position = self._build_position_(direction, action.PositionType, volume, self._tick_, sl_price, tp_price, deal)
         self._positions_[position.UID] = position
         if getattr(action, "Trailing", False) and position.StopLossPrice is not None:
             ask, bid = self._ask_bid_(self._tick_)
@@ -2206,26 +2268,27 @@ class BacktestingAPI(SystemAPI):
         volume = action.Volume
         if not self._valid_volume_(volume): self._deny_(action, "BadVolume"); return
         ask, bid = self._ask_bid_(self._tick_)
-        entry = ask if direction == Direction.Buy else bid
-        sign = 1.0 if direction == Direction.Buy else -1.0
+        deal = self._deal_(direction, volume, self._tick_)
+        entry, sign = deal[0], 1.0 if direction == Direction.Buy else -1.0
         sl_price = self._round_(entry - sign * self._span_pips_(action.StopLoss)) if action.StopLoss else None
         tp_price = self._round_(entry + sign * self._span_pips_(action.TakeProfit)) if action.TakeProfit else None
         # The live server fills such an order and leaves its stop out without a word (measured on demo at the daily rollover)
         if sl_price is not None and sign * ((bid if direction == Direction.Buy else ask) - sl_price) <= 0.0:
             self._log_.debug(lambda: f"Execution Operation: Stop Dropped ({action.ActionID.name} · {action.StopLoss:g} Pips inside the Spread)")
             sl_price = None
-        if self._netting_: self._emit_net_open_(action, direction, volume, sl_price, tp_price)
-        else: self._emit_plain_open_(action, direction, volume, sl_price, tp_price)
+        if self._netting_: self._emit_net_open_(action, direction, volume, sl_price, tp_price, deal)
+        else: self._emit_plain_open_(action, direction, volume, sl_price, tp_price, deal)
 
-    def _emit_close_(self, position: PositionAPI, tick: TickAPI, update_id: UpdateID) -> None:
+    def _emit_close_(self, position: PositionAPI, tick: TickAPI, update_id: UpdateID, deal: Union[tuple[float, float], Missing] = MISSING) -> None:
         """Closes a position in full.
 
         Args:
             position: The position.
             tick: The tick it closes on.
             update_id: The update to send.
+            deal: The price of the deal and what it lost; priced at the tick when missing.
         """
-        trade = self._build_trade_(position, position.Volume, tick, self._exit_price_(position, tick))
+        trade = self._build_trade_(position, position.Volume, tick, deal or self._closing_(position, position.Volume, tick))
         self._earned_ += trade.NetPnL.PnL
         del self._positions_[position.UID]
         self._lots_.pop(position.UID, None)
@@ -2484,7 +2547,7 @@ class BacktestingAPI(SystemAPI):
     def _fill_order_(self, order: OrderAPI, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float) -> None:
         """Fills a pending order at the tick that triggered it, or closes it.
 
-        A stop-limit whose tick is already beyond its limit is canceled, and an order the account cannot afford is rejected with
+        A stop-limit whose price is already beyond its limit is canceled, and an order the account cannot afford is rejected with
         no fill, as cTrader removes it. A filled order opens its position, its levels staying relative to the fill when they moved with the order.
 
         Args:
@@ -2500,8 +2563,11 @@ class BacktestingAPI(SystemAPI):
         del self._orders_[order.UID]
         relative = self._relative_.pop(order.UID, set())
         self._arm_version_ += 1
-        stamp, fill = self._tick_.Timestamp.DateTime, ask if buy else bid
-        if order.OrderType == OrderType.StopLimit and (ask > order.LimitPrice.Price if buy else bid < order.LimitPrice.Price):
+        stamp, deal = self._tick_.Timestamp.DateTime, self._deal_(order.Direction, order.Volume, self._tick_, self._target_(order))
+        # On bars, whose points are not every price, the slippage takes a limit order to its level at the most
+        if order.OrderType == OrderType.Limit and (deal[0] > order.LimitPrice.Price if buy else deal[0] < order.LimitPrice.Price): deal = order.LimitPrice.Price, 0.0
+        fill = deal[0]
+        if order.OrderType == OrderType.StopLimit and (fill > order.LimitPrice.Price if buy else fill < order.LimitPrice.Price):
             order.OrderStatus, order.LastUpdateTimestamp = OrderStatus.Cancelled, stamp
             self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
             return
@@ -2516,8 +2582,8 @@ class BacktestingAPI(SystemAPI):
         stop, target, shift = self._stored_(order.StopLossPrice), self._stored_(order.TakeProfitPrice), fill - self._target_(order)
         if stop is not None and "StopLoss" in relative: stop = self._level_(stop + shift)
         if target is not None and "TakeProfit" in relative: target = self._level_(target + shift)
-        if self._netting_: self._emit_net_open_(opening, order.Direction, order.Volume, stop, target)
-        else: self._emit_plain_open_(opening, order.Direction, order.Volume, stop, target)
+        if self._netting_: self._emit_net_open_(opening, order.Direction, order.Volume, stop, target, deal)
+        else: self._emit_plain_open_(opening, order.Direction, order.Volume, stop, target, deal)
 
     def _executor_of_(self, action: ActionAPI) -> BacktestingAPI:
         """Returns the engine that executes an action: this one, or that of the action's mandate in a run of several.
@@ -2619,7 +2685,7 @@ class BacktestingAPI(SystemAPI):
         """Closes a position at its stop loss or take profit.
 
         A stop loss fills at the market price of the tick and a take profit at its level, unless the walk visits every tick, where
-        it fills as the tick shows.
+        it fills as the tick shows. Both lose what the price is worse than the level.
 
         Args:
             position: The position.
@@ -2632,7 +2698,8 @@ class BacktestingAPI(SystemAPI):
             spread: The spread to keep around a take profit's level.
             update_id: The update to send.
         """
-        if update_id in (UpdateID.StopLossBuyPosition, UpdateID.StopLossSellPosition) or self._walks_ticks_():
+        market = update_id in (UpdateID.StopLossBuyPosition, UpdateID.StopLossSellPosition) or self._walks_ticks_()
+        if market:
             fill_ask, fill_bid = ask, bid
         elif position.Direction == Direction.Buy:
             fill_ask, fill_bid = level + spread, level
@@ -2640,7 +2707,7 @@ class BacktestingAPI(SystemAPI):
             fill_ask, fill_bid = level, level - spread
         fill = self._synth_tick_(timestamp, fill_ask, fill_bid, raw_ask, raw_bid)
         self._tick_ = fill
-        self._emit_close_(position, fill, update_id)
+        self._emit_close_(position, fill, update_id, self._closing_(position, position.Volume, fill, level) if market else (level, 0.0))
 
     @staticmethod
     def _epoch_(timestamp: Union[int, datetime]) -> int:
@@ -2822,6 +2889,8 @@ class BacktestingAPI(SystemAPI):
             if position.UID not in self._positions_: continue
             level, update_id = self._stop_level_(position, ask, bid)
             if level is not None:
+                buy = position.Direction == Direction.Buy
+                if update_id in (UpdateID.TakeProfitBuyPosition, UpdateID.TakeProfitSellPosition) and not self._holds_(Direction.Sell if buy else Direction.Buy, position.Volume, level, ask, bid, stamp): continue
                 self._cut_(stamp)
                 self._fill_stop_(position, timestamp, level, raw_ask, raw_bid, ask, bid, spread, update_id)
                 yield
@@ -2834,6 +2903,7 @@ class BacktestingAPI(SystemAPI):
                 yield
                 continue
             if not self._triggered_(order, ask, bid): continue
+            if order.OrderType == OrderType.Limit and not self._holds_(order.Direction, order.Volume, order.LimitPrice.Price, ask, bid, stamp): continue
             self._cut_(stamp)
             self._fill_order_(order, timestamp, raw_ask, raw_bid, ask, bid)
             yield

@@ -149,10 +149,10 @@ def test_every_column_reads_its_own_curve():
         assert abs(_cell_(CALMARRATIOANN, column) - 4.0) < 1e-9
 
 def test_the_report_keeps_every_row_and_adds_the_risk_free_rate():
-    """The report has all 78 metric rows in order, with the risk-free rate in every column."""
+    """The report has all 78 metric rows in order, with the risk-free rate in every column; the slippage has one more, of the runs that model it."""
     empty = pl.DataFrame()
     report = generate_net_report(empty, empty, SimpleNamespace(Balance=100.0), date(2021, 1, 1), date(2022, 1, 1), _curves_([100.0, 110.0], risk_free=0.03))
-    assert report[STATISTICS_METRICS_LABEL].to_list() == Metrics and len(Metrics) == 78
+    assert report[STATISTICS_METRICS_LABEL].to_list() == [label for label in Metrics if label != "Slippage P&L"] and len(Metrics) == 79
     assert report.filter(pl.col(STATISTICS_METRICS_LABEL) == RISKFREERATEPERC).row(0)[1:] == (3.0,) * 6
 
 def test_a_report_without_curves_leaves_the_curve_rows_at_zero():
@@ -362,7 +362,8 @@ def test_the_net_report_names_the_unit_of_every_metric_beside_its_label():
     report = unitize(generate_net_report(empty, empty, SimpleNamespace(Balance=100.0), date(2021, 1, 1), date(2022, 1, 1), _curves_([100.0, 110.0])), "CHF")
     assert report.columns[:2] == [STATISTICS_METRICS_LABEL, UNIT_LABEL] and report.columns[-1] == NET_TOTAL_AGGREGATED
     units = dict(zip(report[STATISTICS_METRICS_LABEL].to_list(), report[UNIT_LABEL].to_list()))
-    assert MONEY_METRICS - {MAXUSEDMARGIN, MINFREEMARGIN} <= set(Metrics) and all(units[label] == "CHF" for label in MONEY_METRICS - {MAXUSEDMARGIN, MINFREEMARGIN})
+    assert MONEY_METRICS - {MAXUSEDMARGIN, MINFREEMARGIN} <= set(Metrics) and all(units[label] == "CHF" for label in MONEY_METRICS - {MAXUSEDMARGIN, MINFREEMARGIN, "Slippage P&L"})
+    assert metric_unit("Slippage P&L", "CHF") == "CHF" and "Slippage P&L" not in units
     assert units[NETRETURNPERC] == "%" and units[MAXHOLDINGTIME] == "Days" and units[TOTALTRADESVALUE] == "Count"
     for label in Metrics:
         if metric_unit(label, "CHF") == "Ratio": assert "Ratio" in label or "Factor" in label, label

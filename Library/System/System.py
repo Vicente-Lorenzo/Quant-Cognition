@@ -2810,6 +2810,7 @@ class SystemAPI(ServiceAPI, ABC):
             Quantity=record["Quantity"],
             GrossPnL=record["GrossPnL"],
             SpreadPnL=record["SpreadPnL"],
+            SlippagePnL=record.get("SlippagePnL"),
             CommissionPnL=record["CommissionPnL"],
             SwapPnL=record["SwapPnL"],
             NetPnL=record["NetPnL"],
@@ -2874,7 +2875,7 @@ class SystemAPI(ServiceAPI, ABC):
             "Suspended": mandate.Suspended,
             "Limits": mandate.Limit.memory() if mandate.Limit else None,
             "Balance": book.Balance,
-            "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
+            "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "SlippagePnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
             "Orders": [self._plain_record_(order, ("UID", "Direction", "OrderType", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp", "Label")) for order in orders],
             "Bars": {name: self._last_bar_time_(market) for name, market in mandate.Markets.items()}
         }

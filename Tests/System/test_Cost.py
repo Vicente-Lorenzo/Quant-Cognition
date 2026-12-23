@@ -1,11 +1,11 @@
-"""Tests for the costs of a backtest: every type of spread, commission and swap, and a model of one's own in their place."""
+"""Tests for the costs of a backtest: every type of spread, commission, swap and slippage."""
 import pickle
 
 import pytest
 
 from Library.Database.Dataframe import np
-from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
-from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SpreadType, SwapMode, SwapType
+from Library.System.Cost import CommissionAPI, SlippageAPI, SpreadAPI, SwapAPI
+from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SlippageType, SpreadType, SwapMode, SwapType
 from Library.Utility.Math import quantize
 from Library.Utility.Typing import MISSING
 
@@ -75,7 +75,21 @@ def test_a_swap_in_the_quote_currency_is_converted():
     """An accurate swap in pips is paid in the quote currency, so its rate counts."""
     assert SwapAPI().amount(_terms_(), True, 10_000.0, 1.1, 1, 0.5) == pytest.approx(10_000.0 * -2.445 * 0.0001 * 0.5)
 
-@pytest.mark.parametrize("cost", [SpreadAPI(SpreadType.Random, 2.0, 7), CommissionAPI(CommissionType.Lots, 3.5), SwapAPI(SwapType.Points, 1.0, 2.0)])
+@pytest.mark.parametrize("kind, value, volume, amount", [
+    (SlippageType.Points, 2.0, 100_000.0, 0.00002), (SlippageType.Percentage, 0.01, 100_000.0, 0.00011), (SlippageType.Impact, 0.5, 400_000.0, 0.00001), (SlippageType.Impact, 0.5, 1_600_000.0, 0.00002), (SlippageType.Off, 9.0, 100_000.0, 0.0)])
+def test_a_slippage_is_what_its_type_says(kind, value, volume, amount):
+    """Points, a percentage of the price, points by the square root of the lots, and none."""
+    assert SlippageAPI(kind, value).amount(_terms_(), volume, 1.1, 0) == pytest.approx(amount) and SlippageAPI(kind, value).Off is (kind is SlippageType.Off)
+
+def test_a_random_slippage_belongs_to_its_deal():
+    """The seed, the moment and the volume decide it, between nothing and the value, apart from the spread drawn from the same seed at the same moment."""
+    slippage, spread, terms = SlippageAPI(SlippageType.Random, 3.0, 1), SpreadAPI(SpreadType.Random, 3.0, 1), _terms_()
+    drawn = [slippage.amount(terms, 1_000.0, 1.1, stamp) / 0.00001 for stamp in range(2_000)]
+    assert drawn == [SlippageAPI(SlippageType.Random, 3.0, 1).amount(terms, 1_000.0, 1.1, stamp) / 0.00001 for stamp in range(2_000)] != [slippage.amount(terms, 2_000.0, 1.1, stamp) / 0.00001 for stamp in range(2_000)]
+    assert 0.0 <= min(drawn) < 0.1 and 2.9 < max(drawn) <= 3.0
+    assert abs(np.corrcoef(drawn, [spread.amount(terms, 1.1, 1.1, stamp) for stamp in range(2_000)])[0, 1]) < 0.1
+
+@pytest.mark.parametrize("cost", [SlippageAPI(SlippageType.Random, 2.0, 7), SpreadAPI(SpreadType.Random, 2.0, 7), CommissionAPI(CommissionType.Lots, 3.5), SwapAPI(SwapType.Points, 1.0, 2.0)])
 def test_a_cost_travels_to_a_worker(cost):
     """A cost is pickled whole, so a worker charges what its parent does."""
     assert vars(pickle.loads(pickle.dumps(cost))) == vars(cost)

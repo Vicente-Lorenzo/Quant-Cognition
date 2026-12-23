@@ -8,10 +8,10 @@ from typing import Union
 from Library.Market.Tape import ShareAPI
 from Library.Strategy.Strategy import StrategyAPI
 from Library.System.Backtesting import BacktestingAPI
-from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
+from Library.System.Cost import CommissionAPI, SlippageAPI, SpreadAPI, SwapAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, elect, select
 from Library.System.Space import CandidateAPI, SpaceAPI
-from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Contract import CommissionType, SlippageType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Memory import ParcelAPI
@@ -44,6 +44,7 @@ class OptimizationAPI(BacktestingAPI):
                  spread: Union[tuple[SpreadType, Union[float, Missing, None]], SpreadAPI],
                  commission: Union[tuple[CommissionType, Union[float, Missing, None]], CommissionAPI],
                  swap: Union[tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]], SwapAPI],
+                 slippage: Union[tuple[SlippageType, Union[float, Missing, None]], SlippageAPI, Missing] = MISSING,
                  fitness: Union[str, FitnessType] = FitnessType.AnnualizedReturn,
                  selection: Union[str, SelectionMode] = SelectionMode.Best,
                  election: Union[str, ElectionMode] = ElectionMode.Frequency,
@@ -81,6 +82,7 @@ class OptimizationAPI(BacktestingAPI):
             spread: The spread settings.
             commission: The commission settings.
             swap: The swap settings.
+            slippage: The slippage settings; none when missing.
             fitness: The score to maximize.
             selection: How a candidate is picked inside a fold.
             election: How one candidate is elected across folds.
@@ -119,6 +121,7 @@ class OptimizationAPI(BacktestingAPI):
             spread=spread,
             commission=commission,
             swap=swap,
+            slippage=slippage,
             risk_free=risk_free,
             benchmark=benchmark,
             report=False,
@@ -513,6 +516,7 @@ class OptimizationAPI(BacktestingAPI):
             spread=payload["spread"],
             commission=payload["commission"],
             swap=payload["swap"],
+            slippage=payload["slippage"],
             fitness=payload["fitness"],
             risk_free=payload["risk_free"],
             report=False,

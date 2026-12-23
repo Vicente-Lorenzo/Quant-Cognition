@@ -284,15 +284,15 @@ def _mixed_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str 
         balance: The account's balance.
         kind: The account's type.
         until: The last day.
-        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode; its `limits`, the `own` ones of each mandate, the name of the `portfolio` and the `spread`.
+        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode; its `limits`, the `own` ones of each mandate, the name of the `portfolio`, and the `spread`, `slippage` and `resolution` of the run.
 
     Returns:
         The finished engine.
     """
     securities = {security.Ticker.UID: security for security in quant[0]}
     tickers, strategies, timeframes, parameters = zip(*mandates.values())
-    system = BacktestingAPI(strategy=list(strategies), security=[securities[ticker] for ticker in tickers], timeframe=[TimeframeAPI(UID=uid) for uid in timeframes], resolution=MISSING, start="2023-01-02", stop=until, names=list(mandates),
-                            account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=settings.get("spread", (SpreadType.Accurate, MISSING)), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING),
+    system = BacktestingAPI(strategy=list(strategies), security=[securities[ticker] for ticker in tickers], timeframe=[TimeframeAPI(UID=uid) for uid in timeframes], resolution=settings.get("resolution", MISSING), start="2023-01-02", stop=until, names=list(mandates),
+                            account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=settings.get("spread", (SpreadType.Accurate, MISSING)), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), slippage=settings.get("slippage", MISSING),
                             report=False, export=False, parameters=[Parameter(each, "Mandate.yml") for each in parameters], limits=settings.get("limits"), mandate_limits=settings.get("own", MISSING),
                             portfolio=Parameter({"Portfolio": [settings["portfolio"]]}, "Portfolio.yml") if settings.get("portfolio") else MISSING)
     with system: system.run()

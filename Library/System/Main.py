@@ -19,7 +19,7 @@ from Library.Strategy.Syntax import SweepAPI
 from Library.System import BacktestingAPI, ElectionMode, FitnessType, LearningAPI, OptimizationAPI, RealtimeAPI, SelectionMode, SystemAPI, SystemType
 from Library.System.Limit import LimitAPI
 from Library.System.Plan import EntryAPI, PlanAPI
-from Library.Universe import CommissionType, SecurityAPI, SpreadType, SwapType, TickerAPI, TimeframeAPI
+from Library.Universe import CommissionType, SecurityAPI, SlippageType, SpreadType, SwapType, TickerAPI, TimeframeAPI
 from Library.Utility import MISSING, Missing, inspect_temporary, profiler, timer
 from Library.Utility.Datetime import utc_now
 from Library.Utility.IO import mkdir, read_yaml, write_text, write_yaml
@@ -96,6 +96,7 @@ class SystemCommandAPI(CommandAPI):
                     spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
+                    slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
                     risk_free=args.risk_free,
                     benchmark=args.benchmark,
                     report=args.report,
@@ -126,6 +127,7 @@ class SystemCommandAPI(CommandAPI):
                     spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
+                    slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
                     fitness=args.fitness,
                     selection=args.selection,
                     election=args.election,
@@ -158,6 +160,7 @@ class SystemCommandAPI(CommandAPI):
                     spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
+                    slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
                     reward=args.reward,
                     episodes=args.episodes,
                     epochs=args.epochs,
@@ -455,6 +458,9 @@ class SystemCommandAPI(CommandAPI):
         cost_parser.add_argument("--swap-type", type=str, default=SwapType.Accurate.name, choices=SwapType.names())
         cost_parser.add_argument("--swap-buy", type=float, default=MISSING)
         cost_parser.add_argument("--swap-sell", type=float, default=MISSING)
+        cost_parser.add_argument("--slippage-type", type=str, default=SlippageType.Off.name, choices=SlippageType.names())
+        cost_parser.add_argument("--slippage-value", type=float, default=MISSING)
+        cost_parser.add_argument("--slippage-seed", type=int, default=None)
         walk_parser = ArgumentParser(add_help=False)
         walk_parser.add_argument("--training", type=int, default=0)
         walk_parser.add_argument("--validation", type=int, default=0)
