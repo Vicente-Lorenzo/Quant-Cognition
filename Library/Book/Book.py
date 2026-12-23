@@ -524,14 +524,16 @@ class BookAPI(DatapointAPI):
         book._total_ = self
         self._books_.append((ticker, book))
 
-    def restore(self, positions: list[PositionAPI], orders: list[OrderAPI]) -> None:
+    def restore(self, positions: list[PositionAPI], orders: list[OrderAPI], balance: Union[float, None] = None) -> None:
         """
-        Opens the given orders and positions again, for a book rebuilt from a mirror.
+        Opens the given orders and positions again, for a book rebuilt from a mirror or a snapshot.
 
         Args:
             positions: The positions.
             orders: The orders.
+            balance: What its `Balance` was, which it goes on from; `None` for the account's.
         """
+        if balance is not None: self._initial_balance_ = balance
         for order in orders: self.open_order(order)
         for position in positions: self.open_position(None, position)
 

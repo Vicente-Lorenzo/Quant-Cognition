@@ -2810,11 +2810,11 @@ class SystemAPI(ServiceAPI, ABC):
             market: The market.
         """
         if market.Bar is not None: return market.Bar.Timestamp.DateTime.isoformat()
-        frame, column = market.dataframe(), str(BarAPI.ID.Timestamp)
-        return frame[column][-1].isoformat() if frame.height and column in frame.columns else None
+        frame = market.dataframe([str(BarAPI.ID.Timestamp)])
+        return frame.item(-1, 0).isoformat() if frame.height else None
 
     def _mandate_state_(self, mandate: MandateAPI) -> dict:
-        """Captures a mandate's state: its machines' states, its strategy's memory, its weight and suspension, its open positions and orders and the last bar of each market.
+        """Captures a mandate's state: its machines' states, its strategy's memory, its weight and suspension, its own limits and balance, its open positions and orders and the last bar of each market.
 
         Args:
             mandate: The mandate.
@@ -2823,12 +2823,15 @@ class SystemAPI(ServiceAPI, ABC):
         positions = sorted(book.BuyPositions + book.SellPositions, key=lambda position: position.UID)
         orders = sorted(book.BuyOrders + book.SellOrders, key=lambda order: order.UID)
         return {
+            "Mandate": mandate.Name,
             "Ticker": mandate.Ticker,
             "Machines": [machine.At.Name for machine in self._engine_.mandate(mandate.Index)],
             "Memory": mandate.Strategy.memory(),
             "Weight": mandate.Weight,
             "Given": self._mandate_weights_[mandate.Index],
             "Suspended": mandate.Suspended,
+            "Limits": mandate.Limit.memory() if mandate.Limit else None,
+            "Balance": book.Balance,
             "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
             "Orders": [self._plain_record_(order, ("UID", "Direction", "OrderType", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp", "Label")) for order in orders],
             "Bars": {name: self._last_bar_time_(market) for name, market in mandate.Markets.items()}
@@ -2861,13 +2864,24 @@ class SystemAPI(ServiceAPI, ABC):
         """Captures the state of the run, from which `restore` can bring it back.
 
         Returns:
-            Every mandate's state and the portfolio machine's.
+            Every mandate's state, the portfolio machine's, the portfolio's memory and the last bar of each market of its own, by product.
         """
         portfolio = self._engine_.Portfolio
         return {
             "Mandates": [self._mandate_state_(mandate) for mandate in self.mandates],
-            "Portfolio": portfolio.At.Name if portfolio is not None else None
+            "Portfolio": portfolio.At.Name if portfolio is not None else None,
+            "PortfolioMemory": self.portfolio.memory(),
+            "PortfolioBars": {ticker: {name: self._last_bar_time_(market) for name, market in product.Markets.items()} for ticker, product in self.portfolio.Products.items()}
         }
+
+    @staticmethod
+    def _by_name_(state: dict) -> dict[str, dict]:
+        """Returns the mandates of a captured state by name; one saved before mandates had names goes by its product.
+
+        Args:
+            state: What `capture` returned.
+        """
+        return {record.get("Mandate") or record["Ticker"]: record for record in state["Mandates"]}
 
     def restore(self, state: dict, book: bool = True) -> None:
         """Brings the run back to a captured state.
@@ -2876,15 +2890,19 @@ class SystemAPI(ServiceAPI, ABC):
             state: What `capture` returned.
             book: Whether to rebuild each mandate's positions and orders; false keeps the book as it is.
         """
-        for mandate, record in zip(self.mandates, state["Mandates"]):
+        records = self._by_name_(state)
+        for mandate in self.mandates:
+            record = records[mandate.Name]
             if self.account is not None: mandate.Book.Account = self.account
             for machine, name in zip(self._engine_.mandate(mandate.Index), record["Machines"]): machine.restore(name)
             mandate.Strategy.recall(record["Memory"])
             # A weight a person has since written in the file wins over what the portfolio made of the earlier one
             if record.get("Given") == self._mandate_weights_[mandate.Index]: mandate.Weight = self.portfolio.bound(record["Weight"])
             mandate.Suspended = record.get("Suspended")
-            if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]])
+            if record.get("Limits"): mandate.Limit.recall(record["Limits"])
+            if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]], record.get("Balance"))
         self._halting_ = True
+        if state.get("PortfolioMemory"): self.portfolio.recall(state["PortfolioMemory"])
         portfolio = self._engine_.Portfolio
         if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
 
@@ -2909,7 +2927,7 @@ class SystemAPI(ServiceAPI, ABC):
         return json.loads(json.dumps(self.capture(), default=self._jsonable_))
 
     def revive(self) -> None:
-        """Replaces each mandate's strategy with a new one restored from the captured state, as a restart would.
+        """Replaces each mandate's strategy, and the portfolio, with new ones restored from the captured state, as a restart would.
 
         The crash laboratory: nothing but the captured state survives.
 
@@ -2926,15 +2944,17 @@ class SystemAPI(ServiceAPI, ABC):
             mandate.Strategy = strategy
             mandate.Weight, mandate.Suspended = self._mandate_weights_[mandate.Index], None
         self.strategy = self.mandates[self._mandate_].Strategy
+        before, self.portfolio = self.portfolio, type(self.portfolio)(portfolio_management=self.portfolio.PortfolioManagement)
+        self.portfolio.Markets, self.portfolio.Mandates, self.portfolio.Book, self.portfolio.Products = before.Markets, before.Mandates, before.Book, before.Products
         engine = self._dispatcher_(self._engine_.System)
         engine.focus(self._mandate_)
         self._engine_ = engine
         self.restore(state, book=False)
         # A round trip through the snapshot must reproduce the state exactly, or a real restart would resume somewhere else
-        if self._saved_state_() != state: raise RuntimeError("Revive Operation: Failed · The restored strategy differs from the one saved")
+        if self._saved_state_() != state: raise RuntimeError("Revive Operation: Failed · The restored run differs from the one saved")
 
     def layout(self) -> str:
-        """Fingerprints the structure of the run's strategies: their machines, states and memory fields.
+        """Fingerprints the structure of the run's strategies and of its portfolio: their machines, states and memory fields.
 
         A saved state is restored only when the fingerprint is the same.
 
@@ -2944,6 +2964,8 @@ class SystemAPI(ServiceAPI, ABC):
         parts = [f"{type(mandate.Strategy).__name__}:" + ";".join(f"{machine.Name}={','.join(machine.states())}" for machine in self._engine_.mandate(mandate.Index)) + ":" + ",".join(mandate.Strategy.memory()) for mandate in self.mandates]
         portfolio = self._engine_.Portfolio
         if portfolio is not None: parts.append(f"{portfolio.Name}={','.join(portfolio.states())}")
+        # A portfolio that keeps nothing adds nothing
+        if fields := self.portfolio.memory(): parts.append(f"{type(self.portfolio).__name__}:{','.join(fields)}")
         # The layout names every machine state and memory field, so a snapshot is never restored into a strategy whose structure changed
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 

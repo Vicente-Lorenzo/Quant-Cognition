@@ -12,11 +12,12 @@ from Library.Utility.Datetime import datetime_to_epoch
 START, STOP = datetime(2026, 10, 21, 12, 0), datetime(2026, 10, 21, 13, 0)
 
 def _system_(targets: dict) -> SimpleNamespace:
-    """Build a stand-in for the real time system with one EURUSD mandate and the given targets."""
+    """Build a stand-in for the real time system with one mandate, `Fast` on EURUSD, and the given targets."""
     security = SecurityAPI(UID=1, Ticker=TickerAPI(UID="EURUSD", BaseAsset="EUR", QuoteAsset="USD"))
-    system = SimpleNamespace(mandates=[SimpleNamespace(Ticker="EURUSD", Index=0, Security=security)], _targets_={"EURUSD": targets}, _db_=None, account=SimpleNamespace(Asset="EUR"), _live_rates_={}, _tapes_={}, _reached_=START, _horizon_=STOP, _fired_={}, _target_price_=RealtimeAPI._target_price_)
-    system._mandate_tape_ = lambda mandate: RealtimeAPI._mandate_tape_(system, mandate)
-    system._rate_ = lambda index, tick: RealtimeAPI._rate_(system, index, tick)
+    system = SimpleNamespace(mandates=[SimpleNamespace(Name="Fast", Ticker="EURUSD", Index=0, Security=security)], _targets_={"Fast": targets}, _db_=None, account=SimpleNamespace(Asset="EUR"), _live_rates_={}, _tapes_={}, _reached_=START, _horizon_=STOP, _fired_={}, _target_price_=RealtimeAPI._target_price_)
+    system._latest_ = {"CreatedAt": START}
+    system._absence_ = lambda security: RealtimeAPI._absence_(system, security)
+    system._rate_ = lambda tick: RealtimeAPI._rate_(system, tick)
     return system
 
 def test_a_target_the_tape_crossed_while_down_is_replayed_at_the_first_tick_at_or_beyond_it(monkeypatch):
@@ -26,7 +27,7 @@ def test_a_target_the_tape_crossed_while_down_is_replayed_at_the_first_tick_at_o
     monkeypatch.setattr(TapeAPI, "read", lambda *args, **kwargs: tape)
     system = _system_({"AskAboveTarget": {"ActionID": "AskAboveTarget", "Ask": 1.1150}, "BidBelowTarget": {"ActionID": "BidBelowTarget", "Bid": 1.0500}, "BidAboveTarget": {"ActionID": "BidAboveTarget", "Bid": None}})
     events = RealtimeAPI._crossed_(system, START, STOP)
-    assert [(event["Update"], event["Time"]) for event in events] == [("AskAboveTarget", stamps[1])]
+    assert [(event["Mandate"], event["Update"], event["Time"]) for event in events] == [("Fast", "AskAboveTarget", stamps[1])]
     tick = events[0]["Tick"]
     assert tick.Ask.Price == 1.1150 and tick.Bid.Price == 1.1148
     assert tick.AskBaseConversion.Price == 1.0 and abs(tick.AskQuoteConversion.Price - 1.0 / 1.1148) < 1e-12
@@ -42,9 +43,9 @@ def test_only_the_next_moment_a_target_is_reached_is_told(monkeypatch):
     assert walk(START, stamps[1]) == [] and walk(stamps[1], stamps[1]) == []
     assert walk(START, STOP) == walk(stamps[1], stamps[2]) == [("BidAboveTarget", stamps[1])]
     assert walk(stamps[2], STOP) == [("AskAboveTarget", stamps[2]), ("BidAboveTarget", stamps[2])]
-    system._fired_[("EURUSD", "BidAboveTarget")] = 1.1148
+    system._fired_[("Fast", "BidAboveTarget")] = 1.1148
     assert walk(START, STOP) == [("AskAboveTarget", stamps[2])]
-    system._targets_["EURUSD"]["BidAboveTarget"]["Bid"] = 1.1190
+    system._targets_["Fast"]["BidAboveTarget"]["Bid"] = 1.1190
     assert walk(START, STOP) == [("AskAboveTarget", stamps[2]), ("BidAboveTarget", stamps[2])]
     assert len(reads) == 1
 
@@ -58,8 +59,8 @@ def test_a_bar_closes_with_the_first_tick_after_it(monkeypatch):
     stamps = [datetime(2026, 10, 21, 12, 10), datetime(2026, 10, 21, 12, 20, 0, 313000)]
     monkeypatch.setattr(TapeAPI, "read", lambda *args, **kwargs: SimpleNamespace(Stamps=np.array([datetime_to_epoch(stamp) for stamp in stamps], dtype=np.int64)))
     system = _system_({})
-    assert RealtimeAPI._closes_at_(system, 0, datetime(2026, 10, 21, 12, 20)) == stamps[1]
-    assert RealtimeAPI._closes_at_(system, 0, stamps[0]) == stamps[0]
-    assert RealtimeAPI._closes_at_(system, 0, datetime(2026, 10, 21, 12, 30)) == datetime(2026, 10, 21, 12, 30)
-    system.mandates[0].Security = None
-    assert RealtimeAPI._closes_at_(system, 0, stamps[0]) == stamps[0]
+    security = system.mandates[0].Security
+    assert RealtimeAPI._closes_at_(system, security, datetime(2026, 10, 21, 12, 20)) == stamps[1]
+    assert RealtimeAPI._closes_at_(system, security, stamps[0]) == stamps[0]
+    assert RealtimeAPI._closes_at_(system, security, datetime(2026, 10, 21, 12, 30)) == datetime(2026, 10, 21, 12, 30)
+    assert RealtimeAPI._closes_at_(system, None, stamps[0]) == stamps[0]

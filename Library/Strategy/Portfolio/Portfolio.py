@@ -76,6 +76,8 @@ class PortfolioAPI:
     hears the closed bars of those markets in place of the mandates'.
 
     `MinWeight` and `MaxWeight` bound every weight; by default a weight is any number of zero or more.
+
+    What a portfolio changes while it trades is saved and restored through `memory` and `recall`, as a strategy's is, or a restart loses it.
     """
 
     Defaults: ClassVar[dict] = {}
@@ -232,6 +234,28 @@ class PortfolioAPI:
         execution.on(event=UpdateID.Shutdown, to=termination, reason="Safely Terminated")
 
         return portfolio_engine
+
+    @property
+    def Window(self) -> int:
+        """How many closed bars of a mandate's market it reads at most, which a restart gives back; a first start waits for them. None here."""
+        return 0
+
+    def memory(self) -> dict:
+        """
+        Snapshots what a restart must recover.
+
+        Returns:
+            Plain values by name, always the same names; none here.
+        """
+        return {}
+
+    def recall(self, memory: dict) -> None:
+        """
+        Restores what `memory` returned.
+
+        Args:
+            memory: The snapshot.
+        """
 
     def machine(self, name: str) -> MarketMachineAPI:
         """

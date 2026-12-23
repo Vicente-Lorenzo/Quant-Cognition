@@ -62,6 +62,19 @@ class SteeringAPI(PassingAPI):
         self._bars_ = getattr(self, "_bars_", 0) + 1
         return [self._step_(*words[1:]) for words in (str(step).split() for step in self.PortfolioManagement["Plan"]) if int(words[0]) == self._bars_]
 
+    def memory(self) -> dict:
+        """Return the number of bars seen, which a restart must find."""
+        return {**super().memory(), "Bars": getattr(self, "_bars_", 0)}
+
+    def recall(self, memory: dict) -> None:
+        """Take back what `memory` returned.
+
+        Args:
+            memory: What was saved.
+        """
+        super().recall(memory)
+        self._bars_ = memory["Bars"]
+
     def portfolio_management(self):
         """Build the reviewing machine and wire the bars."""
         machine = super().portfolio_management()

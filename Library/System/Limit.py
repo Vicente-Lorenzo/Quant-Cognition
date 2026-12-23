@@ -261,10 +261,10 @@ class LimitAPI:
 
         Returns:
             The current day (ISO text), its opening balance, the last balance seen, the balance the total loss is measured from and
-            the one that was given for it, and the percentage of each loss limit reached.
+            the one that was given for it, the percentage of each loss limit reached and the moments (ISO text) of the last requests.
         """
         return {"Day": self._day_.isoformat() if self._day_ is not None else None, "Opening": self._opening_, "Balance": self._balance_, "Start": self._start_, "Given": self._given_,
-                "Daily": self._daily_ if self._daily_reached_ else None, "Total": self._total_ if self._total_reached_ else None}
+                "Daily": self._daily_ if self._daily_reached_ else None, "Total": self._total_ if self._total_reached_ else None, "Sent": [moment.isoformat() for moment in self._sent_]}
 
     def recall(self, memory: dict) -> None:
         """Restores what `memory` captured.
@@ -281,6 +281,7 @@ class LimitAPI:
         if memory["Start"] is not None and same: self._start_ = memory["Start"]
         self._daily_reached_ = self._daily_ is not None and memory.get("Daily") == self._daily_
         self._total_reached_ = same and self._total_ is not None and memory.get("Total") == self._total_
+        self._sent_ = deque(datetime.fromisoformat(moment) for moment in memory.get("Sent", ()))
         self._midnight_ = None
 
     @staticmethod

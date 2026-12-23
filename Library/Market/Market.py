@@ -205,7 +205,8 @@ class MarketAPI(DatapointAPI):
         else:
             df, bar = pl.DataFrame([data.dict(flatten=True)], strict=False), isinstance(data, BarAPI)
         if self._data_ is None or self._data_.width == 0:
-            self._data_ = df.rechunk()
+            # A first row without rates would leave their columns with no type, and the first rates after it with nowhere to go
+            self._data_ = df.with_columns(pl.col("^.*Conversion$").cast(pl.Float64)).rechunk()
             self._bind_(bar)
         else:
             self._data_.extend(df)

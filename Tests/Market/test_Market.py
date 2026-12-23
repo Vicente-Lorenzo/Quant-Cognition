@@ -260,6 +260,16 @@ def test_a_bar_given_to_a_market_on_a_cursor_reveals_its_row():
     market.update_data(BarAPI.row(frame.to_dicts()[10], None, None))
     assert market.dataframe().equals(frame[:11]) and market.Cursor.height == 11
 
+def test_a_market_that_starts_on_a_bar_without_rates_takes_one_that_has_them():
+    """A product that is only read has no rates for the bars missed while the run was down, and has them again once it is back."""
+    rows = _bars_().to_dicts()
+    rates = [name for name in rows[0] if name.endswith("Conversion")]
+    market = MarketAPI()
+    market.update_data(BarAPI.row({**rows[0], **dict.fromkeys(rates, None)}, None, None))
+    market.update_data(BarAPI.row({**rows[1], **dict.fromkeys(rates, 1.5)}, None, None))
+    column = "ClosePoint.BidTick.AskQuoteConversion"
+    assert column in rates and market.dataframe()[column].to_list() == [None, 1.5]
+
 def test_a_cursor_stops_at_its_last_row():
     """A cursor refuses to go past the rows it has."""
     market = MarketAPI()

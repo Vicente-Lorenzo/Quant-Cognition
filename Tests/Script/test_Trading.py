@@ -160,7 +160,7 @@ def test_a_neighbor_on_a_netting_account_whose_products_are_unknown_refuses_the_
     service = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))
     service._uid_, service._vault_ = "Trading.Drill", SimpleNamespace(administrator=lambda: None, resolve=lambda **kwargs: "password")
     monkeypatch.setattr(Deployment, "PostgresDatabaseAPI", lambda database: nullcontext(SimpleNamespace(first=lambda **kwargs: {"AccountType": "Netted"})))
-    others = [({"Name": "Same"}, DeploymentAPI.parse(ARGUMENTS)), ({"Name": "Broken"}, DeploymentAPI.parse(f"--portfolio None.yml --parameters None --account 1"))]
+    others = [({"Name": "Same"}, DeploymentAPI.parse(ARGUMENTS)), ({"Name": "Broken"}, DeploymentAPI.parse("--portfolio None.yml --parameters None --account 1"))]
     for name, value in {"_tested_": True, "_matched_": True, "_behind_": [], "_orphans_": 0, "_neighbors_": others}.items(): monkeypatch.setattr(service, name, lambda *args, value=value: value)
     first, second = service._preflight_(_deployment_("Trading.Drill", "Drill"), {"Live": False, "Login": 1}, tmp_path)
     assert first == "Same trades EURUSD on the same netting account" and second.startswith("Broken may trade the same on the same netting account · Portfolio File: Refused")

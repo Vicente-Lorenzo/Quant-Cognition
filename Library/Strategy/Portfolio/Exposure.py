@@ -5,11 +5,13 @@ Main classes: `Ranking` (the order proposals compete in), `TallyAPI` (what is he
 from __future__ import annotations
 
 from copy import copy
+from datetime import datetime
 from typing import Iterable, Union, TYPE_CHECKING
 
 from Library.Logging import LoggingAPI
 from Library.Market.Price import Direction
-from Library.Protocol.Action import ActionID
+from Library.Protocol.Action import ActionID, ActionAPI
+from Library.Protocol.Update import ProposalAPI
 from Library.Strategy.Portfolio.Portfolio import PortfolioAPI
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Math import EPSILON
@@ -18,7 +20,7 @@ if TYPE_CHECKING:
     from Library.Book.Order import OrderAPI
     from Library.Book.Position import PositionAPI
     from Library.Engine import MachineAPI
-    from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI
+    from Library.Protocol.Update import ProposalsUpdateAPI
     from Library.System.View import ViewAPI
     from Library.Utility.Parameter import Parameter
 
@@ -145,6 +147,25 @@ class ExposureAPI(PortfolioAPI):
         self.Ranking: Ranking = Ranking.parse(self._setting_("Ranking", Ranking.Mandate.name))
         self._leaving_: list[tuple] = []
         self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
+
+    def memory(self) -> dict:
+        """
+        Snapshots the closes that are held back.
+
+        Returns:
+            The base snapshot plus each of them, with the bar until which it stays wanted.
+        """
+        return {**super().memory(), "Leaving": [{"Mandate": proposal.Mandate, "Action": proposal.Action.record(), "Signal": proposal.Signal, "Bar": stamp.isoformat()} for proposal, stamp in self._leaving_]}
+
+    def recall(self, memory: dict) -> None:
+        """
+        Restores the closes that were held back.
+
+        Args:
+            memory: A snapshot taken by `memory`.
+        """
+        super().recall(memory)
+        self._leaving_ = [(ProposalAPI(Mandate=each["Mandate"], Action=ActionAPI.parse(each["Action"]), Signal=each["Signal"]), datetime.fromisoformat(each["Bar"])) for each in memory["Leaving"]]
 
     def _risk_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> float:
         """

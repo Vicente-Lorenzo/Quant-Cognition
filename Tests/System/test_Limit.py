@@ -183,6 +183,17 @@ def test_requests_count_over_the_last_minute():
     assert limit.full(start + timedelta(seconds=59)) == "Requests 2 at 2 a minute" and limit.full(start + timedelta(seconds=60)) is None
     assert LimitAPI({"Positions": 1}).full(start) is None
 
+def test_the_requests_of_the_last_minute_outlive_a_restart():
+    """A run that keeps falling and coming back sends no more in a minute than one that stays up; a state saved before they were kept has none."""
+    limit, restarted, start = LimitAPI({"Requests": 2}), LimitAPI({"Requests": 2}), datetime(2026, 10, 21, 12, 0, 50)
+    for seconds in (0, 20): limit.count(start + timedelta(seconds=seconds))
+    memory = json.loads(json.dumps(limit.memory()))
+    restarted.recall(memory)
+    assert restarted.full(start + timedelta(seconds=59)) == "Requests 2 at 2 a minute" and restarted.full(start + timedelta(seconds=60)) is None
+    del memory["Sent"]
+    restarted.recall(memory)
+    assert restarted.full(start + timedelta(seconds=59)) is None
+
 def test_a_loss_limit_tells_the_equity_it_acts_at_and_when_its_day_ends():
     """The highest loss limit not yet reached is the one to watch, and the day ends at the midnight of its zone."""
     limit = LimitAPI({"DailyLoss": 5.0, "TotalLoss": 10.0, "Zone": "Europe/Prague"})

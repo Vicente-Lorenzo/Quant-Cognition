@@ -91,11 +91,13 @@ def _system_(*markets: dict, tickers: tuple = TICKERS[:1], timeframe: str = "H1"
     return run
 
 def _started_(run: RealtimeAPI) -> RealtimeAPI:
-    """Decides how the run starts, loads the history of its markets and connects them."""
+    """Decides how the run starts, connects its markets and loads their history, with which the portfolio's own start."""
     run._survey_()
     super(RealtimeAPI, run)._connect_()
     run._clock_ = MOMENT
-    if run._taped_: run._load_feeds_()
+    if run._taped_:
+        run._load_feeds_()
+        run._warm_portfolio_()
     return run
 
 def _wire_(stored: dict, uid: int, stamp: int) -> tuple:

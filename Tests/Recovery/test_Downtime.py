@@ -14,17 +14,20 @@ from typing import Callable, Union
 
 import pytest
 
+from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Database.Dataframe import pl
 from Library.Market.Bars import BarsAPI
 from Library.Market.Tape import TapeAPI
-from Library.Protocol.Action import CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI
+from Library.Protocol.Action import CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, WeighActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy import ScriptStrategyAPI, TrendStrategyAPI, Rule
+from Library.Strategy.Catalog import CatalogAPI
+from Library.Strategy.Portfolio import ExposureAPI
 from Library.System import Realtime
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Limit import LimitAPI
-from Library.System.Realtime import RealtimeAPI
+from Library.System.Realtime import RealtimeAPI, WarmupAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
@@ -82,6 +85,15 @@ class _BrokerAPI_(BacktestingAPI):
         """Returns the broker's identifier of the traded security."""
         return int(self._security_.Symbol)
 
+    def _comment_(self, kind: str) -> str:
+        """Returns the comment the cBot gives a position or an order: its type and reference, and its mandate's name when that is not the product's.
+
+        Args:
+            kind: The position's type.
+        """
+        mandate = self.mandates[self._mandate_]
+        return "|".join((kind, str(self._reference_[0]), *([mandate.Name] if mandate.Name != mandate.Ticker else [])))
+
     def _open_(self, position) -> None:
         """Keeps the deal and the order that opened a position or added to it.
 
@@ -94,7 +106,7 @@ class _BrokerAPI_(BacktestingAPI):
         opened = position.UID in self._volumes_
         volume = position.Volume - self._volumes_.get(position.UID, 0.0)
         self._volumes_[position.UID] = position.Volume
-        if not opened: position.Comment = f"{position.Type.name}|{self._reference_[0]}" if order is None else order["Comment"]
+        if not opened: position.Comment = self._comment_(position.Type.name) if order is None else order["Comment"]
         serial = order["OrderID"] if order is not None else next(self._serials_)
         moment = self._tick_.Timestamp.DateTime
         self.Deals.append({"DealID": next(self._tids_), "OrderID": serial, "PositionID": position.UID, "Symbol": self._symbol_(), "Direction": position.Direction.name, "Volume": volume, "Status": "Filled", "ExecutionPrice": self._lots_of_(position)[-1][1], "ExecutionTimestamp": moment, "Commission": self._lots_of_(position)[-1][3], "Closing": False, "EntryPrice": None, "ClosedVolume": None, "GrossPnL": None, "SwapPnL": None, "ClosingCommission": None})
@@ -132,7 +144,7 @@ class _BrokerAPI_(BacktestingAPI):
         known = self.History.get(order.UID)
         record = self._plain_record_(order, ("Direction", "OrderType", "OrderStatus", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp"))
         record["ExpirationTimestamp"] = self._moment_(record["ExpirationTimestamp"])
-        self.History[order.UID] = {**record, "OrderID": order.UID, "PositionID": None, "Symbol": self._symbol_(), "ClosingOrder": False, "IsStopOut": False, "EntryTimestamp": order.EntryTimestamp.DateTime, "LastUpdateTimestamp": order.LastUpdateTimestamp.DateTime, "Label": LABEL, "Comment": known["Comment"] if known is not None else f"Normal|{self._reference_[0]}"}
+        self.History[order.UID] = {**record, "OrderID": order.UID, "PositionID": None, "Symbol": self._symbol_(), "ClosingOrder": False, "IsStopOut": False, "EntryTimestamp": order.EntryTimestamp.DateTime, "LastUpdateTimestamp": order.LastUpdateTimestamp.DateTime, "Label": LABEL, "Comment": known["Comment"] if known is not None else self._comment_("Normal")}
         if name.startswith("Filled"): self._filling_[0] = self.History[order.UID]
 
     def picture(self) -> dict:
@@ -178,8 +190,19 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
 
     def now(self) -> datetime:
         """Returns the simulated moment, the start of the window before the first tick."""
-        tick = getattr(self._executors_[self._running_] if self._executors_ else self, "_tick_", None)
-        return tick.Timestamp.DateTime if tick is not None else datetime.fromisoformat(self._setup_["start"])
+        return self._now_()
+
+    def _now_(self) -> datetime:
+        """Returns the platform's time, which is the simulated broker's."""
+        return _BrokerAPI_._now_(self)
+
+    def _worth_(self, mandate=None) -> float:
+        """Returns the equity as the platform computes it, which is the simulated broker's.
+
+        Args:
+            mandate: The mandate whose own it is; the account's when `None`.
+        """
+        return _BrokerAPI_._worth_(self, mandate)
 
     def keep(self, **record) -> SimpleNamespace:
         """Keeps a snapshot in memory in place of its table.
@@ -260,12 +283,17 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._inbox_.append((UpdateID(data[0]), data, MISSING))
 
     def _brief_(self, engine) -> list:
-        """Tells the portfolio of its own markets as the simulated broker does.
+        """Tells the portfolio of its own markets from the replay or as the simulated broker does.
 
         Args:
             engine: The dispatcher engine.
         """
-        return _BrokerAPI_._brief_(self, engine)
+        return super()._brief_(engine) if self._replaying_ else _BrokerAPI_._brief_(self, engine)
+
+    def _seen_(self) -> list[dict]:
+        """Returns the opening time of the last bar each mandate heard of its markets, by name, and last those of the portfolio's own, by their place."""
+        own = {place: self._moment_(self._last_bar_time_(self.portfolio.Products[ticker].Markets[name])) for place, (ticker, name, _) in enumerate(self._briefed_())}
+        return [{name: self._moment_(self._last_bar_time_(market)) for name, market in mandate.Markets.items()} for mandate in self.mandates] + [own]
 
     def _receive_update_complete_(self, offset: int = 1) -> None:
         """Reads nothing: the time and the equity are asked of the broker itself."""
@@ -402,9 +430,9 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._downs_.pop(0)
         self.Expected.append(self._state_())
         self.Wanted.append(self._wanted_())
-        frames = [{name: market.dataframe() for name, market in mandate.Markets.items()} for mandate in self.mandates]
+        frames, seen = [{name: market.dataframe() for name, market in mandate.Markets.items()} for mandate in self.mandates], self._seen_()
         system = self._engine_.System
-        self._mute_, self._intercepted_, self._targets_, self._missed_, self._last_bar_ = False, [], {}, [], {}
+        self._mute_, self._intercepted_, self._targets_, self._missed_, self._last_bar_, balances = False, [], {}, [], {}, [mandate.Book.InitialBalance for mandate in self.mandates]
         self._disarm_()
         self._assemble_()
         SystemAPI._connect_(self)
@@ -416,10 +444,21 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             mandate.Strategy.Recording, mandate.Strategy.Signals, mandate.Strategy._long_bars_, mandate.Strategy._short_bars_ = False, [], 0, 0
         self.portfolio.Book.Account = self.account
         self._engine_ = self._dispatcher_(system)
+        self._warmups_ = [WarmupAPI() for _ in self.mandates]
+        self._survey_()
+        if self._taped_:
+            self._load_feeds_()
+            frames = [state.Frames for state in self._warmups_]
+        for mandate, own in zip(self.mandates, self._mandate_limits_): mandate.Limit = LimitAPI(own)
         for index in reversed(range(len(self.mandates))):
             self._enter_(index)
             self._initialize_(self._split_(index, frames[index]))
+        self._warm_portfolio_()
+        # A bar the clock has ended but whose product had no tick since is still to be told by the broker, whose cBot tells it to nobody twice
+        self._missed_ = [(*when, index, name, bar) for *when, index, name, bar in self._missed_ if bar.Timestamp.DateTime <= seen[index][name]]
         self._recover_()
+        # The broker counts what a mandate earned from the balance its book began with, which is now the one it was saved with
+        for mandate, executor, balance in zip(self.mandates, self._executors_ or [self], balances): executor._earned_ -= mandate.Book.InitialBalance - balance
 
     def _replayed_(self, event: dict) -> None:
         """Notes the name of a replayed event, then queues it.
@@ -460,6 +499,9 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         """
         state, floating = self._saved_state_(), ("GrossPnL", "SpreadPnL", "NetPnL", "SwapPnL", "CommissionPnL", "UsedMargin", "Comment", "Label")
         for mandate in state["Mandates"]:
+            # The limits follow the account again once the run is back, and what is refused while it is down is no request
+            mandate.pop("Limits", None)
+            mandate["Products"] = {name: market.Bar.Security.UID for name, market in next(each for each in self.mandates if each.Name == mandate["Mandate"]).Markets.items() if market.Bar is not None}
             mandate["Positions"] = [{key: value for key, value in record.items() if key not in floating} for record in mandate["Positions"]]
             mandate["Orders"] = [{key: value for key, value in record.items() if key not in floating} for record in mandate["Orders"]]
         # A broker's deal does not tell when the volume it closed was opened, so the entry time of a position opened in parts cannot be recovered
@@ -468,26 +510,27 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         state["Balance"] = self.account.Balance
         return self._plainly_(state)
 
-def _run_(patch, strategy, parameters: dict, start: str, stop: str, *downs: tuple, ticker: str = "EURUSD", timeframe: str = "H1", account: tuple = ("EUR", 10000.0, 30.0, None), **kwargs) -> _DowntimeAPI_:
+def _run_(patch, strategy, parameters: Union[dict, list], start: str, stop: str, *downs: tuple, ticker: str = "EURUSD", timeframe: str = "H1", account: tuple = ("EUR", 10000.0, 30.0, None), **kwargs) -> _DowntimeAPI_:
     """Runs a strategy that goes down for a while and returns it at the end of the window.
 
     Args:
         patch: The fixture that puts the laboratory in place of the clock, the snapshots' table and the broker.
-        strategy: The strategy class.
-        parameters: Its parameters.
+        strategy: The strategy class, or one for each mandate.
+        parameters: Its parameters, or one set for each mandate.
         start: The first day.
         stop: The last day.
         *downs: When it crashes and when it is restarted, for each downtime.
         ticker: The traded security, or several separated by commas.
-        timeframe: The chart's timeframe.
+        timeframe: The chart's timeframe, or one for each mandate separated by commas.
         account: The account's currency, balance, leverage and bridge currency.
         **kwargs: The other arguments of the downtime.
     """
     with PostgresDatabaseAPI(database="Quant") as db:
         securities = [SecurityAPI(Provider="Spotware", Ticker=each, db=db, autoload=True) for each in ticker.split(",")]
-        chart = TimeframeAPI(UID=timeframe, db=db, autoload=True)
+        charts = [TimeframeAPI(UID=each, db=db, autoload=True) for each in timeframe.split(",")]
+    given = [Parameter(each, "Downtime.yml") for each in parameters] if isinstance(parameters, list) else Parameter(parameters, "Downtime.yml")
     setup = dict(resolution=MISSING, start=start, stop=stop, account=account, spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING))
-    system = _DowntimeAPI_(setup=setup, strategy=strategy, security=securities if len(securities) > 1 else securities[0], timeframe=chart, parameters=Parameter(parameters, "Downtime.yml"), downs=downs, **kwargs)
+    system = _DowntimeAPI_(setup=setup, strategy=strategy, security=securities if len(securities) > 1 else securities[0], timeframe=charts if len(charts) > 1 else charts[0], parameters=given, downs=downs, **kwargs)
     patch.setattr(Realtime, "utc_now", system.now)
     patch.setattr(Realtime, "SnapshotAPI", lambda db, **record: system.keep(**record))
     patch.setattr(Realtime, "BrokerAPI", type("_ClientAPI_", (), {"__init__": lambda self, database: None, "client": system.client, "read": system.read}))
@@ -626,6 +669,113 @@ def test_a_real_strategy_recovers_with_the_memory_it_would_have_had(monkeypatch,
     """Strategies with indicators, price targets and several securities want the same actions and hold the same memory after a recovery."""
     strategy, ticker, timeframe, start, stop, down, up = STRATEGIES[label]
     _agree_(_run_(monkeypatch, strategy, copy.deepcopy(strategy.Defaults["Realtime"]), start, stop, (down, up), ticker=ticker, timeframe=timeframe))
+
+class _CountingAPI_(ExposureAPI):
+    """An `Exposure` that counts the closed bars it hears, notes what the first mandate holds is worth at each and doubles or halves its weight every third one.
+
+    At the bar of its setting `Order` it buys the first mandate's product itself, naming nothing but the product.
+    """
+
+    def __init__(self, portfolio_management=None) -> None:
+        """Starts counting.
+
+        Args:
+            portfolio_management: The portfolio parameters.
+        """
+        super().__init__(portfolio_management)
+        self.Bars, self.Worth = {}, 0.0
+
+    def _count_(self, update) -> list:
+        """Counts a bar by its market and weighs the first mandate anew.
+
+        Args:
+            update: The closed bar.
+        """
+        self.Bars[update.Market.Name] = self.Bars.get(update.Market.Name, 0) + 1
+        first, heard = self.Mandates[0], sum(self.Bars.values())
+        self.Worth = round(first.Book.UnrealizedPnL, 6)
+        if heard == self._setting_("Order", None): return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None, Security=first.Ticker)]
+        return [WeighActionAPI(Mandate=first.Name, Weight=1.0 if first.Weight == 2.0 else 2.0)] if heard % 3 == 0 else []
+
+    def memory(self) -> dict:
+        """Returns what a restart must find: the bars counted and the last worth, beside what every `Exposure` keeps."""
+        return {**super().memory(), "Bars": dict(self.Bars), "Worth": self.Worth}
+
+    def recall(self, memory: dict) -> None:
+        """Takes back what `memory` returned.
+
+        Args:
+            memory: What was saved.
+        """
+        super().recall(memory)
+        self.Bars, self.Worth = dict(memory["Bars"]), memory["Worth"]
+
+    def portfolio_management(self):
+        """Builds the reviewing machine, with the bars."""
+        return self._reviewer_(self._count_)
+
+def _reading_(*steps: str, **markets) -> dict:
+    """Returns the parameters of a scripted strategy that hears the given markets, the first of the product it trades."""
+    return {**_script_(*steps), "MarketManagement": markets}
+
+# Each portfolio: the name, product, timeframe and parameters of its mandates, the portfolio's section, when it is down and the other arguments
+PORTFOLIOS = {
+    "two mandates on one product": (
+        [("Fast", "EURUSD", "M30", _script_("2 Buy 10000 Stop 40 Target 40", "5 SellLimit 5000 20 Stop 300", "14 Buy 7000 Stop 30", "18 Close P1", "40 Sell 3000")),
+         ("Slow", "EURUSD", "H1", _script_("2 Sell 20000 Stop 35 Target 400", "3 BuyLimit 6000 10 Stop 300 Expiry 200", "8 Sell 9000 Stop 50", "20 Buy 4000"))],
+        {"Portfolio": ["Exposure"], "MaxPositions": [6]}, _at_(9, 5), _at_(10, 2), {}),
+    "a mandate that hears its product and one that hears another": (
+        [("Tick", "EURUSD", "T500", _script_("20 Buy 10000 Stop 15 Target 15", "60 Sell 10000 Stop 15 Target 15", "90 Buy 5000")),
+         ("Brick", "EURUSD", "R5", _script_("3 Sell 10000 Stop 40", "9 Buy 10000 Stop 40", "14 Close P1")),
+         ("Yen", "EURUSD", "M90", _reading_("5 Buy 8000 Stop 60", "11 Close P1", "15 Sell 8000", Signal="M90", Other=["USDJPY", "M7"], Wall=["USDJPY", "R10"]))],
+        None, _at_(9, 5), _at_(9, 19), {}),
+    "a portfolio with markets of its own": (
+        [("First", "EURUSD", "H1", _script_("2 Buy 10000 Stop 90", "7 Buy 3000", "13 Buy 2000 Stop 100", "20 Sell 1000", "26 Buy 4000")), ("USDJPY", "USDJPY", "H1", _script_("3 Sell 10000 Stop 30", "9 Buy 5000"))],
+        {"Portfolio": ["_CountingAPI_"], "MarketManagement": {"Hours": "H1", "Yen": ["USDJPY", "M90"], "Steps": ["EURUSD", "R10"]}}, _at_(9, 5), _at_(9, 19), {}),
+    "a rotation": (
+        [("First", "EURUSD", "H1", _reading_(Signal="H1", Wall=["USDJPY", "R10"])), ("USDJPY", "USDJPY", "H1", _script_("40 Close P1"))],
+        {"Portfolio": ["Rotation"], "Lookback": [5], "Period": [4]}, _at_(9, 9), _at_(9, 19), {}),
+    "a close that waits for another mandate's": (
+        [("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 200", "8 Close P1")), ("Slow", "EURUSD", "M30", _script_("7 Sell 20000 Stop 200", "18 Close P1"))],
+        {"Portfolio": ["Exposure"], "MaxNetCurrencyRisk": [0.25]}, _at_(9, 9), datetime(2023, 1, 9, 9, 45), {}),
+    "orders that never left": (
+        [("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 200", "5 Close P1")), ("Slow", "EURUSD", "H1", _script_("2 Sell 20000 Stop 200", "5 StopLoss P1 150", "9 Buy 1000"))],
+        None, _at_(9, 6), _at_(9, 15), {"lost": True}),
+    "an order of the portfolio that never left": (
+        [("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 200"))], {"Portfolio": ["_CountingAPI_"], "Order": [7]}, _at_(9, 8), _at_(9, 15), {"lost": True})
+}
+
+def _crew_(patch, mandates: list, portfolio: Union[dict, None], *downs: tuple, stop: str = "2023-01-11", **kwargs) -> _DowntimeAPI_:
+    """Runs a portfolio of scripts that goes down for a while, each mandate with a name of its own.
+
+    Args:
+        patch: The monkeypatch fixture.
+        mandates: The name, product, timeframe and parameters of each.
+        portfolio: The portfolio's section; the default one when `None`.
+        *downs: When it crashes and when it is restarted, for each downtime.
+        stop: The last day.
+        **kwargs: The other arguments of the run.
+    """
+    patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _CountingAPI_))
+    names, tickers, timeframes, parameters = zip(*mandates)
+    return _run_(patch, [ScriptStrategyAPI] * len(names), list(parameters), "2023-01-09", stop, *downs, ticker=",".join(tickers), timeframe=",".join(timeframes), names=names,
+                 portfolio=Parameter(portfolio, "Portfolio.yml") if portfolio is not None else None, account=("EUR", 100000.0, 30.0, None, "Hedged"), **kwargs)
+
+@pytest.mark.parametrize("label", PORTFOLIOS)
+def test_a_portfolio_recovers_mandate_by_mandate(monkeypatch, label):
+    """Mandates that share a product, hear any bar or read another product, and a portfolio with markets of its own, are each where they would have been."""
+    mandates, portfolio, down, up, extra = PORTFOLIOS[label]
+    system = _crew_(monkeypatch, mandates, portfolio, (down, up), **extra)
+    _agree_(system)
+    assert system.Missed or system.Wanted[0] or system.Replayed, "Nothing happened while it was down"
+    assert all(mandate.Book.BuyTrades or mandate.Book.SellTrades or mandate.Book.BuyPositions or mandate.Book.SellPositions for mandate in system.mandates), "A mandate never traded"
+
+def test_the_limits_of_a_mandate_outlive_a_crash(monkeypatch):
+    """A mandate that reached its loss for the day before a crash opens nothing after it until the next day, and one at its cap of positions still is until it closes one."""
+    fast, slow = _script_("2 Buy 50000 Stop 8", "4 Buy 50000 Stop 8", "15 Buy 1000", "30 Buy 2000"), _script_("2 Sell 10000 Stop 300", "15 Buy 3000", "20 Close P1", "30 Buy 4000")
+    system = _crew_(monkeypatch, [("Fast", "EURUSD", "H1", fast), ("Slow", "EURUSD", "H1", slow)], None, (_at_(9, 11), _at_(9, 13)), mandate_limits=[{"DailyLoss": 0.03}, {"Positions": 1}])
+    assert [deal["Volume"] for deal in system.Deals if not deal["Closing"]] == [50000.0, 10000.0, 2000.0, 4000.0]
+    assert [name for name in system.Sent if name.startswith("Open")] == [] and system.mandates[0].Book.InitialBalance < 99_970.0 < system.mandates[1].Book.InitialBalance
 
 def test_a_second_crash_before_the_next_bar_forgets_nothing(monkeypatch):
     """A strategy that crashes again before any bar closes since its recovery still replays, at the second restart, the bars it missed."""

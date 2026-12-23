@@ -45,6 +45,30 @@ class RotationAPI(PortfolioAPI):
         self._closing_: set = set()
         self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
 
+    @property
+    def Window(self) -> int:
+        """The bars the momentum is measured over."""
+        return self.Lookback + 1
+
+    def memory(self) -> dict:
+        """
+        Snapshots where the rotation stands.
+
+        Returns:
+            The base snapshot plus the last two bar counts, whether a rotation is awaited and the positions the last one closes.
+        """
+        return {**super().memory(), "Latest": self._latest_, "Before": self._before_, "Waiting": self._waiting_, "Closing": sorted(self._closing_)}
+
+    def recall(self, memory: dict) -> None:
+        """
+        Restores where the rotation stood.
+
+        Args:
+            memory: A snapshot taken by `memory`.
+        """
+        super().recall(memory)
+        self._latest_, self._before_, self._waiting_, self._closing_ = memory["Latest"], memory["Before"], memory["Waiting"], set(memory["Closing"])
+
     def _momentum_(self) -> dict:
         """
         Measures the momentum of every mandate's market.

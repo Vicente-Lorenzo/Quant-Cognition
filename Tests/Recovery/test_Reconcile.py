@@ -4,7 +4,6 @@ from datetime import datetime
 import pytest
 
 from Library.Recovery.Reconcile import ReconcileAPI
-from Library.System.Realtime import RealtimeAPI
 
 LABEL = "d3p10y"
 CREATED = datetime(2026, 10, 20, 12, 0, 0)
@@ -255,16 +254,46 @@ def test_of_two_closes_being_sent_the_first_one_is_answered():
     history = [_history_(79, 101, "Market", moment=CREATED), _history_(80, 102, "Market", closing=False, comment="Normal|ref2", direction="Buy", moment=CREATED)]
     assert _updates_(_reconcile_(**broker, history=history, outbox=[closing, opening, closing])) == ["ClosedBuyPosition", "OpenedBuyPosition"]
 
-def test_a_snapshot_with_the_old_names_is_read():
-    """A snapshot saved before the names changed is read under the new ones, and one with the new names is left as it is."""
-    renamed = RealtimeAPI._renamed_({"Lanes": [1], "Guard": {"Balance": 5.0}, "Targets": {}})
-    assert renamed == {"Mandates": [1], "Limits": {"Balance": 5.0}, "Targets": {}}
-    assert RealtimeAPI._renamed_(renamed) == renamed
+def _shared_(outbox: list = (), **broker) -> ReconcileAPI:
+    """Build a ReconcileAPI over two mandates that trade EURUSD, `Fast` holding position 101 and order 77 and `Slow` position 102, on 10 and 1 units a lot.
 
-@pytest.mark.parametrize("comment, reference", [(None, None), ("", None), ("a1b2", "a1b2"), ("Normal|a1b2", "a1b2"), ("Continuation|a1b2|Fade", "a1b2"), ("Normal||Fade", None)])
-def test_a_reference_is_read_whether_or_not_the_comment_names_its_mandate(comment, reference):
-    """An order's comment is its reference alone, a position's its type and reference, and either has the mandate's name after both when that is not its product's."""
-    assert ReconcileAPI._reference_(comment) == reference
+    Args:
+        outbox: The actions that were being sent.
+        **broker: The broker's `positions`, `orders`, `deals` and `history`.
+    """
+    state = {"Mandates": [{"Mandate": "Fast", "Ticker": "EURUSD", "Positions": [_known_(comment="Normal|ref1|Fast")], "Orders": [_pending_()]},
+                          {"Mandate": "Slow", "Ticker": "EURUSD", "Positions": [_known_(uid=102, comment="Normal|ref2|Slow")], "Orders": []}]}
+    rows = {name: list(broker.get(name, ())) for name in ("positions", "orders", "deals", "history")}
+    return ReconcileAPI(state=state, outbox=list(outbox), **rows, symbols={1: "EURUSD"}, lots={"Fast": 10.0, "Slow": 1.0}, points={"Fast": 0.00001, "Slow": 0.00001}, label=LABEL, moment=NOW)
+
+def _waiting_(order: int = 77, comment: str = "Normal|ref0|Fast") -> dict:
+    """Build a pending order as the broker reports it, at the price of `_pending_`."""
+    return {**_pending_(order), "OrderID": order, "Symbol": 1, "Label": LABEL, "Comment": comment, "EntryTimestamp": datetime(2026, 10, 20, 11, 0), "LastUpdateTimestamp": datetime(2026, 10, 20, 11, 0)}
+
+def test_each_mandate_is_told_what_happened_to_its_own_on_a_product_it_shares():
+    """Two mandates on one product are told apart by the name in the comment: what is held, what was opened while down, what came and went, and the orders placed."""
+    opened = _live_(uid=103, comment="Normal|new1|Slow", entry=datetime(2026, 10, 20, 13, 0))
+    deals = [_deal_(501, 9, 101, 1.0950, datetime(2026, 10, 20, 15, 0)), _deal_(502, 90, 103, 1.1000, datetime(2026, 10, 20, 13, 0), closing=False),
+             _deal_(503, 91, 104, 1.1000, datetime(2026, 10, 20, 16, 0), closing=False), _deal_(504, 92, 104, 1.1010, datetime(2026, 10, 20, 17, 0))]
+    history = [_history_(9, 101, "StopLossTakeProfit"), _history_(90, 103, "Market", closing=False, comment="Normal|new1|Slow", direction="Buy"),
+               _history_(91, 104, "Market", closing=False, comment="Normal|new2|Fast", direction="Buy"), _history_(92, 104, "Market")]
+    reconcile = _shared_(positions=[_live_(uid=102, comment="Normal|ref2|Slow"), opened], orders=[_waiting_(), _waiting_(78, "Normal|new3|Slow")], deals=deals, history=history)
+    told = [(event["Mandate"], event["Update"], (event["Position"] or event["Order"])["UID"]) for event in reconcile.events(datetime(2026, 10, 20, 10, 30))]
+    assert told == [("Slow", "OpenedBuyLimitOrder", 78), ("Slow", "OpenedBuyPosition", 103), ("Fast", "StopLossBuyPosition", 101), ("Fast", "OpenedBuyPosition", 104), ("Fast", "ClosedBuyPosition", 104)]
+    assert not reconcile.Problems
+
+def test_a_refusal_goes_back_to_the_mandate_that_asked():
+    """An order that never left is refused to the mandate it names, and a volume is counted in the lots of the mandate it belongs to."""
+    asked = [{"ActionID": "OpenBuyPosition", "Mandate": "Slow", "Security": "EURUSD", "Reference": "lost"}, {"ActionID": "CloseBuyPosition", "Mandate": "Fast", "Security": "EURUSD", "PositionID": 101}]
+    held = [_live_(comment="Normal|ref1|Fast"), _live_(uid=102, volume=4000.0, comment="Normal|ref2|Slow")]
+    events = _shared_(asked, positions=held, orders=[_waiting_()], deals=[_deal_(501, 9, 102, 1.1020, datetime(2026, 10, 20, 15, 0), volume=6000.0)], history=[_history_(9, 102, "Market")]).events(CREATED)
+    assert [(event["Mandate"], event["Update"], event["Action"]) for event in events] == [("Slow", "Denied", "OpenBuyPosition"), ("Fast", "Denied", "CloseBuyPosition"), ("Slow", "DecreasedBuyPositionVolume", None)]
+    assert events[2]["Position"]["Quantity"] == 4000.0 and events[2]["Trade"]["Quantity"] == 6000.0
+
+def test_what_no_mandate_of_the_run_opened_is_a_problem_not_a_guess():
+    """A position or an order under the deployment's label that names a mandate the run does not have is reported, since nobody would manage it."""
+    reconcile = _shared_(positions=[_live_(comment="Normal|ref1|Fast"), _live_(uid=102, comment="Normal|ref2|Slow"), _live_(uid=103, comment="Normal|ref3|Gone")], orders=[_waiting_(), _waiting_(79, "Normal|ref4")])
+    assert reconcile.events(CREATED) == [] and reconcile.Problems == ["Position 103: opened by Gone, which the run does not have", "Order 79: placed by EURUSD, which the run does not have"]
 
 @pytest.mark.parametrize("comment, reference", [(None, None), ("", None), ("a1b2", "a1b2"), ("Normal|a1b2", "a1b2"), ("Continuation|a1b2|Fade", "a1b2"), ("Normal||Fade", None)])
 def test_a_reference_is_read_whether_or_not_the_comment_names_its_mandate(comment, reference):

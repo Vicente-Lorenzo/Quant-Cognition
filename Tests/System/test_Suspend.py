@@ -127,17 +127,46 @@ def test_a_saved_weight_gives_way_to_a_new_one_in_the_file(quant):
     system.restore(state, book=False)
     assert (mandate.Weight, mandate.Suspended) == (2.0, None)
 
-def test_a_saved_state_goes_back_to_the_products_it_came_from():
-    """A deployment whose products are listed in another order would give each mandate what another saved, so it halts and says so."""
+def test_a_state_saved_before_mandates_had_names_goes_back_by_product(quant):
+    """An earlier snapshot knows a mandate by its product and lacks its limits, its balance and what the portfolio remembers, which then stay as they are."""
+    mandates = {"EURUSD": ("EURUSD", "H1", ("2 Buy 1000",)), "USDJPY": ("USDJPY", "H1", ("2 Sell 2000",))}
+    system = _run_(quant, mandates, [0.5, 2.0], {"Portfolio": ["Steering"], "Plan": ["4 USDJPY Suspend Weak"]})
+    state = system._saved_state_()
+    for key in ("PortfolioMemory", "PortfolioBars"): del state[key]
+    for record in state["Mandates"]:
+        for key in ("Mandate", "Limits", "Balance"): del record[key]
+    state["Mandates"].reverse()
+    for mandate in system.mandates: mandate.Suspended = None
+    system.restore(state, book=False)
+    assert [(mandate.Name, mandate.Weight, mandate.Suspended) for mandate in system.mandates] == [("EURUSD", 0.5, None), ("USDJPY", 2.0, "Weak")] and system.portfolio._bars_ > 4
+
+def test_only_a_portfolio_that_remembers_something_shows_in_the_fingerprint(quant):
+    """The fingerprint of a run with the plain portfolio stays what it was, so the snapshots of the runs that are up today still fit."""
+    system = _run_(quant, {"First": ("EURUSD", "H1", ())}, portfolio={"Portfolio": ["Steering"], "Plan": []})
+    layout, portfolio = system.layout(), system.portfolio
+    portfolio.memory = dict
+    assert system.layout() != layout
+    portfolio.memory = lambda: {"Bars": 1, "Peak": 2.0}
+    assert system.layout() != layout
+
+@pytest.mark.parametrize("saved, present, told", [
+    ({"EURUSD": "EURUSD"}, {"Fast": "EURUSD"}, "Mandates EURUSD saved · Fast on EURUSD now"),
+    ({"Fast": "EURUSD", "Slow": "EURUSD"}, {"Fast": "EURUSD", "Slow": "USDJPY"}, "Mandates Fast on EURUSD · Slow on EURUSD saved · Fast on EURUSD · Slow on USDJPY now"),
+    ({"Fast": "EURUSD", "Slow": "EURUSD"}, {"Fast": "EURUSD"}, "Mandates Fast on EURUSD · Slow on EURUSD saved · Fast on EURUSD now"),
+    ({"Fast": "EURUSD"}, {"Fast": "EURUSD", "Slow": "EURUSD"}, "Mandates Fast on EURUSD saved · Fast on EURUSD · Slow on EURUSD now")
+])
+def test_a_saved_state_goes_back_to_the_mandates_it_came_from(saved, present, told):
+    """A deployment with a mandate more, less, under another name or on another product has no state for it, so it halts and says so."""
     engine = object.__new__(RealtimeAPI)
-    engine._latest_, engine._saved_, engine._recovering_ = {"Layout": "Same"}, {"Mandates": [{"Ticker": "EURUSD"}, {"Ticker": "USDJPY"}]}, True
+    engine._latest_, engine._saved_, engine._recovering_ = {"Layout": "Same"}, {"Mandates": [{"Mandate": name, "Ticker": ticker} for name, ticker in saved.items()]}, True
     engine.account = None
-    engine.layout, engine.mandates = lambda: "Same", [SimpleNamespace(Ticker="USDJPY"), SimpleNamespace(Ticker="EURUSD")]
+    engine.layout, engine.mandates = lambda: "Same", [SimpleNamespace(Name=name, Ticker=ticker) for name, ticker in present.items()]
     def halt(reason: str) -> None:
         """Stop as the engine would."""
         raise RuntimeError(reason)
     engine._halt_ = halt
-    with pytest.raises(RuntimeError, match="Securities EURUSD · USDJPY saved · USDJPY · EURUSD now"): engine._recover_()
+    with pytest.raises(RuntimeError) as error: engine._recover_()
+    assert str(error.value) == told
 
 def test_a_mandate_cannot_suspend(quant):
     """Only the portfolio suspends and resumes, and it names one of the run's mandates."""

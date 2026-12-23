@@ -8,7 +8,8 @@ from typing import Union
 class ReconcileAPI:
     """Turns the difference between a snapshot and the broker's current picture into the missed events, mandate by mandate.
 
-    Only the positions and orders carrying the deployment's label, on its symbols, are considered. Problems found while reconciling (an unexplained volume or a vanished order) are listed in `Problems`.
+    Only the positions and orders carrying the deployment's label, on its symbols, are considered. Each belongs to the mandate its comment names, or else to the one named like its product. Problems found while
+    reconciling (an unexplained volume, a vanished order or a mandate the run does not have) are listed in `Problems`.
 
     Args:
         state: The snapshot's state, with its mandates.
@@ -18,8 +19,8 @@ class ReconcileAPI:
         deals: The broker's deals.
         history: The broker's order history.
         symbols: The tickers by broker symbol id.
-        lots: The lot size by ticker.
-        points: The price step by ticker.
+        lots: The lot size by mandate.
+        points: The price step by mandate.
         label: The deployment's label on positions and orders.
         moment: The time given to events that have no time of their own.
     """
@@ -73,24 +74,30 @@ class ReconcileAPI:
         return head if head in ("Normal", "Continuation") else "Normal"
 
     @staticmethod
-    def _event_(moment: datetime, ticker: str, update: str, position: Union[dict, None] = None, trade: Union[dict, None] = None, order: Union[dict, None] = None, action: Union[str, None] = None, deal: int = 0) -> dict:
+    def _event_(moment: datetime, mandate: str, update: str, position: Union[dict, None] = None, trade: Union[dict, None] = None, order: Union[dict, None] = None, action: Union[str, None] = None, deal: int = 0) -> dict:
         """Builds an event record; `deal` is the id of the deal behind it, which orders the events of one moment."""
-        return {"Time": moment, "Ticker": ticker, "Update": update, "Position": position, "Trade": trade, "Order": order, "Action": action, "Deal": deal}
+        return {"Time": moment, "Mandate": mandate, "Update": update, "Position": position, "Trade": trade, "Order": order, "Action": action, "Deal": deal}
 
-    def _ticker_(self, symbol: int) -> str:
-        """Returns the ticker of a broker symbol id."""
-        return self._symbols_[symbol]
+    def _owner_(self, row: dict) -> Union[str, None]:
+        """Returns the mandate a broker's position or order belongs to: the one named last in `type|reference|mandate`, else the one named like its product; `None` on a symbol the run does not trade."""
+        parts = (row.get("Comment") or "").split("|")
+        return parts[2] if len(parts) > 2 else self._symbols_.get(row["Symbol"])
 
-    def _quantity_(self, ticker: str, volume: float) -> float:
-        """Converts a volume to a quantity in lots, leaving it as it is for a ticker without a lot size."""
-        lot = self._lots_.get(ticker)
+    @staticmethod
+    def _name_(record: dict) -> str:
+        """Returns the name of a mandate of the snapshot; one saved before mandates had names goes by its product."""
+        return record.get("Mandate") or record["Ticker"]
+
+    def _quantity_(self, mandate: str, volume: float) -> float:
+        """Converts a volume to a quantity in lots, leaving it as it is for a mandate without a lot size."""
+        lot = self._lots_.get(mandate)
         return volume / lot if lot else volume
 
-    def _position_(self, ticker: str, row: dict, known: Union[dict, None]) -> dict:
+    def _position_(self, mandate: str, row: dict, known: Union[dict, None]) -> dict:
         """Builds the strategy's record of a position from the broker's row, keeping what an earlier record already knew.
 
         Args:
-            ticker: The position's ticker.
+            mandate: The mandate that holds it.
             row: The broker's row.
             known: The earlier record, or None for a new position.
         """
@@ -102,7 +109,7 @@ class ReconcileAPI:
             "EntryTimestamp": self._iso_(row["EntryTimestamp"]),
             "EntryPrice": row["EntryPrice"],
             "Volume": row["Volume"],
-            "Quantity": self._quantity_(ticker, row["Volume"]),
+            "Quantity": self._quantity_(mandate, row["Volume"]),
             "CommissionPnL": row.get("CommissionPnL", record.get("CommissionPnL", 0.0)),
             "SwapPnL": row.get("SwapPnL", record.get("SwapPnL", 0.0)),
             "UsedMargin": row.get("UsedMargin", record.get("UsedMargin")),
@@ -127,11 +134,11 @@ class ReconcileAPI:
             "Label": row.get("Label")
         }
 
-    def _trade_(self, ticker: str, position: dict, deal: dict) -> dict:
+    def _trade_(self, mandate: str, position: dict, deal: dict) -> dict:
         """Builds the strategy's record of a trade from the closing deal of a position.
 
         Args:
-            ticker: The position's ticker.
+            mandate: The mandate that holds it.
             position: The position record before the deal.
             deal: The closing deal.
         """
@@ -147,7 +154,7 @@ class ReconcileAPI:
             "EntryPrice": deal["EntryPrice"] if deal["EntryPrice"] is not None else position["EntryPrice"],
             "ExitPrice": deal["ExecutionPrice"],
             "Volume": volume,
-            "Quantity": self._quantity_(ticker, volume),
+            "Quantity": self._quantity_(mandate, volume),
             "GrossPnL": gross,
             "CommissionPnL": commission,
             "SwapPnL": swap,
@@ -203,31 +210,31 @@ class ReconcileAPI:
         self.Problems.append(f"Position {uid}: {volume:g} known and {remaining:g} now, no run of its {len(deals)} deals explains the change")
         return []
 
-    def _change_events_(self, ticker: str, position: dict, deals: list[dict]) -> list[dict]:
+    def _change_events_(self, mandate: str, position: dict, deals: list[dict]) -> list[dict]:
         """Turns the deals of a position into events: an increase for each opening one, a decrease for each closing one that leaves some volume and the closing event, named by its reason, for the last.
 
         Args:
-            ticker: The position's ticker.
+            mandate: The mandate that holds it.
             position: The position record before the deals.
             deals: The deals, oldest first.
         """
         events = []
         for deal in deals:
             moment, volume = deal["ExecutionTimestamp"], max(0.0, position["Volume"] + self._moved_(deal))
-            after = {**position, "Volume": volume, "Quantity": self._quantity_(ticker, volume)}
+            after = {**position, "Volume": volume, "Quantity": self._quantity_(mandate, volume)}
             # A partial close may take the oldest volume first, so the entry price of what remains is worked out from the price of what was closed
             if deal["Closing"] and deal["EntryPrice"] is not None and volume > 1e-9: after["EntryPrice"] = (position["EntryPrice"] * position["Volume"] + deal["EntryPrice"] * self._moved_(deal)) / volume
             if not deal["Closing"]:
                 after["EntryPrice"] = (position["EntryPrice"] * position["Volume"] + deal["ExecutionPrice"] * deal["Volume"]) / volume
                 after["CommissionPnL"] = (position.get("CommissionPnL") or 0.0) + (deal.get("Commission") or 0.0)
-                events.append(self._event_(moment, ticker, f"Increased{position['Direction']}PositionVolume", after, deal=deal["DealID"]))
+                events.append(self._event_(moment, mandate, f"Increased{position['Direction']}PositionVolume", after, deal=deal["DealID"]))
                 position = after
                 continue
-            reason, trade = self._reason_(position, deal), self._trade_(ticker, position, deal)
+            reason, trade = self._reason_(position, deal), self._trade_(mandate, position, deal)
             if volume <= 1e-9:
-                events.append(self._event_(moment, ticker, f"{reason}{position['Direction']}Position", position, trade, deal=deal["DealID"]))
+                events.append(self._event_(moment, mandate, f"{reason}{position['Direction']}Position", position, trade, deal=deal["DealID"]))
                 break
-            events.append(self._event_(moment, ticker, f"{'MarginCallDecreased' if reason == 'MarginCall' else 'Decreased'}{position['Direction']}PositionVolume", after, trade, deal=deal["DealID"]))
+            events.append(self._event_(moment, mandate, f"{'MarginCallDecreased' if reason == 'MarginCall' else 'Decreased'}{position['Direction']}PositionVolume", after, trade, deal=deal["DealID"]))
             position = after
         return events
 
@@ -248,11 +255,11 @@ class ReconcileAPI:
         suffix = next(suffix for suffix in ("StopLoss", "TakeProfit", "Expiry", "StopPrice", "LimitPrice", "Volume") if name.endswith(suffix))
         return {"StopLoss": "StopLossPrice", "TakeProfit": "TakeProfitPrice", "Expiry": "ExpirationTimestamp"}.get(suffix, suffix), suffix
 
-    def _matches_(self, ticker: str, name: str, current: dict, record: dict) -> bool:
+    def _matches_(self, mandate: str, name: str, current: dict, record: dict) -> bool:
         """Tells whether a position or an order holds the value an action gives it; a price may differ by less than a point, since the broker rounds it.
 
         Args:
-            ticker: The mandate's ticker.
+            mandate: The mandate's name.
             name: The action's name.
             current: The position or order as the broker has it.
             record: The action record.
@@ -262,15 +269,15 @@ class ReconcileAPI:
         held, wanted = current[field], record[value]
         if field == "ExpirationTimestamp": return self._iso_(held) == wanted
         if field == "Volume" or held is None or wanted is None: return self._same_(held, wanted)
-        return round(abs(held - wanted) / self._points_[ticker], 6) < 1.0
+        return round(abs(held - wanted) / self._points_[mandate], 6) < 1.0
 
-    def _settled_(self, ticker: str, kind: str, record: dict, current: dict, created: datetime) -> tuple[dict, list[dict]]:
+    def _settled_(self, mandate: str, kind: str, record: dict, current: dict, created: datetime) -> tuple[dict, list[dict]]:
         """Applies to a record the modifications the outbox was sending that took place; a position's volume is left to its deals.
 
         They are dated at the snapshot, since the strategy would have been answered at once.
 
         Args:
-            ticker: The mandate's ticker.
+            mandate: The mandate's name.
             kind: `Position` or `Order`.
             record: The record in the snapshot.
             current: The position or order as the broker has it, or had it last.
@@ -282,10 +289,10 @@ class ReconcileAPI:
         events = []
         for action in self._outbox_:
             name = action["ActionID"]
-            if not name.startswith("Modify") or name.endswith("PositionVolume") or action.get(f"{kind}ID") != record["UID"] or not self._matches_(ticker, name, current, action): continue
+            if not name.startswith("Modify") or name.endswith("PositionVolume") or action.get(f"{kind}ID") != record["UID"] or not self._matches_(mandate, name, current, action): continue
             field, _ = self._field_(name)
             record = {**record, field: current[field]}
-            events.append(self._event_(created, ticker, name.replace("Modify", "Modified", 1), **{kind.lower(): record}))
+            events.append(self._event_(created, mandate, name.replace("Modify", "Modified", 1), **{kind.lower(): record}))
         return record, events
 
     def _deals_of_(self, uid: int) -> list[dict]:
@@ -296,13 +303,13 @@ class ReconcileAPI:
         """Finds the first opening deal of a position."""
         return next((deal for deal in self._deals_ if deal["PositionID"] == uid and not deal["Closing"]), None)
 
-    def _orphans_(self, ticker: str, known: dict, live: dict, created: datetime) -> dict:
+    def _orphans_(self, mandate: str, known: dict, live: dict, created: datetime) -> dict:
         """Finds the positions opened and gone while down, which neither the snapshot nor the broker's open positions show.
 
-        They are recovered from the order history: filled opening orders with the deployment's label on the ticker, whose first deal came after the snapshot or whose action was in the outbox.
+        They are recovered from the order history: filled opening orders with the deployment's label and the mandate's name, whose first deal came after the snapshot or whose action was in the outbox.
 
         Args:
-            ticker: The mandate's ticker.
+            mandate: The mandate's name.
             known: The snapshot's positions by id.
             live: The broker's open positions by id.
             created: When the snapshot was written.
@@ -314,7 +321,7 @@ class ReconcileAPI:
         for order in self._history_.values():
             uid = order.get("PositionID")
             if order.get("Label") != self._label_ or uid is None or order["ClosingOrder"] or uid in known or uid in live: continue
-            if self._symbols_.get(order["Symbol"]) != ticker or order["OrderStatus"] != "Filled": continue
+            if self._owner_(order) != mandate or order["OrderStatus"] != "Filled": continue
             opening = self._opening_(uid)
             # The broker's clock may run behind this one, so an order the outbox was sending counts even when its deal looks earlier than the snapshot
             if opening is None or (opening["ExecutionTimestamp"] <= created and not self._sent_(order)): continue
@@ -326,21 +333,21 @@ class ReconcileAPI:
         """Returns the order types that wait at a price."""
         return "Limit", "Stop", "StopLimit"
 
-    def _placed_(self, ticker: str, row: dict) -> dict:
+    def _placed_(self, mandate: str, row: dict) -> dict:
         """Builds the placement event of a pending order the snapshot did not know.
 
         Args:
-            ticker: The order's ticker.
+            mandate: The mandate that placed it.
             row: The broker's row.
         """
         order = self._order_(row)
-        return self._event_(self._moment_of_(row.get("EntryTimestamp") or row.get("LastUpdateTimestamp")) or self._moment_, ticker, f"Opened{order['Direction']}{order['OrderType']}Order", order=order)
+        return self._event_(self._moment_of_(row.get("EntryTimestamp") or row.get("LastUpdateTimestamp")) or self._moment_, mandate, f"Opened{order['Direction']}{order['OrderType']}Order", order=order)
 
-    def _filled_(self, ticker: str, uid: int, known_orders: dict, created: datetime) -> list[dict]:
+    def _filled_(self, mandate: str, uid: int, known_orders: dict, created: datetime) -> list[dict]:
         """Builds the events of a pending order that opened a position while down.
 
         Args:
-            ticker: The mandate's ticker.
+            mandate: The mandate's name.
             uid: The position id.
             known_orders: The snapshot's orders by id.
             created: When the snapshot was written.
@@ -351,63 +358,63 @@ class ReconcileAPI:
         opening = self._opening_(uid)
         order = self._history_.get(opening["OrderID"]) if opening is not None else None
         if order is None or (order["OrderID"] not in known_orders and order["OrderType"] not in self._pending_()): return []
-        if order["OrderID"] in known_orders: record, events = self._settled_(ticker, "Order", known_orders[order["OrderID"]], self._order_(order), created)
-        else: record, events = self._order_(order), [self._placed_(ticker, order)]
-        return events + [self._event_(opening["ExecutionTimestamp"], ticker, f"Filled{record['Direction']}{record['OrderType']}Order", order=record, deal=opening["DealID"])]
+        if order["OrderID"] in known_orders: record, events = self._settled_(mandate, "Order", known_orders[order["OrderID"]], self._order_(order), created)
+        else: record, events = self._order_(order), [self._placed_(mandate, order)]
+        return events + [self._event_(opening["ExecutionTimestamp"], mandate, f"Filled{record['Direction']}{record['OrderType']}Order", order=record, deal=opening["DealID"])]
 
-    def _mandate_positions_(self, ticker: str, mandate: dict, created: datetime) -> tuple[list[dict], set]:
+    def _mandate_positions_(self, mandate: str, saved: dict, created: datetime) -> tuple[list[dict], set]:
         """Builds the position events of a mandate: opens, closes, decreases, increases and stop loss and take profit changes.
 
         Args:
-            ticker: The mandate's ticker.
-            mandate: The mandate's snapshot.
+            mandate: The mandate's name.
+            saved: The mandate's snapshot.
             created: When the snapshot was written.
 
         Returns:
             The events and the ids of the pending orders that were filled.
         """
         events, filled = [], set()
-        known = {record["UID"]: record for record in mandate["Positions"]}
-        known_orders = {record["UID"]: record for record in mandate["Orders"]}
-        live = {uid: row for uid, row in self._positions_.items() if self._ticker_(row["Symbol"]) == ticker}
-        orphans = self._orphans_(ticker, known, live, created)
+        known = {record["UID"]: record for record in saved["Positions"]}
+        known_orders = {record["UID"]: record for record in saved["Orders"]}
+        live = {uid: row for uid, row in self._positions_.items() if self._owner_(row) == mandate}
+        orphans = self._orphans_(mandate, known, live, created)
         for uid in sorted(set(known) | set(live) | set(orphans)):
             row = live.get(uid)
             if uid not in known:
                 source = row if row is not None else orphans[uid]
-                fill = self._filled_(ticker, uid, known_orders, created)
+                fill = self._filled_(mandate, uid, known_orders, created)
                 filled.update(event["Order"]["UID"] for event in fill)
-                opened = self._position_(ticker, {**source, "Volume": (self._opening_(uid) or source)["Volume"]}, None)
+                opened = self._position_(mandate, {**source, "Volume": (self._opening_(uid) or source)["Volume"]}, None)
                 opening, remaining = self._opening_(uid), row["Volume"] if row is not None else 0.0
                 events += fill
-                events.append(self._event_(self._moment_of_(source["EntryTimestamp"]), ticker, f"Opened{opened['Direction']}Position", opened, deal=opening["DealID"] if opening is not None else 0))
-                events += self._change_events_(ticker, opened, self._changes_(uid, opened["Volume"], remaining, [deal for deal in self._deals_of_(uid) if deal is not opening], datetime.min))
+                events.append(self._event_(self._moment_of_(source["EntryTimestamp"]), mandate, f"Opened{opened['Direction']}Position", opened, deal=opening["DealID"] if opening is not None else 0))
+                events += self._change_events_(mandate, opened, self._changes_(uid, opened["Volume"], remaining, [deal for deal in self._deals_of_(uid) if deal is not opening], datetime.min))
                 continue
             remaining, levels = row["Volume"] if row is not None else 0.0, row if row is not None else self._protection_(uid)
-            record, settled = self._settled_(ticker, "Position", known[uid], levels, created)
+            record, settled = self._settled_(mandate, "Position", known[uid], levels, created)
             events += settled
-            changes = self._change_events_(ticker, record, self._changes_(uid, record["Volume"], remaining, self._deals_of_(uid), created))
+            changes = self._change_events_(mandate, record, self._changes_(uid, record["Volume"], remaining, self._deals_of_(uid), created))
             # The levels someone else moved before the close are told just before it
             if row is None and changes:
                 for field, suffix in (("StopLossPrice", "StopLoss"), ("TakeProfitPrice", "TakeProfit")):
                     if levels.get(field) is None or self._same_(record[field], levels[field]): continue
                     record = {**record, field: levels[field]}
-                    events.append(self._event_(changes[-1]["Time"], ticker, f"Modified{record['Direction']}Position{suffix}", record))
+                    events.append(self._event_(changes[-1]["Time"], mandate, f"Modified{record['Direction']}Position{suffix}", record))
             events += changes
             if row is None: continue
-            current = self._position_(ticker, row, record)
+            current = self._position_(mandate, row, record)
             # The broker's own row is more exact than the average worked out from the deals
             if changes: changes[-1]["Position"] = current
-            if not self._same_(record["StopLossPrice"], row["StopLossPrice"]): events.append(self._event_(self._moment_, ticker, f"Modified{record['Direction']}PositionStopLoss", current))
-            if not self._same_(record["TakeProfitPrice"], row["TakeProfitPrice"]): events.append(self._event_(self._moment_, ticker, f"Modified{record['Direction']}PositionTakeProfit", current))
+            if not self._same_(record["StopLossPrice"], row["StopLossPrice"]): events.append(self._event_(self._moment_, mandate, f"Modified{record['Direction']}PositionStopLoss", current))
+            if not self._same_(record["TakeProfitPrice"], row["TakeProfitPrice"]): events.append(self._event_(self._moment_, mandate, f"Modified{record['Direction']}PositionTakeProfit", current))
         return events, filled
 
-    def _mandate_orders_(self, ticker: str, mandate: dict, filled: set, created: datetime) -> list[dict]:
+    def _mandate_orders_(self, mandate: str, saved: dict, filled: set, created: datetime) -> list[dict]:
         """Builds the order events of a mandate: opens, cancellations, expirations and modifications.
 
         Args:
-            ticker: The mandate's ticker.
-            mandate: The mandate's snapshot.
+            mandate: The mandate's name.
+            saved: The mandate's snapshot.
             filled: The ids of the orders already reported as filled.
             created: When the snapshot was written.
 
@@ -415,32 +422,32 @@ class ReconcileAPI:
             The events; an order that vanished without a cancellation or expiry is added to `Problems`.
         """
         events = []
-        known = {record["UID"]: record for record in mandate["Orders"]}
-        live = {uid: row for uid, row in self._orders_.items() if self._ticker_(row["Symbol"]) == ticker}
+        known = {record["UID"]: record for record in saved["Orders"]}
+        live = {uid: row for uid, row in self._orders_.items() if self._owner_(row) == mandate}
         # An order the outbox was sending may have been placed and gone while down, which only the history shows
-        gone = {uid: row for uid, row in self._history_.items() if row["OrderType"] in self._pending_() and not row["ClosingOrder"] and row.get("Label") == self._label_ and self._symbols_.get(row["Symbol"]) == ticker and uid not in known and uid not in live and self._sent_(row)}
+        gone = {uid: row for uid, row in self._history_.items() if row["OrderType"] in self._pending_() and not row["ClosingOrder"] and row.get("Label") == self._label_ and self._owner_(row) == mandate and uid not in known and uid not in live and self._sent_(row)}
         for uid in sorted(set(known) | set(live) | set(gone)):
             if uid in filled: continue
             row = live.get(uid)
             if uid not in known:
-                events.append(self._placed_(ticker, row if row is not None else gone[uid]))
+                events.append(self._placed_(mandate, row if row is not None else gone[uid]))
                 if row is not None: continue
             history = self._history_.get(uid)
             record, settled = known[uid] if uid in known else self._order_(gone[uid]), []
-            if uid in known and (row or history) is not None: record, settled = self._settled_(ticker, "Order", record, self._order_(row or history), created)
+            if uid in known and (row or history) is not None: record, settled = self._settled_(mandate, "Order", record, self._order_(row or history), created)
             events += settled
             prefix = f"{record['Direction']}{record['OrderType']}Order"
             if row is None:
                 status = history["OrderStatus"] if history is not None else None
                 moment = self._moment_of_(history.get("LastUpdateTimestamp")) if history is not None else self._moment_
-                if status == "Cancelled": events.append(self._event_(moment, ticker, f"Closed{prefix}", order=record))
-                elif status == "Expired": events.append(self._event_(moment, ticker, f"Expired{prefix}", order=record))
+                if status == "Cancelled": events.append(self._event_(moment, mandate, f"Closed{prefix}", order=record))
+                elif status == "Expired": events.append(self._event_(moment, mandate, f"Expired{prefix}", order=record))
                 else: self.Problems.append(f"Order {uid}: gone while down · {status or 'No history'}")
                 continue
             current = {**record, **{key: value for key, value in self._order_(row).items() if key != "Label"}}
             for field, suffix in (("Volume", "Volume"), ("StopPrice", "StopPrice"), ("LimitPrice", "LimitPrice"), ("StopLossPrice", "StopLoss"), ("TakeProfitPrice", "TakeProfit")):
-                if not self._same_(record.get(field), current.get(field)): events.append(self._event_(self._moment_, ticker, f"Modified{prefix}{suffix}", order=current))
-            if record.get("ExpirationTimestamp") != current.get("ExpirationTimestamp"): events.append(self._event_(self._moment_, ticker, f"Modified{prefix}Expiry", order=current))
+                if not self._same_(record.get(field), current.get(field)): events.append(self._event_(self._moment_, mandate, f"Modified{prefix}{suffix}", order=current))
+            if record.get("ExpirationTimestamp") != current.get("ExpirationTimestamp"): events.append(self._event_(self._moment_, mandate, f"Modified{prefix}Expiry", order=current))
         return events
 
     def _ending_(self, kind: str, uid: int, events: list[dict]) -> Union[dict, None]:
@@ -468,11 +475,11 @@ class ReconcileAPI:
             if event["Position"] is not None and not orders and self._reference_(event["Position"]["Comment"]) == reference: return event
         return None
 
-    def _answer_(self, ticker: str, record: dict, events: list[dict]) -> Union[dict, None]:
+    def _answer_(self, mandate: str, record: dict, events: list[dict]) -> Union[dict, None]:
         """Returns the event that answers an action of the outbox, or `None` when no event does.
 
         Args:
-            ticker: The action's security.
+            mandate: The mandate that asked for it.
             record: The action record.
             events: The events of the mandates.
         """
@@ -484,13 +491,13 @@ class ReconcileAPI:
             return ending if ending is not None and ending["Update"].startswith("Closed") else None
         change = name.removeprefix("Modify").removeprefix("Increase").removeprefix("Decrease")
         updates = (f"Increased{change}", f"Decreased{change}") if name.endswith("PositionVolume") else (f"Modified{change}",)
-        return next((event for event in events if event["Update"] in updates and event[kind]["UID"] == uid and self._matches_(ticker, name, event[kind], record)), None)
+        return next((event for event in events if event["Update"] in updates and event[kind]["UID"] == uid and self._matches_(mandate, name, event[kind], record)), None)
 
-    def _observed_(self, ticker: str, record: dict, events: list[dict]) -> bool:
+    def _observed_(self, mandate: str, record: dict, events: list[dict]) -> bool:
         """Tells whether an action that no event answers took place all the same.
 
         Args:
-            ticker: The action's security.
+            mandate: The mandate that asked for it.
             record: The action record from the outbox.
             events: The events of the mandates.
 
@@ -501,7 +508,7 @@ class ReconcileAPI:
         if name.startswith("Open"): return not record.get("Reference") or record["Reference"] in {self._reference_(row.get("Comment")) for row in (*self._positions_.values(), *self._orders_.values(), *self._history_.values())}
         uid, live = record[f"{kind}ID"], self._orders_ if kind == "Order" else self._positions_
         if name.startswith("Close"): return uid not in live and self._ending_(kind, uid, events) is None
-        return uid in live and self._matches_(ticker, name, live[uid] if kind == "Position" else self._order_(live[uid]), record)
+        return uid in live and self._matches_(mandate, name, live[uid] if kind == "Position" else self._order_(live[uid]), record)
 
     def _settle_(self, created: datetime, happened: list[dict]) -> list[dict]:
         """Judges every action of the outbox by what the broker shows.
@@ -515,14 +522,14 @@ class ReconcileAPI:
         Returns:
             A denial for every action whose effect the broker does not show, so the strategy learns it never took place.
         """
-        events, default = [], self._state_["Mandates"][0]["Ticker"]
+        events, default = [], self._name_(self._state_["Mandates"][0])
         for index, record in enumerate(self._outbox_, -len(self._outbox_)):
             if not record["ActionID"].startswith(("Open", "Modify", "Close", "Increase", "Decrease")): continue
-            ticker = record.get("Security") or default
-            answer = self._answer_(ticker, record, happened)
+            mandate = record.get("Mandate") or record.get("Security") or default
+            answer = self._answer_(mandate, record, happened)
             # Of two actions that asked for the same, the first one brought it about
             if answer is not None: answer["Deal"] = index if answer["Deal"] >= 0 else answer["Deal"]
-            elif not self._observed_(ticker, record, happened): events.append(self._event_(created, ticker, "Denied", action=record["ActionID"]))
+            elif not self._observed_(mandate, record, happened): events.append(self._event_(created, mandate, "Denied", action=record["ActionID"]))
         return events
 
     def _threaded_(self, events: list[dict]) -> list[dict]:
@@ -557,8 +564,12 @@ class ReconcileAPI:
         Returns:
             The denials first, then the mandate events in time order.
         """
-        events = []
-        for mandate in self._state_["Mandates"]:
-            moved, filled = self._mandate_positions_(mandate["Ticker"], mandate, created)
-            events += moved + self._mandate_orders_(mandate["Ticker"], mandate, filled, created)
+        events, names = [], {self._name_(saved) for saved in self._state_["Mandates"]}
+        # A person or a later run may have taken a mandate away, and what it left would then be managed by nobody
+        self.Problems += [f"Position {uid}: opened by {self._owner_(row)}, which the run does not have" for uid, row in self._positions_.items() if self._owner_(row) not in names]
+        self.Problems += [f"Order {uid}: placed by {self._owner_(row)}, which the run does not have" for uid, row in self._orders_.items() if self._owner_(row) not in names]
+        for saved in self._state_["Mandates"]:
+            mandate = self._name_(saved)
+            moved, filled = self._mandate_positions_(mandate, saved, created)
+            events += moved + self._mandate_orders_(mandate, saved, filled, created)
         return self._settle_(created, events) + self._threaded_(sorted(events, key=lambda event: (event["Time"], event["Deal"])))
