@@ -10,19 +10,21 @@ from typing import Iterable, Union, TYPE_CHECKING
 
 from Library.Logging import LoggingAPI
 from Library.Market.Price import Direction
-from Library.Protocol.Action import ActionID, ActionAPI
+from Library.Protocol.Action import ActionID, ActionAPI, WeighActionAPI
 from Library.Protocol.Update import ProposalAPI
 from Library.Strategy.Portfolio.Portfolio import PortfolioAPI
+from Library.Strategy.Portfolio.Tilt import TiltAPI
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.Math import EPSILON
+from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
     from Library.Book.Order import OrderAPI
     from Library.Book.Position import PositionAPI
     from Library.Engine import MachineAPI
-    from Library.Protocol.Update import ProposalsUpdateAPI
+    from Library.Protocol.Update import BarUpdateAPI, ProposalsUpdateAPI
     from Library.System.View import ViewAPI
-    from Library.Utility.Parameter import Parameter
 
 class Ranking(EnumerationAPI):
     """
@@ -143,6 +145,9 @@ class ExposureAPI(PortfolioAPI):
     both are shared by weight among the mandates that can use them, and an order is judged against its mandate's share alone. `MaxNetCurrencyRisk` caps
     the risk on a currency that nothing on its other side covers (percent of balance), so it also holds back a close that would uncover a hedge.
     `MaxPositions` caps the open positions and orders of all, and `Ranking` orders the proposals competing for them.
+
+    With a `Tilt` above zero the weights follow performance: every `Period` days each moves by what its mandate made for its risk over the last `Lookback` (`TiltAPI`).
+    The portfolio then reads a market of its own, `Days`, the daily bars of every product, and the first to close a day ends it for all.
     """
 
     def __init__(self, portfolio_management: Union[Parameter, None] = None) -> None:
@@ -150,7 +155,8 @@ class ExposureAPI(PortfolioAPI):
         Reads the limits.
 
         Args:
-            portfolio_management: The portfolio parameters: `MaxPositions`, `MaxCurrencyRisk`, `MaxNetCurrencyRisk`, `MaxMarginUsage` and `Ranking`.
+            portfolio_management: The portfolio parameters: `MaxPositions`, `MaxCurrencyRisk`, `MaxNetCurrencyRisk`, `MaxMarginUsage`, `Ranking`,
+                `Tilt` (0), `Lookback` in days (60) and `Period` in days (20).
         """
         super().__init__(portfolio_management)
         self.MaxPositions: Union[int, None] = self._setting_("MaxPositions", None)
@@ -158,26 +164,34 @@ class ExposureAPI(PortfolioAPI):
         self.MaxNetCurrencyRisk: Union[float, None] = self._setting_("MaxNetCurrencyRisk", None)
         self.MaxMarginUsage: Union[float, None] = self._setting_("MaxMarginUsage", None)
         self.Ranking: Ranking = Ranking.parse(self._setting_("Ranking", Ranking.Mandate.name))
+        self.Tilt: float = float(self._setting_("Tilt", 0.0))
+        self._tilt_: TiltAPI = TiltAPI(self.Tilt, int(self._setting_("Lookback", 60)), int(self._setting_("Period", 20)), (self.MinWeight, self.MaxWeight))
+        # Every book is worth what it is at the same instant when a bar of the portfolio's own is heard, and a daily one ends with the session
+        if self.Tilt:
+            own = self.MarketManagement.data if self.MarketManagement else {}
+            if "Days" in own: raise ValueError("Market Days: Refused · The weights that follow performance read their days on a market of this name")
+            self.MarketManagement = Parameter({**own, "Days": "D1"}, "MarketManagement")
         self._leaving_: list[tuple] = []
         self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
 
     def memory(self) -> dict:
         """
-        Snapshots the closes that are held back.
+        Snapshots the closes that are held back and the days the weights follow.
 
         Returns:
-            The base snapshot plus each of them, with the bar until which it stays wanted.
+            The base snapshot plus each of them, with the bar until which it stays wanted, and those days.
         """
-        return {**super().memory(), "Leaving": [{"Mandate": proposal.Mandate, "Action": proposal.Action.record(), "Signal": proposal.Signal, "Bar": stamp.isoformat()} for proposal, stamp in self._leaving_]}
+        return {**super().memory(), "Tilt": self._tilt_.memory(), "Leaving": [{"Mandate": proposal.Mandate, "Action": proposal.Action.record(), "Signal": proposal.Signal, "Bar": stamp.isoformat()} for proposal, stamp in self._leaving_]}
 
     def recall(self, memory: dict) -> None:
         """
-        Restores the closes that were held back.
+        Restores the closes that were held back and the days the weights follow.
 
         Args:
             memory: A snapshot taken by `memory`.
         """
         super().recall(memory)
+        self._tilt_.recall(memory["Tilt"])
         self._leaving_ = [(ProposalAPI(Mandate=each["Mandate"], Action=ActionAPI.parse(each["Action"]), Signal=each["Signal"]), datetime.fromisoformat(each["Bar"])) for each in memory["Leaving"]]
 
     def _risk_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> float:
@@ -410,13 +424,28 @@ class ExposureAPI(PortfolioAPI):
             tally.add(proposal.Mandate, proposal.Action.Direction, risk, volume, adds)
         return approved
 
+    def _follow_(self, update: BarUpdateAPI) -> list:
+        """
+        Moves the weights when a closed bar of the days ends the last one of a period.
+
+        Args:
+            update: The closed bar.
+
+        Returns:
+            One action for each weight that moves.
+        """
+        if update.Market.Name != "Days": return []
+        members = update.Portfolio.Mandates
+        moved = self._tilt_.hear(update.Bar.Timestamp.DateTime, {name: each.Book.Equity for name, each in members.items()}, {name: each.Weight for name, each in members.items()})
+        return [WeighActionAPI(Mandate=name, Security=members[name].Ticker, Weight=weight) for name, weight in moved.items()]
+
     def portfolio_management(self) -> MachineAPI:
         """
-        Builds the machine that reviews the proposals.
+        Builds the machine that reviews the proposals and, with a `Tilt`, hears the bars.
 
         Returns:
             The portfolio machine.
         """
-        return self._reviewer_()
+        return self._reviewer_(self._follow_ if self.Tilt else MISSING)
 
 __all__ = ["Ranking", "TallyAPI", "ExposureAPI"]

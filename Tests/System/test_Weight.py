@@ -5,6 +5,8 @@ from Library.Protocol.Action import MessageActionAPI, OpenBuyPositionActionAPI, 
 from Library.Book.Position import PositionType
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
+from Library.Strategy.Portfolio import ExposureAPI
+from Library.Strategy.Portfolio.Tilt import TiltAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -112,10 +114,23 @@ class SpeakingAPI(PassingAPI):
         """
         return [*super()._weigh_(update), *(WeighActionAPI(Mandate=proposal.Mandate, Weight=0.5) for proposal in update.Proposals), MessageActionAPI(Subject="Halved")]
 
+class FollowingAPI(ExposureAPI):
+    """An `Exposure` that notes, as each day ends, what every mandate is worth and the weights it asks for."""
+
+    def _follow_(self, update) -> list:
+        """Follow the days as an `Exposure` does, and note them.
+
+        Args:
+            update: The closed bar.
+        """
+        worth, asked = {name: each.Book.Equity for name, each in update.Portfolio.Mandates.items()}, super()._follow_(update)
+        NOTES.append((update.Bar.Timestamp.DateTime, worth, {action.Mandate: action.Weight for action in asked}))
+        return asked
+
 @pytest.fixture(autouse=True)
 def steering(monkeypatch) -> None:
     """Make the portfolios of these tests known by name and empty the notes."""
-    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (PassingAPI, SteeringAPI, HalvingAPI, SpeakingAPI))
+    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (PassingAPI, SteeringAPI, HalvingAPI, SpeakingAPI, FollowingAPI))
     NOTES.clear()
 
 def _run_(quant: dict, mandates: dict, weights=MISSING, portfolio: dict = MISSING, mode: str = "Native", strategy: type = NotingStrategyAPI, **settings) -> BacktestingAPI:
@@ -201,3 +216,20 @@ def test_a_portfolio_halves_everyone_in_drawdown(quant):
     first, second = _volumes_(system)
     assert first[0] == 900_000.0 and {10_000.0, 5_000.0} == set(first[1:]) == set(second)
     assert first[1:] == sorted(first[1:], reverse=True) and second == sorted(second, reverse=True)
+
+def test_the_weights_follow_what_each_mandate_made_for_its_risk(quant):
+    """An `Exposure` with a `Tilt` moves the weights at the end of the days of a period, by the equities its mandates had then, and the next orders feel it; without one it hears no bar."""
+    mandates = {"Up": ("EURUSD", "H1", ["2 Buy 100000", "80 Buy 10000"]), "Down": ("EURUSD", "H1", ["2 Sell 100000", "80 Buy 10000"]), "Idle": ("USDJPY", "H1", ["80 Buy 10000"])}
+    settings = {"Portfolio": ["Following"], "Tilt": [0.5], "Lookback": [2], "Period": [1], "MinWeight": [0.2], "MaxWeight": [2.0]}
+    system = _run_(quant, mandates, portfolio=settings, strategy=ScriptStrategyAPI)
+    apart, weights = TiltAPI(0.5, 2, 1, (0.2, 2.0)), dict.fromkeys(mandates, 1.0)
+    for day, worth, asked in NOTES:
+        assert apart.hear(day, worth, weights) == asked
+        weights.update(asked)
+    moved = [asked for _, _, asked in NOTES if asked]
+    assert len(moved) >= 2 and {mandate.Name: mandate.Weight for mandate in system.mandates} == weights
+    assert abs(sum(weights.values()) - 3.0) < 1e-3 and weights["Up"] != weights["Down"]
+    assert any(position.Volume not in (10000.0, 100000.0) for mandate in system.mandates for position in (*mandate.Book.BuyPositions, *mandate.Book.SellPositions))
+    NOTES.clear()
+    _run_(quant, mandates, portfolio={"Portfolio": ["Following"]}, strategy=ScriptStrategyAPI)
+    assert not NOTES

@@ -1,7 +1,9 @@
-"""Tests for `Library.Utility.Math`: tolerant float equality, truncation toward zero and half-away-from-zero rounding."""
+"""Tests for `Library.Utility.Math`: tolerant float equality, truncation toward zero, half-away-from-zero rounding, and a total divided within bounds."""
+import math
+
 import pytest
 
-from Library.Utility.Math import EPSILON, equals, quantize, truncate
+from Library.Utility.Math import apportion, EPSILON, equals, quantize, truncate
 
 def test_equals():
     """Values within the default tolerance are equal; a 1e-6 gap is not."""
@@ -50,3 +52,20 @@ def test_quantize_rounds_half_away_from_zero():
     assert quantize(0.2249) == 0.22 and quantize(0.315) == 0.32
     # `str` tells 0.0 from -0.0, which compare equal
     assert quantize(-0.001) == 0.0 and str(quantize(-0.001)) == "0.0"
+
+@pytest.mark.parametrize("total, shares, low, high, parts", [
+    (3.0, [1.0, 1.0, 1.0], 0.0, math.inf, [1.0, 1.0, 1.0]),
+    (3.0, [1.0, 2.0, 3.0], 0.0, math.inf, [0.5, 1.0, 1.5]),
+    (3.0, [0.0, 1.0, 5.0], 0.5, 2.0, [0.5, 0.5, 2.0]),
+    (3.0, [1.0, 1.0, 100.0], 0.0, 1.5, [0.75, 0.75, 1.5]),
+    (2.0, [0.0, 0.0], 0.0, math.inf, [1.0, 1.0]),
+    (0.0, [1.0, 2.0], 0.0, math.inf, [0.0, 0.0])
+])
+def test_a_total_is_apportioned_within_bounds(total, shares, low, high, parts):
+    """Each part follows its share, but for those a bound holds, and the parts make the total."""
+    assert apportion(total, shares, low, high) == pytest.approx(parts)
+
+def test_a_total_that_the_bounds_cannot_make_is_refused():
+    """Parts that could not reach the total, or would pass it, are an error, never a silent other total."""
+    for total in (0.5, 5.0):
+        with pytest.raises(ValueError): apportion(total, [1.0, 1.0], 0.5, 2.0)

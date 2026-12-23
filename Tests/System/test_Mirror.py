@@ -205,6 +205,7 @@ SCENARIOS = {
     "a product read": (("3 Buy 10000 Stop 20 Target 20", "9 Sell 10000 Stop 20 Target 20"), {"start": "2023-01-02", "stop": "2023-01-03", "markets": {"Signal": "H1", "Yen": ["USDJPY", "M90"], "Brick": ["USDJPY", "R10"]}}),
     "two securities": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30", "9 BuyLimit 10000 5"), {"ticker": "EURUSD,USDJPY"}),
     "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [1]}}),
+    "weights that follow": (("2 Buy 50000", "3 Buy 20000", "20 Sell 30000", "30 Buy 10000", "55 Buy 10000 Stop 40", "70 Sell 20000", "80 Close P1", "90 Buy 10000"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "Tilt": [0.4], "Lookback": [2], "Period": [1], "MinWeight": [0.2]}}),
     "a portfolio answered": (("2 Buy 10000", "4 Sell 20000", "9 Buy 10000"), {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Close P1", Approved="Buy 3000"), "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [2]}}),
     "approvals answered": (("2 Buy 10000 Stop 30 Target 30", "5 SellLimit 10000 300", "8 Close P1"), {"strategy": _replying_(Approved="Buy 5000")}),
     "weights": (("2 Buy 10000", "3 Buy 10000", "4 SellLimit 10000 5", "6 Sell 3000", "7 Increase P1 20000", "9 Buy 1000", "12 Close P1"),
