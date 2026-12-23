@@ -203,7 +203,8 @@ class ExposureAPI(PortfolioAPI):
         volume = action.Volume if action.ActionID.name.endswith("Volume") else item.Volume
         level = action.StopLoss if action.ActionID.name.endswith("StopLoss") else stop
         risk = view.risk(mandate, item.Direction, entry, level, volume) - view.risk(mandate, item.Direction, entry, stop, item.Volume)
-        return risk, view.margin(mandate, volume) - view.margin(mandate, item.Volume)
+        margin = view.margin(mandate, abs(volume - item.Volume))
+        return risk, margin if volume >= item.Volume else -margin
 
     def _cost_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> Union[tuple[float, float, int], None]:
         """

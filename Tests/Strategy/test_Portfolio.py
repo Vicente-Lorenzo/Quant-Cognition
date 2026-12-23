@@ -83,7 +83,7 @@ def _security_(ticker: str):
         A namespace shaped like a security.
     """
     base, quote = PAIRS[ticker]
-    return SimpleNamespace(Ticker=SimpleNamespace(UID=ticker, BaseAsset=base, QuoteAsset=quote), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage: volume * rate / leverage))
+    return SimpleNamespace(Ticker=SimpleNamespace(UID=ticker, BaseAsset=base, QuoteAsset=quote), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage, held=0.0: volume * rate / leverage))
 
 def _position_(uid: int, direction: Direction, entry: float, stop: float, volume: float = 10_000.0) -> PositionAPI:
     """Builds a position.

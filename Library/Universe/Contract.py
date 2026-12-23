@@ -341,19 +341,28 @@ class ContractAPI(UniverseAPI):
         """
         return [tuple(float(each) for each in tier.split(":")) for tier in self.Leverage.split("|")] if self.Leverage else []
 
-    def margin(self, volume: float, rate: float, leverage: float) -> float:
+    def margin(self, volume: float, rate: float, leverage: float, held: float = 0.0) -> float:
         """Computes the margin required for a volume.
+
+        A tier's leverage holds for the units inside it alone, and the last tier has no end.
 
         Args:
             volume: The position size.
             rate: The rate from the instrument's currency to the account currency.
-            leverage: The account leverage, capped by the second number of the first tier when the contract has tiers.
+            leverage: The account leverage, which caps that of every tier.
+            held: The size already held, from which the tiers go on.
 
         Returns:
             The margin in the account currency.
         """
         tiers = self.tiers()
-        return volume * rate / (min(leverage, tiers[0][1]) if tiers else leverage)
+        if not tiers: return volume * rate / leverage
+        margin, last = 0.0, tiers[-1]
+        for tier in tiers:
+            taken = volume if tier is last else min(volume, max(tier[0] - held, 0.0))
+            margin, held, volume = margin + taken * rate / min(leverage, tier[1]), held + taken, volume - taken
+            if volume <= 0.0: break
+        return margin
 
     def swap(self, long: bool, volume: float, price: float, days: int) -> float:
         """Computes the swap charged for holding a position.

@@ -1,5 +1,6 @@
 """Tests for the view of the whole portfolio that every update carries: it adds up to the books, the hard limits measure with it, and it costs nothing until it is read."""
 from random import Random
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,7 +8,7 @@ from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.View import ViewAPI
-from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Contract import CommissionType, ContractAPI, SpreadType, SwapType
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
@@ -163,3 +164,14 @@ def test_the_limits_and_the_view_agree(quant, monkeypatch):
         assert _shown_(update.Portfolio.Currencies) == _added_(system)[1]
     _run_(quant, {"First": ("EURUSD", "H1", _steps_(7)), "Second": ("USDJPY", "H1", _steps_(8))}, look, limits={"Exposure": 100_000.0})
     assert len(measured) > 40 and max(measured) == 3
+
+def test_the_margin_of_a_further_volume_goes_on_from_what_the_account_holds(monkeypatch):
+    """A volume is measured in the tiers beyond the larger side the account holds of its product, whichever mandate holds it; another product's positions do not count."""
+    book = lambda *held: SimpleNamespace(BuyPositions=[SimpleNamespace(Volume=volume) for volume in held if volume > 0], SellPositions=[SimpleNamespace(Volume=-volume) for volume in held if volume < 0])
+    security = SimpleNamespace(Contract=ContractAPI(Leverage="1000000:500|5000000:200|10000000:100"))
+    mandates = [SimpleNamespace(Name=name, Ticker=ticker, Security=security, Book=held) for name, ticker, held in
+                (("Fast", "EURUSD", book(3e6)), ("Slow", "EURUSD", book(3e6, -1e6)), ("Other", "USDJPY", book(-2e6)))]
+    monkeypatch.setattr(ViewAPI, "_rates_", lambda self, name: (1.0, 1.0))
+    view = ViewAPI(mandates, SimpleNamespace(Account=SimpleNamespace(Leverage=1000.0)))
+    assert view.margin("Fast", 1e6) == view.margin("Slow", 1e6) == pytest.approx(10_000.0)
+    assert view.margin("Other", 1e6) == pytest.approx(5_000.0)

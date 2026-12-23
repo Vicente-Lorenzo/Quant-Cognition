@@ -148,13 +148,16 @@ class ViewAPI:
         return volume * self._rates_(name)[0]
 
     def margin(self, name: str, volume: float) -> float:
-        """Returns the margin a volume of a mandate's product takes, in the account's currency.
+        """Returns the margin a further volume of a mandate's product takes, in the account's currency: that of the tiers beyond what the account holds of it on its larger side.
 
         Args:
             name: The mandate.
             volume: The volume.
         """
-        return self._mandates_[name].Security.Contract.margin(volume, self._rates_(name)[0], self._book_.Account.Leverage)
+        asked = self._mandates_[name]
+        books = [mandate.Book for mandate in self._mandates_.values() if mandate.Ticker == asked.Ticker]
+        held = max(sum(position.Volume for book in books for position in positions(book)) for positions in (lambda book: book.BuyPositions, lambda book: book.SellPositions))
+        return asked.Security.Contract.margin(volume, self._rates_(name)[0], self._book_.Account.Leverage, held)
 
     def risk(self, name: str, direction: Direction, entry: Union[float, None], stop: Union[float, None], volume: float) -> float:
         """Returns what a volume of a mandate's product loses at its stop, in the account's currency: never below zero, and its margin when it has no entry or no stop.

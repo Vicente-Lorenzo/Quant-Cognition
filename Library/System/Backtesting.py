@@ -243,6 +243,7 @@ class BacktestingAPI(SystemAPI):
         self._trailing_: dict[int, float] = {}
         self._oids_: count = count(start=-1, step=-1)
         self._held_: float = 0.0
+        self._sides_: dict[Direction, float] = {}
         self._stale_: bool = False
         self._passed_: int = 0
         self._place_: int = 0
@@ -370,6 +371,7 @@ class BacktestingAPI(SystemAPI):
         self._relative_ = {}
         self._trailing_ = {}
         self._held_ = 0.0
+        self._sides_ = {}
         self._priced_ = {}
         self._armed_ = list(self._margin_calls_)
         self._lots_ = {}
@@ -1533,47 +1535,42 @@ class BacktestingAPI(SystemAPI):
         if without is not None: del held[without._security_.UID]
         return sum(held.values())
 
-    def _combined_(self, margins: list) -> float:
-        """Combines the margins of a security's positions by the account's margin mode.
+    def _combined_(self, sides: dict[Direction, float]) -> float:
+        """Combines the margins of a security's two sides by the account's margin mode.
 
         Args:
-            margins: The `(direction, margin)` of each position.
+            sides: The margin of each side.
 
         Returns:
             The larger side for `Max`, the difference of the sides for `Net`, the sum otherwise.
         """
-        buys = sum(margin for direction, margin in margins if direction == Direction.Buy)
-        sells = sum(margin for direction, margin in margins if direction == Direction.Sell)
+        buys, sells = sides.get(Direction.Buy, 0.0), sides.get(Direction.Sell, 0.0)
         match self.account.MarginMode:
             case MarginMode.Max: return max(buys, sells)
             case MarginMode.Net: return abs(buys - sells)
             case _: return buys + sells
 
-    def _side_(self, direction: Direction, replaced: Union[PositionAPI, None] = None) -> list:
-        """Lists the margins of every position in the security, whichever mandate holds it, as they would stand after a change on one side.
+    def _sized_(self, direction: Direction, change: float = 0.0) -> float:
+        """Computes the margin of one side of the security at the current tick: the volume of all its positions, whichever mandate holds them, goes through the tiers together.
 
         Args:
-            direction: The side being changed; its positions are priced again at the current tick.
-            replaced: A position left out, because the change replaces it.
-
-        Returns:
-            The `(direction, margin)` pairs; the other side keeps the price it was last held at.
+            direction: The side.
+            change: A volume to count beside what the side holds, negative for one it loses.
         """
-        return [(position.Direction, self._margin_(position.Volume, self._tick_) if position.Direction == direction else executor._priced_.get(position.UID, 0.0))
-                for executor in self._partners_() for position in executor._positions_.values() if position is not replaced]
+        return self._margin_(sum(position.Volume for executor in self._partners_() for position in executor._positions_.values() if position.Direction == direction) + change, self._tick_)
 
-    def _affords_(self, direction: Direction, margin: float, replaced: Union[PositionAPI, None] = None) -> bool:
-        """Tells whether the free margin covers a new or larger position.
+    def _affords_(self, direction: Direction, volume: float, turning: bool = False) -> bool:
+        """Tells whether the free margin covers a volume added to a side; the other side keeps the price it was last held at.
 
         Args:
-            direction: The position's side.
-            margin: The margin the position would hold.
-            replaced: The position it enlarges, if any.
+            direction: The side.
+            volume: The volume added.
+            turning: Whether the other side closes first, as when a netted position is turned around.
 
         Returns:
             `True` when the extra margin the account would hold does not exceed its free equity.
         """
-        needed = self._combined_([*self._side_(direction, replaced), (direction, margin)]) - self._held_
+        needed = self._combined_({**({} if turning else self._sides_), direction: self._sized_(direction, volume)}) - self._held_
         return needed <= self._free_() + EPSILON
 
     def _free_(self) -> float:
@@ -1581,27 +1578,27 @@ class BacktestingAPI(SystemAPI):
         if self._tick_ is None: return self._settled_() - (self.account.MarginUsed or 0.0)
         return self._equity_at_(self._tick_, datetime_to_epoch(self._tick_.Timestamp.DateTime)) - (self.account.MarginUsed or 0.0)
 
-    def _hold_(self, direction: Direction) -> None:
-        """Prices the margin of one side's positions at the current tick, whichever mandate holds them, and updates the account.
+    def _hold_(self, direction: Direction, changed: Union[PositionAPI, None] = None) -> None:
+        """Prices the margin of one side at the current tick, whichever mandate holds its positions, and updates the account.
 
-        The other side keeps its price. Each position shows its margin truncated and the account holds the unrounded sum
-        truncated once, summed over the securities, as cTrader does.
+        The other side keeps its price. A position shows, truncated, what it would hold alone at its own last change; the account holds
+        the unrounded sum truncated once, summed over the securities, as cTrader does.
 
         Args:
             direction: The side whose volume changed.
+            changed: The position whose volume did; `None` when it is closed.
         """
         partners = self._partners_()
         for executor in partners:
             for position in executor._positions_.values():
-                if position.Direction != direction: continue
-                executor._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
-                position.UsedMargin = truncate(executor._priced_[position.UID], self._account_digits_)
+                if position.Direction == direction: executor._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
+        if changed is not None: changed.UsedMargin = truncate(self._priced_[changed.UID], self._account_digits_)
         # What the equity allows the other mandates to skip was worked out with this side's old volume
         self._bound_ = None
         for sibling in self._siblings_:
             if sibling is not self and sibling._positions_: sibling._stale_ = True
-        held = self._combined_([(position.Direction, executor._priced_.get(position.UID, 0.0)) for executor in partners for position in executor._positions_.values()])
-        for executor in partners: executor._held_ = held
+        sides = {**self._sides_, direction: self._sized_(direction)}
+        for executor in partners: executor._sides_, executor._held_ = sides, self._combined_(sides)
         account = self.account
         account.MarginUsed = truncate(self._used_(), self._account_digits_)
         equity = self.portfolio.Book.Equity
@@ -1749,10 +1746,8 @@ class BacktestingAPI(SystemAPI):
             volume: The volume to close.
             equity: The equity before the close.
         """
-        remaining = position.Volume - volume
-        margins = [(held.Direction, executor._margin_(remaining if held is position else held.Volume, executor._tick_) if held.Direction == position.Direction else partner._priced_.get(held.UID, 0.0))
-                   for partner in executor._partners_() for held in partner._positions_.values() if held is not position or remaining > EPSILON]
-        used = truncate(self._used_(without=executor) + executor._combined_(margins), self._account_digits_)
+        sides = {**executor._sides_, position.Direction: executor._sized_(position.Direction, -volume)}
+        used = truncate(self._used_(without=executor) + executor._combined_(sides), self._account_digits_)
         return used <= EPSILON or (equity + executor._fee_(volume, executor._tick_)) / used * 100.0 > self._account_stop_out_ + EPSILON
 
     def _smart_volume_(self, executor: BacktestingAPI, position: PositionAPI, equity: float) -> float:
@@ -2187,8 +2182,7 @@ class BacktestingAPI(SystemAPI):
             sl_price: The stop loss price, if any.
             tp_price: The take profit price, if any.
         """
-        margin = self._margin_(position.Volume + volume, self._tick_)
-        if not self._affords_(direction, margin, position): self._deny_(action, "NoMoney"); return
+        if not self._affords_(direction, volume): self._deny_(action, "NoMoney"); return
         self._freeze_(position)
         if sl_price is not None: position.StopLossPrice = sl_price
         if tp_price is not None: position.TakeProfitPrice = tp_price
@@ -2204,7 +2198,7 @@ class BacktestingAPI(SystemAPI):
         position.Quantity = self._quantity_(total)
         position.CommissionPnL = quantize((position.CommissionPnL.PnL if position.CommissionPnL else 0.0) + fee, self._account_digits_)
         position.SpreadPnL = (position.SpreadPnL.PnL if position.SpreadPnL else 0.0) + paid
-        self._hold_(direction)
+        self._hold_(direction, position)
         self._arm_version_ += 1
         update_id = UpdateID.IncreasedBuyPositionVolume if direction == Direction.Buy else UpdateID.IncreasedSellPositionVolume
         self._enqueue_(update_id, self._bar_, position)
@@ -2233,7 +2227,7 @@ class BacktestingAPI(SystemAPI):
         net = self._pnl_at_(position, self._tick_, self._conversions_(self._tick_)[1])
         position.GrossPnL = net - position.CommissionPnL.PnL - position.SwapPnL.PnL
         position.NetPnL = net
-        self._hold_(position.Direction)
+        self._hold_(position.Direction, position)
         self._arm_version_ += 1
         update_id = update_id or (UpdateID.DecreasedBuyPositionVolume if position.Direction == Direction.Buy else UpdateID.DecreasedSellPositionVolume)
         self._enqueue_(update_id, position, trade, self._bar_)
@@ -2273,14 +2267,13 @@ class BacktestingAPI(SystemAPI):
             sl_price: The stop loss price, if any.
             tp_price: The take profit price, if any.
         """
-        margin = self._margin_(volume, self._tick_)
-        if not self._affords_(direction, margin): self._deny_(action, "NoMoney"); return
+        if not self._affords_(direction, volume): self._deny_(action, "NoMoney"); return
         position = self._build_position_(direction, action.PositionType, volume, self._tick_, sl_price, tp_price)
         self._positions_[position.UID] = position
         if getattr(action, "Trailing", False) and position.StopLossPrice is not None:
             ask, bid = self._ask_bid_(self._tick_)
             self._trailing_[position.UID] = self._round_(abs((bid if direction == Direction.Buy else ask) - position.StopLossPrice.Price))
-        self._hold_(direction)
+        self._hold_(direction, position)
         self._arm_version_ += 1
         update_id = UpdateID.OpenedBuyPosition if direction == Direction.Buy else UpdateID.OpenedSellPosition
         self._enqueue_(update_id, self._bar_, position)
@@ -2463,10 +2456,9 @@ class BacktestingAPI(SystemAPI):
             volume: The order's volume.
         """
         position = self._net_position_() if self._netting_ else None
-        if position is None: return self._affords_(direction, self._margin_(volume, self._tick_))
-        if position.Direction == direction: return self._affords_(direction, self._margin_(position.Volume + volume, self._tick_), position)
+        if position is None or position.Direction == direction: return self._affords_(direction, volume)
         remainder = volume - position.Volume
-        return remainder <= EPSILON or self._affords_(direction, self._margin_(remainder, self._tick_), position)
+        return remainder <= EPSILON or self._affords_(direction, remainder, turning=True)
 
     def _emit_order_(self, action: ActionAPI) -> None:
         """Places a pending order.

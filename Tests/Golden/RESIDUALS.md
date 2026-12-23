@@ -1222,9 +1222,9 @@ and the range is rounded to the point, since cTrader kept 4.99999 pips as 4.9.
 Every order and position event happens at the same tick, on the same side and volume, in both engines.
 
 **Leverage tiers.** Two scripts held growing positions on 100 000 accounts: BTCUSD on USD from 1 to 20 BTC (about
-344 000 USD) at 1:25, GERMANY 40 on EUR from 5 to 20 at 1:20; every margin equals cTrader's to the cent. Whether a
-tier's volume counts units or notional cannot be told on these 1:100 accounts: EURUSD's tiers are all at or above
-1:100, GERMANY 40 and US 500 have one tier, and BTCUSD's first boundary is 10 000 000 either way. On the 1:30 account the
+344 000 USD) at 1:25, GERMANY 40 on EUR from 5 to 20 at 1:20; every margin equals cTrader's to the cent. These accounts
+never leave the first tier (its volume is measured under the rule of 2026-10-14 below): EURUSD's are all at or above
+1:100, GERMANY 40 and US 500 have one, and BTCUSD's first ends at 10 000 000. On the 1:30 account the
 user opened the same day (EUR hedged, …258) the account's leverage caps the symbol's and a lower tier still wins:
 EURUSD at 1:30 (333.33 for 10 000), XAUUSD at 1:30 where the symbol allows 1:100, BTCUSD at its 1:25 and US 500 at its
 1:20 — every margin to the cent.
@@ -1421,8 +1421,11 @@ the rest at the tick (`_emit_reduce_`); every golden stayed byte-identical.
 level decides; online the cBot reads cTrader's `Account.MarginLevel`. On Golden 29 with 100 % and 60 % both engines
 raise the same ten calls at the same levels (99.79 %, 99.98 %, … 59.06 %). `Margin.csv` counts them.
 
-**Leverage tiers** (decided 2026-10-14): the engine applies one tier, the first, capped by the account's leverage.
-Volumes beyond a symbol's first boundary are left unmodelled.
+**Leverage tiers** (measured 2026-12-23): a probe cBot in cTrader's backtester held up to 25 000 000 of USDSGD and AUDSGD a
+side (tiers `1e+07:25|1e+08:30|1e+09:40`) and asked for estimates up to 5 000 000 000, on a 1:100 and a 1:30 account. A tier
+counts units of the base asset and its leverage holds for the units inside it alone (25 000 000 hold 900 000.00); the last
+tier has no end; the account's leverage caps each. All positions of a side go through the tiers together, at the price of
+that side's last change, while a position keeps showing what it held alone at its own. The engine does the same.
 
 ## Actions on another mandate, and the portfolio strategy — Goldens 34-36, 2026-10-14
 

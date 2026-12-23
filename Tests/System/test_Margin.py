@@ -1,4 +1,4 @@
-"""Tests for margin in the backtesting engine: tiered leverage, used margin per position, free-margin denials, margin calls and every stop-out mode."""
+"""Tests for margin in the backtesting engine: the leverage tiers, used margin per position, free-margin denials, margin calls and every stop-out mode."""
 from types import SimpleNamespace
 from datetime import datetime
 
@@ -45,13 +45,62 @@ def _denied_(engine) -> list:
     queue = list(engine._arg_queue_)
     return [queue[index + 1] for index, item in enumerate(queue[:-1]) if item in tuple(ActionID) and queue[index + 1] == "NoMoney"]
 
-def test_the_first_tier_caps_the_leverage_and_holds_every_volume():
-    """The first leverage tier caps the leverage for every volume, and a contract without tiers uses its default leverage."""
+# The tiers of USDSGD, on which cTrader's own margins were read
+TIERS = "10000000:25|100000000:30|1000000000:40"
+
+def test_an_accounts_leverage_caps_the_contracts_and_a_contract_without_tiers_uses_it():
+    """The lower of the contract's and the account's leverage holds, and a contract without tiers takes the account's."""
     assert ContractAPI(Leverage="25:20").margin(1.0, 15049.5, 100.0) == pytest.approx(752.475)
-    assert ContractAPI(Leverage="1000000:500|5000000:200|10000000:100").margin(2_000_000.0, 1.0, 1000.0) == pytest.approx(2_000_000 / 500)
     assert ContractAPI(Leverage="1000000:500|5000000:200|10000000:100").margin(44_000.0, 1.0, 100.0) == pytest.approx(440.0)
     assert ContractAPI(Leverage="100:10").margin(150.0, 2.0, 100.0) == pytest.approx(30.0)
     assert ContractAPI().margin(41_000.0, 1.07319, 100.0) == pytest.approx(440.0079)
+
+@pytest.mark.parametrize("volume, leverage, margin", [(1e7, 100.0, 400_000.0), (1.5e7, 100.0, 566_666.67), (5e7, 100.0, 1_733_333.33), (1.2e8, 100.0, 3_900_000.0), (1e9, 100.0, 25_900_000.0), (5e9, 100.0, 125_900_000.0),
+                                                      (1.5e7, 30.0, 566_666.67), (1.2e8, 30.0, 4_066_666.67), (5e9, 30.0, 166_733_333.33)])
+def test_each_tier_holds_for_the_part_of_the_volume_inside_it(volume, leverage, margin):
+    """Only the part of a volume inside a tier takes its leverage, the last tier has no end, and the account's leverage caps each, as cTrader estimates it."""
+    assert ContractAPI(Leverage=TIERS).margin(volume, 1.0, leverage) == pytest.approx(margin, abs=0.005)
+
+def test_a_volume_beside_one_already_held_starts_where_that_one_ends():
+    """What a further volume takes is worked out from the volume already held on."""
+    contract = ContractAPI(Leverage="1000000:500|5000000:200|10000000:100")
+    assert contract.margin(1e6, 1.0, 1000.0, held=0.0) == pytest.approx(2_000.0)
+    assert contract.margin(1e6, 1.0, 1000.0, held=1e6) == pytest.approx(5_000.0)
+    assert contract.margin(1e6, 1.0, 1000.0, held=4.5e6) == pytest.approx(500_000 / 200 + 500_000 / 100)
+    assert contract.margin(1e6, 1.0, 1000.0, held=9e7) == pytest.approx(10_000.0)
+
+def test_the_positions_of_a_side_go_through_the_tiers_together():
+    """The account holds the margin of a side's whole volume while each position shows what it would hold alone, as cTrader reported opening and closing 5 000 000 at a time."""
+    engine = _account_(_hedging_(), 9_000_000.0)
+    engine._contract_.Leverage = TIERS
+    used, positions = [], []
+    for direction in (Direction.Buy, Direction.Sell):
+        for _ in range(5):
+            positions.append(_open_(engine, direction, 5_000_000.0))
+            used.append(engine.account.MarginUsed)
+    assert used == [200_000.0, 400_000.0, 566_666.66, 733_333.33, 900_000.0, *[900_000.0] * 5] and {engine._positions_[uid].UsedMargin for uid in positions} == {200_000.0}
+    closed = []
+    for uid in positions:
+        engine._emit_close_(engine._positions_[uid], engine._tick_, UpdateID.ClosedBuyPosition)
+        closed.append(engine.account.MarginUsed)
+    assert closed == [*[900_000.0] * 5, 733_333.33, 566_666.66, 400_000.0, 200_000.0, 0.0]
+
+def test_an_order_is_afforded_by_what_it_adds_to_the_tiers():
+    """An open is judged by the margin the tier it falls in takes: less here than it would take alone."""
+    engine = _account_(_hedging_(), 566_700.0)
+    engine._contract_.Leverage = TIERS
+    engine._equity_at_ = lambda tick, stamp: engine.portfolio.Book.Equity
+    for _ in range(3): _open_(engine, Direction.Buy, 5_000_000.0)
+    assert len(engine._positions_) == 3 and not _denied_(engine)
+    _open_(engine, Direction.Buy, 5_000_000.0)
+    assert len(engine._positions_) == 3 and _denied_(engine) == ["NoMoney"]
+
+def test_a_position_shows_its_margin_at_its_own_last_change():
+    """Opening a second position prices the whole side anew for the account, while the first position keeps showing what it held, as cTrader reported on AUDSGD."""
+    engine = _account_(_hedging_(), 9_000_000.0, asset="USD")
+    engine._contract_.Leverage = TIERS
+    first, second = _open_(engine, Direction.Buy, 5_000_000.0, ask=0.69, bid=0.68998), _open_(engine, Direction.Buy, 5_000_000.0, ask=0.69033, bid=0.69031)
+    assert [engine._positions_[uid].UsedMargin for uid in (first, second)] == [137_996.0, 138_062.0] and engine.account.MarginUsed == 276_124.0
 
 def test_a_position_holds_its_volume_at_the_base_rate_over_the_leverage_rounded_down():
     """A position's used margin is its volume at the base rate over the leverage, rounded down to the account decimals."""
@@ -180,13 +229,13 @@ def test_free_margin_counts_every_mandate_at_its_price_of_that_instant():
     assert not engine._affordable_(Direction.Buy, 45_000.0) and engine._affordable_(Direction.Buy, 10_000.0)
 
 def test_the_side_that_changes_is_repriced_at_the_current_rate_and_the_other_side_keeps_its_price():
-    """Under sum margin only the side that changes is repriced at the current rate, and the other side keeps its margin."""
+    """Under sum margin the account holds the whole side that changes at the current rate and the other side as it was, while a position shows its margin at its own last change."""
     engine = _account_(_hedging_(), 1_000_000.0, asset="USD", mode=MarginMode.Sum)
     first = _open_(engine, Direction.Buy, 41_000.0, ask=1.07321, bid=1.07319)
     sell = _open_(engine, Direction.Sell, 41_000.0, ask=1.07321, bid=1.07319)
     assert engine.account.MarginUsed == 880.01
     _open_(engine, Direction.Buy, 41_000.0, ask=1.08002, bid=1.08)
-    assert (engine._positions_[first].UsedMargin, engine._positions_[sell].UsedMargin, engine.account.MarginUsed) == (442.8, 440.0, 1325.6)
+    assert (engine._positions_[first].UsedMargin, engine._positions_[sell].UsedMargin, engine.account.MarginUsed) == (440.0, 440.0, 1325.6)
 
 def _calls_(engine) -> list:
     """Collect the margin-call stop-out updates the engine has queued.

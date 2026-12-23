@@ -358,7 +358,7 @@ def test_an_order_without_a_conversion_rate_is_refused_and_never_stops_the_run()
     engine = _engine_(False, limits={"Exposure": 200.0})
     tick = SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime.now()), BidBaseConversion=None)
     engine.account.MarginUsed, engine.account.Leverage, engine.mandates[0].Tick, engine.mandates[0].Markets = 0.0, 30.0, tick, {}
-    engine.mandates[0].Security = SimpleNamespace(Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage: volume * rate / leverage))
+    engine.mandates[0].Security = SimpleNamespace(Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage, held=0.0: volume * rate / leverage))
     engine._spread_of_, engine._view_ = lambda mandate, quote: 0.0001, ViewAPI(engine.mandates, engine.portfolio.Book)
     assert RealtimeAPI._limited_(engine, [_open_()]) == [] and [name for name, _ in engine.Answered] == ["OpenBuyPosition"] and engine.Answered[0][1].startswith("Exposure EUR")
 
