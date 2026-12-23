@@ -8,13 +8,23 @@ import pytest
 from Library.Book.Account import AccountAPI
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionAPI
-from Library.Database.Dataframe import pl
+from Library.Database import PostgresDatabaseAPI
+from Library.Database.Dataframe import np, pl
 from Library.Engine import MachineAPI
 from Library.Market.Price import Direction
+from Library.Market.Tape import TapeAPI
+from Library.Market.Tick import TickAPI
 from Library.Protocol.Action import CloseBuyPositionActionAPI
 from Library.Protocol.Update import UpdateID
+from Library.Strategy.Rule.Test import TestStrategyAPI
+from Library.System.Backtesting import BacktestingAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.System.Main import SystemCommandAPI
+from Library.Universe.Contract import CommissionType, SpreadType, SwapType
+from Library.Universe.Security import SecurityAPI
+from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
 
 COLUMNS = ["Direction", "Volume", "EntryTimestamp", "ExitTimestamp", "EntryPrice", "ExitPrice", "GrossPnL", "CommissionPnL", "SwapPnL", "NetPnL"]
 
@@ -166,3 +176,60 @@ def test_optimization_and_learning_refuse_several_securities_by_name(tmp_path, s
     """Optimization and Learning refuse several securities with a `ValueError` that names the system."""
     arguments = [system, "--strategy", "Test" if system == "Optimization" else "DDPG", "--ticker", "EURUSD,USDJPY", "--timeframe", "Hour", "--start", "2023-01-01", "--stop", "2023-02-01", "--console", "Error", "--file", "Error", "--run", str(tmp_path / "Run")]
     with pytest.raises(ValueError, match=f"{system}: Refused · Several securities"): SystemCommandAPI().main(arguments)
+
+@pytest.fixture(scope="module")
+def quant() -> tuple:
+    """Load three securities and the hourly timeframe, or skip without the `Quant` tape.
+
+    Returns:
+        The securities and the timeframe.
+    """
+    try:
+        with PostgresDatabaseAPI(database="Quant") as db: return [SecurityAPI(Provider="Spotware", Ticker=ticker, db=db, autoload=True) for ticker in ("EURUSD", "GBPUSD", "USDJPY")], TimeframeAPI(UID="H1", db=db, autoload=True)
+    except Exception as error: pytest.skip(f"The Quant tape is unavailable · {error}")
+
+def _engine_(quant: tuple, resolution=MISSING) -> BacktestingAPI:
+    """Run the `Test` strategy on the three securities over two weeks of an account in euros, which converts through three more pairs.
+
+    Args:
+        quant: The securities and the timeframe.
+        resolution: The resolution of the walk.
+
+    Returns:
+        The finished engine.
+    """
+    securities, timeframe = quant
+    system = BacktestingAPI(strategy=TestStrategyAPI, security=securities, timeframe=timeframe, resolution=resolution, start="2023-01-02", stop="2023-01-13", account=("EUR", 10000.0, 30.0, None),
+                            spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False, parameters=Parameter(TestStrategyAPI.defaults("Backtesting"), "."))
+    with system: system.run()
+    return system
+
+def _dealt_(system: BacktestingAPI) -> list:
+    """Return what each trade of a run was, mandate by mandate."""
+    return [[(trade.Direction, trade.Volume, trade.EntryTimestamp.DateTime, trade.ExitTimestamp.DateTime, trade.EntryPrice.Price, trade.ExitPrice.Price, trade.NetPnL.PnL) for trade in mandate.Book.BuyTrades + mandate.Book.SellTrades] for mandate in system.mandates]
+
+def test_a_run_reads_each_tape_once_and_trades_the_same(quant, monkeypatch):
+    """The traded pairs and the conversion pairs come in one read, each once over the widest window, warmup included; no trade depends on it."""
+    reads, parts = [], TapeAPI._parts_.__func__
+    monkeypatch.setattr(TapeAPI, "_parts_", classmethod(lambda cls, db, spans, workers: (reads.append(spans), parts(cls, db, spans, workers))[1]))
+    together = _dealt_(_engine_(quant))
+    assert len(reads) == 1 and len({span[0] >> TickAPI.bits() for span in reads[0]}) == 5
+    monkeypatch.setattr(BacktestingAPI, "_gather_", lambda self: {})
+    assert _dealt_(_engine_(quant)) == together and all(together) and len(reads) > 5
+
+def test_a_coarse_run_of_several_securities_keeps_one_tape_at_a_time(quant, monkeypatch):
+    """A run that walks minutes lets go of every tape once its bars are built, so it never holds all of them together."""
+    gathered = []
+    monkeypatch.setattr(BacktestingAPI, "_gather_", lambda self, gather=BacktestingAPI._gather_: gathered.append(gather(self)) or gathered[-1])
+    _engine_(quant, "M1")
+    assert gathered == [{}]
+
+def test_tapes_read_together_equal_their_single_reads(quant):
+    """One read of several securities over windows of their own gives each the ticks, prices and volumes of its own read."""
+    windows = {security.UID: (datetime(2023, 1, 2 + index), datetime(2023, 2, 10 - index)) for index, security in enumerate(reversed(quant[0]))}
+    with PostgresDatabaseAPI(database="Quant") as db:
+        together, single = TapeAPI.gather(db, windows), {uid: TapeAPI.read(db, uid, *window) for uid, window in windows.items()}
+    assert set(together) == set(windows)
+    for uid, tape in together.items():
+        assert tape.Security == uid and tape.Bounds == single[uid].Bounds and tape.Stamps.size > 100_000
+        for name in ("Stamps", "Asks", "Bids", "Volumes"): assert np.array_equal(getattr(tape, name), getattr(single[uid], name))

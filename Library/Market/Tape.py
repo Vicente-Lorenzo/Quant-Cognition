@@ -7,6 +7,7 @@ hands to its workers. Prices are stored as integers in 1/100 000 and read as flo
 from __future__ import annotations
 
 from typing import Union
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -829,9 +830,7 @@ class TapeAPI:
 
     @classmethod
     def read(cls, db: PostgresDatabaseAPI, security: int, start: datetime, stop: datetime, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, shared: bool = False) -> TapeAPI:
-        """Reads a window of a security's ticks into a tape.
-
-        Each 31-day chunk is one binary read, fetched on up to `workers` connections and decoded in threads into preallocated arrays.
+        """Reads a window of a security's ticks into a tape, as `gather` does for several.
 
         Args:
             db: The open connection.
@@ -847,15 +846,35 @@ class TapeAPI:
         """
         bounds = datetime_to_epoch(start), datetime_to_epoch(stop)
         if shelf is not MISSING and shelf.covers(*bounds): return shelf.cut(*bounds)
-        low, high = TickAPI.encode(security, start), TickAPI.encode(security, stop)
-        parts = [part for part in cls._parts_(db, cls._spans_(low, high), workers) if part[0].size]
-        offsets = np.cumsum([0, *(rows.size for rows, _ in parts)])
-        size = int(offsets[-1])
-        tape = cls._allocate_(security, size, bounds, shared)
-        if not size: return tape
-        leads = [cls._previous_(db, security, low), *((int(rows["Ask"][-1]), int(rows["Bid"][-1])) for rows, _ in parts[:-1])]
-        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(parts)))) as pool: list(pool.map(lambda index: tape._decode_(parts[index], int(offsets[index]), leads[index]), range(len(parts))))
-        return tape
+        return cls.gather(db, {security: (start, stop)}, workers, shared)[security]
+
+    @classmethod
+    def gather(cls, db: PostgresDatabaseAPI, windows: dict, workers: int = 32, shared: bool = False) -> dict[int, TapeAPI]:
+        """Reads windows of several securities' ticks together, each into a tape of its own.
+
+        Each 31-day chunk is one binary read, fetched on up to `workers` connections in all and decoded in threads into preallocated arrays.
+
+        Args:
+            db: The open connection.
+            windows: The first and the last moment to read, by security.
+            workers: The connections and threads to use.
+            shared: Whether to decode each into a new shared block.
+
+        Returns:
+            The tapes by security; one whose window holds no ticks is empty.
+        """
+        # The parts come back in the order of their UIDs, which begin with the security
+        spans = {security: cls._spans_(TickAPI.encode(security, windows[security][0]), TickAPI.encode(security, windows[security][1])) for security in sorted(windows)}
+        fetched, tapes = deque(cls._parts_(db, [span for group in spans.values() for span in group], workers)), {}
+        for security, group in spans.items():
+            # Each part is let go of once decoded, so the raw rows and the tapes are never all in memory
+            parts = [part for part in (fetched.popleft() for _ in group) if part[0].size]
+            offsets = np.cumsum([0, *(rows.size for rows, _ in parts)])
+            tape = tapes[security] = cls._allocate_(security, int(offsets[-1]), tuple(datetime_to_epoch(moment) for moment in windows[security]), shared)
+            if not parts: continue
+            leads = [cls._previous_(db, security, group[0][0]), *((int(rows["Ask"][-1]), int(rows["Bid"][-1])) for rows, _ in parts[:-1])]
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(parts)))) as pool: list(pool.map(lambda index: tape._decode_(parts[index], int(offsets[index]), leads[index]), range(len(parts))))
+        return tapes
 
     def slice(self, first: int, last: int) -> TapeAPI:
         """Takes a view of a range of ticks.
@@ -1124,6 +1143,24 @@ class TapeAPI:
         return tape, bars.filter((pl.col("Timestamp") <= datetime_to_epoch(stop)) & ~tape.settled(bars, timeframe, start, zone, roll))
 
     @classmethod
+    def behind(cls, timeframe: TimeframeAPI, stop: datetime, count: int, zone: str = "America/New_York", roll: int = 17) -> tuple[datetime, timedelta]:
+        """Estimates how far back the last bars complete at a moment go; `before` reads that far first.
+
+        Args:
+            timeframe: The timeframe.
+            stop: The moment.
+            count: The number of bars.
+            zone: The time zone of the session clock.
+            roll: The hour in that zone at which the session day starts.
+
+        Returns:
+            The moment the bars end at and the time to read before it.
+        """
+        # A tick bar or a brick can end at any tick, so the ticks are read up to the moment, and how far back `count` bars go is only known by reading
+        if timeframe.Seconds is None: return stop, timedelta(days=4)
+        return cls.floor(stop, timeframe, zone, roll), cls._length_(timeframe) * count * 1.5 + timedelta(days=4)
+
+    @classmethod
     def before(cls, db: PostgresDatabaseAPI, security: int, timeframe: TimeframeAPI, stop: datetime, count: int, zone: str = "America/New_York", roll: int = 17, workers: int = 32, shelf: Union[TapeAPI, Missing] = MISSING, pip: Union[float, Missing] = MISSING) -> tuple[TapeAPI, pl.DataFrame]:
         """Reads the last bars complete at a moment.
 
@@ -1147,9 +1184,7 @@ class TapeAPI:
         if count <= 0:
             tape = cls.empty(security)
             return tape, tape.bars(timeframe, zone, roll, pip=pip)
-        # A tick bar or a brick can end at any tick, so the ticks are read up to the moment, and how far back `count` bars go is only known by reading
-        stop, first = stop if timeframe.Seconds is None else cls.floor(stop, timeframe, zone, roll), MISSING
-        reach = timedelta(days=4) if timeframe.Seconds is None else cls._length_(timeframe) * count * 1.5 + timedelta(days=4)
+        (stop, reach), first = cls.behind(timeframe, stop, count, zone, roll), MISSING
         while True:
             begin = cls.floor(stop - reach, timeframe, zone, roll)
             tape = cls.read(db, security, begin, stop - timedelta(milliseconds=1), workers, shelf)

@@ -295,7 +295,15 @@ class BacktestingAPI(SystemAPI):
             self._uid_queue_ = deque()
             self._arg_queue_ = deque()
             self._executors_ = []
-            if self._several_: self._executors_ = [self._executor_(mandate) for mandate in self.mandates]
+            if self._several_:
+                self._executors_ = [self._executor_(mandate) for mandate in self.mandates]
+                tapes = self._gather_()
+                for executor in self._executors_:
+                    executor._shelf_ = tapes
+                    executor._preload_()
+                    # What a mandate walks is in its dataset, so the rest of the tapes can go
+                    executor._shelf_ = {}
+                    executor._reset_()
             else: self._preload_()
             # Mandates share one list of armed margin-call levels, so a level fired by one mandate is not fired again by another
             for executor in self._executors_: executor._siblings_, executor._armed_ = self._executors_, self._executors_[0]._armed_
@@ -359,7 +367,7 @@ class BacktestingAPI(SystemAPI):
             mandate: The mandate.
 
         Returns:
-            The executor, loaded and reset.
+            The executor, which still has to load its data.
         """
         executor = object.__new__(BacktestingAPI)
         # A shallow copy shares the account, the queues and the counters, so every mandate draws from one clock and one set of identifiers
@@ -368,9 +376,26 @@ class BacktestingAPI(SystemAPI):
         executor._security_ = executor.security = mandate.Security
         executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
         executor._ready_()
-        executor._preload_()
-        executor._reset_()
         return executor
+
+    def _gather_(self) -> dict[int, TapeAPI]:
+        """Reads every tape the mandates need in one go, each once over the widest window any of them asks for, warmup included.
+
+        Only a run that walks ticks does, since it keeps them anyway; a coarser one reads one security after the other and holds one at a time.
+
+        Returns:
+            The tapes by security; none when each mandate reads its own.
+        """
+        if not self._walks_ticks_(): return {}
+        firsts = {}
+        for executor in self._executors_:
+            wanted = executor._needs_(self._db_, self._start_)
+            for name, timeframe in executor._clocks_().items():
+                if executor._windows_[name] <= 0: continue
+                stop, reach = TapeAPI.behind(timeframe, self._start_, executor._windows_[name])
+                wanted[executor._security_.UID] = min(wanted[executor._security_.UID], TapeAPI.floor(stop - reach, timeframe))
+            for security, first in wanted.items(): firsts[security] = min(firsts.get(security, first), first)
+        return TapeAPI.gather(self._db_, {security: (first, self._stop_) for security, first in firsts.items()}, self._readers_)
 
     def _hangup_(self) -> None:
         """Closes the database connection, leaving the engine able to connect again."""
@@ -511,6 +536,26 @@ class BacktestingAPI(SystemAPI):
         """
         return tape.bars(timeframe, workers=self._readers_, pip=self._pip_()).filter(pl.col("Timestamp") <= datetime_to_epoch(stop))
 
+    def _needs_(self, db: PostgresDatabaseAPI, start: datetime) -> dict[int, datetime]:
+        """Lists the tapes a window of this security needs, with the moment each must start at.
+
+        Args:
+            db: The database.
+            start: The window's first moment.
+
+        Returns:
+            The traded security's, from the earliest moment a bar needs, and each conversion leg's, from a week before that.
+        """
+        ticker = self._security_.Ticker
+        first = min(TapeAPI.origin(db, self._security_.UID, timeframe, start, workers=self._readers_, pip=self._pip_()) for timeframe in self._clocks_().values())
+        needs = {self._security_.UID: first}
+        for asset in (ticker.BaseAsset, ticker.QuoteAsset, self._minimum_asset_(self._security_.Contract)):
+            if asset is None: continue
+            try: legs = TapeAPI.route(db, self._security_, asset, self._account_asset_, self._bridge_)
+            except ValueError: continue
+            for leg in legs: needs.setdefault(leg[0], first - timedelta(days=7))
+        return needs
+
     def _share_(self, start: datetime, stop: datetime) -> ShareAPI:
         """Reads the tapes of the whole run into shared memory.
 
@@ -523,18 +568,10 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The block owner; its handles go to the workers.
         """
-        ticker = self._security_.Ticker
         with PostgresDatabaseAPI(database="Quant") as db:
-            first = min(TapeAPI.origin(db, self._security_.UID, timeframe, start, workers=self._readers_, pip=self._pip_()) for timeframe in self._clocks_().values())
-            securities = {self._security_.UID: first}
-            for asset in (ticker.BaseAsset, ticker.QuoteAsset, self._minimum_asset_(self._security_.Contract)):
-                if asset is None: continue
-                try: legs = TapeAPI.route(db, self._security_, asset, self._account_asset_, self._bridge_)
-                except ValueError: continue
-                for leg in legs:
-                    if leg[0] not in securities: securities[leg[0]] = first - timedelta(days=7)
-            share = ShareAPI([TapeAPI.read(db, security, begin, stop, workers=self._readers_, shared=True) for security, begin in securities.items()])
-        self._log_.debug(lambda: f"Shared Tapes: Published · {len(securities)} Tapes · {memory_to_string(share.size())}")
+            windows = {security: (first, stop) for security, first in self._needs_(db, start).items()}
+            share = ShareAPI(list(TapeAPI.gather(db, windows, self._readers_, shared=True).values()))
+        self._log_.debug(lambda: f"Shared Tapes: Published · {len(windows)} Tapes · {memory_to_string(share.size())}")
         return share
 
     def _spawns_(self) -> bool:
