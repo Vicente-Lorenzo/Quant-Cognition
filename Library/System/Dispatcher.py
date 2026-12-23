@@ -22,7 +22,7 @@ class DispatcherAPI(EngineAPI):
                  risk_machine: Union[MachineAPI, None] = None,
                  portfolio_machine: Union[MachineAPI, None] = None,
                  mandates: Sequence[tuple] = (),
-                 tags: Sequence[str] = ()) -> None:
+                 tags: Sequence[tuple] = ()) -> None:
         """Builds the engine and the route of every mandate.
 
         Args:
@@ -32,7 +32,7 @@ class DispatcherAPI(EngineAPI):
             risk_machine: Mandate 0's risk machine, or a dummy.
             portfolio_machine: The portfolio machine, when the run has one.
             mandates: The `(strategy, signal, risk)` machines of every mandate after the first; a missing machine becomes a dummy.
-            tags: The security of each mandate, mandate 0 first; empty leaves the actions untagged.
+            tags: The `(name, security)` of each mandate, mandate 0 first; empty leaves the actions untagged.
 
         Raises:
             ValueError: If the logic of a machine is badly defined.
@@ -84,19 +84,19 @@ class DispatcherAPI(EngineAPI):
         """Whether every machine of every mandate has reached its end state."""
         return all(machine.At.End for machine in self._every_)
 
-    def _mark_(self, actions: list, tag: Union[str, None]) -> list:
-        """Tags the actions that name no security with the mandate's.
+    def _mark_(self, actions: list, tag: Union[tuple, None]) -> list:
+        """Tags the actions that name neither a mandate nor a security with the mandate's.
 
         Args:
             actions: The actions a mandate produced.
-            tag: The mandate's security, or `None` to leave them as they are.
+            tag: The mandate's name and security, or `None` to leave them as they are.
 
         Returns:
             The same list.
         """
         if tag is not None:
             for action in actions:
-                if action.Security is None: action.Security = tag
+                if action.Mandate is None and action.Security is None: action.Mandate, action.Security = tag
         return actions
 
     def focus(self, mandate: int) -> None:
@@ -117,7 +117,7 @@ class DispatcherAPI(EngineAPI):
             source: Who raised the event, when it matters.
 
         Returns:
-            The actions the machines produced, tagged with the mandate's security.
+            The actions the machines produced, tagged with the mandate's name and security.
         """
         actions = []
         for machine in self._route_:
@@ -133,7 +133,7 @@ class DispatcherAPI(EngineAPI):
             updates: One update per mandate; the system and portfolio machines take mandate 0's.
 
         Returns:
-            Every action produced, those of a mandate tagged with its security.
+            Every action produced, those of a mandate tagged with its name and security.
         """
         actions = list(self._machines_[0].perform(event, updates[0]))
         for mandate, route in enumerate(self._routes_):
@@ -150,7 +150,7 @@ class DispatcherAPI(EngineAPI):
             source: Who raised the event, when it matters.
 
         Returns:
-            The actions produced, tagged with the mandate's security.
+            The actions produced, tagged with the mandate's name and security.
         """
         actions = []
         for machine in self._route_[:2]: actions.extend(machine.perform(event, args, source))
@@ -178,7 +178,7 @@ class DispatcherAPI(EngineAPI):
             source: Who raised the event, when it matters.
 
         Returns:
-            The actions produced, tagged with the mandate's security.
+            The actions produced, tagged with the mandate's name and security.
         """
         actions = []
         for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))

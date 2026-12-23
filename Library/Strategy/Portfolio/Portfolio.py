@@ -90,7 +90,7 @@ class PortfolioAPI:
         Returns:
             The position or order a volume or stop-loss action targets, or None for any other action or when it is not in the book.
         """
-        action, book = proposal.Action, update.Books.get(proposal.Ticker)
+        action, book = proposal.Action, update.Books.get(proposal.Mandate)
         if book is None: return None
         if action.ActionID.name.endswith(("PositionVolume", "PositionStopLoss")): return next((position for position in (*book.BuyPositions, *book.SellPositions) if position.UID == action.PositionID), None)
         if action.ActionID.name.endswith(("OrderVolume", "OrderStopLoss")): return next((order for order in (*book.BuyOrders, *book.SellOrders) if order.UID == action.OrderID), None)

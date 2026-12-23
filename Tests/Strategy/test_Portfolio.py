@@ -81,7 +81,7 @@ def _security_(ticker: str):
         A namespace shaped like a security.
     """
     base, quote = PAIRS[ticker]
-    return SimpleNamespace(Ticker=SimpleNamespace(BaseAsset=base, QuoteAsset=quote), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage: volume * rate / leverage))
+    return SimpleNamespace(Ticker=SimpleNamespace(UID=ticker, BaseAsset=base, QuoteAsset=quote), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage: volume * rate / leverage))
 
 def _position_(uid: int, direction: Direction, entry: float, stop: float, volume: float = 10_000.0) -> PositionAPI:
     """Builds a position.
@@ -127,11 +127,10 @@ def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, u
     return ProposalsUpdateAPI(Account=SimpleNamespace(MarginUsed=used, Leverage=30.0, Balance=equity), Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=SimpleNamespace(Equity=equity), Event=event, Proposals=proposals,
                               Books={ticker: books.get(ticker, _book_()) for ticker in PAIRS}, Markets={ticker: _market_(closes.get(ticker, (1.0,))) for ticker in PAIRS}, Securities={ticker: _security_(ticker) for ticker in PAIRS})
 
-def _open_(mandate: int, ticker: str, direction: Direction = Direction.Buy, stop: float = 50.0, volume: float = 10_000.0, signal: float = 1.0) -> ProposalAPI:
+def _open_(ticker: str, direction: Direction = Direction.Buy, stop: float = 50.0, volume: float = 10_000.0, signal: float = 1.0) -> ProposalAPI:
     """Builds a proposal that opens a normal position.
 
     Args:
-        mandate: The proposing mandate.
         ticker: The pair ticker.
         direction: The side to open.
         stop: The stop loss.
@@ -142,7 +141,7 @@ def _open_(mandate: int, ticker: str, direction: Direction = Direction.Buy, stop
         The proposal.
     """
     builder = OpenBuyPositionActionAPI if direction == Direction.Buy else OpenSellPositionActionAPI
-    return ProposalAPI(Mandate=mandate, Ticker=ticker, Action=builder(PositionType=PositionType.Normal, Volume=volume, StopLoss=stop, TakeProfit=None, Security=ticker), Signal=signal)
+    return ProposalAPI(Mandate=ticker, Action=builder(PositionType=PositionType.Normal, Volume=volume, StopLoss=stop, TakeProfit=None, Security=ticker), Signal=signal)
 
 def _exposure_(**settings) -> ExposureAPI:
     """Builds an `Exposure` portfolio from the given settings.
@@ -158,30 +157,30 @@ def _exposure_(**settings) -> ExposureAPI:
 def test_exposure_caps_the_open_positions_and_ranks_the_proposals_that_compete_for_a_slot():
     """`Exposure` caps the number of positions and ranks the competing proposals by order, signal or risk."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0950))}
-    proposals = [_open_(1, "EURJPY", signal=0.2), _open_(2, "GBPUSD", signal=-0.9)]
+    proposals = [_open_("EURJPY", signal=0.2), _open_("GBPUSD", signal=-0.9)]
     assert [action.Security for action in _exposure_(MaxPositions=2).review(_update_(proposals, held))] == ["EURJPY"]
     assert [action.Security for action in _exposure_(MaxPositions=2, Ranking="Signal").review(_update_(proposals, held))] == ["GBPUSD"]
-    assert [action.Security for action in _exposure_(MaxPositions=2, Ranking="Risk").review(_update_([_open_(1, "EURJPY", stop=60.0), _open_(2, "GBPUSD", stop=40.0)], held))] == ["GBPUSD"]
+    assert [action.Security for action in _exposure_(MaxPositions=2, Ranking="Risk").review(_update_([_open_("EURJPY", stop=60.0), _open_("GBPUSD", stop=40.0)], held))] == ["GBPUSD"]
 
 def test_a_close_passes_and_frees_its_slot_in_the_same_review():
     """A close proposal always passes and frees its slot for an open in the same review."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0950))}
-    close = ProposalAPI(Mandate=0, Ticker="EURUSD", Action=CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"))
-    assert [action.ActionID for action in _exposure_(MaxPositions=1).review(_update_([close, _open_(2, "GBPUSD")], held))] == [ActionID.CloseBuyPosition, ActionID.OpenBuyPosition]
+    close = ProposalAPI(Mandate="EURUSD", Action=CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"))
+    assert [action.ActionID for action in _exposure_(MaxPositions=1).review(_update_([close, _open_("GBPUSD")], held))] == [ActionID.CloseBuyPosition, ActionID.OpenBuyPosition]
 
 def test_the_currency_risk_adds_up_by_currency_and_side():
     """Currency risk sums over the positions of the same currency and side and rejects an open that would exceed the limit."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
     exposure = _exposure_(MaxCurrencyRisk=1.0)
-    assert exposure.review(_update_([_open_(1, "EURJPY", stop=50.0)], held)) == []
-    assert [action.Security for action in exposure.review(_update_([_open_(2, "GBPUSD", direction=Direction.Sell, stop=50.0)], held))] == ["GBPUSD"]
-    assert [action.Security for action in exposure.review(_update_([_open_(1, "EURJPY", stop=30.0)], held))] == ["EURJPY"]
+    assert exposure.review(_update_([_open_("EURJPY", stop=50.0)], held)) == []
+    assert [action.Security for action in exposure.review(_update_([_open_("GBPUSD", direction=Direction.Sell, stop=50.0)], held))] == ["GBPUSD"]
+    assert [action.Security for action in exposure.review(_update_([_open_("EURJPY", stop=30.0)], held))] == ["EURJPY"]
 
 def test_the_margin_usage_counts_what_the_open_would_hold():
     """An open is rejected when the margin in use plus the margin it would hold exceeds the limit."""
     exposure = _exposure_(MaxMarginUsage=50.0)
-    assert exposure.review(_update_([_open_(0, "EURUSD", volume=45_000.0)], used=4_000.0)) == []
-    assert len(exposure.review(_update_([_open_(0, "EURUSD", volume=15_000.0)], used=4_000.0))) == 1
+    assert exposure.review(_update_([_open_("EURUSD", volume=45_000.0)], used=4_000.0)) == []
+    assert len(exposure.review(_update_([_open_("EURUSD", volume=15_000.0)], used=4_000.0))) == 1
 
 def _change_(ticker: str, action) -> ProposalAPI:
     """Builds a proposal that changes an existing position.
@@ -191,9 +190,9 @@ def _change_(ticker: str, action) -> ProposalAPI:
         action: The change action.
 
     Returns:
-        The proposal, on mandate 0 with a unit signal.
+        The proposal, with a unit signal.
     """
-    return ProposalAPI(Mandate=0, Ticker=ticker, Action=action, Signal=1.0)
+    return ProposalAPI(Mandate=ticker, Action=action, Signal=1.0)
 
 def test_a_larger_volume_counts_in_the_currency_risk_and_a_smaller_one_passes():
     """A volume increase counts toward the currency risk and a volume decrease passes."""
@@ -220,16 +219,16 @@ def test_a_wider_or_removed_stop_counts_in_the_currency_risk_and_a_tighter_one_p
 def test_a_stop_beyond_the_entry_risks_nothing():
     """A position whose stop is beyond its entry price adds no currency risk."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.1020))}
-    assert [action.Security for action in _exposure_(MaxCurrencyRisk=0.6).review(_update_([_open_(1, "EURJPY", stop=50.0)], held))] == ["EURJPY"]
+    assert [action.Security for action in _exposure_(MaxCurrencyRisk=0.6).review(_update_([_open_("EURJPY", stop=50.0)], held))] == ["EURJPY"]
 
 def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the_mandates_opens():
     """`Rotation` opens the strongest and shorts the weakest instruments, closes the held ones outside them, ignores the mandates' own opens, and rebalances only on its period."""
     rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Top": [1], "Volume": [20_000.0]}, "test.yml"))
     held = {"EURJPY": _book_(_position_(7, Direction.Buy, 150.0, 149.0))}
     closes = {"EURUSD": (1.00, 1.01, 1.05), "EURJPY": (150.0, 150.5, 150.1), "GBPUSD": (1.30, 1.28, 1.25)}
-    actions = rotation.review(_update_([_open_(0, "EURUSD")], held, closes=closes))
+    actions = rotation.review(_update_([_open_("EURUSD")], held, closes=closes))
     assert [(action.ActionID, action.Security) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD"), (ActionID.CloseBuyPosition, "EURJPY"), (ActionID.OpenSellPosition, "GBPUSD")]
-    assert actions[0].Volume == 20_000.0 and rotation.review(_update_([_open_(0, "EURUSD")], held, event=UpdateID.Tick, closes=closes)) == []
+    assert actions[0].Volume == 20_000.0 and rotation.review(_update_([_open_("EURUSD")], held, event=UpdateID.Tick, closes=closes)) == []
     daily = RotationAPI(Parameter({"Portfolio": ["Rotation"], "Lookback": [2], "Period": [24]}, "test.yml"))
     update = _update_([], held, closes=closes)
     assert daily.review(update)
@@ -253,7 +252,7 @@ def test_a_rotation_passes_the_mandates_protective_actions_unless_it_closes_thei
     tighten = _change_("EURJPY", ModifyBuyPositionStopLossActionAPI(PositionID=7, StopLoss=149.5, Security="EURJPY"))
     close = _change_("EURJPY", CloseBuyPositionActionAPI(PositionID=7, Security="EURJPY"))
     grow = _change_("EURJPY", IncreaseBuyPositionVolumeActionAPI(PositionID=7, Volume=20_000.0, Security="EURJPY"))
-    assert [action.ActionID for action in rotation.review(_update_([tighten, close, grow, _open_(1, "GBPUSD")], held, event=UpdateID.Tick, closes=closes))] == [ActionID.ModifyBuyPositionStopLoss, ActionID.CloseBuyPosition]
+    assert [action.ActionID for action in rotation.review(_update_([tighten, close, grow, _open_("GBPUSD")], held, event=UpdateID.Tick, closes=closes))] == [ActionID.ModifyBuyPositionStopLoss, ActionID.CloseBuyPosition]
     actions = rotation.review(_update_([tighten, close], held, closes=closes))
     assert [(action.ActionID, action.Security) for action in actions] == [(ActionID.OpenBuyPosition, "EURUSD"), (ActionID.CloseBuyPosition, "EURJPY"), (ActionID.OpenSellPosition, "GBPUSD")]
 

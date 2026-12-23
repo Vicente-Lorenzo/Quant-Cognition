@@ -10,14 +10,12 @@ class ProposalAPI:
     """One proposed action of the portfolio review.
 
     Attributes:
-        Mandate: The mandate that proposed it.
-        Ticker: The ticker it concerns.
+        Mandate: The name of the mandate that proposed it.
         Action: The proposed action.
         Signal: The strength of the signal behind it, or `None`.
     """
 
-    Mandate: int
-    Ticker: str
+    Mandate: str
     Action: ActionAPI
     Signal: Union[float, None] = None
 
@@ -27,10 +25,10 @@ class ProposalsUpdateAPI(UpdateAPI):
 
     Attributes:
         Event: The event that raised the review.
-        Proposals: The `ProposalAPI` list.
-        Books: The books by mandate.
-        Markets: The markets by mandate.
-        Securities: The securities by mandate.
+        Proposals: The `ProposalAPI` list, in the run's order of mandates.
+        Books: The books by the mandate's name.
+        Markets: The markets by the mandate's name.
+        Securities: The securities by the mandate's name.
     """
 
     Event: UpdateID

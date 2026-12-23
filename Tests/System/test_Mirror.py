@@ -233,7 +233,7 @@ class _NotesAPI_:
         if event in (UpdateID.BarOpened, UpdateID.BarClosed): facts["Bar"] = (update.Market.Name, self._moment_(update.Bar.Timestamp), *(self.figures(getattr(update.Bar, point), "Ask", "Bid") for point in ("OpenPoint", "HighPoint", "LowPoint", "ClosePoint")), update.Bar.Volume)
         if event is UpdateID.Denied: facts["Refusal"] = (update.ActionID.name, update.Reason)
         if event is UpdateID.MarginCallTrigger: facts["Level"] = (update.Level, update.Threshold)
-        if event is UpdateID.Proposals: facts["Proposals"] = [(proposal.Ticker, proposal.Action.ActionID.name) for proposal in update.Proposals]
+        if event is UpdateID.Proposals: facts["Proposals"] = [(proposal.Mandate, proposal.Action.ActionID.name) for proposal in update.Proposals]
         elif update.Book is not None and update.Book.Account is not None: facts["Book"] = (len(update.Book.BuyPositions), len(update.Book.SellPositions), len(update.Book.BuyOrders), len(update.Book.SellOrders), *self.figures(update.Book.Account, "Balance"), *self.figures(update.Book, "UnrealizedPnL"))
         return facts
 

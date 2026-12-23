@@ -375,7 +375,7 @@ class SystemAPI(ServiceAPI, ABC):
         book = BookAPI()
         book.RiskFree = self._risk_free_
         first = self._markets_[0].Name
-        return MandateAPI(Index=index, Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
+        return MandateAPI(Index=index, Name=self._ticker_(security), Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
 
     def _assemble_(self) -> None:
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
@@ -859,7 +859,7 @@ class SystemAPI(ServiceAPI, ABC):
             travels: The trades' excursions.
         """
         equity, balance = self._curves_(book, trades)
-        ticker = " · ".join(mandate.Ticker for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
+        ticker = " · ".join(mandate.Name for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
         title = f"{self.__class__.__name__} · {self._strategy_.__name__} · {ticker} {self._timeframe_.UID} · {start} → {stop}"
         workspace = backtest(
             title=title,
@@ -1003,11 +1003,11 @@ class SystemAPI(ServiceAPI, ABC):
             bars = next(iter(prices.values()), [])
             trades = book.Trades
             holds.append((mandate.Security, bars))
-            marks[mandate.Ticker] = self._markers_(trade_view(trades), bars)
-            travels.extend(self._travels_(mandate.Ticker, bars, marks[mandate.Ticker], currency or ""))
+            marks[mandate.Name] = self._markers_(trade_view(trades), bars)
+            travels.extend(self._travels_(mandate.Name, bars, marks[mandate.Name], currency or ""))
             mandate_net = generate_net_report(book.Positions, trades, account, start, stop, (book.BuyEquityCurve, book.SellEquityCurve, book.EquityCurve))
-            for name, table in self._tables_(book, trades, mandate_net, mandate.Ticker, units).items(): tables[f"{mandate.Ticker}/{name}"] = table
-            for name, frame in self._series_(book, prices, mandate.Strategy).items(): series[f"{mandate.Ticker}/{name}"] = denominate(frame, *units)
+            for name, table in self._tables_(book, trades, mandate_net, mandate.Ticker, units).items(): tables[f"{mandate.Name}/{name}"] = table
+            for name, frame in self._series_(book, prices, mandate.Strategy).items(): series[f"{mandate.Name}/{name}"] = denominate(frame, *units)
         if self._benchmarking_:
             try: benchmarks = self._benchmarks_(start, stop, holds)
             except Exception as error: self._log_.error(lambda error=error: f"Benchmark Operation: Failed · {error}")
@@ -1017,7 +1017,7 @@ class SystemAPI(ServiceAPI, ABC):
         if self.benchmarks is not None and not self.benchmarks.is_empty(): tables[f"{ACCOUNT_LABEL}/{BENCHMARK_LABEL}"] = self.benchmarks
         series[f"{ACCOUNT_LABEL}/Equity"] = denominate(self._equity_(total), currency)
         chart = self.mandates[0]
-        self._plot_(total, account, start, stop, benchmarks, tables, holds[0][1], total.Trades, chart.Strategy, marks[chart.Ticker], travels)
+        self._plot_(total, account, start, stop, benchmarks, tables, holds[0][1], total.Trades, chart.Strategy, marks[chart.Name], travels)
         if self._reporting_: self._announce_(tables)
         if self._exporting_: self._export_({**tables, **series})
         self._delivered_()
@@ -1084,7 +1084,7 @@ class SystemAPI(ServiceAPI, ABC):
 
     def _identity_(self) -> str:
         """Names the run for logs and progress: its tickers and timeframe."""
-        ticker = " · ".join(mandate.Ticker for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
+        ticker = " · ".join(mandate.Name for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
         frame = getattr(self._timeframe_, "UID", None)
         return f"{ticker} {frame}" if frame else ticker
 
@@ -1646,8 +1646,8 @@ class SystemAPI(ServiceAPI, ABC):
         return after[name] if collapse and before[name] == after[name] else f"{before[name]} → {after[name]}"
 
     def _where_(self) -> str:
-        """Names the security the current update concerns."""
-        return self._ticker_(self.security)
+        """Names the mandate the current update concerns."""
+        return self.mandates[self._mandate_].Name
 
     def _mandate_note_(self) -> str:
         """Returns the security as a suffix for a log line when the run has several, otherwise nothing."""
@@ -1697,12 +1697,12 @@ class SystemAPI(ServiceAPI, ABC):
         Args:
             action: The action.
         """
-        security = next((mandate.Security for mandate in self.mandates if mandate.Ticker == action.Security), self.security)
+        security = next((mandate.Security for mandate in self.mandates if mandate.Ticker == action.Security or mandate.Name == action.Mandate), self.security)
         digits = self._decimals_(security)
-        details = " · ".join(f"{each.name} {self._shown_(getattr(action, each.name), digits)}" for each in fields(action) if each.name != "Security" and getattr(action, each.name) is not MISSING)
+        details = " · ".join(f"{each.name} {self._shown_(getattr(action, each.name), digits)}" for each in fields(action) if each.name not in ("Security", "Mandate") and getattr(action, each.name) is not MISSING)
         name, outcome = action.ActionID.name, "Armed" if "Target" in action.ActionID.name else "Requested"
         kind = "Trigger" if outcome == "Armed" else "Position" if "Position" in name else "Order" if "Order" in name else "Action"
-        return f"{kind} Operation: {outcome} ({name} · {action.Security or self._ticker_(security)}{' · ' + details if details else ''})"
+        return f"{kind} Operation: {outcome} ({name} · {action.Mandate or action.Security or self._ticker_(security)}{' · ' + details if details else ''})"
 
     def _traced_position_(self, update_id: UpdateID, position: PositionAPI) -> PositionAPI:
         """Logs a position update at the debug level.
@@ -1803,23 +1803,26 @@ class SystemAPI(ServiceAPI, ABC):
             for position, volume in plan:
                 taken[position.UID] = taken.get(position.UID, 0.0) + volume
                 remaining = position.Volume - taken[position.UID]
-                if remaining > EPSILON: offset.append(DecreaseBuyPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Security=action.Security) if position.Direction == Direction.Buy else DecreaseSellPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Security=action.Security))
-                else: offset.append(CloseBuyPositionActionAPI(PositionID=position.UID, Security=action.Security) if position.Direction == Direction.Buy else CloseSellPositionActionAPI(PositionID=position.UID, Security=action.Security))
+                if remaining > EPSILON: offset.append(DecreaseBuyPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Mandate=action.Mandate, Security=action.Security) if position.Direction == Direction.Buy else DecreaseSellPositionVolumeActionAPI(PositionID=position.UID, Volume=remaining, Mandate=action.Mandate, Security=action.Security))
+                else: offset.append(CloseBuyPositionActionAPI(PositionID=position.UID, Mandate=action.Mandate, Security=action.Security) if position.Direction == Direction.Buy else CloseSellPositionActionAPI(PositionID=position.UID, Mandate=action.Mandate, Security=action.Security))
             if left > EPSILON: offset.append(replace(action, Volume=left, Net=False))
         return offset
 
-    def _mandate_at_(self, ticker: Union[str, None]) -> MandateAPI:
-        """Finds the mandate of a ticker.
+    def _mandate_at_(self, action: ActionAPI) -> MandateAPI:
+        """Finds the mandate an action belongs to: the one it names, else the only one that trades the security it names.
 
         Args:
-            ticker: The ticker.
+            action: The action.
 
         Raises:
-            ValueError: If the ticker is not one of the run's securities.
+            ValueError: If no mandate has that name or trades that security, or if several trade it.
         """
-        mandate = next((mandate for mandate in self.mandates if mandate.Ticker == ticker), None)
-        if mandate is None: raise ValueError(f"Action Routing: Refused · {ticker} is not one of the run's securities · {' · '.join(mandate.Ticker for mandate in self.mandates)}")
-        return mandate
+        if not self._several_: return self.mandates[0]
+        if action.Mandate is not None: named, wanted, known = [mandate for mandate in self.mandates if mandate.Name == action.Mandate], action.Mandate, "mandates"
+        else: named, wanted, known = [mandate for mandate in self.mandates if mandate.Ticker == action.Security], action.Security, "securities"
+        if len(named) > 1: raise ValueError(f"Action Routing: Refused · {wanted} is traded by several mandates · {' · '.join(mandate.Name for mandate in named)}")
+        if not named: raise ValueError(f"Action Routing: Refused · {wanted} is not one of the run's {known} · {' · '.join(mandate.Name if action.Mandate is not None else mandate.Ticker for mandate in self.mandates)}")
+        return named[0]
 
     def _parameters_of_(self, action: ActionAPI) -> Parameter:
         """Returns the parameters of the mandate an action belongs to.
@@ -1827,7 +1830,7 @@ class SystemAPI(ServiceAPI, ABC):
         Args:
             action: The action.
         """
-        return self._mandate_at_(action.Security).Parameters if self._several_ else self._parameters_
+        return self._mandate_at_(action).Parameters if self._several_ else self._parameters_
 
     def _book_of_(self, action: ActionAPI) -> BookAPI:
         """Returns the book of the mandate an action belongs to.
@@ -1835,7 +1838,7 @@ class SystemAPI(ServiceAPI, ABC):
         Args:
             action: The action.
         """
-        return self._mandate_at_(action.Security).Book if self._several_ else self.book
+        return self._mandate_at_(action).Book if self._several_ else self.book
 
     def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
         """Submits the proposed actions to the portfolio machine for review, in the run's order of mandates: which product ticked first never decides who gets the room.
@@ -1848,10 +1851,10 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions the portfolio lets through.
         """
-        owned = sorted(((self._mandate_at_(action.Security) if self._several_ else self.mandates[0], action) for action in actions), key=lambda pair: pair[0].Index)
-        proposals = [ProposalAPI(Mandate=mandate.Index, Ticker=mandate.Ticker, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in owned]
+        owned = sorted(((self._mandate_at_(action), action) for action in actions), key=lambda pair: pair[0].Index)
+        proposals = [ProposalAPI(Mandate=mandate.Name, Action=action, Signal=mandate.Strategy.Signal) for mandate, action in owned]
         update = ProposalsUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.portfolio.Book, Event=event, Proposals=proposals,
-                                    Books={mandate.Ticker: mandate.Book for mandate in self.mandates}, Markets={mandate.Ticker: mandate.Market for mandate in self.mandates}, Securities={mandate.Ticker: mandate.Security for mandate in self.mandates})
+                                    Books={mandate.Name: mandate.Book for mandate in self.mandates}, Markets={mandate.Name: mandate.Market for mandate in self.mandates}, Securities={mandate.Name: mandate.Security for mandate in self.mandates})
         return engine.review(UpdateID.Proposals, update)
 
     @staticmethod
@@ -2005,7 +2008,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The weight, or `None` while its security has no quote.
         """
-        mandate = self._mandate_at_(action.Security) if self._several_ else self.mandates[0]
+        mandate = self._mandate_at_(action)
         quote = self._quote_of_(mandate)
         if quote is None: return None
         (before, after), ticker = LimitAPI.moves(action, mandate.Book), mandate.Security.Ticker
@@ -2036,7 +2039,7 @@ class SystemAPI(ServiceAPI, ABC):
             weight: What it adds, or `None` when no limit needs it.
             opening: Whether it takes a place.
         """
-        self._underway_.append((self._mandate_at_(action.Security).Index if self._several_ else 0, action.ActionID, weight, opening))
+        self._underway_.append((self._mandate_at_(action).Index, action.ActionID, weight, opening))
 
     def _heard_(self, update_id: UpdateID, action_id: Union[ActionID, None] = None) -> None:
         """Stops awaiting the first order of the running mandate that an update answers, since the book holds it from here on.
@@ -2056,7 +2059,7 @@ class SystemAPI(ServiceAPI, ABC):
         Args:
             order: The order.
         """
-        action = (OpenBuyPositionActionAPI if order.Direction == Direction.Buy else OpenSellPositionActionAPI)(PositionType=PositionType.Normal, Volume=order.Volume, StopLoss=None, TakeProfit=None, Security=self.mandates[self._mandate_].Ticker)
+        action = (OpenBuyPositionActionAPI if order.Direction == Direction.Buy else OpenSellPositionActionAPI)(PositionType=PositionType.Normal, Volume=order.Volume, StopLoss=None, TakeProfit=None, Mandate=self.mandates[self._mandate_].Name)
         if LimitAPI.adds(action, self.book): self._await_(action, self._weight_(action, self._now_()) if self._limit_.Weighing else None, LimitAPI.opens(action, self.book))
 
     def _refuse_order_(self, action: ActionAPI, reason: str) -> None:
@@ -2071,7 +2074,7 @@ class SystemAPI(ServiceAPI, ABC):
             return
         self._refused_.append((*self._answered_, action))
         # Its refusal is told before the answers to the orders on their way, so it is the first one a refusal of the same kind settles
-        self._underway_.insert(0, (self._mandate_at_(action.Security).Index if self._several_ else 0, action.ActionID, None, False))
+        self._underway_.insert(0, (self._mandate_at_(action).Index, action.ActionID, None, False))
         self._answer_(action, reason)
 
     def _enforce_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
@@ -2283,7 +2286,7 @@ class SystemAPI(ServiceAPI, ABC):
             risk_machine=first.risk_management(),
             portfolio_machine=self.portfolio.portfolio_management() if self.portfolio is not None else None,
             mandates=[(mandate.Strategy.strategy_management(), mandate.Strategy.signal_management(), mandate.Strategy.risk_management()) for mandate in self.mandates[1:]],
-            tags=[mandate.Ticker for mandate in self.mandates] if self._several_ else ()
+            tags=[(mandate.Name, mandate.Ticker) for mandate in self.mandates] if self._several_ else ()
         )
 
     def capture(self) -> dict:
@@ -2354,7 +2357,7 @@ class SystemAPI(ServiceAPI, ABC):
             parameters, old = mandate.Parameters, mandate.Strategy
             strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
             strategy.Markets = old.Markets
-            if self._several_: strategy.tag(mandate.Ticker)
+            if self._several_: strategy.tag(mandate.Name)
             strategy.Recording, strategy.Signals = old.Recording, old.Signals
             mandate.Strategy = strategy
         self.strategy = self.mandates[self._mandate_].Strategy

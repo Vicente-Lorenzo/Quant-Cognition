@@ -20,12 +20,13 @@ if TYPE_CHECKING:
 class MandateAPI:
     """The parts of a run that belong to one traded security: its parameters, strategy, markets, indicators and book.
 
-    `Index` is the mandate's position in the run (mandate 0 is the chart's security); the optional fields are the mandate's main
+    `Index` is the mandate's position in the run (mandate 0 is the chart's security) and `Name` what the run knows it by; the optional fields are the mandate's main
     market and indicators, the technical, fundamental and sentimental ones, which a run fills in once built, and the last tick an
     update brought.
     """
 
     Index: int
+    Name: str
     Ticker: str
     Security: SecurityAPI
     Parameters: Parameter

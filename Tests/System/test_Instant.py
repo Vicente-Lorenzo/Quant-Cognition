@@ -212,7 +212,7 @@ def test_the_order_of_one_instant(market, monkeypatch, tickers):
     steps, review = [], ExposureAPI.review
     def judged(portfolio, update) -> list:
         """Note the orders the portfolio is handed."""
-        if update.Proposals: steps.append(f"Portfolio {' '.join(proposal.Ticker for proposal in update.Proposals)}")
+        if update.Proposals: steps.append(f"Portfolio {' '.join(proposal.Mandate for proposal in update.Proposals)}")
         return review(portfolio, update)
     monkeypatch.setattr(ExposureAPI, "review", judged)
     def arrange(system) -> None:

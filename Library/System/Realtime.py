@@ -343,7 +343,7 @@ class RealtimeAPI(SystemAPI):
         if self._detached_:
             self._intercept_(action)
             return
-        self._transport_.send(self._framed_(action, self._mandate_at_(action.Security).Index if self._several_ and action.Security is not None else 0))
+        self._transport_.send(self._framed_(action, self._mandate_at_(action).Index if action.Mandate or action.Security else 0))
         self._metrics_["Actions"] += 1
 
     def _receive_(self) -> bytes:
@@ -1052,7 +1052,7 @@ class RealtimeAPI(SystemAPI):
         Args:
             event: The event, from the broker's records or a crossed target.
         """
-        mandate = self._mandate_at_(event["Ticker"]) if self._several_ else self.mandates[0]
+        mandate = {mandate.Ticker: mandate for mandate in self.mandates}[event["Ticker"]] if self._several_ else self.mandates[0]
         update, bar = UpdateID[event["Update"]], self._last_bar_.get(mandate.Index)
         if update is UpdateID.Denied: args = (ActionID[event["Action"]], "Recovery")
         elif event.get("Tick") is not None: args = (event["Tick"],)
@@ -1159,7 +1159,7 @@ class RealtimeAPI(SystemAPI):
             return
         if not self._trading_(action): return
         self._intercepted_.append(action)
-        mandate = self._mandate_at_(action.Security) if self._several_ and action.Security is not None else self.mandates[0]
+        mandate = self._mandate_at_(action) if action.Mandate or action.Security else self.mandates[0]
         self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, "Recovery"), True, front=True)
 
     def _retarget_(self) -> list:
@@ -1176,7 +1176,7 @@ class RealtimeAPI(SystemAPI):
             action: The action.
         """
         name = "Entry" if action.ActionID in (ActionID.OpenBuyPosition, ActionID.OpenSellPosition) else action.ActionID.name
-        return name, getattr(action, "PositionID", None), getattr(action, "OrderID", None), action.Security
+        return name, getattr(action, "PositionID", None), getattr(action, "OrderID", None), action.Mandate, action.Security
 
     def _resume_(self) -> list:
         """Chooses which of the actions wanted while the run was down to send now.
@@ -1212,7 +1212,7 @@ class RealtimeAPI(SystemAPI):
             action: The action.
             reason: Why.
         """
-        mandate = self._mandate_at_(action.Security) if self._several_ and action.Security is not None else self.mandates[0]
+        mandate = self._mandate_at_(action) if action.Mandate or action.Security else self.mandates[0]
         self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, reason), False)
         self._log_.warning(lambda: f"Deployment Limit: Refused ({action.ActionID.name}) · {reason}")
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")

@@ -90,7 +90,7 @@ class ActionID(EnumerationAPI):
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
-    """A command to the Connector: a numbered `ActionID`, the trade `Direction` it concerns and the `Security` (ticker) of the mandate it acts on.
+    """A command to the Connector: a numbered `ActionID`, the trade `Direction` it concerns, the `Mandate` (name) that wants it and the `Security` (ticker) of the mandate it acts on.
 
     Subclasses set `ActionID` and `serialize` their fields in wire order.
     """
@@ -98,6 +98,7 @@ class ActionAPI(DataclassAPI):
     ActionID: ClassVar[ActionID]
     Direction: ClassVar[Direction] = Direction.Neutral
     Security: Union[str, None] = field(default=None, kw_only=True)
+    Mandate: Union[str, None] = field(default=None, kw_only=True)
 
     def serialize(self) -> bytes:
         """Packs the command for the wire.

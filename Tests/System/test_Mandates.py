@@ -20,6 +20,7 @@ from Library.Strategy.Rule.Test import TestStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.System.Main import SystemCommandAPI
+from Library.System.System import SystemAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -48,20 +49,20 @@ def _machine_(name: str, acted: list, actions: tuple = ()) -> MachineAPI:
     return machine
 
 def test_a_mandate_event_reaches_the_system_its_mandate_and_the_portfolio_and_its_actions_name_the_mandate():
-    """A focused mandate's event runs the system, that mandate's machines and the portfolio, and the returned actions carry the mandate's security."""
+    """A focused mandate's event runs the system, that mandate's machines and the portfolio, and the returned actions carry the mandate's name and security."""
     acted = []
     engine = DispatcherAPI(system_machine=_machine_("System", acted), strategy_machine=_machine_("Strategy 0", acted), signal_machine=_machine_("Signal 0", acted, (CloseBuyPositionActionAPI(PositionID=1),)), risk_machine=_machine_("Risk 0", acted),
-                          portfolio_machine=_machine_("Portfolio", acted), mandates=[(_machine_("Strategy 1", acted), _machine_("Signal 1", acted, (CloseBuyPositionActionAPI(PositionID=2),)), _machine_("Risk 1", acted))], tags=["EURUSD", "USDJPY"])
+                          portfolio_machine=_machine_("Portfolio", acted), mandates=[(_machine_("Strategy 1", acted), _machine_("Signal 1", acted, (CloseBuyPositionActionAPI(PositionID=2),)), _machine_("Risk 1", acted))], tags=[("Trend EURUSD", "EURUSD"), ("Carry EURUSD", "EURUSD")])
     engine.focus(1)
     actions = engine.perform(UpdateID.BarClosed, "bar")
     assert [name for name, _ in acted] == ["System", "Strategy 1", "Signal 1", "Risk 1", "Portfolio"]
-    assert [(action.PositionID, action.Security) for action in actions] == [(2, "USDJPY")]
+    assert [(action.PositionID, action.Mandate, action.Security) for action in actions] == [(2, "Carry EURUSD", "EURUSD")]
 
 def test_an_account_wide_event_reaches_every_mandate_once_with_its_own_update():
     """A broadcast runs every mandate once with its own update, and a shutdown terminates the dispatcher."""
     acted = []
     engine = DispatcherAPI(system_machine=_machine_("System", acted), strategy_machine=_machine_("Strategy 0", acted), signal_machine=_machine_("Signal 0", acted), risk_machine=_machine_("Risk 0", acted),
-                          mandates=[(_machine_("Strategy 1", acted), _machine_("Signal 1", acted), _machine_("Risk 1", acted))], tags=["EURUSD", "USDJPY"])
+                          mandates=[(_machine_("Strategy 1", acted), _machine_("Signal 1", acted), _machine_("Risk 1", acted))], tags=[("EURUSD", "EURUSD"), ("USDJPY", "USDJPY")])
     engine.broadcast(UpdateID.Execution, ["mandate 0", "mandate 1"])
     assert acted == [("System", "mandate 0"), ("Strategy 0", "mandate 0"), ("Signal 0", "mandate 0"), ("Risk 0", "mandate 0"), ("Strategy 1", "mandate 1"), ("Signal 1", "mandate 1"), ("Risk 1", "mandate 1")]
     assert not engine.IsTerminated
@@ -81,11 +82,33 @@ def test_the_account_book_adds_every_mandates_unrealized_pnl_to_the_one_balance(
     assert eurusd.Equity == 10012.0 and usdjpy.Equity == 9995.0
     assert sorted(total.Positions["Ticker"].to_list()) == ["EURUSD", "USDJPY"]
 
+def _routed_(action: CloseBuyPositionActionAPI, *mandates: tuple) -> str:
+    """Return the name of the mandate an action goes to.
+
+    Args:
+        action: The action.
+        *mandates: The `(name, ticker)` of every mandate of the run.
+    """
+    system = SimpleNamespace(_several_=len(mandates) > 1, mandates=[SimpleNamespace(Name=name, Ticker=ticker) for name, ticker in mandates])
+    return SystemAPI._mandate_at_(system, action).Name
+
 def test_an_action_for_a_security_outside_the_run_is_refused_by_name():
-    """A lookup for a security outside the run raises `ValueError` naming it and the securities of the run."""
-    from Library.System.System import SystemAPI
-    system = SimpleNamespace(mandates=[SimpleNamespace(Ticker="EURUSD"), SimpleNamespace(Ticker="USDJPY")])
-    with pytest.raises(ValueError, match="GBPUSD is not one of the run's securities · EURUSD · USDJPY"): SystemAPI._mandate_at_(system, "GBPUSD")
+    """An action for a security outside the run raises `ValueError` naming it and the securities of the run."""
+    with pytest.raises(ValueError, match="GBPUSD is not one of the run's securities · EURUSD · USDJPY"): _routed_(CloseBuyPositionActionAPI(PositionID=1, Security="GBPUSD"), ("EURUSD", "EURUSD"), ("USDJPY", "USDJPY"))
+
+def test_an_action_reaches_the_mandate_it_names():
+    """An action goes to the mandate it names, else to the only one that trades the security it names; a run of one mandate takes every action."""
+    mandates = ("Trend EURUSD", "EURUSD"), ("Carry EURUSD", "EURUSD"), ("Trend USDJPY", "USDJPY")
+    assert _routed_(CloseBuyPositionActionAPI(PositionID=1, Mandate="Carry EURUSD"), *mandates) == "Carry EURUSD"
+    assert _routed_(CloseBuyPositionActionAPI(PositionID=1, Mandate="Carry EURUSD", Security="EURUSD"), *mandates) == "Carry EURUSD"
+    assert _routed_(CloseBuyPositionActionAPI(PositionID=1, Security="USDJPY"), *mandates) == "Trend USDJPY"
+    assert _routed_(CloseBuyPositionActionAPI(PositionID=1), mandates[0]) == "Trend EURUSD"
+    with pytest.raises(ValueError, match="Carry USDJPY is not one of the run's mandates · Trend EURUSD · Carry EURUSD · Trend USDJPY"): _routed_(CloseBuyPositionActionAPI(PositionID=1, Mandate="Carry USDJPY"), *mandates)
+
+def test_a_security_traded_twice_must_name_its_mandate():
+    """An action that names only a security several mandates trade raises `ValueError` naming them, since nothing says whose it is."""
+    with pytest.raises(ValueError, match="EURUSD is traded by several mandates · Trend EURUSD · Carry EURUSD"):
+        _routed_(CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"), ("Trend EURUSD", "EURUSD"), ("Carry EURUSD", "EURUSD"), ("Trend USDJPY", "USDJPY"))
 
 def _run_(tmp_path, name: str, tickers: str, parameters: str = "") -> int:
     """Run an hourly backtest of the `Test` strategy through the command line.
@@ -203,6 +226,12 @@ def _engine_(quant: tuple, resolution=MISSING) -> BacktestingAPI:
                             spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False, parameters=Parameter(TestStrategyAPI.defaults("Backtesting"), "."))
     with system: system.run()
     return system
+
+def test_without_a_file_a_mandate_is_its_ticker(quant):
+    """Without a portfolio file each mandate is named after the security it trades, and so are its strategy and what it is sent."""
+    system = _engine_(quant)
+    tickers = ["EURUSD", "GBPUSD", "USDJPY"]
+    assert [mandate.Name for mandate in system.mandates] == [mandate.Ticker for mandate in system.mandates] == [mandate.Strategy.Mandate for mandate in system.mandates] == tickers
 
 def _dealt_(system: BacktestingAPI) -> list:
     """Return what each trade of a run was, mandate by mandate."""

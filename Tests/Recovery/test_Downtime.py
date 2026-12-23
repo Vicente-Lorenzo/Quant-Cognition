@@ -351,7 +351,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             self._intercept_(action)
             if not action.ActionID.name.endswith("Target"): continue
             # The strategy that stays connected keeps moving its price targets, which trade nothing by themselves
-            key, price = (self._mandate_at_(action.Security).Index if self._several_ else 0, action.ActionID.name), action.Ask if hasattr(action, "Ask") else action.Bid
+            key, price = (self._mandate_at_(action).Index, action.ActionID.name), action.Ask if hasattr(action, "Ask") else action.Bid
             if price is None: self._told_.pop(key, None)
             if price is None or price != self._told_.get(key): _BrokerAPI_.send_action(self, action)
         if self._uids_ or self._uid_queue_: return
@@ -374,7 +374,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._mute_, self._intercepted_, self._fallen_, self._told_ = True, [], self.now(), {}
         if self._severed_:
             for action in actions:
-                if self._trading_(action): self._queue_(UpdateID.Denied, self._mandate_at_(action.Security).Index if self._several_ else 0, (action.ActionID, "Recovery"), True)
+                if self._trading_(action): self._queue_(UpdateID.Denied, self._mandate_at_(action).Index, (action.ActionID, "Recovery"), True)
         self._severed_ = False
 
     def _restart_(self) -> None:

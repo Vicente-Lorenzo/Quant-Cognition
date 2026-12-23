@@ -2373,7 +2373,7 @@ class BacktestingAPI(SystemAPI):
             action: The action.
         """
         if not self._executors_: return self
-        executor = self._executors_[self._mandate_at_(action.Security).Index]
+        executor = self._executors_[self._mandate_at_(action).Index]
         if executor._mandate_ != self._running_:
             now = datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime)
             executor._catch_up_(now)
