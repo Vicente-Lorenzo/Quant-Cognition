@@ -1,5 +1,6 @@
 """Tests for `Library.Utility.IO`: removing, copying and linking files and folders, reading the tail of a text file, text and JSON round trips, safe reads and the permission probes."""
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -120,6 +121,11 @@ def test_readability_and_writability_are_probed(tmp_path):
     assert is_readable(target)
     assert is_writable(tmp_path)
     assert not is_readable(tmp_path / "Missing.txt")
+
+def test_a_folder_probed_by_many_at_once_is_writable_for_all(tmp_path):
+    """Probes made at the same moment never hinder each other, and leave nothing behind."""
+    with ThreadPoolExecutor(max_workers=8) as pool: answers = list(pool.map(is_writable, [tmp_path] * 2000))
+    assert all(answers) and not list(tmp_path.iterdir())
 
 @pytest.mark.parametrize("text, key", [("a: 1\nb: 2\na: 3", "a is written twice · Line 3"), ("top:\n  a: 1\n  a: 1", "a is written twice · Line 3"), ("{a: 1, a: 2}", "a is written twice · Line 1")])
 def test_a_yaml_key_written_twice_is_refused_only_when_asked(tmp_path, text, key):

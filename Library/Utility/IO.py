@@ -5,6 +5,7 @@ an empty string or dictionary, None) so callers can probe without try blocks; Fa
 original exception. Writers create the parent folder first, and every text operation is explicit UTF-8.
 `read_yaml`/`write_yaml` can round-trip a set type as a YAML flow mapping of null values (`{a, b}`).
 """
+from uuid import uuid4
 from typing import Union
 from pathlib import Path
 from functools import cache
@@ -28,13 +29,14 @@ def is_writable(path: Path) -> bool:
     """
     Returns whether a folder, or a file's folder, accepts a new file, by writing and removing a probe file.
 
-    Permission bits are not trusted: a read-only filesystem or an ACL can refuse a write they allow.
+    Permission bits are not trusted: a read-only filesystem or an ACL can refuse a write they allow. Each probe has a name of its own,
+    since two of one name at the same moment make each other fail.
     """
     try:
         base = path if path.is_dir() else path.parent
         if not base.exists():
             return False
-        tmp = base / ".write_test.tmp"
+        tmp = base / f".write_test.{uuid4().hex}.tmp"
         tmp.write_text("x", encoding="utf-8")
         tmp.unlink(missing_ok=True)
         return True
