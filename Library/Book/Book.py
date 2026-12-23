@@ -943,6 +943,11 @@ class BookAPI(DatapointAPI):
         return self._initial_balance_
 
     @property
+    def Balance(self) -> float:
+        """Returns what the account would hold had nothing traded on it but this book: the initial balance and the P&L its trades made."""
+        return (self._initial_balance_ or 0.0) + self._buy_realized_ + self._sell_realized_
+
+    @property
     def EquityPeak(self) -> Union[float, None]:
         """Returns the highest equity seen."""
         return self._equity_peak_

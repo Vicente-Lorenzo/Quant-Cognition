@@ -196,7 +196,8 @@ class SystemAPI(ServiceAPI, ABC):
                  revival: int = 0,
                  limits: Union[dict, None] = None,
                  names: Union[Sequence[str], Missing] = MISSING,
-                 portfolio: Union[Parameter, None, Missing] = MISSING) -> None:
+                 portfolio: Union[Parameter, None, Missing] = MISSING,
+                 mandate_limits: Union[dict, Sequence[dict], Missing] = MISSING) -> None:
         """Reads the run's settings; nothing is built until the system connects.
 
         Args:
@@ -215,6 +216,7 @@ class SystemAPI(ServiceAPI, ABC):
             limits: The hard limits given beside the parameters (`LimitAPI.collect`), which win over those of the `LimitManagement` section.
             names: The name of each mandate, by which several may trade one security; without them each is named after its security.
             portfolio: The section that names the run's portfolio and its settings; the first mandate's `PortfolioManagement` when missing.
+            mandate_limits: The hard limits of each mandate over its own book, checked after those of the account; none when missing.
 
         Raises:
             ValueError: If the parameter sets are not one per security, or two mandates have the same name.
@@ -226,6 +228,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._limits_: dict = dict(limits or {})
         self._reviewer_: Union[Parameter, None, Missing] = portfolio
         self._limit_: LimitAPI = LimitAPI({})
+        self._limiting_: bool = False
         self._run_: Union[Path, None] = Path(run) if run else None
         self._reporting_: bool = report
         self._exporting_: bool = export
@@ -238,6 +241,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._securities_: tuple = tuple(security) if isinstance(security, (list, tuple)) else (security,)
         self._several_: bool = len(self._securities_) > 1
         self._mandate_parameters_: tuple = self._each_(parameters, "parameter sets")
+        self._mandate_limits_: tuple = self._each_({} if mandate_limits is MISSING else mandate_limits, "sets of limits")
         self._mandate_strategies_: tuple = self._each_(strategy, "strategies")
         self._mandate_timeframes_: tuple = self._each_(timeframe, "timeframes")
         self._strategy_: type[StrategyAPI] = self._mandate_strategies_[0]
@@ -1792,7 +1796,7 @@ class SystemAPI(ServiceAPI, ABC):
             The order.
         """
         self._log_.debug(lambda: self._order_line_(update_id, order))
-        if self._limit_ and update_id.name.startswith("Filled"): self._fill_(order)
+        if self._limiting_ and update_id.name.startswith("Filled"): self._fill_(order)
         return order
 
     def _hit_(self, update_id: UpdateID, tick: TickAPI) -> TickAPI:
@@ -1972,9 +1976,13 @@ class SystemAPI(ServiceAPI, ABC):
         """
         raise NotImplementedError
 
-    def _worth_(self) -> float:
-        """Returns the account's equity at the moment of the running cycle, for the limits."""
-        return self.portfolio.Book.Equity
+    def _worth_(self, mandate: Union[MandateAPI, None] = None) -> float:
+        """Returns the equity at the moment of the running cycle, for the limits.
+
+        Args:
+            mandate: The mandate whose own it is, as if it had the account alone; the account's when `None`.
+        """
+        return self.portfolio.Book.Equity if mandate is None else mandate.Book.Balance + mandate.Book.UnrealizedPnL
 
     def _even_(self) -> bool:
         """Tells whether the prices behind that equity are all of one moment, without which a loss limit is not judged."""
@@ -1992,20 +2000,50 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return self._trading_(action) and LimitAPI.adds(action, self._book_of_(action))
 
-    def _watch_(self, equity: float, now: datetime) -> bool:
-        """Has the limits follow the account, and logs the loss limits its equity has reached.
+    def _watch_(self, equity: float, now: datetime, mandate: Union[MandateAPI, None] = None) -> bool:
+        """Has the limits follow the account, or a mandate's own follow its results, and logs the loss limits the equity has reached.
 
         Args:
-            equity: The account's equity.
+            equity: The equity (`_worth_`).
             now: The moment of that equity, naive and in UTC.
+            mandate: The mandate whose limits these are; the account's when `None`.
 
         Returns:
-            Whether what the run holds must close.
+            Whether what the run, or the mandate, holds must close.
         """
-        self._limit_.track(self.account.Balance, now)
-        reached = self._limit_.breach(equity) if self._even_() else None
-        if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({reached} · Equity {equity:.2f})")
-        return self._limit_.Closing
+        limit, balance = (self._limit_, self.account.Balance) if mandate is None else (mandate.Limit, mandate.Book.Balance)
+        limit.track(balance, now)
+        reached = limit.breach(equity) if self._even_() else None
+        if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({f'{mandate.Name} · ' if mandate is not None else ''}{reached} · Equity {equity:.2f})")
+        return limit.Closing
+
+    def _follow_(self, actions: list[ActionAPI], now: datetime) -> None:
+        """Has the limits of the running mandate, and of every other one something is ordered for, follow their results.
+
+        Args:
+            actions: The cycle's actions.
+            now: The moment of the cycle.
+        """
+        concerned = {self._mandate_, *(self._mandate_at_(action).Index for action in actions if self._trading_(action))}
+        for mandate in (self.mandates[index] for index in sorted(concerned)):
+            if mandate.Limit: self._watch_(self._worth_(mandate) if mandate.Limit.Watching else 0.0, now, mandate)
+
+    def _overrun_(self, action: ActionAPI, opening: bool) -> Union[str, None]:
+        """Checks an action that raises exposure against its mandate's own limits, over what that mandate holds and awaits.
+
+        Args:
+            action: The action.
+            opening: Whether it takes a place.
+
+        Returns:
+            The reason it breaks one, or `None`.
+        """
+        mandate = self._mandate_at_(action)
+        if not mandate.Limit: return None
+        book = mandate.Book
+        awaited = sum(waits for index, _, _, waits in self._underway_ if index == mandate.Index)
+        reason = mandate.Limit.refuse(action, StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders) + awaited), opening)
+        return f"Mandate {reason}" if reason is not None else None
 
     @staticmethod
     def _quote_of_(mandate: MandateAPI) -> Union[TickAPI, None]:
@@ -2153,7 +2191,9 @@ class SystemAPI(ServiceAPI, ABC):
         self._answered_ = self._refused_.pop(0) if self._event_ is UpdateID.Denied and self._refused_ else ()
         equity = self._worth_() if self._limit_.Watching or self._limit_.Weighing else 0.0
         # The limits follow the account on every cycle, so a loss booked while nothing opens still counts in its day
-        if self.account is not None: self._watch_(equity, now)
+        if self.account is not None:
+            self._watch_(equity, now)
+            self._follow_(actions, now)
         if not actions: return kept
         standing = self._standing_(equity)
         # A `Net` order goes out as several requests, and only what it leaves to open adds anything
@@ -2164,13 +2204,15 @@ class SystemAPI(ServiceAPI, ABC):
             reason, weight, book = None, None, self._book_of_(action)
             adds, opening = LimitAPI.adds(action, book), LimitAPI.opens(action, book)
             if adds and blocked is None and self._limit_.Weighing: weight = self._weight_(action, now)
-            if adds: reason = blocked or self._limit_.refuse(action, standing, opening, weight)
-            if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now)
+            if adds: reason = blocked or self._limit_.refuse(action, standing, opening, weight) or self._overrun_(action, opening)
+            own = self._mandate_at_(action).Limit
+            if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now) or own.full(now)
             if reason is not None:
                 self._refuse_order_(action, reason)
                 continue
             kept.append(action)
             self._limit_.count(now)
+            own.count(now)
             if not adds: continue
             standing.grow(weight, opening)
             self._await_(action, weight, opening)
@@ -2185,7 +2227,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions that may go.
         """
-        return self._enforce_(actions) if self._limit_ and self._engine_.System.At.Name == "Execution" else actions
+        return self._enforce_(actions) if self._limiting_ and self._engine_.System.At.Name == "Execution" else actions
 
     def _process_actions_(self, actions: list[ActionAPI], terminated: bool = False) -> None:
         """Sends a cycle's actions, then `Complete` or, when the strategy ended, `Shutdown`.
@@ -2465,6 +2507,10 @@ class SystemAPI(ServiceAPI, ABC):
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
         self._limit_, self._underway_ = LimitAPI(self._limits_), []
+        # A mandate's day begins when the account's does, and its losses count from the same balance
+        shared = {key: self._limits_[key] for key in ("Zone", "StartBalance") if key in self._limits_}
+        for mandate, own in zip(self.mandates, self._mandate_limits_): mandate.Limit = LimitAPI({**shared, **own})
+        self._limiting_ = bool(self._limit_) or any(mandate.Limit for mandate in self.mandates)
         self._shutdown_ = False
         while not self._engine_.IsTerminated:
             engine = self._engine_

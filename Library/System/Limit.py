@@ -58,7 +58,8 @@ class LimitAPI:
     """Refuses the actions of a run that raise its exposure and would break its limits.
 
     They come from the `LimitManagement` section of the parameter file and from flags, which win (`collect`), and are the same offline
-    and live. A limit left `None` is not checked:
+    and live. The account has one of these and every mandate another, over what it alone holds, sends and earns (`MandateAPI.Limit`): it is
+    held to its own as the account would be had it traded alone. A limit left `None` is not checked:
 
     - `Volume`: the largest volume of one order. `Positions`: the most open positions and waiting orders.
     - `Exposure`: the most one currency may hold, longs and shorts added, and `Margin`: the most margin used, waiting orders included; both a percent of the equity.

@@ -114,7 +114,7 @@ def _engine_(commission=(CommissionType.Points, 3.5)):
     engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=1_000_000.0, UnrealizedPnL=0.0))
     engine._account_leverage_, engine._held_, engine._account_stop_out_, engine._siblings_, engine._priced_ = 100.0, 0.0, 0.0, [], {}
     engine._stop_out_mode_, engine._margin_calls_, engine._armed_ = StopOutMode.Fair, (), []
-    engine._limit_ = LimitAPI({})
+    engine._limit_, engine.mandates, engine._mandate_, engine._earned_ = LimitAPI({}), [SimpleNamespace(Limit=LimitAPI({}))], 0, 0.0
     engine._ticking_, engine._openings_, engine._built_, engine._raw_, engine._passed_ = False, deque(), (None, None), None, 0
     engine._log_ = LoggingAPI()
     engine._security_ = SecurityAPI(UID=1)

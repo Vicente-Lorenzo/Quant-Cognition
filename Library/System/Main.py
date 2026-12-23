@@ -99,7 +99,8 @@ class SystemCommandAPI(CommandAPI):
                     revival=args.revive,
                     limits={**(plan.Limits if plan else {}), **LimitAPI.collect(args)},
                     names=[entry.Name for entry in plan.Mandates] if plan else MISSING,
-                    portfolio=plan.portfolio(params if isinstance(params, list) else [params]) if plan else MISSING
+                    portfolio=plan.portfolio(params if isinstance(params, list) else [params]) if plan else MISSING,
+                    mandate_limits=[entry.Limits for entry in plan.Mandates] if plan else MISSING
                 )
             case SystemType.Optimization:
                 params: Parameter = resolve("Backtesting", args.parameters)

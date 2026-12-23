@@ -27,6 +27,7 @@ from Library.System.System import SystemAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Datetime import datetime_to_epoch
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
 
@@ -275,7 +276,7 @@ def _mixed_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str 
         balance: The account's balance.
         kind: The account's type.
         until: The last day.
-        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode.
+        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode; its `limits`, and the `own` ones of each mandate.
 
     Returns:
         The finished engine.
@@ -284,7 +285,7 @@ def _mixed_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str 
     tickers, strategies, timeframes, parameters = zip(*mandates.values())
     system = BacktestingAPI(strategy=list(strategies), security=[securities[ticker] for ticker in tickers], timeframe=[TimeframeAPI(UID=uid) for uid in timeframes], resolution=MISSING, start="2023-01-02", stop=until, names=list(mandates),
                             account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING),
-                            report=False, export=False, parameters=[Parameter(each, "Mandate.yml") for each in parameters])
+                            report=False, export=False, parameters=[Parameter(each, "Mandate.yml") for each in parameters], limits=settings.get("limits"), mandate_limits=settings.get("own", MISSING))
     with system: system.run()
     return system
 
@@ -315,6 +316,33 @@ def test_two_mandates_that_never_meet_equal_their_single_runs(quant):
     assert _dealt_(together) == [deals for system in alone for deals in _dealt_(system)] and all(len(deals) >= 2 for deals in _dealt_(together))
     earned = [system.account.Balance - 100_000.0 for system in alone]
     assert together.account.Balance == pytest.approx(100_000.0 + sum(earned), abs=1e-6)
+
+BUSY = "2 Buy 30000", "3 Buy 10000", "3 Sell 10000", "3 StopLoss P1 40", "4 SellStop 10000 12 Stop 20", "20 Close P2", "30 Sell 40000", "50 Buy 20000", "75 Sell 30000", "80 BuyLimit 10000 4"
+
+@pytest.mark.parametrize("limits", [{"Volume": 10_000.0}, {"Positions": 2}, {"Requests": 2}, {"DailyLoss": 0.01}, {"DailyLoss": [0.03, "Close"], "Zone": "Europe/Prague"}, {"TotalLoss": 0.05}, {"TotalLoss": [0.05, "Close"]}], ids=lambda limits: " ".join(map(str, limits)) + (" Close" if any(isinstance(value, list) for value in limits.values()) else ""))
+def test_a_limit_of_a_mandate_holds_it_as_the_accounts_would_alone(quant, limits):
+    """A mandate under limits of its own trades what it would alone on an account with those limits, and the mandate beside it trades as if there were none."""
+    zone = {"Zone": limits["Zone"]} if "Zone" in limits else {}
+    together = _scripted_(quant, {"First": ("EURUSD", BUSY), "Second": ("EURUSD", SECOND)}, limits=zone, own=[{key: value for key, value in limits.items() if key != "Zone"}, {}])
+    limited, second, free = _scripted_(quant, {"First": ("EURUSD", BUSY)}, limits=limits), _scripted_(quant, {"Second": ("EURUSD", SECOND)}), _scripted_(quant, {"First": ("EURUSD", BUSY)})
+    held = lambda system, place=0: [(position.Direction, position.Volume, position.EntryTimestamp.DateTime) for position in (*system.mandates[place].Book.BuyPositions, *system.mandates[place].Book.SellPositions)]
+    assert _dealt_(together) == _dealt_(limited) + _dealt_(second) and [held(together, 0), held(together, 1)] == [held(limited), held(second)]
+    assert (_dealt_(limited), held(limited)) != (_dealt_(free), held(free))
+
+def test_a_mandates_loss_closes_only_its_own_positions(quant):
+    """A mandate that loses its share of the starting balance closes what it holds at the first tick that takes it there, whatever the mandate beside it holds or earns."""
+    steps = "2 Buy 30000", "3 SellLimit 10000 90"
+    system = _scripted_(quant, {"First": ("EURUSD", steps), "Second": ("EURUSD", ("2 Sell 30000", "4 Buy 10000"))}, own=[{"TotalLoss": [0.1, "Close"]}, {}])
+    first, second = (mandate.Book for mandate in system.mandates)
+    trade, = first.closed()
+    assert not (first.BuyPositions or first.SellPositions or first.SellOrders) and len(second.SellPositions) == len(second.BuyPositions) == 1 and not second.closed()
+    ticks = system._executors_[0]._dataset_.Ticks
+    entry, exited = (np.searchsorted(ticks.Stamps, datetime_to_epoch(moment.DateTime)) for moment in (trade.EntryTimestamp, trade.ExitTimestamp))
+    # What the position is worth at every bid since it opened, its opening fee paid; the fee of the close is not owed yet
+    fee = trade.CommissionPnL.PnL / 2.0
+    worth = (ticks.Bids[entry:exited + 1] - trade.EntryPrice.Price) * trade.Volume + fee
+    assert worth[-1] <= -100.0 < worth[:-1].min() and trade.ExitPrice.Price == ticks.Bids[exited]
+    assert trade.NetPnL.PnL == pytest.approx(worth[-1] + fee, abs=0.02)
 
 @pytest.mark.parametrize("mode, used", [("Max", 30_000.0), ("Net", 20_000.0), ("Sum", 40_000.0)])
 def test_opposite_mandates_share_their_margin(quant, mode, used):

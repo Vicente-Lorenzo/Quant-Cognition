@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Collection, Union
 
@@ -17,20 +17,21 @@ from Library.Utility.Parameter import Parameter
 
 @dataclass(frozen=True, slots=True)
 class EntryAPI:
-    """One mandate a file asks for: its name, its strategy, the product it trades, its timeframe and what the file changes in its parameters."""
+    """One mandate a file asks for: its name, its strategy, the product it trades, its timeframe, what the file changes in its parameters and its own hard limits."""
 
     Name: str
     Strategy: type[StrategyAPI]
     Product: str
     Timeframe: str
     Changes: dict
+    Limits: dict = field(default_factory=dict)
 
 class PlanAPI:
     """
     The file given with `--portfolio`: a `Portfolio` that reviews every order, the account's `Limits` and the `Mandates` by name.
 
-    A mandate gives its `Strategy`, its `Products` and its `Timeframe`, and may change any section of the strategy's parameters. Each of its
-    products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
+    A mandate gives its `Strategy`, its `Products` and its `Timeframe`, and may change any section of the strategy's parameters. It may also have
+    `Limits` of its own, over what it alone holds and earns. Each of its products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
     """
 
     def __init__(self, path: Union[str, Path]) -> None:
@@ -50,12 +51,12 @@ class PlanAPI:
         self.Content: bytes = self.Path.read_bytes()
         self._check_("", document, ("Portfolio", "Limits", "Mandates"))
         self.Portfolio: Union[Parameter, None] = self._review_(document.get("Portfolio"))
-        self.Limits: dict = LimitAPI.collect(section=Parameter(self._mapping_("Limits", document["Limits"]), self.Path) if document.get("Limits") else None)
+        self.Limits: dict = self._limits_("Limits", document.get("Limits"))
         self.Mandates: list[EntryAPI] = [entry for name, body in self._mapping_("Mandates", document.get("Mandates") or {}).items() for entry in self._entries_(f"Mandate {name}", str(name), body)]
         if not self.Mandates: raise self._refusal_("It has no mandates")
         known = {}
         for entry in self.Mandates:
-            traded = (entry.Strategy.key(), entry.Product, entry.Timeframe, repr(entry.Changes))
+            traded = (entry.Strategy.key(), entry.Product, entry.Timeframe, repr(entry.Changes), repr(entry.Limits))
             if traded in known: raise self._refusal_(f"{known[traded]} and {entry.Name} are the same")
             # Each mandate has a folder of its own, and some systems do not tell capitals apart in a folder's name
             if entry.Name.casefold() in known: raise self._refusal_(f"{known[entry.Name.casefold()]} and {entry.Name} would share a folder")
@@ -88,6 +89,19 @@ class PlanAPI:
         """
         for key in given:
             if key not in known: raise self._refusal_(f"{f'{place} · ' if place else ''}{key} is not one of {whose or ' · '.join(known) or 'its settings, for it has none'}")
+
+    def _limits_(self, place: str, section: Union[dict, None]) -> dict:
+        """
+        Reads a list of hard limits.
+
+        Args:
+            place: The part of the file, for the refusal.
+            section: What the file holds there; `None` for no limits.
+
+        Returns:
+            The limits as `LimitAPI` takes them.
+        """
+        return LimitAPI.collect(section=Parameter(self._mapping_(place, section), self.Path)) if section else {}
 
     def _review_(self, section: Union[dict, None]) -> Union[Parameter, None]:
         """
@@ -123,18 +137,20 @@ class PlanAPI:
         if str(body["Strategy"]) not in CatalogAPI.CATALOG: raise self._refusal_(f"{place} · {body['Strategy']} is not one of the strategies · {' · '.join(CatalogAPI.CATALOG)}")
         strategy = CatalogAPI.CATALOG[body["Strategy"]]
         sections = list(strategy.defaults("Backtesting"))
-        self._check_(place, body, ("Strategy", "Products", "Timeframe", *sections))
+        self._check_(place, body, ("Strategy", "Products", "Timeframe", "Limits", *sections))
         changes = {key: self._mapping_(f"{place} · {key}", body[key]) for key in sections if body.get(key) is not None}
         # The names in the other sections are the author's own: markets and indicators
         for section in ("MoneyManagement", "RiskManagement", "SignalManagement"): self._check_(f"{place} · {section}", changes.get(section, {}), strategy.settings("Backtesting", section))
         # The other settings of that section choose a portfolio and its tickers, which the file gives elsewhere
         self._check_(f"{place} · PortfolioManagement", changes.get("PortfolioManagement", {}), ("PositionMode",))
+        limits = self._limits_(f"{place} · Limits", body.get("Limits"))
+        self._check_(f"{place} · Limits", limits, ("Volume", "Positions", "Requests", "DailyLoss", "TotalLoss"), "the limits of one mandate · Volume · Positions · Requests · DailyLoss · TotalLoss")
         try: timeframe = str(TimeframeAPI(UID=str(body["Timeframe"])).UID)
         except ValueError as error: raise self._refusal_(f"{place} · {error}") from error
         products = [TickerAPI.normalize(str(product)) for product in (body["Products"] if isinstance(body["Products"], list) else [body["Products"]])]
         named = next((product for product in products if re.search(r'[<>:"/\\|?*]', f"{name} {product}")), None)
         if named: raise self._refusal_(f"{place} · {name} {named} cannot name a folder")
-        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes) for product in products]
+        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes, limits) for product in products]
 
     def portfolio(self, parameters: list[Parameter]) -> Union[Parameter, None]:
         """

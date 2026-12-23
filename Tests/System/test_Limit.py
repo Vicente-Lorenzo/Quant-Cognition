@@ -272,11 +272,11 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     total._account_ = account
     engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
                              _task_={}, _underway_=[], _refused_=[], _answered_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
-    engine.mandates = [SimpleNamespace(Book=book, Ticker=str(index), Index=index) for index, book in enumerate(books)]
+    engine.mandates, engine._mandate_, engine._limiting_ = [SimpleNamespace(Book=book, Ticker=str(index), Index=index, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits)
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
-    engine._watch_, engine._log_ = partial(RealtimeAPI._watch_, engine), Mock()
+    engine._watch_, engine._follow_, engine._overrun_, engine._log_ = partial(RealtimeAPI._watch_, engine), partial(RealtimeAPI._follow_, engine), partial(RealtimeAPI._overrun_, engine), Mock()
     engine._worth_, engine._even_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), lambda: True, partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
     engine._standing_, engine._weight_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._weight_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_

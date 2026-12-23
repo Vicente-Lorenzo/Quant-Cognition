@@ -1,8 +1,10 @@
 """One mandate of a run: `MandateAPI` bundles what a system holds for each strategy on a security."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Union, TYPE_CHECKING
+
+from Library.System.Limit import LimitAPI
 
 if TYPE_CHECKING:
     from Library.Book.Book import BookAPI
@@ -22,7 +24,7 @@ class MandateAPI:
 
     `Index` is the mandate's position in the run (mandate 0 is the chart's security) and `Name` what the run knows it by. `Timeframes` holds each
     market's by its name, the main market's first. The optional fields are the mandate's main market and indicators, the technical, fundamental and
-    sentimental ones, which a run fills in once built, and the last tick an update brought.
+    sentimental ones, which a run fills in once built, the last tick an update brought and the hard limits of the mandate alone.
     """
 
     Index: int
@@ -41,5 +43,6 @@ class MandateAPI:
     Fundamental: Union[FundamentalAPI, None] = None
     Sentimental: Union[SentimentalAPI, None] = None
     Tick: Union[TickAPI, None] = None
+    Limit: LimitAPI = field(default_factory=lambda: LimitAPI({}))
 
 __all__ = ["MandateAPI"]

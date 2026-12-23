@@ -20,7 +20,7 @@ Portfolio: {Strategy: Exposure, MaxPositions: 9, Ranking: Risk}
 Limits: {Positions: 12, TotalLoss: [20.0, Close]}
 Mandates:
   Fast: {Strategy: Test, Products: [EURUSD, USDJPY], Timeframe: M30}
-  Slow: {Strategy: Test, Products: EURUSD, Timeframe: Hour, MoneyManagement: {RiskPercentage: [0.1]}}
+  Slow: {Strategy: Test, Products: EURUSD, Timeframe: Hour, MoneyManagement: {RiskPercentage: [0.1]}, Limits: {Positions: 2, DailyLoss: [1.0, Close]}}
   Steps:
     Strategy: Script
     Products: [GBPUSD]
@@ -70,7 +70,7 @@ def test_a_file_lists_its_mandates_in_order(tmp_path):
     assert [(each.Name, each.Strategy, each.Product, each.Timeframe) for each in plan.Mandates] == [("Fast EURUSD", TestStrategyAPI, "EURUSD", "M30"), ("Fast USDJPY", TestStrategyAPI, "USDJPY", "M30"),
                                                                                                     ("Slow EURUSD", TestStrategyAPI, "EURUSD", "H1"), ("Steps GBPUSD", ScriptStrategyAPI, "GBPUSD", "H4")]
     assert plan.Mandates[2].Changes == {"MoneyManagement": {"RiskPercentage": [0.1]}} and plan.Mandates[0].Changes == {}
-    assert plan.Limits == {"Positions": 12, "TotalLoss": [20.0, "Close"]}
+    assert plan.Limits == {"Positions": 12, "TotalLoss": [20.0, "Close"]} and [each.Limits for each in plan.Mandates] == [{}, {}, {"Positions": 2, "DailyLoss": [1.0, "Close"]}, {}]
     assert plan.portfolio([]).data == {"Portfolio": ["Exposure"], "MaxPositions": [9], "Ranking": ["Risk"]}
 
 ENTRY = "{Strategy: Test, Products: [EURUSD], Timeframe: H1}"
@@ -91,6 +91,8 @@ ENTRY = "{Strategy: Test, Products: [EURUSD], Timeframe: H1}"
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, MoneyManagement: 3}", "Mandate A · MoneyManagement is not a list of names, each with its settings"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, MoneyManagement: {MaxVolume: [1.0]}}", "Mandate A · MoneyManagement · MaxVolume is not one of DrawdownFactor"),
     ("Mandates:\n  A: {Strategy: Script, Products: [EURUSD], Timeframe: H1, RiskManagement: {StopLossScale: [1.0]}}", "Mandate A · RiskManagement · StopLossScale is not one of its settings, for it has none"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {Exposure: 3}}", "Mandate A · Limits · Exposure is not one of the limits of one mandate"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {TotalLoss: [3, Halt]}}", "Limit TotalLoss: Refused · Halt is not one of Stop · Close"),
     ("Mandates:\n  A/B: {Strategy: Test, Products: [EURUSD], Timeframe: H1}", "Mandate A/B · A/B EURUSD cannot name a folder"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: Hourl}", "Mandate A · Timeframe HOURL: Refused"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, PortfolioManagement: {Portfolio: [Exposure]}}", "Mandate A · PortfolioManagement · Portfolio is not one of PositionMode"),
@@ -173,10 +175,11 @@ def test_the_portfolio_and_the_limits_of_the_file_reach_the_engine(tmp_path, mon
         def _assemble_(self) -> None:
             """Assemble the run as usual and keep it."""
             super()._assemble_()
-            built.append((self.portfolio, self._limits_, [mandate.Name for mandate in self.mandates]))
+            built.append((self.portfolio, self._limits_, [mandate.Name for mandate in self.mandates], self._mandate_limits_))
 
     monkeypatch.setattr(Main, "BacktestingAPI", Recorder)
     _run_(tmp_path / "Run", "--portfolio", str(_written_(tmp_path, FLOOR)), "--max-positions", "7")
-    portfolio, limits, names = built[0]
+    portfolio, limits, names, own = built[0]
+    assert own == ({}, {}, {"Positions": 2, "DailyLoss": [1.0, "Close"]}, {})
     assert isinstance(portfolio, ExposureAPI) and (portfolio.MaxPositions, portfolio.Ranking.name) == (9, "Risk")
     assert limits == {"Positions": 7, "TotalLoss": [20.0, "Close"]} and names == ["Fast EURUSD", "Fast USDJPY", "Slow EURUSD", "Steps GBPUSD"]
