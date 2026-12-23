@@ -1587,3 +1587,34 @@ cTrader; before that first decision it changed no answer.
 decision, equity point or maximum did. Each moment a mandate has to look again hands the account one more part of a bar,
 whose high and low enter the averages. A loss limit now moves its level at the end of a cycle, not inside it, which makes
 338 such moments instead of 330 beside the 9 483 closed bars.
+
+## Slippage and delay, measured on the demo — 2026-12-23
+
+cTrader's backtester fills at once and at the quote; the live server does not. 1 950 fills of the demo since September
+against the stored tape:
+
+| Part | Result |
+|---|---|
+| From the tick to the broker's receipt | 50-65 ms at the median; about 390 ms for an order that waits for the answer to another, as in a reversal |
+| From the receipt to the fill | 250 ms, 218 to 298 for nine of ten, for market orders, stops and targets alike |
+| Price | the quote at the fill, exactly, on every product up to half a lot |
+| Beyond that, on EURUSD | 1.4 points at 2 lots, 1.5 at 5 and at 8, 1.9 at 12, 4.5 at 72 |
+| Stops | the quote after the delay, 2.7 points beyond their level on average |
+| Targets | never beyond their level: when the price no longer holds after the delay, the order waits for it, up to 4 s |
+| The hour of the rollover (22:00 UTC) | 9 points at a spread of 53 |
+
+**The model** is 0.54 points times the root of the lots, fitted on September and October. December then comes out at 1.31
+points against 1.57 measured; a fixed or a linear cost gives 0.26 and 0.36.
+
+**The demo against its twin,** each stretch the PC was awake, started from the demo's own saved state. "Before" is exact fills,
+"after" `--delay 300 --slippage-type Impact --slippage-value 0.54`:
+
+| Stretches | Positions paired | Demo less twin, before | After |
+|---|---|---|---|
+| 17 to 22 December, eight | 202 | −4 671 USD | +146 USD |
+| The same, and from the evening of the 22nd to noon of the 23rd | 322 · 303 | −8 985 USD | −687 USD |
+
+After it, entries and exits differ by 0 points in the median, and entries by 0.02 s instead of 0.35. The delay alone moves
+the times, not the money: the price goes either way in 300 ms. The two part during that night, after an order of 11 lots that
+filled without slippage, 2 points better than the average the model charges: the target set from it was reached on one side
+alone, and the volumes that follow depend on it.

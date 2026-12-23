@@ -14,9 +14,9 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 
 | Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| now | **Design** | Strategies, mandates and the portfolio — steps 7 to 12 of `DESIGN.md` (section 10): costs, then risk measures and weights; step 7 closes 2.3. The demo's restart on the new live engine waits for the user | — |
+| now | **Design** | Strategies, mandates and the portfolio — steps 8 to 12 of `DESIGN.md` (section 10): risk measures and news, then weights. The demo's restart on the new live engine waits for the user | — |
 | 1 | **1** | Live trading — built 2026-10-21; what remains: notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
-| 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | — |
+| 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), what is left of slippage and latency (2.3) | — |
 | 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
 | 4 | **3** | The framework hard pass — speed and simplicity in every module, opened by the test gaps of 11.1 | — |
 | 5 | **5.0** | The Research schema, which the pages and Phase 4's results are stored in | — |
@@ -85,7 +85,7 @@ The `Test` goldens cover a year per asset class; the matrix (Goldens 21-36) five
 - **Left open on 2026-10-15.** Exits cTrader filled a tick or more after the twin: Golden 1's 11, ten on Goldens 6-10, seven of 346 on Golden 36. A live check that a stock's overnight swap is converted at the rollover, not the next open (a demo US-stock position held over a summer night); one APPLE night charged two thirds by cTrader (2023-10-24). cTrader's backtester charges swap in a multi-symbol run on at most one symbol a night and some nights on none, no rule found (Goldens 35 and 36); its command line cannot turn swap off.
 - **Measured 2026-10-23** (`RESIDUALS.md`, "Where the closes part, and why") on Goldens 1-10: putting cTrader's backtester level rules back in a scratch copy explains up to 44 more closes per golden; a new cause (a target change makes cTrader's backtester store the stop a point lower, which the `Test` strategy reads as break-even); the rest is the commission rounding's cascade through risk sizing. 99 % against cTrader's backtester is unreachable while the engine follows the live server.
 - **Decided 2026-10-26: the reference is live execution** (`ARCHITECTURE.md`, "Live trading over cTrader's backtester"). Run a strategy as a demo deployment for a span, backtest the same parameters and contract over the same span, match position by position as the goldens' twins do. The goldens against cTrader stay the regression gate and the record of each departure. The same recording serves 1.5 and 2.3.
-- **Measured 2026-12-22 on the demo since 17/12,** every stretch the PC was awake, each twin started from the demo's own saved state: every position has its twin, and 277 of 281 exits follow their own level or bar (0.27 s after it at the median). The demo ends 4,608 USD below its twin over the 202 positions closed on both sides: 2,554 from the entry price, 2,246 from the exit price (1.7 and 1.4 points on average), and 192 back from volume, conversion and costs. So what remains is the delay and slippage of 2.3. One fault, fixed: an opening stop inside the spread, which the broker leaves out, was kept offline.
+- **Measured 2026-12-22 on the demo since 17/12,** every stretch the PC was awake, each twin started from the demo's own saved state: every position has its twin, and 277 of 281 exits follow their own level or bar (0.27 s after it at the median). The demo ended 4,671 USD below its twin over the 202 positions closed on both sides, and 146 above it once the twin had the delay and the slippage measured on the demo (`RESIDUALS.md`, "Slippage and delay").
 - **Done when:** a demo deployment and its offline twin open every position identically and close at least 99 % at the same time and level, the fill price apart (2.3), and every remaining difference, with every departure of cTrader's backtester from live, has a named cause.
 
 ### 2.2 Comparison with state-of-the-art engines
@@ -99,24 +99,11 @@ State accuracy and speed against more than cTrader: same data, same strategy.
 
 ### 2.3 Slippage and latency (asked 2026-10-05, again 2026-10-20 and 2026-10-27)
 
-Every offline fill is at the exact tick price with no delay (a market order at its send tick, a stop at the first tick at or beyond it), as in cTrader's backtester, so the goldens see neither. Live fills come later and can be worse, most on news and in thin hours: every offline result is optimistic by that much.
+Built 2026-12-23 as `--slippage-type` and `--delay` (`ARCHITECTURE.md`, "Costs"; measured in `RESIDUALS.md`, "Slippage and delay"). Both are off by default, as in cTrader's backtester, so a run that does not ask for them is optimistic.
 
-- **Measured on demo, 2026-12-17** (929 currency fills of three months against the tape):
-
-  | Part | Result |
-  |---|---|
-  | From the tick that closes a bar to the order at the broker | 50-65 ms at the median; about 390 ms when the order waits for the answer to another, as in a reversal |
-  | From there to the fill | 200-300 ms, evenly spread, for market, stop and target orders alike |
-  | Price | the quote at the moment of the fill, plus a cost by size |
-  | EURUSD under 100 000 units (682 fills) | nothing on average: 87 % at the price asked, 6.5 % better, 6.5 % worse |
-  | EURUSD, 100 000 to 900 000 (38 fills) | 1-2 points beyond the quote |
-  | EURUSD over 900 000 (51 fills) | 4-6 points beyond the quote |
-  | Stops (41 fills) | 2.1 points beyond their level on average, 10 at most |
-
-- **Still to measure:** a live account, whose server has its own delay, and the thin hours and news, of which the demo has few fills.
-- **Then model** what the data shows — points or a share of the spread, fixed or drawn, by hour — as a fourth cost beside spread, commission and swap, plus a delay. Both default to `Off`, so the goldens stay as they are. Report slippage as its own P&L column beside spread and commission.
-- **Market impact:** an order larger than the volume quoted at the best price fills partly worse, which the tape does not show; the demo shows it from about 100 000 units on EURUSD.
-- **Done when:** the model's slippage matches the measured distribution on a month it was not fitted on.
+- **Still to measure:** a live account, whose server has its own delay; the news and the hour of the rollover, of which the demo has few fills; products other than EURUSD above half a lot.
+- **Then:** a slippage that follows the hour and the spread if those matter, and values worth using by default for every product.
+- **Done when:** the model matches the measured distribution, not only its average, on a month it was not fitted on.
 
 ---
 
@@ -339,7 +326,7 @@ A run of several securities exports every mandate's tables and series and the ac
 
 ### 5.9 The launch form takes every argument (2026-10-20)
 
-The form lacks `--chart`, `--parameters`, `--contract`, `--account-type`, `--account-margin-mode`, `--account-stop-out-level`, `--account-stop-out-mode`, `--account-margin-call` and `--account-digits`, and shows `--risk-free`, `--benchmark` and `--description` among the market fields. Give it every engine argument, grouped and ordered as `--help` lists them, so it can launch any run the command line can.
+The form lacks `--chart`, `--parameters`, `--contract`, `--account-type`, `--account-margin-mode`, `--account-stop-out-level`, `--account-stop-out-mode`, `--account-margin-call`, `--account-digits`, `--slippage-type`, `--slippage-value`, `--slippage-seed` and `--delay`, and shows `--risk-free`, `--benchmark` and `--description` among the market fields. Give it every engine argument, grouped and ordered as `--help` lists them, so it can launch any run the command line can. The result page then shows the slippage of a run that models one, as the reports do.
 
 ### 5.10 The brand (asked 2026-12-14)
 
@@ -629,7 +616,6 @@ In `ARCHITECTURE.md`, not repeated here: logging cost ("Logging performance"; 12
 | `Library/Formulas` stays, with its `xlwings` pin | the xlwings Excel UDF surface (zero callers) is to be renovated, not deleted |
 | Paper-mapping docstrings keep their content | `Library/Model/Method/DDPG`, `SAC`, `TD3`, `Model/Core/Noise`, `Strategy/Model`, `Strategy/Hybrid/DDPG.py` and the reward-clipping comment in `Strategy/Model/Reward.py` map the code to its paper; documentation extends them, never replaces them |
 | The search space lives in a sibling `Optimization.yml` | not in `Backtesting.yml`, whose list arity is **structural** — `RiskPercentage: [1.0]` unpacks with `self._risk_percentage_, = ...` |
-| One leverage tier, the first, capped by the account's leverage | 2026-10-14: the accounts in use are 1:100 and 1:30 and the strategies stay well inside a symbol's first tier; volumes past its first boundary are not modelled |
 | The stop-out mode is the run's choice (`Fair` by default, `Smart`, `Loss`, `All`) | 2026-10-14: the Open API does not say which rule an account has and brokers differ, so every rule is modelled and the run names one; a broker's own rule becomes its default once known (1.7) |
 | The `Test` goldens 1-10 and 16 stay beside the matrix | 2026-10-14: the matrix does not replace a year of `Test` per asset class |
 | Several accounts offline is future work | 2026-10-15: live already runs several accounts at once; offline it waits for a strategy allocating across accounts (11.10) |
@@ -640,7 +626,7 @@ In `ARCHITECTURE.md`, not repeated here: logging cost ("Logging performance"; 12
 | Engine arguments keep their short names | 2026-10-20: only `--account-margin-mode`, `--account-stop-out-level` and `--gradient-frequency` were renamed, `Auto` left the three cost types (it was `Accurate`), and `--help` lists identity, period, resolution, inputs, account, costs, walk-forward, scoring, learning, resources, output and logging, in that order |
 | No `Win` stop-out mode | 2026-10-20: closing a winner frees no more margin than closing a loser of the same size and leaves the positions that drain the account; no broker does it |
 | Each cost can be switched off with `Off` | 2026-10-20: `--spread-type Off` fills both sides at the bid, `--commission-type Off` and `--swap-type Off` charge nothing |
-| Spread `Markup` and swap `Lots` | 2026-10-20: a standard account quotes the raw spread plus a markup, and brokers quote swap money per lot; slippage waits for a measurement (2.3) |
+| Spread `Markup` and swap `Lots` | 2026-10-20: a standard account quotes the raw spread plus a markup, and brokers quote swap money per lot |
 | This machine hosts everything, for good | 2026-10-21: the web app, the database, research and live trading; nothing assumes a rented server (11.11) |
 | Live accounts are in scope | 2026-10-21: every phase is built for live accounts; development and tests run on demo; a live account runs only from a task an `Administrator` owns and only Administrators may run and edit |
 | The cTrader command line trades first, the Open API reads from the start | 2026-10-21: the command line is built and validated by the goldens; the Open API gives recovery the broker's own state and trades once it matches the command line event for event; a deployment never switches between them by itself (Phase 12) |

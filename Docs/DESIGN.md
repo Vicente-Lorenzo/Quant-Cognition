@@ -51,16 +51,6 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 - **cTrader's own cap:** a demo account that passes 500 new orders, 100 changes or 100 cancellations in a minute stops trading for a minute, closes included, so `Requests` keeps room for exits.
 
-## 8. The backtest as a mirror
-
-| Today | Change |
-|---|---|
-| Perfect fills: exact price, no delay | Delay and slippage, off by default; the first model uses the demo's measurements |
-| Costs chosen from fixed lists | Spread, commission, swap and slippage become one small class each, so a new model is one class. Today's choices keep their names and results |
-| Only the first leverage tier | Every tier of the contract |
-
-- **`Tests/System/test_Mirror.py` compares both engines** and lists what stands in one alone, with its reason (`APART`); each step empties what it closes.
-
 ## 9. Later steps, designed now
 
 | Step | Design |
@@ -76,13 +66,12 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
 
-- **Steps 3 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
+- **Steps 8 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
 - **Waiting for the user's yes:** the demo restarted on the new live engine, against its twin. Its snapshot names no mandates yet; once it has recovered, the fallback to `Ticker` goes.
 
 | Step | What | Proof |
 |---|---|---|
-| 7 | Costs as classes, delay and slippage, leverage tiers | The demo's fills reproduced within what was measured |
 | 8 | Risk measures, then news windows | Against an independent calculation; the news window against a calendar case by hand |
 | 9 | Weights by optimization | The chosen weights, run in full, give what the proposal promised within a named margin |
 | 10 | Trial mandates | A trial mandate equals the same mandate backtested over the same span |
@@ -117,7 +106,12 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A market may name any whole number of a unit** (`H5`, `M90`), not only cTrader's timeframes.
 - **Commissions stay in whole cents,** as all 1,069 trades of the demo have them; cTrader's backtester stopped rounding them (seen 2026-12-23), so its goldens recorded before then stand.
 - **Equity counts only the commission already paid,** as the broker's server does (measured on the demo, 2026-12-23), though cTrader shows a cBot a net with the one of closing taken off too. To check on the demo: that `Commissions` of a live position holds the opening one alone, as in the backtester.
-- **The average run-up and drawdown, and the Sterling ratio, depend on how many times a bar is marked,** once more for each moment a mandate has to look again (330 or 338 times in 9,483 bars moved them by up to 0.13 %). The curve and its worst point do not. Marking closed bars alone would end it, and move goldens; for step 7.
+- **The average run-up and drawdown, and the Sterling ratio, depend on how many times a bar is marked,** once more for each moment a mandate has to look again (330 or 338 times in 9,483 bars moved them by up to 0.13 %). The curve and its worst point do not. Marking closed bars alone would end it, and move goldens.
+- **Slippage and delay are off unless a run asks for them,** and one delay in milliseconds serves every order, stop and target. A stop-out has slippage but no delay, since none was measured.
+- **A close, a cancel or a smaller volume on its way wins over a stop or a trigger reached meanwhile,** since it is booked when it is sent; live, the broker may be first, within the same 300 ms. Every other change leaves the former level in force until it arrives.
+- **A trailing stop rests while its own stop is being changed,** and stop-outs, margin calls and loss limits wait while a volume is on its way, 300 ms each.
+- **What a strategy hears of an order comes at once, stamped with its moment,** before the ticks that lie between, since live Python is held while an order is under way.
+- **The slippage of a run is in its reports, not in the database:** storing it needs a new column on tables that live trading writes, and live it would first have to be measured. The launch form and the result page get it with the web work (`PLAN.md`, 5.9).
 - **Products that tick in the same millisecond** are handled in the run's order here and in cTrader's own order there: 7 of 470 entries of a trial were priced one quote apart, none lost.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own. Live, an order that adds may be told `Approved` and then `Denied` (`Snapshot Unsaved`), when that state cannot be saved.
