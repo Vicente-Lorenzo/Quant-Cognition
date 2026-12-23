@@ -207,7 +207,7 @@ class ViewAPI:
     @property
     def Mandates(self) -> dict[str, MemberAPI]:
         """What each mandate shows of itself, by name."""
-        return {name: MemberAPI(Name=name, Ticker=mandate.Ticker, Book=mandate.Book, Weight=mandate.Weight, Suspended=mandate.Suspended) for name, mandate in self._mandates_.items()}
+        return {name: MemberAPI(Name=name, Ticker=mandate.Ticker, Book=mandate.Book, Weight=mandate.Weight, Suspended=mandate.Halt) for name, mandate in self._mandates_.items()}
 
     @property
     def Book(self) -> BookAPI:

@@ -263,6 +263,7 @@ APART = {
         "commit": "The version a deployment runs, where a backtest runs the code it is started from",
         "rehearsal": "The backtest that comes before a deployment",
         "paused": "A person's button",
+        "suspended": "The same, for one mandate",
         "database": "Where the deployment's records go"}}
 
 class _NotesAPI_:

@@ -4,10 +4,13 @@ from types import SimpleNamespace
 import pytest
 
 from Library.Database.Dataframe import np
-from Library.Protocol.Action import ActionID, SuspendActionAPI
+from Library.Logging import LoggingAPI
+from Library.Protocol.Action import ActionID, ResumeActionAPI, SuspendActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
+from Library.System import Realtime
 from Library.System.Backtesting import BacktestingAPI
+from Library.System.Mandate import MandateAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.Utility.Datetime import datetime_to_epoch
 from Tests.System.test_Portfolio import PassingAPI, _dealt_, quant
@@ -189,6 +192,48 @@ def test_a_saved_state_goes_back_to_the_mandates_it_came_from(saved, present, to
     engine._halt_ = halt
     with pytest.raises(RuntimeError) as error: engine._recover_()
     assert str(error.value) == told
+
+def test_the_portfolio_cannot_lift_what_a_person_suspended():
+    """A person's suspension stands beside the portfolio's: a mandate opens again once both are lifted, and only the person lifts the first."""
+    mandate = MandateAPI(*[None] * 10)
+    engine = SimpleNamespace(mandates=[mandate], _log_=LoggingAPI(), _steered_=lambda action: mandate)
+    RealtimeAPI._suspend_(engine, SuspendActionAPI(Mandate="First", Reason="Weak"))
+    assert mandate.Halt == "Weak"
+    mandate.Stopped = True
+    assert mandate.Halt == "By a Person"
+    RealtimeAPI._readmit_(engine, ResumeActionAPI(Mandate="First"))
+    assert mandate.Suspended is None and mandate.Halt == "By a Person"
+    mandate.Stopped = False
+    assert mandate.Halt is None
+
+def _pressed_(names: str, *mandates: str) -> SimpleNamespace:
+    """Return what a live run reads a person's buttons with: the task's arguments and the mandates of the run.
+
+    Args:
+        names: The value of `--suspended`.
+        *mandates: The names of the mandates.
+    """
+    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _paused_=False, _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
+    engine._log_ = SimpleNamespace(info=lambda text: None, warning=lambda text: engine.Warned.append(text()))
+    engine._pause_ = lambda asked: RealtimeAPI._pause_(engine, asked)
+    engine.Settings = SimpleNamespace(paused=False, suspended=names)
+    return engine
+
+def test_a_live_run_reads_the_suspensions_again(monkeypatch):
+    """Pressed while the run goes, the button counts at the next look and so does its release; a name the run does not have is told and leaves the others as asked."""
+    engine = _pressed_("Second", "First", "Second")
+    monkeypatch.setattr(Realtime.DeploymentAPI, "load", classmethod(lambda cls, db, uid: ({}, engine.Settings)))
+    RealtimeAPI._refresh_(engine)
+    assert [mandate.Stopped for mandate in engine.mandates] == [False, True] and engine._halting_ and not engine.Warned
+    engine.Settings.suspended = None
+    RealtimeAPI._refresh_(engine)
+    assert engine.mandates[1].Stopped, "It looks at most every ten seconds"
+    engine._checked_ = 0.0
+    RealtimeAPI._refresh_(engine)
+    assert [mandate.Stopped for mandate in engine.mandates] == [False, False]
+    engine.Settings.suspended, engine._checked_ = "First, Thrid", 0.0
+    RealtimeAPI._refresh_(engine)
+    assert [mandate.Stopped for mandate in engine.mandates] == [True, False] and engine.Warned == ["Deployment Refresh: Failed · Mandate Thrid: Refused · Not in the run · First · Second"]
 
 def test_a_mandate_cannot_suspend(quant):
     """Only the portfolio suspends and resumes, and it names one of the run's mandates."""

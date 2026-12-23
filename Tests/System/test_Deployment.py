@@ -16,6 +16,11 @@ def test_a_deployment_reads_its_settings_from_its_task_arguments():
     assert LimitAPI.collect(settings) == {"Volume": 2.0, "DailyLoss": 5.0, "Zone": "Europe/Prague"}
     assert (settings.transport, settings.timeout, settings.handshake, settings.commit) == (Transport.Command.name, 300, 180, None)
 
+def test_a_person_names_the_mandates_that_are_suspended():
+    """The mandates a person suspends are listed by name, as the tickers are; none when nothing is said."""
+    assert DeploymentAPI.suspended(DeploymentAPI.parse(f'{ARGUMENTS} --suspended "Fast EURUSD, Slow EURUSD;"')) == ["Fast EURUSD", "Slow EURUSD"]
+    assert DeploymentAPI.suspended(DeploymentAPI.parse(ARGUMENTS)) == []
+
 def test_missing_or_wrong_settings_are_refused():
     """Missing required arguments and an invalid catch-up mode exit with `SystemExit`."""
     with pytest.raises(SystemExit): DeploymentAPI.parse("--strategy Test --ticker EURUSD --timeframe Minute --parameters P.yml")

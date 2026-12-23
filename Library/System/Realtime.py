@@ -1037,12 +1037,33 @@ class RealtimeAPI(SystemAPI):
         raise RuntimeError(f"Recovery Operation: Halted · {reason}")
 
     def _refresh_(self) -> None:
-        """Reads the deployment's paused flag again, at most every ten seconds."""
+        """Reads again what a person asks of the deployment, a pause or the suspension of some mandates, at most every ten seconds."""
         now = time.monotonic()
         if now - self._checked_ < 10.0: return
         self._checked_ = now
-        try: self._paused_ = DeploymentAPI.load(self._db_, self._deployment_)[1].paused
+        try:
+            settings = DeploymentAPI.load(self._db_, self._deployment_)[1]
+            self._paused_ = settings.paused
+            self._pause_(DeploymentAPI.suspended(settings))
         except (Exception, SystemExit) as error: self._log_.warning(lambda error=error: f"Deployment Refresh: Failed · {error}")
+
+    def _pause_(self, names: list[str]) -> None:
+        """Suspends the mandates a person names and lets go those named no more; what the portfolio suspends is apart.
+
+        Args:
+            names: The mandates.
+
+        Raises:
+            ValueError: If the run has no mandate of such a name; the others are as asked by then.
+        """
+        for mandate in self.mandates:
+            asked, before, mandate.Stopped = mandate.Name in names, mandate.Stopped, mandate.Name in names
+            if asked != before: self._log_.info(lambda mandate=mandate, asked=asked: f"Mandate Operation: {'Suspended' if asked else 'Released'} ({mandate.Name} · By a Person)")
+            # Its waiting orders are taken back in this same cycle
+            if asked: self._halting_ = True
+        known = [mandate.Name for mandate in self.mandates]
+        unknown = [name for name in names if name not in known]
+        if unknown: raise ValueError(f"Mandate {', '.join(unknown)}: Refused · Not in the run · {' · '.join(known)}")
 
     def _reach_(self, moment: datetime, patience: float = 60.0) -> None:
         """Waits until the stored ticks of every product are complete up to a moment, which live takes them some seconds.
@@ -1213,6 +1234,7 @@ class RealtimeAPI(SystemAPI):
         self._limits_ = {**self._limits_, **LimitAPI.collect(self._settings_)}
         self._notification_ = NotificationAPI(database=self._database_)
         self._paused_ = self._settings_.paused
+        self._pause_(DeploymentAPI.suspended(self._settings_))
 
     def _behind_(self, stop: datetime, timeframe: TimeframeAPI) -> int:
         """Counts the bars of a timeframe since the last snapshot, plus a margin of two, so the history read covers the time the run was down.
@@ -1670,9 +1692,17 @@ class RealtimeAPI(SystemAPI):
             The actions that may go.
         """
         if self._task_ is None: return super()._limited_(actions)
-        if self._detached_ or self._recovering_ or self._engine_.System.At.Name != "Execution": return actions
-        self._refresh_()
-        return self._enforce_(actions)
+        return self._enforce_(actions) if self._acting_() else actions
+
+    def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
+        """Looks at what a person asks before it judges what was ordered, so a mandate just suspended opens nothing more.
+
+        Args:
+            engine: The dispatcher engine.
+            actions: The actions the machines produced.
+        """
+        if self._task_ is not None and self._acting_(): self._refresh_()
+        return super()._judge_(engine, actions)
 
     def _waited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Returns what was wanted while the run was down and is still to be sent, once it is sent again.

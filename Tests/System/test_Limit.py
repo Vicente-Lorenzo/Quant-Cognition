@@ -286,7 +286,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
                              _task_={}, _underway_=[], _refused_=[], _answered_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
     engine.mandates, engine._mandate_, engine._limiting_, engine._tracking_ = [SimpleNamespace(Book=book, Name=str(index), Ticker=str(index), Index=index, Security=None, Tick=None, Markets={}, Reads={}, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits), False
-    engine._refresh_ = lambda: None
+    engine._acting_ = lambda: True
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._raising_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._raising_))
     engine._watch_, engine._follow_, engine._overrun_, engine._log_ = partial(RealtimeAPI._watch_, engine), partial(RealtimeAPI._follow_, engine), partial(RealtimeAPI._overrun_, engine), Mock()

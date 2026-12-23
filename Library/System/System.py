@@ -2256,25 +2256,25 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions that may go on.
         """
-        if all(mandate.Suspended is None for mandate in self.mandates): return actions
+        if all(mandate.Halt is None for mandate in self.mandates): return actions
         kept, outlooks = [], {}
         for action in actions:
             if not self._trading_(action):
                 kept.append(action)
                 continue
             mandate, outlook = self._mandate_at_(action), self._outlook_(action, outlooks)
-            held = mandate.Suspended is not None and not action.Own
+            held = mandate.Halt is not None and not action.Own
             # What a `Net` order closes may go without what it would open
             for part in self._parts_(action, outlook) if held else (action,):
                 if held and LimitAPI.adds(part, outlook):
-                    self._refuse_order_(part, " · ".join(filter(None, ("Suspended", mandate.Suspended))), "Portfolio")
+                    self._refuse_order_(part, " · ".join(filter(None, ("Suspended", mandate.Halt))), "Portfolio")
                     continue
                 kept.append(part)
                 outlook.add(part)
         return kept
 
     def _withdrawn_(self) -> tuple[list[ActionAPI], list[ActionAPI]]:
-        """Takes back the waiting orders of the mandates that may open nothing, those the portfolio suspended and those a reached loss limit holds back, and closes what a limit that closes leaves held.
+        """Takes back the waiting orders of the mandates that may open nothing, those the portfolio or a person suspended and those a reached loss limit holds back, and closes what a limit that closes leaves held.
 
         It looks on every cycle while there is such a mandate, since an order let through before may only start to wait later. An order that still waits on its mandate's next bar, as when the broker refused, is asked for again.
         One that is already on its way out is left alone.
@@ -2282,7 +2282,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The cancellations.
         """
-        halted = [mandate for mandate in self.mandates if mandate.Suspended is not None or mandate.Limit.Reached or self._limit_.Reached]
+        halted = [mandate for mandate in self.mandates if mandate.Halt is not None or mandate.Limit.Reached or self._limit_.Reached]
         self._halting_, now = bool(halted), self._now_()
         subject = lambda index, action: (index, action.ActionID, getattr(action, "OrderID", None), getattr(action, "PositionID", None))
         asked, before, self._withdrawing_, cancels, closes = {subject(order.Mandate, order.Action) for order in self._underway_}, self._withdrawing_, {}, [], []
@@ -2298,7 +2298,7 @@ class SystemAPI(ServiceAPI, ABC):
                 if key in asked or (key in before and before[key] == self._withdrawing_[key]): continue
                 (closes if "Position" in action.ActionID.name else cancels).append(action)
                 if mandate.Limit.Reached or self._limit_.Reached: self._note_([action], "Limits", "Loss Limit Reached")
-                else: self._note_([action], "Portfolio", " · ".join(filter(None, ("Suspended", mandate.Suspended))))
+                else: self._note_([action], "Portfolio", " · ".join(filter(None, ("Suspended", mandate.Halt))))
                 self._limit_.count(now)
                 mandate.Limit.count(now)
                 self._await_(action, None, False, False)

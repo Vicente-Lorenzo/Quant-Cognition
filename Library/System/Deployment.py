@@ -47,6 +47,7 @@ class DeploymentAPI:
         parser.add_argument("--commit", default=None)
         parser.add_argument("--rehearsal", type=float, default=14.0)
         parser.add_argument("--paused", action="store_true")
+        parser.add_argument("--suspended", default=None)
         parser.add_argument("--database", default="Quant", choices=["Quant", "Tests"])
         parser.add_argument("--run", default=None)
         parser.add_argument("--user", default=None)
@@ -79,20 +80,38 @@ class DeploymentAPI:
         return settings
 
     @staticmethod
-    def tickers(settings: Namespace) -> list[str]:
+    def _listed_(text: Union[str, None]) -> list[str]:
+        """Splits a list written on the command line on `,` or `;`, stripped and without empty entries.
+
+        Args:
+            text: The list; `None` for an empty one.
+        """
+        return [entry.strip() for entry in (text or "").replace(";", ",").split(",") if entry.strip()]
+
+    @classmethod
+    def suspended(cls, settings: Namespace) -> list[str]:
+        """Lists the mandates a person suspends, by name.
+
+        Args:
+            settings: The parsed settings.
+        """
+        return cls._listed_(settings.suspended)
+
+    @classmethod
+    def tickers(cls, settings: Namespace) -> list[str]:
         """Lists the securities a deployment trades.
 
         Args:
             settings: The parsed settings.
 
         Returns:
-            The products of the file of mandates, each once, or the tickers of `--ticker`, split on `,` or `;`, stripped and without empty entries.
+            The products of the file of mandates, each once, or the tickers of `--ticker`.
 
         Raises:
             ValueError: If the file of mandates is refused.
         """
         if settings.portfolio is not None: return list(dict.fromkeys(entry.Product for entry in PlanAPI(settings.portfolio).Mandates))
-        return [ticker.strip() for ticker in settings.ticker.replace(";", ",").split(",") if ticker.strip()]
+        return cls._listed_(settings.ticker)
 
     @classmethod
     def chart(cls, settings: Namespace) -> tuple[str, str]:

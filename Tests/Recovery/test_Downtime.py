@@ -34,6 +34,7 @@ from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
+from Tests.System.test_Weight import SteeringAPI
 
 LABEL = "Laboratory"
 
@@ -165,7 +166,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
     first, `Replayed` what the recovery told the second and `Sent` what it then sent.
     """
 
-    def __init__(self, *, setup: dict, downs: tuple, policy: str = "Wait", lost: bool = False, hand: Union[Callable, None] = None, others: Union[dict, None] = None, **kwargs) -> None:
+    def __init__(self, *, setup: dict, downs: tuple, policy: str = "Wait", lost: bool = False, hand: Union[Callable, None] = None, others: Union[dict, None] = None, stops: Union[dict, None] = None, **kwargs) -> None:
         """Builds the deployment without a database of its own: its snapshots stay in memory.
 
         Args:
@@ -175,9 +176,11 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             lost: Whether the crashes hit after the snapshot and before the actions leave.
             hand: Builds, from the open positions, the action someone takes by hand halfway through the first downtime.
             others: The records of another deployment on the same account.
+            stops: The mandates a person suspends, by the moment from which they are the ones.
             **kwargs: The arguments of both engines.
         """
         self._setup_: dict = setup
+        self._stops_: dict = stops or {}
         super().__init__(system=SystemType.Simulation, iid=LABEL, deployment=LABEL, report=False, export=False, **kwargs)
         self._downs_, self._fallen_ = list(downs), None
         self._lost_, self._hand_, self._others_, self._mute_, self._severed_ = lost, hand, others or {}, False, False
@@ -187,6 +190,11 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._known_: set = set()
         self._told_: dict = {}
         self.Expected, self.Recovered, self.Wanted, self.Refused = [], [], [], []
+
+    def _refresh_(self) -> None:
+        """Looks at what a person has asked for by now, in place of the task's arguments."""
+        asked = [names for moment, names in self._stops_.items() if moment <= self.now()]
+        if asked: self._pause_(asked[-1])
 
     def now(self) -> datetime:
         """Returns the simulated moment, the start of the window before the first tick."""
@@ -758,7 +766,7 @@ def _crew_(patch, mandates: list, portfolio: Union[dict, None], *downs: tuple, s
         stop: The last day.
         **kwargs: The other arguments of the run.
     """
-    patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _CountingAPI_))
+    patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _CountingAPI_, SteeringAPI))
     names, tickers, timeframes, parameters = zip(*mandates)
     return _run_(patch, [ScriptStrategyAPI] * len(names), list(parameters), "2023-01-09", stop, *downs, ticker=",".join(tickers), timeframe=",".join(timeframes), names=names,
                  portfolio=Parameter(portfolio, "Portfolio.yml") if portfolio is not None else None, account=("EUR", 100000.0, 30.0, None, "Hedged"), **kwargs)
@@ -785,6 +793,17 @@ def test_a_loss_that_closes_is_watched_again_after_a_crash(monkeypatch, limits):
     mandates = [("Fast", "EURUSD", "H1", _script_("2 Sell 50000")), ("Slow", "EURUSD", "H1", _script_("2 Buy 1000"))]
     down, whole = (_crew_(monkeypatch, mandates, None, *downs, **limits) for downs in [((_at_(9, 5), _at_(9, 7)),), ()])
     assert [deal for deal in down.Deals if deal["Closing"]] and down.Deals == whole.Deals
+
+@pytest.mark.parametrize("downs", [(), ((_at_(9, 8), _at_(9, 10)),)], ids=["running", "restarted"])
+def test_a_person_suspends_one_mandate(monkeypatch, downs):
+    """From the next cycle its waiting order is taken back and nothing it opens leaves, whatever its portfolio says, until the person lets it go; it still closes, a restart keeps it so, and the other mandate trades on."""
+    fast = _script_("2 Buy 10000 Stop 200", "3 BuyLimit 5000 900", "6 Buy 3000 Stop 200", "11 Close P1", "12 Buy 4000 Stop 200", "16 Buy 2000 Stop 200")
+    slow = _script_("6 Sell 1000 Stop 200", "12 Sell 6000 Stop 200")
+    steering = {"Portfolio": ["Steering"], "Plan": ["10 Fast Resume"]}
+    system = _crew_(monkeypatch, [("Fast", "EURUSD", "H1", fast), ("Slow", "EURUSD", "H1", slow)], steering, *downs, stops={_at_(9, 5): ["Fast"], _at_(9, 15): []})
+    assert [(deal["Direction"], deal["Volume"]) for deal in system.Deals if not deal["Closing"]] == [("Buy", 10000.0), ("Sell", 1000.0), ("Sell", 6000.0), ("Buy", 2000.0)]
+    assert [deal["Volume"] for deal in system.Deals if deal["Closing"]][:1] == [10000.0]
+    assert [(order["OrderStatus"], order["LimitPrice"]) for order in system.History.values() if order["OrderType"] == "Limit"][0][0] == "Cancelled"
 
 def test_a_second_crash_before_the_next_bar_forgets_nothing(monkeypatch):
     """A strategy that crashes again before any bar closes since its recovery still replays, at the second restart, the bars it missed."""
