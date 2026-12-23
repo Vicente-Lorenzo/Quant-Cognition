@@ -424,6 +424,10 @@ def test_the_handshake_names_each_mandate_with_its_product_and_its_markets(monke
                                                                                              (ActionID.Unsubscribe, int(Stream.All & ~Stream.BarClosed), "US500")]
     system._names_, system.mandates[0].Name = ("Fade", "US500"), "Fade"
     assert system._roster_().split("\n")[0].startswith("Fade|EURUSD|EURUSD M1")
+    alone = _mandates_system_(markets, ("EURUSD",))
+    assert alone._roster_().startswith("|EURUSD|EURUSD M1")
+    alone.mandates[0].Name = "Fade EURUSD"
+    assert alone._roster_().startswith("Fade EURUSD|EURUSD|EURUSD M1")
 
 def test_a_batch_ends_with_the_platforms_time_and_what_each_mandate_is_worth():
     """The limits follow the platform's clock and its open results: the account's is its balance and all of them, a mandate's own its balance and its own."""

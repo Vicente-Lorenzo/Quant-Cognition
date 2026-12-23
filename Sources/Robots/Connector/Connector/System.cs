@@ -207,7 +207,7 @@ public class SystemAPI : IDisposable
         ms.Write(BitConverter.GetBytes(position.GrossProfit), 0, 8);
         ms.Write(BitConverter.GetBytes(position.Commissions), 0, 8);
         ms.Write(BitConverter.GetBytes(position.Swap), 0, 8);
-        ms.Write(BitConverter.GetBytes(position.NetProfit), 0, 8);
+        ms.Write(BitConverter.GetBytes(RobotAPI.NetOf(position)), 0, 8);
         ms.Write(BitConverter.GetBytes(position.Margin), 0, 8);
         ms.Write(BitConverter.GetBytes(margin), 0, 8);
         ms.Write(BitConverter.GetBytes(NanIfNull(position.StopLoss)), 0, 8);

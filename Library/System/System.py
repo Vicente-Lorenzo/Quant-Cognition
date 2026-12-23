@@ -300,6 +300,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._decisions_: Union[RecordAPI, None] = None
         self._refused_: list = []
         self._answered_: tuple = ()
+        self._denied_: tuple = ()
         self._event_: Union[UpdateID, None] = None
         self.statistics = None
         self.benchmarks = None
@@ -1710,7 +1711,9 @@ class SystemAPI(ServiceAPI, ABC):
                     actions += engine.perform(update_id, ModifiedSellStopLimitOrderExpiryUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, Bar=self._receive_update_bar_(), Order=self._traced_order_(update_id, self._receive_update_order_())))
                 case UpdateID.Denied:
                     action_id, reason = self.receive_update_denied()
-                    if self._underway_: self._heard_(update_id, action_id)
+                    asked = self._heard_(update_id, action_id) if self._underway_ else None
+                    # An order refused on the quote it left on would be refused on it again, and be sent again, without end
+                    if asked is not None and self._limit_.Quoting: self._denied_ += (asked,)
                     if self._decisions_ is not None: self._decisions_.deny(action_id.name, self._mandate_, reason)
                     self._log_.debug(lambda action_id=action_id, reason=reason: f"Action Operation: Denied ({action_id.name} · {self._where_()} · {reason})")
                     actions += engine.perform(update_id, DeniedUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.book, ActionID=action_id, Reason=reason))
@@ -2125,7 +2128,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions to send.
         """
-        self._answered_, self._refused_ = (), []
+        self._answered_, self._refused_ = self._denied_, []
         allowed, messages = self._judge_(engine, actions)
         # Most cycles order and say nothing, and most runs have nobody who waits for an approval
         if not self._refused_ and not messages and not (allowed and self._approving_): return allowed
@@ -2280,7 +2283,7 @@ class SystemAPI(ServiceAPI, ABC):
         One that is already on its way out is left alone.
 
         Returns:
-            The cancellations.
+            The cancellations and the closes.
         """
         halted = [mandate for mandate in self.mandates if mandate.Halt is not None or mandate.Limit.Reached or self._limit_.Reached]
         self._halting_, now = bool(halted), self._now_()
@@ -2616,18 +2619,22 @@ class SystemAPI(ServiceAPI, ABC):
         """
         self._underway_.append(UnderwayAPI(self._mandate_at_(action).Index, action, addition, opening, adds))
 
-    def _heard_(self, update_id: UpdateID, action_id: Union[ActionID, None] = None) -> None:
+    def _heard_(self, update_id: UpdateID, action_id: Union[ActionID, None] = None) -> Union[ActionAPI, None]:
         """Stops awaiting the first order of the running mandate that an update answers, since the book holds it from here on.
 
         Args:
             update_id: The update.
             action_id: The action a refusal names.
+
+        Returns:
+            The order, or `None` when the update answers none.
         """
         for place, order in enumerate(self._underway_):
             asked = order.Action.ActionID
             if order.Mandate != self._mandate_ or not (asked is action_id if action_id is not None else self._confirms_(update_id, asked)): continue
             del self._underway_[place]
-            return
+            return order.Action
+        return None
 
     def _fill_(self, order: OrderAPI) -> None:
         """Awaits the position of a waiting order that filled: the book lets go of the order before it is told of the position.
@@ -2686,7 +2693,7 @@ class SystemAPI(ServiceAPI, ABC):
                 # A netted position keeps its place when it is closed and opened again in one instant
                 opening = adds and LimitAPI.opens(part, outlook) and LimitAPI.opens(part, mandate.Book)
                 if adds and blocked is None and self._limit_.Measuring: addition = self._addition_(part, outlook, now)
-                if adds: reason = blocked or self._limit_.refuse(part, standing, opening, addition) or self._overrun_(part, opening)
+                if adds: reason = blocked or self._limit_.refuse(part, standing, opening, addition) or self._overrun_(part, opening) or ("Denied at this Instant" if part in self._denied_ else None)
                 if reason is None and not LimitAPI.exits(part, outlook): reason = self._limit_.full(now) or mandate.Limit.full(now)
                 if reason is not None:
                     if self._refuse_order_(part, reason, "Limits"): self._warn_(part, reason)
@@ -3026,7 +3033,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._decisions_ = RecordAPI(self.account is not None and self.account.AccountType is AccountType.Netted) if self._reporting_ or self._exporting_ or self._plotting_ else None
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
-        self._limit_, self._underway_ = LimitAPI(self._limits_), []
+        self._limit_, self._underway_, self._denied_ = LimitAPI(self._limits_), [], ()
         self._halting_, self._withdrawing_, self._aimed_ = True, {}, {}
         # A mandate's day begins when the account's does, and its losses count from the same balance
         shared = {key: self._limits_[key] for key in ("Zone", "StartBalance") if key in self._limits_}
@@ -3044,6 +3051,7 @@ class SystemAPI(ServiceAPI, ABC):
             actions = self._decide_(engine, actions)
             # What only takes exposure away counts within its instant; after it, once it is told
             if self._underway_: self._underway_ = [order for order in self._underway_ if order.Adds]
+            self._denied_ = ()
             self._process_actions_(actions, engine.IsTerminated)
             if self._revival_ and not engine.IsTerminated and engine.System.At.Name == "Execution":
                 self._cycles_ += 1

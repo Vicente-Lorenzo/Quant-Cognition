@@ -428,7 +428,7 @@ class RealtimeAPI(SystemAPI):
         lines = []
         for mandate, (markets, timeframes, *_) in zip(self.mandates, self._declared_):
             # The orders of a mandate carry its name, which one that is called like its product does not need
-            name = mandate.Name if self._several_ and mandate.Name != mandate.Ticker else ""
+            name = mandate.Name if mandate.Name != mandate.Ticker else ""
             lines.append("|".join((name, self._symbols_.get(mandate.Ticker, mandate.Ticker), *(heard(mandate.Reads.get(market.Name, mandate.Ticker), timeframes[market.Name]) for market in markets))))
         overseen = [heard(ticker, timeframe) for ticker, product in self.portfolio.Products.items() for timeframe in product.Timeframes.values()]
         return "\n".join(lines + ["|".join(("", "", *overseen))] if overseen else lines)
@@ -456,7 +456,8 @@ class RealtimeAPI(SystemAPI):
         if self._detached_:
             self._intercept_(action)
             return
-        if action.ActionID is ActionID.Complete: action.Again = bool(self._later_)
+        # What a recovery leaves to send, and the levels of the loss limits after it, do not wait for the market's next event
+        if action.ActionID is ActionID.Complete: action.Again = bool(self._later_) or self._restored_
         self._transport_.send(self._framed_(action, self._mandate_at_(action).Index if action.Mandate or action.Security else 0))
         self._metrics_["Actions"] += 1
 

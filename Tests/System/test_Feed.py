@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from Library.Database.Dataframe import np
 from Library.Market.Bars import BarsAPI
+from Library.Market.Download import DownloadAPI
 from Library.Market.Tape import TapeAPI
 from Library.System import Feed
 from Library.System.Feed import FeedAPI
@@ -31,6 +32,7 @@ class _StoreAPI_:
         self.Tape = TapeAPI(Security=1, Stamps=stamps, Asks=(points + random.integers(1, 9, stamps.size)) / 100_000, Bids=points / 100_000, Volumes=random.integers(1, 3, stamps.size).astype(float), Bounds=bounds)
         self.Reach, self.Time, self.Reads = datetime.max, 0.0, 0
         monkeypatch.setattr(TapeAPI, "gather", classmethod(lambda cls, db, windows, *args, **kwargs: {security: self._read_(*window) for security, window in windows.items()}))
+        monkeypatch.setattr(DownloadAPI, "through", classmethod(lambda cls, db, security: min(self.Reach, epoch_to_datetime(bounds[1]))))
         monkeypatch.setattr(TapeAPI, "first", staticmethod(lambda db, security: epoch_to_datetime(int(stamps[0]))))
         monkeypatch.setattr(Feed.time, "monotonic", lambda: self.Time)
         monkeypatch.setattr(Feed.time, "sleep", self.wait)
@@ -147,6 +149,22 @@ def test_a_bar_told_before_the_tape_holds_its_start_waits_for_it(store):
     store.Reach = MOMENT
     told = feed.complete(*_seen_(store, "M1", MOMENT + timedelta(seconds=20), datetime(2024, 5, 14, 13, 7), datetime(2024, 5, 14, 13, 8)))
     assert store.Time >= 20.0 and [_facts_(bar) for bar in told] == store.expected("M1", history[-1], datetime_to_epoch(datetime(2024, 5, 14, 13, 8)))
+
+@pytest.mark.parametrize("behind", [False, True], ids=["stored", "behind"])
+def test_a_market_that_starts_between_two_distant_ticks_joins_its_history(store, behind):
+    """The platform stamps the quote it starts with at the moment of the start, though it is older: the tape has no tick there, and only has to have passed it."""
+    first = int(np.searchsorted(store.Tape.Stamps, datetime_to_epoch(MOMENT)))
+    place = next(place for place in range(first, first + 500) if store.Tape.Stamps[place + 1] - store.Tape.Stamps[place] > 9000 and store.Tape.Stamps[place + 1] // 60000 == store.Tape.Stamps[place] // 60000)
+    start = epoch_to_datetime(int(store.Tape.Stamps[place]) + 4000)
+    label = start.replace(second=0, microsecond=0)
+    feed, history = store.feed("M1", False, start)
+    quote = datetime_to_epoch(start), *store.ticks(start - timedelta(hours=1), start)[-1][1:]
+    ticks = [quote, *store.ticks(start, label + timedelta(seconds=59, milliseconds=999))]
+    middle = lambda tick: tick[1] + tick[2]
+    nine = [quote, quote, max(ticks, key=lambda tick: tick[1]), max(ticks, key=lambda tick: tick[2]), max(ticks, key=middle), min(ticks, key=lambda tick: tick[1]), min(ticks, key=lambda tick: tick[2]), min(ticks, key=middle), ticks[-1]]
+    if behind: store.Reach = start
+    told = feed.complete(datetime_to_epoch(label), nine, sum(tick[-1] for tick in store.ticks(label, label + timedelta(seconds=59, milliseconds=999))))
+    assert store.Time < 3.0 and [_facts_(bar) for bar in told] == store.expected("M1", history[-1], datetime_to_epoch(label + timedelta(minutes=1)))
 
 def test_the_ticks_read_carry_the_rates_of_the_first_live_one(store):
     """The stored ticks have no rates to the account's currency, so those of the first live tick stand in."""

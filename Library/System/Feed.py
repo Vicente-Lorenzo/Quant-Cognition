@@ -6,10 +6,11 @@ from datetime import timedelta
 from Library.Database.Dataframe import np, pl
 from Library.Market.Bar import BarAPI
 from Library.Market.Builder import BuilderAPI
+from Library.Market.Download import DownloadAPI
 from Library.Market.Tape import TapeAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
-from Library.Utility.Datetime import epoch_to_datetime
+from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime
 from Library.Utility.Typing import MISSING, Missing
 
 class FeedAPI:
@@ -53,17 +54,19 @@ class FeedAPI:
         """Takes the ticks stored before the first live one.
 
         Args:
-            tick: The first live tick.
+            tick: The first live tick; a start in a quiet moment stamps an older quote with its own time.
 
         Returns:
             The bars they complete, or `None` while the tape has not reached that tick.
         """
+        # Asked before the ticks are read, so they hold everything up to it
+        through = DownloadAPI.through(self._db_, self.Security.UID)
         tape = TapeAPI.read(self._db_, self.Security.UID, self._since_, max(self._since_, epoch_to_datetime(tick[0]) + timedelta(seconds=1)), workers=1)
         distances = np.abs(tape.Stamps - tick[0])
         # The platform and the tape may stamp one tick a little apart, so it is first looked for by its prices
         same = np.flatnonzero((distances <= 1000) & (np.abs(tape.Asks - tick[1]) < 1e-9) & (np.abs(tape.Bids - tick[2]) < 1e-9))
         if same.size: stop = int(same[np.argmin(distances[same])])
-        elif tape.Stamps.size and tape.Stamps[-1] >= tick[0]: stop = int(np.searchsorted(tape.Stamps, tick[0]))
+        elif (tape.Stamps.size and tape.Stamps[-1] >= tick[0]) or (through is not None and datetime_to_epoch(through) > tick[0] + 1000): stop = int(np.searchsorted(tape.Stamps, tick[0]))
         else: return None
         rates, self.Joined = tick[3:7], True
         self._builder_.convert(rates)

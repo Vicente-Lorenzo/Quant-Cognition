@@ -284,7 +284,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
         if len(books) > 1: total.join(str(index), book)
     total._account_ = account
     engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
-                             _task_={}, _underway_=[], _refused_=[], _answered_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
+                             _task_={}, _underway_=[], _refused_=[], _answered_=(), _denied_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
     engine.mandates, engine._mandate_, engine._limiting_, engine._tracking_ = [SimpleNamespace(Book=book, Name=str(index), Ticker=str(index), Index=index, Security=None, Tick=None, Markets={}, Reads={}, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits), False
     engine._acting_ = lambda: True
     engine._trading_ = RealtimeAPI._trading_
@@ -667,6 +667,19 @@ def test_an_order_is_judged_again_on_the_quote_it_leaves_on(market, steps, limit
     """The hour from six ends at a spread of 0.2 and the next opens at 0.5, the one from twelve the other way round: an order that raises exposure needs both within the limit, and an exit neither."""
     system, told = _backtest_(market, *steps, section={"Spread": [limit]}, account=("USD", 10000.0, 100.0, None, kind), **_costless_())
     assert told == refused and [position.Volume for position in (*system.book.BuyPositions, *system.book.SellPositions)] == volumes and not system.book.BuyOrders
+
+def test_an_order_refused_as_it_leaves_and_sent_again_is_not_answered_twice(market):
+    """The same order in answer to its refusal would be refused and answered without end; another one is judged as any."""
+    asked = []
+
+    def answer(update) -> list:
+        """Send the refused order again, then a smaller one."""
+        asked.append(update.Reason)
+        assert len(asked) < 9, "Refused without end"
+        return [_bare_("Buy", 10000.0 if len(asked) == 1 else 5000.0)]
+
+    system, told = _backtest_(market, "6 Buy 10000", section={"Spread": [0.35]}, answers={UpdateID.Denied: answer}, **_costless_())
+    assert told == [("OpenBuyPosition", "Spread 0.5 above 0.35")] and len(asked) == 1 and not system.book.BuyPositions
 
 def test_the_quote_of_a_quiet_product_ages(market):
     """An order for a product that is not the one ticking leaves on its last quote, as old as the time since its tick, at the spread that quote had."""

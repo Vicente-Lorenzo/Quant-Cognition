@@ -330,6 +330,19 @@ def test_the_portfolio_hears_its_own_markets_before_anything_is_reviewed(stored)
     told = run._brief_(engine)
     assert set(told) == {(UpdateID.BarClosed, "Risk", 2)} and run._brief_(engine) == []
 
+def test_the_end_of_a_recovery_asks_for_another_batch(stored):
+    """What was wanted while down, and the levels of the loss limits after the trades of that time, do not wait for the market's next event."""
+    run = _started_(_system_({"Signal": "H1"}))
+    run.send_action(CompleteActionAPI())
+    run._restored_, run._reached_, run._horizon_ = True, MOMENT, MOMENT
+    run.send_action(CompleteActionAPI())
+    assert _sent_(run) == [("Complete", False), ("Complete", True)]
+    run._resume_ = lambda: []
+    run._receive_ = MagicMock(side_effect=[_end_()])
+    assert run.receive_update_id() is UpdateID.Complete
+    run.send_action(CompleteActionAPI())
+    assert _sent_(run)[-1] == ("Complete", False)
+
 def test_a_refusal_answers_the_batch_that_was_already_read(stored):
     """When the batch's end was already read, the cBot waits for the answer, so the refusal must not wait for another one."""
     run = _system_({"Signal": "H1"})

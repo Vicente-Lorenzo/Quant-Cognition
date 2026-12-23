@@ -262,6 +262,8 @@ public class RobotAPI : IDisposable
     private readonly List<byte[]> _denied_ = new List<byte[]>();
     /// <summary>Batches raised during an exchange, sent after it.</summary>
     private readonly Queue<List<byte[]>> _deferred_ = new Queue<List<byte[]>>();
+    /// <summary>The results of the trades Python has not been told of yet, by the record that tells each.</summary>
+    private readonly Dictionary<byte[], (Mandate Mandate, double Result)> _untold_ = new Dictionary<byte[], (Mandate Mandate, double Result)>();
     /// <summary>Whether Python asked for one more turn, after everything its last answer causes.</summary>
     private bool _again_;
     /// <summary>Whether an exchange with Python is in progress.</summary>
@@ -652,13 +654,41 @@ public class RobotAPI : IDisposable
         }
     }
 
-    /// <summary>Ends a batch of records with the platform's time and, for each mandate that holds a position, its open result and its product's quote.</summary>
+    /// <summary>Gives the open result of a position with the commission paid so far, as the broker's server and the backtest count it; the platform's own net also takes off the commission of closing.</summary>
+    /// <param name="position">The position.</param>
+    /// <returns>The result in the account's asset.</returns>
+    internal static double NetOf(Position position) => position.GrossProfit + position.Commissions + position.Swap;
+
+    /// <summary>Gives what mandates have won or lost beyond the balance Python knows: the result of each open position, and of each trade it has not been told of yet.</summary>
+    /// <returns>The mandate and the amount of each.</returns>
+    private List<(Mandate Mandate, double Result)> Results()
+    {
+        var results = _untold_.Values.ToList();
+        if (_positions_.Count > 0)
+        {
+            var positions = FindPositions().ToDictionary(position => position.Id);
+            results.AddRange(positions.Values.Select(position => (MandateOf(position.SymbolName, position.Comment), NetOf(position))));
+            // The platform may raise the event of a close only after the handler that ordered it: until then the trade is found by the volume that is gone
+            foreach (var (id, known) in _positions_)
+            {
+                var gone = known.LastVolume - (positions.TryGetValue(id, out var position) ? position.VolumeInUnits : 0.0);
+                if (gone <= double.Epsilon) continue;
+                foreach (var trade in FindTrades().Where(trade => trade.PositionId == id).OrderByDescending(trade => trade.ClosingTime))
+                {
+                    if (gone <= double.Epsilon) break;
+                    results.Add((MandateOf(trade.SymbolName, trade.Comment), trade.NetProfit));
+                    gone -= trade.VolumeInUnits;
+                }
+            }
+        }
+        return results.Where(each => each.Mandate != null).ToList();
+    }
+
+    /// <summary>Ends a batch of records with the platform's time and, for each mandate that holds a position or closed one Python has not been told of, their result and its product's quote.</summary>
     private void Complete()
     {
         var held = new List<(byte Index, double Result, xTick Tick)>();
-        if (_positions_.Count > 0)
-            foreach (var group in FindPositions().GroupBy(position => MandateOf(position.SymbolName, position.Comment)))
-                if (group.Key != null) held.Add((group.Key.Index, group.Sum(position => position.NetProfit), CurrentTick(group.Key.Product)));
+        foreach (var group in Results().GroupBy(each => each.Mandate)) held.Add((group.Key.Index, group.Sum(each => each.Result), CurrentTick(group.Key.Product)));
         _system_.SendUpdateComplete(_robot_.Server.Time, held);
     }
 
@@ -666,7 +696,11 @@ public class RobotAPI : IDisposable
     /// <param name="records">The records.</param>
     private void Transact(List<byte[]> records)
     {
-        foreach (var record in records) _system_.SendRecord(record);
+        foreach (var record in records)
+        {
+            _system_.SendRecord(record);
+            _untold_.Remove(record);
+        }
         Complete();
         ReceiveAndProcessActions();
     }
@@ -756,10 +790,9 @@ public class RobotAPI : IDisposable
         {
             if (double.IsNegativeInfinity(target.Result) && target.Until == null) continue;
             // Looked up for each target, since the answer to the run's may have closed what the mandate held
-            var positions = FindPositions();
-            var own = positions.Where(position => MandateOf(position.SymbolName, position.Comment) == mandate).ToList();
-            if (own.Count == 0 && !_robot_.PendingOrders.Any(order => IsOrderFromRobot(order) && MandateOf(order.SymbolName, order.Comment) == mandate)) return;
-            var result = (target == _loss_ ? positions : own.AsEnumerable()).Sum(position => position.NetProfit);
+            var results = Results();
+            if (results.All(each => each.Mandate != mandate) && !_robot_.PendingOrders.Any(order => IsOrderFromRobot(order) && MandateOf(order.SymbolName, order.Comment) == mandate)) return;
+            var result = results.Where(each => target == _loss_ || each.Mandate == mandate).Sum(each => each.Result);
             if (result > target.Result && !(_robot_.Server.Time >= target.Until)) continue;
             Send(shared, new List<byte[]> { _system_.BuildUpdateLoss(mandate.Index) });
         }
@@ -1262,10 +1295,7 @@ public class RobotAPI : IDisposable
                 return;
             }
             if (!mandate.Hears(Stream.Trade)) return;
-            var trade = FindTrade(args.Position.Id);
-            UpdateID update_id = args.Position.TradeType == TradeType.Buy ? UpdateID.DecreasedBuyPositionVolume : UpdateID.DecreasedSellPositionVolume;
-            _trades_sent_++;
-            Emit(_system_.BuildUpdatePositionTrade(update_id, mandate.Index, mandate.Markets[0].Bar, args.Position, trade, _robot_.Account.Margin));
+            EmitTrade(args.Position.TradeType == TradeType.Buy ? UpdateID.DecreasedBuyPositionVolume : UpdateID.DecreasedSellPositionVolume, mandate, args.Position);
             return;
         }
         if (Moved(mandate.Product.Symbol, position_data.LastStopLoss, args.Position.StopLoss))
@@ -1298,10 +1328,20 @@ public class RobotAPI : IDisposable
         if (mandate == null) return;
         _positions_.Remove(args.Position.Id);
         if (!mandate.Hears(Stream.Trade)) return;
-        var trade = FindTrade(args.Position.Id);
-        UpdateID update_id = ResolvePositionCloseUpdateID(args.Position, args.Reason);
+        EmitTrade(ResolvePositionCloseUpdateID(args.Position, args.Reason), mandate, args.Position);
+    }
+
+    /// <summary>Relays a position that closed, whole or in part, with its trade. Its result counts as open until the record is sent, since it is in the platform's balance and not yet in Python's.</summary>
+    /// <param name="update_id">The update.</param>
+    /// <param name="mandate">The mandate.</param>
+    /// <param name="position">The position.</param>
+    private void EmitTrade(UpdateID update_id, Mandate mandate, Position position)
+    {
+        var trade = FindTrade(position.Id);
+        var record = _system_.BuildUpdatePositionTrade(update_id, mandate.Index, mandate.Markets[0].Bar, position, trade, _robot_.Account.Margin);
+        if (trade != null) _untold_[record] = (mandate, trade.NetProfit);
         _trades_sent_++;
-        Emit(_system_.BuildUpdatePositionTrade(update_id, mandate.Index, mandate.Markets[0].Bar, args.Position, trade, _robot_.Account.Margin));
+        Emit(record);
     }
 
     /// <summary>Updates a bar with a tick: the extremes and the close.</summary>

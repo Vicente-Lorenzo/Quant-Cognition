@@ -49,6 +49,7 @@ class _BrokerAPI_(BacktestingAPI):
         """
         self.Deals, self.History = [], {}
         self._volumes_, self._reference_, self._filling_, self._serials_ = {}, [None], [None], count(900001)
+        self._called_: list[str] = []
         super().__init__(**kwargs, **self._setup_)
 
     def _connect_(self) -> None:
@@ -58,6 +59,8 @@ class _BrokerAPI_(BacktestingAPI):
         for executor in self._executors_:
             executor.__class__ = _BrokerAPI_
             executor._pids_, executor._tids_, executor._oids_ = self._pids_, self._tids_, self._oids_
+        # The list is shared by all of them
+        self._called_[:] = [line.split("|")[0] for line in RealtimeAPI._roster_(self).split("\n")]
 
     def send_action(self, action) -> None:
         """Executes an action, remembering the reference an opening one carries, which the broker keeps in the comment.
@@ -87,13 +90,13 @@ class _BrokerAPI_(BacktestingAPI):
         return int(self._security_.Symbol)
 
     def _comment_(self, kind: str) -> str:
-        """Returns the comment the cBot gives a position or an order: its type and reference, and its mandate's name when that is not the product's.
+        """Returns the comment the cBot gives a position or an order: its type and reference, and its mandate's name when the handshake gave one.
 
         Args:
             kind: The position's type.
         """
-        mandate = self.mandates[self._mandate_]
-        return "|".join((kind, str(self._reference_[0]), *([mandate.Name] if mandate.Name != mandate.Ticker else [])))
+        name = self._called_[self._mandate_]
+        return "|".join((kind, str(self._reference_[0]), *([name] if name else [])))
 
     def _open_(self, position) -> None:
         """Keeps the deal and the order that opened a position or added to it.
@@ -779,6 +782,12 @@ def test_a_portfolio_recovers_mandate_by_mandate(monkeypatch, label):
     _agree_(system)
     assert system.Missed or system.Wanted[0] or system.Replayed, "Nothing happened while it was down"
     assert all(mandate.Book.BuyTrades or mandate.Book.SellTrades or mandate.Book.BuyPositions or mandate.Book.SellPositions for mandate in system.mandates), "A mandate never traded"
+
+def test_the_only_mandate_of_a_file_recovers_what_it_holds(monkeypatch):
+    """A mandate with a name of its own is found again after a restart, also when it is alone in the run."""
+    system = _crew_(monkeypatch, [("Fade EURUSD", "EURUSD", "H1", _script_("2 Buy 10000", "3 Buy 20000 Stop 300", "8 Close P1"))], None, (_at_(9, 5), _at_(9, 7)))
+    _agree_(system)
+    assert [trade.Volume for trade in system.book.BuyTrades] == [10000.0] and [position.Volume for position in system.book.BuyPositions] == [20000.0]
 
 def test_the_limits_of_a_mandate_outlive_a_crash(monkeypatch):
     """A mandate that reached its loss for the day before a crash opens nothing after it until the next day, and one at its cap of positions still is until it closes one."""
