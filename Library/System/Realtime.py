@@ -215,9 +215,10 @@ class RealtimeAPI(SystemAPI):
         """Reads the strategy's markets and refuses the mixes the cBot cannot feed.
 
         Raises:
-            ValueError: If a market runs on Renko, the run's timeframe is not the finest, a tick market has company, or a market does not nest in the finest.
+            ValueError: If the securities declare different markets, a market runs on Renko, the run's timeframe is not the finest, a tick market has company, or a market does not nest in the finest.
         """
         super()._declare_()
+        if any(markets != self._markets_ for markets, *_ in self._declared_): raise ValueError("Market Management: Refused · Every security of a live run declares the same markets")
         for name, timeframe in self._timeframes_.items():
             if timeframe.IsRenko: raise ValueError(f"Market {name}: Refused · Renko runs offline only for now")
         finest = min(self._timeframes_.values())

@@ -243,6 +243,28 @@ class BookAPI(DatapointAPI):
         if self._margin_track_ and self._margin_track_[-1][0] == stamp: self._margin_track_[-1] = mark
         else: self._margin_track_.append(mark)
 
+    def _added_(self) -> tuple[float, float, float]:
+        """
+        Adds up the last point of every joined book's curves, so a total's curves are the sum of theirs whatever has happened since.
+
+        Returns:
+            The total's equity, long and short points; a book without a point yet counts as it stands.
+        """
+        origin = self._initial_balance_ or 0.0
+        equity = longs = shorts = origin
+        for _, book in self._books_:
+            start = book._initial_balance_ or 0.0
+            last = book._equity_curve_.Last
+            if last is None:
+                equity += book._buy_realized_ + book._sell_realized_ + book.BuyUnrealizedPnL + book.SellUnrealizedPnL
+                longs += book._buy_realized_ + book.BuyUnrealizedPnL
+                shorts += book._sell_realized_ + book.SellUnrealizedPnL
+            else:
+                equity += last - start
+                longs += book._buy_equity_curve_.Last - start
+                shorts += book._sell_equity_curve_.Last - start
+        return equity, longs, shorts
+
     def _record_equity_(self, equity: float) -> None:
         """
         Records the equity and the two sides' equity at the current time on the curves, once a bar has set the time.
@@ -252,6 +274,10 @@ class BookAPI(DatapointAPI):
         """
         if self._total_ is None: self._gauge_margin_(equity)
         if self._equity_stamp_ is None: return
+        if self._books_:
+            for curve, value in zip((self._equity_curve_, self._buy_equity_curve_, self._sell_equity_curve_), self._added_()): curve.record(self._equity_stamp_, value)
+            self._record_margin_(self._equity_stamp_)
+            return
         origin = self._initial_balance_ or 0.0
         self._equity_curve_.record(self._equity_stamp_, equity)
         self._buy_equity_curve_.record(self._equity_stamp_, origin + self._buy_realized_ + self.BuyUnrealizedPnL)
@@ -266,6 +292,9 @@ class BookAPI(DatapointAPI):
         """
         Records the total's equity, curves and margin after a bar of a joined book.
 
+        The points are those of the books' own curves, since a mandate heard earlier may have ordered at this bar's end already. The margin of a
+        bar is the one the first book to close it finds, for the same reason.
+
         Args:
             timestamp: The bar's time; an earlier one than the last recorded counts as the last.
             total: The highest and lowest open P&L of the joined book over the bar, relative to its P&L at the close.
@@ -277,16 +306,15 @@ class BookAPI(DatapointAPI):
         self._track_equity_(equity)
         # Tick and Renko bars of several securities open at different moments, so one that closes later may have opened earlier
         if self._equity_stamp_ is not None: timestamp = max(timestamp, self._equity_stamp_)
+        if timestamp != self._equity_stamp_: self._record_margin_(timestamp)
         self._equity_stamp_ = timestamp
-        origin = self._initial_balance_ or 0.0
-        buy_close, sell_close = origin + self._buy_realized_ + self.BuyUnrealizedPnL, origin + self._sell_realized_ + self.SellUnrealizedPnL
-        self._equity_curve_.record(timestamp, equity)
+        close, buy_close, sell_close = self._added_()
+        self._equity_curve_.record(timestamp, close)
         self._buy_equity_curve_.record(timestamp, buy_close)
         self._sell_equity_curve_.record(timestamp, sell_close)
-        self._observe_(self._equity_curve_, equity + total[0], equity + total[1], equity, firsts[0])
+        self._observe_(self._equity_curve_, close + total[0], close + total[1], close, firsts[0])
         self._observe_(self._buy_equity_curve_, buy_close + buy[0], buy_close + buy[1], buy_close, firsts[1])
         self._observe_(self._sell_equity_curve_, sell_close + sell[0], sell_close + sell[1], sell_close, firsts[2])
-        self._record_margin_(timestamp)
         self._gauge_margin_(min(equity, equity + total[0], equity + total[1]))
 
     def _add_trade_(self, trade: TradeAPI) -> None:

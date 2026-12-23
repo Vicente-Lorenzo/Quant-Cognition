@@ -262,8 +262,8 @@ def test_the_system_holds_bar_proposals_until_every_active_mandate_has_closed_th
     system = object.__new__(BacktestingAPI)
     judged = []
     system._judge_ = lambda engine, actions, event: judged.append((list(actions), event)) or list(actions)
-    system._markets_, system._timeframes_ = MarketsAPI.declare(None, "H1"), {"Default": TimeframeAPI(UID="H1")}
-    system._proposed_, system._boundary_, system._released_, system._frontier_ = [], None, None, [None, None, None]
+    system.mandates = [SimpleNamespace(Timeframes={"Default": TimeframeAPI(UID="H1")})] * 3
+    system._proposed_, system._boundary_, system._released_, system._frontier_ = {}, {}, {}, [None, None, None]
     first, second, third, fourth = (datetime(2024, 1, 1, hour) for hour in (10, 11, 12, 13))
     def exchange(mandate: int, stamp: datetime, actions: list) -> list:
         """Runs one mandate's closed bar through the system review and returns the proposals the system releases.
@@ -296,8 +296,8 @@ def test_the_system_judges_at_once_the_proposals_of_bars_that_last_no_fixed_time
     system = object.__new__(BacktestingAPI)
     judged = []
     system._judge_ = lambda engine, actions, event: judged.append((mandate, event)) or list(actions)
-    system._markets_, system._timeframes_ = MarketsAPI.declare(None, timeframe), {"Default": TimeframeAPI(UID=timeframe)}
-    system._proposed_, system._boundary_, system._released_, system._frontier_ = [], None, None, [None, None]
+    system.mandates = [SimpleNamespace(Timeframes={"Default": TimeframeAPI(UID=timeframe)})] * 2
+    system._proposed_, system._boundary_, system._released_, system._frontier_ = {}, {}, {}, [None, None]
     for mandate, hour in ((0, 10), (0, 11), (1, 9), (0, 12)):
         system._closures_, system._event_ = [(mandate, datetime(2024, 1, 1, hour))], UpdateID.BarClosed
         assert [action.Name for action in system._review_(None, [SimpleNamespace(ActionID=ActionID.CloseBuyPosition, Name=hour)])] == [hour]

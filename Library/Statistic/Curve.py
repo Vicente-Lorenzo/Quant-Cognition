@@ -499,6 +499,11 @@ class CurveAPI:
         """The Sterling ratio on the annualized return."""
         return self._sterling_(self.Duration, True)
 
+    @property
+    def Last(self) -> Union[float, None]:
+        """The equity of the last point, or `None` before the first."""
+        return self._values_[-1] if self._values_ else None
+
     def record(self, stamp: datetime, value: float) -> None:
         """Adds a stamped equity value to the track.
 

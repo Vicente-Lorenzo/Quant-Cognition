@@ -6,9 +6,11 @@ are made of, and cuts the tape into the steps between them.
 from __future__ import annotations
 
 from collections.abc import Collection
+from typing import Union
 
 from Library.Database.Dataframe import np, pl
 from Library.Market.Tape import TapeAPI
+from Library.Utility.Typing import MISSING, Missing
 
 class ClockAPI:
     """The moments at which a bar of a run becomes known to be complete, in order and each once.
@@ -18,7 +20,7 @@ class ClockAPI:
     bar by timeframe, `Revealed` how many bars of each timeframe are known at each moment, and `Quiet` the timeframes that make none.
     """
 
-    def __init__(self, tape: TapeAPI, bars: dict[str, pl.DataFrame], start: int, quiet: Collection[str] = ()) -> None:
+    def __init__(self, tape: TapeAPI, bars: dict[str, pl.DataFrame], start: int, quiet: Collection[str] = (), first: Union[Collection[str], Missing] = MISSING) -> None:
         """Merges the moments, from the first at which a bar that opens at the start or later is known.
 
         Args:
@@ -26,6 +28,7 @@ class ClockAPI:
             bars: The bars of `TapeAPI.bars` by timeframe, the run's own first, whose bars name the steps.
             start: The run's start in epoch milliseconds.
             quiet: The timeframes that make no moment, because no machine waits for their bars.
+            first: The timeframes whose first bar begins the walk; every one that makes moments when missing.
         """
         never = np.iinfo(np.int64).max
         self.Quiet = frozenset(quiet)
@@ -37,10 +40,10 @@ class ClockAPI:
             moments[ended] = tape.Stamps[ticks[ended]]
             self.Known[timeframe] = moments
         heard = [timeframe for timeframe in bars if timeframe not in quiet]
-        opened = {timeframe: int(np.searchsorted(bars[timeframe]["Timestamp"].to_numpy(), start)) for timeframe in heard}
-        first = min((int(self.Known[timeframe][place]) for timeframe, place in opened.items() if place < self.Known[timeframe].size), default=never)
+        opened = {timeframe: int(np.searchsorted(bars[timeframe]["Timestamp"].to_numpy(), start)) for timeframe in heard if first is MISSING or timeframe in first}
+        begun = min((int(self.Known[timeframe][place]) for timeframe, place in opened.items() if place < self.Known[timeframe].size), default=never)
         merged = np.unique(np.concatenate([self.Known[timeframe] for timeframe in heard]))
-        self.Moments = merged[(merged >= first) & (merged < never)]
+        self.Moments = merged[(merged >= begun) & (merged < never)]
         self.Revealed = {timeframe: np.searchsorted(moments, self.Moments, side="right") for timeframe, moments in self.Known.items()}
         self._labels_ = self._label_(next(iter(bars)), next(iter(bars.values()))["Timestamp"].to_numpy(), never)
 

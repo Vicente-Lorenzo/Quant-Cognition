@@ -83,6 +83,14 @@ def test_an_unknown_market_name_is_still_an_attribute_error():
     with pytest.raises(AttributeError, match="no attribute or market 'Daily'"):
         system.market.Daily
 
+def test_securities_of_a_live_run_declare_the_same_markets():
+    """The Connector feeds every security of a live run the same markets, so a run whose securities declare others is refused."""
+    securities = [MagicMock(), MagicMock()]
+    for security, ticker in zip(securities, ("EURUSD", "USDJPY")): security.Ticker.UID = ticker
+    parameters = [Parameter({"MarketManagement": {"Signal": "H1", "Daily": timeframe}}, "test.yml") for timeframe in ("D1", "H4")]
+    system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=securities, timeframe=TimeframeAPI(UID="H1"), parameters=parameters, iid="12345", database="Quant")
+    with pytest.raises(ValueError, match="Every security of a live run declares the same markets"): system._declare_()
+
 @pytest.mark.parametrize("sections, refusal", [({"MarketManagement": {"Signal": [["EURUSD", "GBPUSD"], "H1"]}}, "Several securities"),
                                                ({"MarketManagement": {"Signal": "D1"}}, "must be the finest declared · D1"),
                                                ({"MarketManagement": {"Signal": "H1", "Daily": "D1"}, "TechnicalManagement": {"ATR": ["ATR", 14]}}, "every indicator nests under its market"),

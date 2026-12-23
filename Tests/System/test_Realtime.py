@@ -379,7 +379,7 @@ def test_the_market_prices_at_the_side_its_strategy_declares():
     system = _make_system_()
     system._assemble_()
     assert system.market.ClosePoints.Price is system.market.ClosePoints.Bid
-    system._strategy_ = type("_Mid_", (_Stub_,), {"Pricing": PriceMode.Mid})
+    system._mandate_strategies_ = (type("_Mid_", (_Stub_,), {"Pricing": PriceMode.Mid}),)
     system._assemble_()
     assert system.market.ClosePoints.Price is system.market.ClosePoints.Mid and system.market.Ticks.Price is system.market.Ticks.Mid
 

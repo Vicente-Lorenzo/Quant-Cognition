@@ -8,15 +8,16 @@ import pytest
 
 from Library.Book.Account import AccountAPI
 from Library.Book.Book import BookAPI
-from Library.Book.Position import PositionAPI
+from Library.Book.Position import PositionAPI, PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Database.Dataframe import np, pl
 from Library.Engine import MachineAPI
 from Library.Market.Price import Direction
 from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
-from Library.Protocol.Action import CloseBuyPositionActionAPI
+from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, OpenBuyPositionActionAPI
 from Library.Protocol.Update import UpdateID
+from Library.Strategy.Portfolio.Exposure import ExposureAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.Strategy.Rule.Test import TestStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
@@ -265,26 +266,43 @@ def test_tapes_read_together_equal_their_single_reads(quant):
         assert tape.Security == uid and tape.Bounds == single[uid].Bounds and tape.Stamps.size > 100_000
         for name in ("Stamps", "Asks", "Bids", "Volumes"): assert np.array_equal(getattr(tape, name), getattr(single[uid], name))
 
-def _scripted_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str = "Hedged", **settings) -> BacktestingAPI:
-    """Run one script per mandate over the first week of 2023 on an account in dollars.
+def _mixed_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str = "Hedged", until: str = "2023-01-06", **settings) -> BacktestingAPI:
+    """Run mandates that each have a strategy, a timeframe and parameters of their own from 2 January 2023, on an account in dollars.
 
     Args:
         quant: The securities and the timeframe.
-        mandates: The `(ticker, steps)` of each mandate, by its name.
+        mandates: The `(ticker, strategy, timeframe, parameters)` of each mandate, by its name.
         balance: The account's balance.
         kind: The account's type.
+        until: The last day.
         **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode.
 
     Returns:
         The finished engine.
     """
-    securities, timeframe = {security.Ticker.UID: security for security in quant[0]}, quant[1]
-    parameters = [Parameter({"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Netting" if kind == "Netted" else "Native"]}}, "Script.yml") for _, steps in mandates.values()]
-    system = BacktestingAPI(strategy=ScriptStrategyAPI, security=[securities[ticker] for ticker, _ in mandates.values()], timeframe=timeframe, resolution=MISSING, start="2023-01-02", stop="2023-01-06", names=list(mandates),
+    securities = {security.Ticker.UID: security for security in quant[0]}
+    tickers, strategies, timeframes, parameters = zip(*mandates.values())
+    system = BacktestingAPI(strategy=list(strategies), security=[securities[ticker] for ticker in tickers], timeframe=[TimeframeAPI(UID=uid) for uid in timeframes], resolution=MISSING, start="2023-01-02", stop=until, names=list(mandates),
                             account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING),
-                            report=False, export=False, parameters=parameters)
+                            report=False, export=False, parameters=[Parameter(each, "Mandate.yml") for each in parameters])
     with system: system.run()
     return system
+
+def _scripted_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str = "Hedged", **settings) -> BacktestingAPI:
+    """Run one hourly script per mandate over the first week of 2023.
+
+    Args:
+        quant: The securities and the timeframe.
+        mandates: The `(ticker, steps)` of each mandate, by its name.
+        balance: The opening balance.
+        kind: The account's type.
+        **settings: Further settings of `_mixed_`.
+
+    Returns:
+        The finished engine.
+    """
+    mode = ["Netting" if kind == "Netted" else "Native"]
+    return _mixed_(quant, {name: (ticker, ScriptStrategyAPI, "H1", {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": mode}}) for name, (ticker, steps) in mandates.items()}, balance, kind, **settings)
 
 FIRST = "2 Buy 10000 Stop 30 Target 60", "12 Sell 20000", "30 Close P2", "40 SellStop 10000 10 Stop 20 Target 40", "55 Buy 30000 Stop 10"
 SECOND = "2 Sell 20000 Stop 25", "12 Buy 10000 Target 15", "33 BuyLimit 20000 5 Stop 20", "55 Sell 10000 Stop 10 Trail"
@@ -350,7 +368,95 @@ def test_two_mandates_of_one_product_trade_like_one_that_holds_both(quant, seed)
     dealt = [sorted((str(each[0]), *each[1:]) for deals in _dealt_(system) for each in deals) for system in (apart, one)]
     held = [sorted((str(position.Direction), position.Volume, position.EntryTimestamp.DateTime, position.EntryPrice.Price, position.UsedMargin) for mandate in system.mandates for position in mandate.Book.BuyPositions + mandate.Book.SellPositions) for system in (apart, one)]
     assert dealt[0] == dealt[1] and held[0] == held[1]
+    worth = [[(point[0], round(point[1], 6)) for point in system.portfolio.Book._equity_curve_.Track] for system in (apart, one)]
+    assert worth[0] == worth[1]
     assert (apart.account.MarginUsed, apart.portfolio.Book._used_margin_peak_) == (one.account.MarginUsed, one.portfolio.Book._used_margin_peak_) and apart.account.Balance == pytest.approx(one.account.Balance, abs=1e-6)
+
+def _floor_(*, volume: float = 10_000.0) -> dict:
+    """Return four mandates of three strategies, two of them on one product, each on a timeframe of its own.
+
+    Args:
+        volume: The volume of each trade.
+    """
+    fixed = {"SizingMode": ["Volume"], "MaxVolume": [volume]}
+    test = {**TestStrategyAPI.defaults("Backtesting"), "PortfolioManagement": {"PositionMode": ["Native"]}}
+    test["MoneyManagement"] = {**(test.get("MoneyManagement") or {}), **fixed}
+    script = lambda *steps: {"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Native"]}}
+    return {"Trend EURUSD": ("EURUSD", TestStrategyAPI, "M30", test), "Trend USDJPY": ("USDJPY", TestStrategyAPI, "H4", test),
+            "Script EURUSD": ("EURUSD", ScriptStrategyAPI, "H1", script("3 Buy 10000 Stop 25 Target 40", "20 SellLimit 20000 15 Stop 30", "40 Buy 10000 Trail Stop 20", "70 Close P1")), "Script GBPUSD": ("GBPUSD", ScriptStrategyAPI, "D1", script("2 Sell 10000", "4 Buy 20000 Stop 60"))}
+
+def test_strategies_on_timeframes_of_their_own_equal_their_single_runs(quant):
+    """Three strategies on four timeframes and three products in one run trade exactly what each trades alone on its own timeframe."""
+    mandates = _floor_()
+    together = _mixed_(quant, mandates, until="2023-01-20")
+    alone = [deals for name, each in mandates.items() for deals in _dealt_(_mixed_(quant, {name: each}, until="2023-01-20"))]
+    assert together._timeframe_.UID == "M30" and [list(mandate.Timeframes.values())[0].UID for mandate in together.mandates] == ["M30", "H4", "H1", "D1"]
+    assert _dealt_(together) == alone and all(len(deals) >= 1 for deals in alone)
+
+def test_the_equity_curve_of_the_account_adds_up_to_the_cent(quant):
+    """At every bar of the run the account is worth its balance plus what each mandate has made by then, whichever was heard first and wherever each began."""
+    system = _mixed_(quant, _floor_(), until="2023-01-20")
+    account, *owned = [dict(book.EquityCurve.Track) for book in [system.portfolio.Book, *(mandate.Book for mandate in system.mandates)]]
+    assert len(account) > 600 and all(set(each) <= set(account) for each in owned)
+    latest = [100_000.0] * len(owned)
+    for stamp, value in account.items():
+        latest = [each.get(stamp, last) for each, last in zip(owned, latest)]
+        assert value - 100_000.0 == pytest.approx(sum(each - 100_000.0 for each in latest), abs=0.005)
+    assert value == pytest.approx(system.portfolio.Book.Equity, abs=0.005)
+
+def test_the_proposals_of_a_bar_wait_only_for_mandates_of_its_timeframe(quant):
+    """Under a portfolio the hourly mandates are judged together at their bar's end, and nobody waits for the daily one, whose bar ends much later."""
+    judged, mandates = [], _floor_()
+    mandates["Script USDJPY"] = ("USDJPY", *mandates["Script EURUSD"][1:])
+    asked = {name: (ticker, strategy, timeframe, {**parameters, "PortfolioManagement": {"PositionMode": ["Native"], "Portfolio": ["Exposure"]}}) for name, (ticker, strategy, timeframe, parameters) in mandates.items()}
+    review = ExposureAPI.review
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ExposureAPI, "review", lambda self, update: (judged.append({proposal.Mandate for proposal in update.Proposals}), review(self, update))[1])
+        together = _dealt_(_mixed_(quant, asked, until="2023-01-20"))
+    assert {"Script EURUSD", "Script USDJPY"} in judged and {"Script GBPUSD"} in judged
+    assert all(len({mandates[name][2] for name in names}) <= 1 for names in judged)
+    apart = _dealt_(_mixed_(quant, mandates, until="2023-01-20"))
+    # Those with a timeframe to themselves have nobody to wait for, so they trade as without a portfolio
+    assert [deals for name, deals in zip(mandates, together) if not name.startswith("Script") or name == "Script GBPUSD"] == [deals for name, deals in zip(mandates, apart) if not name.startswith("Script") or name == "Script GBPUSD"]
+
+@pytest.mark.parametrize("given, refusal", [({"strategy": [ScriptStrategyAPI]}, "2 securities but 1 strategies"), ({"timeframe": [TimeframeAPI(UID="H1")] * 3}, "2 securities but 3 timeframes"), ({"parameters": []}, "2 securities but 0 parameter sets")], ids=["strategies", "timeframes", "parameters"])
+def test_a_list_that_does_not_hold_one_for_each_mandate_is_refused(quant, given, refusal):
+    """A strategy, a timeframe or parameters given as a list hold one for each mandate; any other count is refused with both numbers.
+
+    Args:
+        given: The list, by its argument.
+        refusal: Text the error must match.
+    """
+    settings = {"strategy": ScriptStrategyAPI, "timeframe": quant[1], "parameters": Parameter({}, "Script.yml"), **given}
+    with pytest.raises(ValueError, match=f"Mandates: Refused · {refusal}"):
+        BacktestingAPI(security=quant[0][:2], resolution=MISSING, start="2023-01-02", stop="2023-01-06", account=("USD", 10_000.0, 30.0), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
+                       swap=(SwapType.Accurate, MISSING, MISSING), **settings)
+
+def test_an_order_for_a_mandate_that_has_not_begun_is_refused(quant):
+    """A mandate on daily bars begins after its first day, and an order placed on its behalf before that is denied instead of priced at nothing."""
+    denied = []
+    class Meddler(ScriptStrategyAPI):
+        """Script that orders for the daily mandate at its own first bar."""
+        def run(self, update):
+            """Order for the other mandate once.
+
+            Args:
+                update: The bar update.
+            """
+            super().run(update)
+            return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None, Mandate="Late")] if self._count_ == 1 else None
+    class Late(ScriptStrategyAPI):
+        """Script that notes what it is denied."""
+        def _log_denied_(self, update):
+            """Note the refusal.
+
+            Args:
+                update: The denied update.
+            """
+            denied.append((update.ActionID, update.Reason))
+    script = {"SignalManagement": {"Script": []}, "PortfolioManagement": {"PositionMode": ["Native"]}}
+    system = _mixed_(quant, {"Early": ("EURUSD", Meddler, "H1", script), "Late": ("GBPUSD", Late, "D1", script)})
+    assert denied == [(ActionID.OpenBuyPosition, "NotBegun")] and not any(_dealt_(system))
 
 def test_a_netted_account_refuses_a_product_traded_twice(quant):
     """A netted account holds one position per product, which cannot belong to two mandates, so the run is refused by name."""

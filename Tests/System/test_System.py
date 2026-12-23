@@ -125,7 +125,7 @@ def test_each_security_is_offset_and_admitted_under_its_own_position_mode():
     from Library.Protocol.Action import OpenSellPositionActionAPI
     from Library.System.Mandate import MandateAPI
     from Library.Utility.Parameter import Parameter
-    mandate = lambda index, ticker, mode, book: MandateAPI(Index=index, Name=ticker, Ticker=ticker, Security=None, Parameters=Parameter({"PortfolioManagement": {"PositionMode": [mode]}}, "."), Strategy=None, Markets={}, Indicators={}, Book=book)
+    mandate = lambda index, ticker, mode, book: MandateAPI(Index=index, Name=ticker, Ticker=ticker, Security=None, Parameters=Parameter({"PortfolioManagement": {"PositionMode": [mode]}}, "."), Strategy=None, Markets={}, Timeframes={}, Indicators={}, Book=book)
     mandates = [mandate(0, "EURUSD", "Native", _book_((1, Direction.Buy, 10000.0, 0))), mandate(1, "GBPUSD", "Hybrid", _book_((2, Direction.Buy, 10000.0, 0)))]
     system = SimpleNamespace(account=AccountAPI(AccountType=AccountType.Hedged), mandates=mandates, _several_=True, _mandate_parameters_=[each.Parameters for each in mandates], _log_=MagicMock())
     system._mandate_at_ = MethodType(SystemAPI._mandate_at_, system)

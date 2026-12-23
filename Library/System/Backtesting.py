@@ -104,9 +104,9 @@ class BacktestingAPI(SystemAPI):
     _quote_: Union[TickAPI, tuple[BarAPI, str], None]
 
     def __init__(self,
-                 strategy: type[StrategyAPI],
-                 security: SecurityAPI,
-                 timeframe: TimeframeAPI,
+                 strategy: Union[type[StrategyAPI], list],
+                 security: Union[SecurityAPI, list],
+                 timeframe: Union[TimeframeAPI, list],
                  resolution: Union[str, TimeframeAPI, Missing, None],
                  parameters: Parameter,
                  start: Union[str, date, datetime],
@@ -133,9 +133,9 @@ class BacktestingAPI(SystemAPI):
         """Reads the run's settings and starts empty.
 
         Args:
-            strategy: The strategy class.
-            security: The traded security, or the list of them for a run of several.
-            timeframe: The execution timeframe.
+            strategy: The strategy class, or one for each mandate.
+            security: The traded security, or the list of them for a run of several mandates.
+            timeframe: The timeframe, or one for each mandate; the run steps on the finest.
             resolution: The source of the walk: a timeframe, its UID, `Auto` (the default when missing) or a tick resolution.
             parameters: The resolved parameters.
             start: The first day.
@@ -287,8 +287,8 @@ class BacktestingAPI(SystemAPI):
                 self._resolution_ = TimeframeAPI(UID="T1" if self._auto_ else uid, db=self._db_)
             if self._resolution_ > self._timeframe_:
                 raise ValueError(f"Resolution {self._resolution_.UID}: Failed · Due to source coarser than execution timeframe {self._timeframe_.UID}")
-            waiting = [] if self._walks_ticks_() else self._waiting_(UpdateID.Tick)
-            if waiting: raise ValueError(f"Resolution {self._resolution_.UID}: Refused · {' · '.join(machine.Name for machine in waiting)} waits for every tick · Use Auto or T1")
+            waiting = [] if self._walks_ticks_() else [machine for mandate in self.mandates for machine in self._waiting_(UpdateID.Tick, mandate.Strategy)]
+            if waiting: raise ValueError(f"Resolution {self._resolution_.UID}: Refused · {self._listed_(machine.Name for machine in waiting)} waits for every tick · Use Auto or T1")
             if self._finer_() and self._resolution_.IsRenko: raise ValueError(f"Resolution {self._resolution_.UID}: Failed · Due to brick prices being levels nothing traded at")
             if self._account_digits_ is MISSING: self._account_digits_ = self._stored_digits_()
             self.account = self._build_account_()
@@ -377,6 +377,7 @@ class BacktestingAPI(SystemAPI):
         executor._tag_, executor._mandate_, executor._contract_snapshot_ = mandate.Index, mandate.Index, None
         executor._security_ = executor.security = mandate.Security
         executor.strategy, executor.markets, executor.indicators, executor.market, executor.indicator, executor.book = mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
+        executor._markets_, executor._timeframes_, executor._settling_, executor._deciding_ = self._declared_[mandate.Index]
         executor._ready_()
         return executor
 
@@ -473,30 +474,32 @@ class BacktestingAPI(SystemAPI):
         return None if contract.MinCommissionAsset in (self._account_asset_, ticker.BaseAsset, ticker.QuoteAsset) else contract.MinCommissionAsset
 
     def _clocks_(self) -> dict:
-        """Lists the timeframes of the run by UID, its own first and then those of its markets."""
-        return {timeframe.UID: timeframe for timeframe in (self._timeframe_, *self._timeframes_.values())}
+        """Lists the timeframes the mandate is walked on by UID: the run's first, then its own and those of its markets."""
+        return {timeframe.UID: timeframe for timeframe in (self._timeframe_, self._mandate_timeframes_[self._mandate_], *self._timeframes_.values())}
 
     def _quiet_(self) -> frozenset:
         """Finds the timeframes whose closed bars no machine waits for, which are read without making a moment of their own.
 
-        The run's own timeframe always makes its moments, and so does the first market's under a portfolio, which reviews by its bars.
+        The run's timeframe and the mandate's own always make their moments, and so does the first market's under a portfolio, which reviews by its bars.
 
         Returns:
             Their UIDs.
         """
-        others = {timeframe.UID for timeframe in self._timeframes_.values()} - {self._timeframe_.UID}
+        others = {timeframe.UID for timeframe in self._timeframes_.values()} - {self._timeframe_.UID, self._mandate_timeframes_[self._mandate_].UID}
         if not others: return frozenset()
         names = self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened)
         if self.portfolio is not None and self.portfolio.portfolio_management() is not None: names.add(self._markets_[0].Name)
         return frozenset(others - {self._timeframes_[name].UID for name in names})
 
-    def _waiting_(self, event: UpdateID) -> list[MachineAPI]:
-        """Lists the machines of the strategy and of the portfolio that wait for an event.
+    def _waiting_(self, event: UpdateID, strategy: Union[StrategyAPI, Missing] = MISSING) -> list[MachineAPI]:
+        """Lists the machines of a strategy and of the portfolio that wait for an event.
 
         Args:
             event: The event.
+            strategy: The strategy; the current mandate's when missing.
         """
-        machines = (self.strategy.signal_management(), self.strategy.risk_management(), self.portfolio.portfolio_management() if self.portfolio is not None else None)
+        strategy = self.strategy if strategy is MISSING else strategy
+        machines = (strategy.signal_management(), strategy.risk_management(), self.portfolio.portfolio_management() if self.portfolio is not None else None)
         return [machine for machine in machines if machine is not None and machine.wiring(event)]
 
     def _awaited_(self, event: UpdateID) -> set[str]:
@@ -685,7 +688,8 @@ class BacktestingAPI(SystemAPI):
             frames[name] = frame.filter(~tape.settled(frame, timeframe, self._start_))
         minimum = self._minimum_asset_(self._contract_)
         conversions = (self._source_(self._base_asset_, tape), self._source_(self._quote_asset_, tape), self._source_(minimum, tape) if minimum else None) if tape.Stamps.size else (None, None, None)
-        clock = ClockAPI(tape, frames, start, self._quiet_())
+        # A mandate begins at its own first bar, as it does alone, however fine the bars are that the run steps on
+        clock = ClockAPI(tape, frames, start, self._quiet_(), {self._mandate_timeframes_[self._mandate_].UID, *(timeframe.UID for timeframe in self._timeframes_.values())})
         tables = {name: BarsAPI.cut(tape, frame, self._security_, clocks[name], *conversions[:2]) for name, frame in frames.items()}
         known = {name: table.slice(0, clock.known(name)) for name, table in tables.items()}
         bars = {name: table.slice(clock.known(name)) for name, table in tables.items()}
@@ -739,7 +743,7 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The security, the window, the timeframes and the quiet ones, the resolution, the account asset and the bridge; everything the data depends on except the warmups.
         """
-        return self._security_.UID, self._start_, self._stop_, tuple(self._clocks_()), self._quiet_(), self._resolution_.UID, self._account_asset_, self._bridge_ or None
+        return self._security_.UID, self._start_, self._stop_, tuple(self._clocks_()), self._mandate_timeframes_[self._mandate_].UID, self._quiet_(), self._resolution_.UID, self._account_asset_, self._bridge_ or None
 
     def extract(self) -> DatasetAPI:
         """Returns the run's loaded dataset, to reuse it in another run."""
@@ -1364,6 +1368,7 @@ class BacktestingAPI(SystemAPI):
 
     def _free_(self) -> float:
         """Returns the account's free margin at the current tick, every security at its price of that instant."""
+        if self._tick_ is None: return self._settled_() - (self.account.MarginUsed or 0.0)
         return self._equity_at_(self._tick_, datetime_to_epoch(self._tick_.Timestamp.DateTime)) - (self.account.MarginUsed or 0.0)
 
     def _hold_(self, direction: Direction) -> None:
@@ -2409,10 +2414,12 @@ class BacktestingAPI(SystemAPI):
         """Executes an action of the strategy; one of a run of several goes to its mandate's engine.
 
         Args:
-            action: The action.
+            action: The action. One for a mandate that has not reached its first bar is denied, as it has no price yet.
         """
         if self._executors_ and action.ActionID not in (ActionID.Complete, ActionID.Init, ActionID.Execution, ActionID.Shutdown):
-            self._executor_of_(action).send_action(action)
+            executor = self._executor_of_(action)
+            if executor._tick_ is None: executor._deny_(action, "NotBegun")
+            else: executor.send_action(action)
             return
         match action.ActionID:
             case ActionID.Complete | ActionID.Init: pass

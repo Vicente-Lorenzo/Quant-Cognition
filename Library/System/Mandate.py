@@ -1,4 +1,4 @@
-"""One security of a run: `MandateAPI` bundles what a system holds per traded security."""
+"""One mandate of a run: `MandateAPI` bundles what a system holds for each strategy on a security."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,11 +18,11 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class MandateAPI:
-    """The parts of a run that belong to one traded security: its parameters, strategy, markets, indicators and book.
+    """The parts of a run that belong to one strategy on one security: its parameters, strategy, markets, indicators and book.
 
-    `Index` is the mandate's position in the run (mandate 0 is the chart's security) and `Name` what the run knows it by; the optional fields are the mandate's main
-    market and indicators, the technical, fundamental and sentimental ones, which a run fills in once built, and the last tick an
-    update brought.
+    `Index` is the mandate's position in the run (mandate 0 is the chart's security) and `Name` what the run knows it by. `Timeframes` holds each
+    market's by its name, the main market's first. The optional fields are the mandate's main market and indicators, the technical, fundamental and
+    sentimental ones, which a run fills in once built, and the last tick an update brought.
     """
 
     Index: int
@@ -32,6 +32,7 @@ class MandateAPI:
     Parameters: Parameter
     Strategy: StrategyAPI
     Markets: dict
+    Timeframes: dict
     Indicators: dict
     Book: BookAPI
     Market: Union[MarketAPI, None] = None

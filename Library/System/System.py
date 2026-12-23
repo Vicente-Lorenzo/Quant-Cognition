@@ -15,7 +15,7 @@ from enum import Enum
 from dataclasses import fields, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence, Union, TYPE_CHECKING
+from typing import Any, Iterable, Sequence, Union, TYPE_CHECKING
 
 from Library.Statistic.Composition import backtest, excursion
 from Library.Statistic.Label import ACCOUNT_LABEL, BENCHMARK_LABEL, STATISTICS_METRICS_LABEL
@@ -181,9 +181,9 @@ class SystemAPI(ServiceAPI, ABC):
     CONTRACT: str = "Contract.yml"
 
     def __init__(self,
-                 strategy: type[StrategyAPI],
+                 strategy: Union[type[StrategyAPI], Sequence[type[StrategyAPI]]],
                  security: Union[SecurityAPI, Sequence[SecurityAPI]],
-                 timeframe: TimeframeAPI,
+                 timeframe: Union[TimeframeAPI, Sequence[TimeframeAPI]],
                  parameters: Union[Parameter, Sequence[Parameter]],
                  risk_free: float = 0.0,
                  benchmark: Union[str, Sequence, None] = None,
@@ -198,9 +198,9 @@ class SystemAPI(ServiceAPI, ABC):
         """Reads the run's settings; nothing is built until the system connects.
 
         Args:
-            strategy: The strategy class.
-            security: The traded security, or the list of them for a run of several (mandate 0 is the first).
-            timeframe: The run's timeframe, the finest of its markets.
+            strategy: The strategy class, or one for each mandate.
+            security: The traded security, or the list of them for a run of several mandates (mandate 0 is the first).
+            timeframe: The timeframe, or one for each mandate; the run steps on the finest.
             parameters: The resolved parameters, or one set per security.
             risk_free: The annual risk-free rate the ratios use.
             benchmark: The benchmark securities, as `Provider:Ticker` in a list or in a text split on `,` or `;`; `None` asks for none.
@@ -231,23 +231,26 @@ class SystemAPI(ServiceAPI, ABC):
         self._risk_free_: float = risk_free
         self._benchmarking_: bool = benchmark is not None
         self._benchmark_: tuple = tuple(entry.strip() for entry in (benchmark.replace(";", ",").split(",") if isinstance(benchmark, str) else benchmark or ()) if entry and entry.strip())
-        self._strategy_: type[StrategyAPI] = strategy
         self._securities_: tuple = tuple(security) if isinstance(security, (list, tuple)) else (security,)
         self._several_: bool = len(self._securities_) > 1
-        self._mandate_parameters_: tuple = tuple(parameters) if isinstance(parameters, (list, tuple)) else (parameters,) * len(self._securities_)
-        if len(self._mandate_parameters_) != len(self._securities_): raise ValueError(f"Mandates: Refused · {len(self._securities_)} securities but {len(self._mandate_parameters_)} parameter sets")
+        self._mandate_parameters_: tuple = self._each_(parameters, "parameter sets")
+        self._mandate_strategies_: tuple = self._each_(strategy, "strategies")
+        self._mandate_timeframes_: tuple = self._each_(timeframe, "timeframes")
+        self._strategy_: type[StrategyAPI] = self._mandate_strategies_[0]
         self._names_: tuple = tuple(names) if names is not MISSING else tuple(self._ticker_(each) for each in self._securities_)
         twice = next((name for name in self._names_ if self._names_.count(name) > 1), None)
         if twice is not None: raise ValueError(f"Mandates: Refused · {twice} names two of them")
         self._security_: SecurityAPI = self._securities_[0]
-        self._timeframe_: TimeframeAPI = timeframe
+        # Every mandate is walked and marked on the finest timeframe of them all, so the account has one curve
+        self._timeframe_: TimeframeAPI = min(self._mandate_timeframes_) if self._several_ else self._mandate_timeframes_[0]
         self._parameters_: Parameter = self._mandate_parameters_[0]
         self._contract_snapshot_: Union[dict, None] = None
+        self._declared_: list = []
         self._markets_: tuple = ()
-        self._shutdown_: bool = False
         self._timeframes_: dict = {}
         self._settling_: dict = {}
         self._deciding_: dict = {}
+        self._shutdown_: bool = False
         self._traces_: dict = {}
 
         self.account: Union[AccountAPI, None] = None
@@ -266,9 +269,9 @@ class SystemAPI(ServiceAPI, ABC):
         self.strategy: Union[StrategyAPI, None] = None
         self.portfolio: Union[PortfolioAPI, None] = None
         self._reviewing_: bool = False
-        self._proposed_: list = []
-        self._boundary_: Union[datetime, None] = None
-        self._released_: Union[datetime, None] = None
+        self._proposed_: dict = {}
+        self._boundary_: dict = {}
+        self._released_: dict = {}
         self._frontier_: list = []
         self._closures_: list = []
         self._underway_: list = []
@@ -286,6 +289,20 @@ class SystemAPI(ServiceAPI, ABC):
 
         self._log_: LoggingAPI = LoggingAPI("System Management")
 
+    def _each_(self, values: Any, label: str) -> tuple:
+        """Gives every mandate its own of a setting: one value counts for all, a list holds one for each.
+
+        Args:
+            values: The value, or the list of them.
+            label: What they are, for the refusal.
+
+        Raises:
+            ValueError: If a list does not hold one for each security.
+        """
+        each = tuple(values) if isinstance(values, (list, tuple)) else (values,) * len(self._securities_)
+        if len(each) != len(self._securities_): raise ValueError(f"Mandates: Refused · {len(self._securities_)} securities but {len(each)} {label}")
+        return each
+
     def connected(self) -> bool:
         """Tells whether the system is connected."""
         return self._connected_
@@ -295,32 +312,48 @@ class SystemAPI(ServiceAPI, ABC):
         return not self._connected_
 
     def _declare_(self) -> None:
-        """Reads the strategy's markets and checks they can run together.
+        """Reads every mandate's markets and checks they can run together; mandate 0's are the run's own.
 
         Raises:
-            ValueError: If a market names several securities or one that the run does not trade, spans several timeframes or differs between mandates.
+            ValueError: If a market names several securities or one that the run does not trade, or spans several timeframes.
         """
-        self._markets_ = MarketsAPI.declare(self._parameters_.MarketManagement, self._timeframe_.UID)
-        ticker = self._security_.Ticker.UID if self._security_ is not None and self._security_.Ticker else None
-        for market in self._markets_:
+        self._declared_ = [self._markets_of_(security, timeframe, parameters) for security, timeframe, parameters in zip(self._securities_, self._mandate_timeframes_, self._mandate_parameters_ if self._several_ else (self._parameters_,))]
+        self._markets_, self._timeframes_, self._settling_, self._deciding_ = self._declared_[0]
+
+    def _markets_of_(self, security: SecurityAPI, timeframe: TimeframeAPI, parameters: Parameter) -> tuple:
+        """Reads the markets of one mandate.
+
+        Args:
+            security: The security it trades.
+            timeframe: Its timeframe, the one of a market that gives none.
+            parameters: Its parameters.
+
+        Returns:
+            Its markets, their timeframes by name, and the places by name in which bars of one instant are settled (finest first) and decided on (as declared).
+
+        Raises:
+            ValueError: If a market names several securities or one that the mandate does not trade, or spans several timeframes.
+        """
+        markets = MarketsAPI.declare(parameters.MarketManagement, timeframe.UID)
+        ticker = security.Ticker.UID if security is not None and security.Ticker else None
+        for market in markets:
             if len(market.Securities) > 1: raise ValueError(f"Market {market.Name}: Refused · Several securities in one strategy are not supported yet")
             if market.Securities and self._several_: raise ValueError(f"Market {market.Name}: Refused · Names {market.Securities[0]} in a run of several securities · a market follows the run's securities")
             if market.Securities and market.Securities[0] != ticker: raise ValueError(f"Market {market.Name}: Refused · Declares {market.Securities[0]} but the run trades {ticker}")
             if len(market.Timeframes) > 1: raise ValueError(f"Market {market.Name}: Refused · One market on several timeframes is not supported yet · declare one market per timeframe")
-        for parameters in self._mandate_parameters_[1:]:
-            if MarketsAPI.declare(parameters.MarketManagement, self._timeframe_.UID) != self._markets_: raise ValueError("Market Management: Refused · Every security of a run declares the same markets")
-        timeframes = {market.Name: TimeframeAPI(UID=market.Timeframes[0]) for market in self._markets_}
-        self._settling_ = {name: rank for rank, name in enumerate(sorted(timeframes, key=lambda name: timeframes[name]))}
-        self._deciding_ = {market.Name: rank for rank, market in enumerate(self._markets_)}
-        self._timeframes_ = timeframes
+        timeframes = {market.Name: TimeframeAPI(UID=market.Timeframes[0]) for market in markets}
+        settling = {name: rank for rank, name in enumerate(sorted(timeframes, key=lambda name: timeframes[name]))}
+        return markets, timeframes, settling, {market.Name: rank for rank, market in enumerate(markets)}
 
-    def _section_(self, parameter: Union[Parameter, None], name: str) -> Union[Parameter, None]:
+    @staticmethod
+    def _section_(parameter: Union[Parameter, None], names: list, name: str) -> Union[Parameter, None]:
         """Picks the part of an indicator section that belongs to one market.
 
         With several markets every indicator nests under its market's name; with one it may sit at the top level.
 
         Args:
             parameter: The indicator section, or `None`.
+            names: The names of the mandate's markets.
             name: The market's name.
 
         Returns:
@@ -329,7 +362,6 @@ class SystemAPI(ServiceAPI, ABC):
         Raises:
             ValueError: If the section is not nested under the names of the markets when there are several.
         """
-        names = [market.Name for market in self._markets_]
         if not parameter or not any(isinstance(value, dict) for value in parameter.values()):
             if parameter and len(names) > 1: raise ValueError(f"Indicator Management: Refused · With several markets every indicator nests under its market's name · Markets {' · '.join(names)}")
             return parameter
@@ -372,15 +404,17 @@ class SystemAPI(ServiceAPI, ABC):
             security: The security.
             parameters: The security's parameters.
         """
-        strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
-        strategy.Markets = {market.Name: market for market in self._markets_}
+        strategy = self._mandate_strategies_[index](money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
+        declared, timeframes = self._declared_[index][:2]
+        names = [market.Name for market in declared]
+        strategy.Markets = dict(zip(names, declared))
         if self._several_: strategy.tag(self._names_[index])
-        markets = {market.Name: MarketAPI(mode=self._strategy_.Pricing) for market in self._markets_}
-        indicators = {market.Name: IndicatorAPI(technical=self._section_(parameters.TechnicalManagement, market.Name), fundamental=self._section_(parameters.FundamentalManagement, market.Name), sentimental=self._section_(parameters.SentimentalManagement, market.Name)) for market in self._markets_}
+        markets = {name: MarketAPI(mode=strategy.Pricing) for name in names}
+        indicators = {name: IndicatorAPI(technical=self._section_(parameters.TechnicalManagement, names, name), fundamental=self._section_(parameters.FundamentalManagement, names, name), sentimental=self._section_(parameters.SentimentalManagement, names, name)) for name in names}
         book = BookAPI()
         book.RiskFree = self._risk_free_
-        first = self._markets_[0].Name
-        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
+        first = names[0]
+        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Timeframes=timeframes, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
 
     def _assemble_(self) -> None:
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
@@ -429,6 +463,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._mandate_ = index
         self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator
         self.technical, self.fundamental, self.sentimental, self.book = mandate.Technical, mandate.Fundamental, mandate.Sentimental, mandate.Book
+        self._markets_, self._timeframes_, self._settling_, self._deciding_ = self._declared_[index]
         if self._engine_ is not None: self._engine_.focus(index)
 
     def _disconnect_(self) -> None:
@@ -865,7 +900,8 @@ class SystemAPI(ServiceAPI, ABC):
         """
         equity, balance = self._curves_(book, trades)
         ticker = " · ".join(mandate.Name for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
-        title = f"{self.__class__.__name__} · {self._strategy_.__name__} · {ticker} {self._timeframe_.UID} · {start} → {stop}"
+        strategies, frames = self._listed_(each.__name__ for each in self._mandate_strategies_), self._listed_(each.UID for each in self._mandate_timeframes_)
+        title = f"{self.__class__.__name__} · {strategies} · {ticker} {frames} · {start} → {stop}"
         workspace = backtest(
             title=title,
             description=self._description_,
@@ -885,7 +921,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._result_(workspace)
         if not self._plotting_: return
         destination = self._destination_(self._plotting_, self.Plots)
-        naming = "Plot" if self._run_ is not None and self._plotting_ is True else f"{utc_now():{STAMP}} {ticker} {self._strategy_.__name__}"
+        naming = "Plot" if self._run_ is not None and self._plotting_ is True else f"{utc_now():{STAMP}} {ticker} {strategies}"
         path = workspace.render(destination, name=naming)
         self._log_.info(lambda: f"Plot Operation: Rendered · {path}")
 
@@ -1087,10 +1123,15 @@ class SystemAPI(ServiceAPI, ABC):
         if signals: series["Signals"] = pl.DataFrame(signals, schema={"Timestamp": pl.Datetime("us"), "Signal": pl.Float64, "Delta": pl.Float64, "Exposure": pl.Float64, "Order": pl.Float64}, orient="row")
         return series
 
+    @staticmethod
+    def _listed_(names: Iterable[str]) -> str:
+        """Joins what the mandates are called by, each name once."""
+        return " · ".join(dict.fromkeys(names))
+
     def _identity_(self) -> str:
-        """Names the run for logs and progress: its tickers and timeframe."""
+        """Names the run for logs and progress: its tickers and timeframes."""
         ticker = " · ".join(mandate.Name for mandate in self.mandates) if self._several_ else self._ticker_(self._security_)
-        frame = getattr(self._timeframe_, "UID", None)
+        frame = self._listed_(each.UID for each in self._mandate_timeframes_) if self._timeframe_ is not None else None
         return f"{ticker} {frame}" if frame else ticker
 
     def _delivered_(self) -> None:
@@ -1878,7 +1919,7 @@ class SystemAPI(ServiceAPI, ABC):
     def _review_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Passes the trading actions of a run with a portfolio machine through its review.
 
-        Actions proposed as bars close are held until every mandate has reached that bar, then reviewed together. Bars that last no fixed time
+        Actions proposed as bars close are held until every mandate of that timeframe has reached that bar, then reviewed together. Bars that last no fixed time
         never close together, so theirs are reviewed at once.
 
         Args:
@@ -1891,17 +1932,24 @@ class SystemAPI(ServiceAPI, ABC):
         reviewed = [action for action in actions if not self._trading_(action)]
         trading = [action for action in actions if self._trading_(action)]
         if not self._closures_: return reviewed + (self._judge_(engine, trading, self._event_) if trading else [])
-        if self._timeframes_[self._markets_[0].Name].Seconds is None: return reviewed + self._judge_(engine, trading, UpdateID.BarClosed)
+        clocks = [next(iter(each.Timeframes.values())) for each in self.mandates]
+        clock = clocks[self._closures_[0][0]]
+        if clock.Seconds is None: return reviewed + self._judge_(engine, trading, UpdateID.BarClosed)
+        proposed = self._proposed_.setdefault(clock.UID, [])
         for mandate, stamp in self._closures_:
-            if self._boundary_ is not None and stamp > self._boundary_:
-                reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
-                self._proposed_, self._released_ = [], self._boundary_
-            self._boundary_, self._frontier_[mandate] = stamp, stamp
-        self._proposed_ += trading
-        # The review waits until every mandate has closed the boundary bar, so the portfolio judges the mandates' proposals together
-        if all((closed is not None and closed >= self._boundary_) or (self._released_ is not None and (closed is None or closed < self._released_)) for closed in self._frontier_):
-            reviewed += self._judge_(engine, self._proposed_, UpdateID.BarClosed)
-            self._proposed_, self._released_, self._boundary_ = [], self._boundary_, None
+            boundary = self._boundary_.get(clock.UID)
+            if boundary is not None and stamp > boundary:
+                reviewed += self._judge_(engine, proposed, UpdateID.BarClosed)
+                proposed = self._proposed_[clock.UID] = []
+                self._released_[clock.UID] = boundary
+            self._boundary_[clock.UID] = self._frontier_[mandate] = stamp
+        proposed += trading
+        boundary, released = self._boundary_[clock.UID], self._released_.get(clock.UID)
+        # The review waits until every mandate of that timeframe has closed the boundary bar, so the portfolio judges their proposals together
+        peers = [closed for closed, each in zip(self._frontier_, clocks) if each.UID == clock.UID]
+        if all((closed is not None and closed >= boundary) or (released is not None and (closed is None or closed < released)) for closed in peers):
+            reviewed += self._judge_(engine, proposed, UpdateID.BarClosed)
+            self._proposed_[clock.UID], self._released_[clock.UID] = [], self._boundary_.pop(clock.UID)
         return reviewed
 
     @abstractmethod
@@ -2308,9 +2356,9 @@ class SystemAPI(ServiceAPI, ABC):
         return {
             "Mandates": [self._mandate_state_(mandate) for mandate in self.mandates],
             "Portfolio": portfolio.At.Name if portfolio is not None else None,
-            "Proposed": [action.record() for action in self._proposed_],
-            "Boundary": self._boundary_.isoformat() if self._boundary_ is not None else None,
-            "Released": self._released_.isoformat() if self._released_ is not None else None,
+            "Proposed": {clock: [action.record() for action in actions] for clock, actions in self._proposed_.items() if actions},
+            "Boundary": {clock: stamp.isoformat() for clock, stamp in self._boundary_.items()},
+            "Released": {clock: stamp.isoformat() for clock, stamp in self._released_.items()},
             "Frontier": [each.isoformat() if each is not None else None for each in self._frontier_]
         }
 
@@ -2328,9 +2376,9 @@ class SystemAPI(ServiceAPI, ABC):
             if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]])
         portfolio = self._engine_.Portfolio
         if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
-        self._proposed_ = [ActionAPI.parse(each) for each in state["Proposed"]]
-        self._boundary_ = self._moment_(state["Boundary"])
-        self._released_ = self._moment_(state["Released"])
+        self._proposed_ = {clock: [ActionAPI.parse(each) for each in actions] for clock, actions in (state["Proposed"] or {}).items()}
+        self._boundary_ = {clock: self._moment_(stamp) for clock, stamp in (state["Boundary"] or {}).items()}
+        self._released_ = {clock: self._moment_(stamp) for clock, stamp in (state["Released"] or {}).items()}
         self._frontier_ = [self._moment_(each) for each in state["Frontier"]]
 
     @staticmethod
@@ -2364,7 +2412,7 @@ class SystemAPI(ServiceAPI, ABC):
         state = self._saved_state_()
         for mandate in self.mandates:
             parameters, old = mandate.Parameters, mandate.Strategy
-            strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
+            strategy = type(old)(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
             strategy.Markets = old.Markets
             if self._several_: strategy.tag(mandate.Name)
             strategy.Recording, strategy.Signals = old.Recording, old.Signals
@@ -2407,7 +2455,7 @@ class SystemAPI(ServiceAPI, ABC):
             mandate.Strategy._long_bars_ = 0
             mandate.Strategy._short_bars_ = 0
         engine = self._dispatcher_(self.system_management())
-        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, [], None, None, [None] * len(self.mandates)
+        self._reviewing_, self._proposed_, self._boundary_, self._released_, self._frontier_ = engine.Portfolio is not None, {}, {}, {}, [None] * len(self.mandates)
         self._engine_ = engine
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
