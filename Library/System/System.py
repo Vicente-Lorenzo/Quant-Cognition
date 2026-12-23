@@ -193,7 +193,8 @@ class SystemAPI(ServiceAPI, ABC):
                  run: Union[str, Path, None] = None,
                  description: Union[str, None] = None,
                  revival: int = 0,
-                 limits: Union[dict, None] = None) -> None:
+                 limits: Union[dict, None] = None,
+                 names: Union[Sequence[str], Missing] = MISSING) -> None:
         """Reads the run's settings; nothing is built until the system connects.
 
         Args:
@@ -210,9 +211,10 @@ class SystemAPI(ServiceAPI, ABC):
             description: The run's description.
             revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
             limits: The hard limits given beside the parameters (`LimitAPI.collect`), which win over those of the `LimitManagement` section.
+            names: The name of each mandate, by which several may trade one security; without them each is named after its security.
 
         Raises:
-            ValueError: If the parameter sets are not one per security.
+            ValueError: If the parameter sets are not one per security, or two mandates have the same name.
         """
         super().__init__()
         self._connected_: bool = False
@@ -234,6 +236,9 @@ class SystemAPI(ServiceAPI, ABC):
         self._several_: bool = len(self._securities_) > 1
         self._mandate_parameters_: tuple = tuple(parameters) if isinstance(parameters, (list, tuple)) else (parameters,) * len(self._securities_)
         if len(self._mandate_parameters_) != len(self._securities_): raise ValueError(f"Mandates: Refused · {len(self._securities_)} securities but {len(self._mandate_parameters_)} parameter sets")
+        self._names_: tuple = tuple(names) if names is not MISSING else tuple(self._ticker_(each) for each in self._securities_)
+        twice = next((name for name in self._names_ if self._names_.count(name) > 1), None)
+        if twice is not None: raise ValueError(f"Mandates: Refused · {twice} names two of them")
         self._security_: SecurityAPI = self._securities_[0]
         self._timeframe_: TimeframeAPI = timeframe
         self._parameters_: Parameter = self._mandate_parameters_[0]
@@ -360,7 +365,7 @@ class SystemAPI(ServiceAPI, ABC):
         return CatalogAPI.portfolio(section)
 
     def _mandate_of_(self, index: int, security: SecurityAPI, parameters: Parameter) -> MandateAPI:
-        """Builds one security's mandate: its strategy, markets, indicators and book.
+        """Builds one mandate: its strategy, markets, indicators and book.
 
         Args:
             index: The mandate's position.
@@ -369,13 +374,13 @@ class SystemAPI(ServiceAPI, ABC):
         """
         strategy = self._strategy_(money_management=parameters.MoneyManagement, risk_management=parameters.RiskManagement, signal_management=parameters.SignalManagement, technical_management=parameters.TechnicalManagement, fundamental_management=parameters.FundamentalManagement, sentimental_management=parameters.SentimentalManagement, portfolio_management=parameters.PortfolioManagement, market_management=parameters.MarketManagement)
         strategy.Markets = {market.Name: market for market in self._markets_}
-        if self._several_: strategy.tag(self._ticker_(security))
+        if self._several_: strategy.tag(self._names_[index])
         markets = {market.Name: MarketAPI(mode=self._strategy_.Pricing) for market in self._markets_}
         indicators = {market.Name: IndicatorAPI(technical=self._section_(parameters.TechnicalManagement, market.Name), fundamental=self._section_(parameters.FundamentalManagement, market.Name), sentimental=self._section_(parameters.SentimentalManagement, market.Name)) for market in self._markets_}
         book = BookAPI()
         book.RiskFree = self._risk_free_
         first = self._markets_[0].Name
-        return MandateAPI(Index=index, Name=self._ticker_(security), Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
+        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first])
 
     def _assemble_(self) -> None:
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
@@ -1769,17 +1774,21 @@ class SystemAPI(ServiceAPI, ABC):
         return value if isinstance(value, PositionMode) else PositionMode[str(value)]
 
     def _admit_(self, account: AccountType) -> None:
-        """Refuses the run when a mandate's position mode does not accept the account's type.
+        """Refuses the run when a mandate's position mode does not accept the account's type, or a netted account would hold one position for two mandates.
 
         Args:
             account: The account's type.
 
         Raises:
-            ValueError: If a mode needs another account type.
+            ValueError: If a mode needs another account type, or several mandates of a netted account trade one security.
         """
         for parameters in (self._mandate_parameters_ if self._several_ else (self._parameters_,)):
             mode = self._position_mode_(parameters)
             if not mode.accepts(account): raise ValueError(f"Position Mode {mode.name}: Refused · Needs a {mode.account().name} account · Got {account.name}")
+        if account is not AccountType.Netted: return
+        for security in self._securities_:
+            traders = [name for name, each in zip(self._names_, self._securities_) if each.UID == security.UID]
+            if len(traders) > 1: raise ValueError(f"Mandates: Refused · A netted account holds one position of {self._ticker_(security)} · {' · '.join(traders)} trade it")
 
     def _offset_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Turns the opens marked `Net` into the closes they imply.

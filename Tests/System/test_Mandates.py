@@ -1,6 +1,7 @@
 """Tests for mandates, the per-security machines of one run: event routing in the dispatcher, the shared account book and the exports of multi-security backtests."""
 import re
 from datetime import datetime
+from random import Random
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,7 @@ from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Protocol.Action import CloseBuyPositionActionAPI
 from Library.Protocol.Update import UpdateID
+from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.Strategy.Rule.Test import TestStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Dispatcher import DispatcherAPI
@@ -262,3 +264,100 @@ def test_tapes_read_together_equal_their_single_reads(quant):
     for uid, tape in together.items():
         assert tape.Security == uid and tape.Bounds == single[uid].Bounds and tape.Stamps.size > 100_000
         for name in ("Stamps", "Asks", "Bids", "Volumes"): assert np.array_equal(getattr(tape, name), getattr(single[uid], name))
+
+def _scripted_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str = "Hedged", **settings) -> BacktestingAPI:
+    """Run one script per mandate over the first week of 2023 on an account in dollars.
+
+    Args:
+        quant: The securities and the timeframe.
+        mandates: The `(ticker, steps)` of each mandate, by its name.
+        balance: The account's balance.
+        kind: The account's type.
+        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode.
+
+    Returns:
+        The finished engine.
+    """
+    securities, timeframe = {security.Ticker.UID: security for security in quant[0]}, quant[1]
+    parameters = [Parameter({"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": ["Netting" if kind == "Netted" else "Native"]}}, "Script.yml") for _, steps in mandates.values()]
+    system = BacktestingAPI(strategy=ScriptStrategyAPI, security=[securities[ticker] for ticker, _ in mandates.values()], timeframe=timeframe, resolution=MISSING, start="2023-01-02", stop="2023-01-06", names=list(mandates),
+                            account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING),
+                            report=False, export=False, parameters=parameters)
+    with system: system.run()
+    return system
+
+FIRST = "2 Buy 10000 Stop 30 Target 60", "12 Sell 20000", "30 Close P2", "40 SellStop 10000 10 Stop 20 Target 40", "55 Buy 30000 Stop 10"
+SECOND = "2 Sell 20000 Stop 25", "12 Buy 10000 Target 15", "33 BuyLimit 20000 5 Stop 20", "55 Sell 10000 Stop 10 Trail"
+
+def test_two_mandates_that_never_meet_equal_their_single_runs(quant):
+    """Two strategies on one product with room to spare trade exactly what each trades alone, and each position belongs to the one that opened it."""
+    together = _scripted_(quant, {"First": ("EURUSD", FIRST), "Second": ("EURUSD", SECOND)})
+    alone = [_scripted_(quant, {name: ("EURUSD", steps)}) for name, steps in (("First", FIRST), ("Second", SECOND))]
+    assert [mandate.Name for mandate in together.mandates] == ["First", "Second"]
+    assert _dealt_(together) == [deals for system in alone for deals in _dealt_(system)] and all(len(deals) >= 2 for deals in _dealt_(together))
+    earned = [system.account.Balance - 100_000.0 for system in alone]
+    assert together.account.Balance == pytest.approx(100_000.0 + sum(earned), abs=1e-6)
+
+@pytest.mark.parametrize("mode, used", [("Max", 30_000.0), ("Net", 20_000.0), ("Sum", 40_000.0)])
+def test_opposite_mandates_share_their_margin(quant, mode, used):
+    """The margin of a product is worked out over every mandate that trades it, by the account's margin mode, and another product's adds to it."""
+    system = _scripted_(quant, {"Long": ("EURUSD", ("2 Buy 30000",)), "Short": ("EURUSD", ("3 Sell 10000",)), "Other": ("USDJPY", ("4 Buy 10000",))}, mode=mode)
+    long, short, other = (mandate.Book for mandate in system.mandates)
+    # The second mandate's order prices its own side only, so each side is worth what its last change made it
+    rates = [position.UsedMargin / position.Volume for position in (long.BuyPositions[0], short.SellPositions[0])]
+    sides = 30_000.0 * rates[0], 10_000.0 * rates[1]
+    expected = {"Max": max(sides), "Net": sides[0] - sides[1], "Sum": sum(sides)}[mode]
+    assert system.account.MarginUsed == pytest.approx(expected + other.BuyPositions[0].UsedMargin, abs=0.03) and expected == pytest.approx(used * rates[0], rel=0.01)
+
+def test_a_mandate_opens_against_another_without_free_margin(quant):
+    """An order that takes no more margin than the product already holds is afforded even when the other mandate holds all of it."""
+    held = {"Long": ("EURUSD", ("2 Buy 28000",)), "Short": ("EURUSD", ("3 Sell 28000",))}
+    assert [len(mandate.Book.closed()) + len(mandate.Book.BuyPositions) + len(mandate.Book.SellPositions) for mandate in _scripted_(quant, held, balance=1_010.0, mode="Max").mandates] == [1, 1]
+    assert [len(mandate.Book.closed()) + len(mandate.Book.BuyPositions) + len(mandate.Book.SellPositions) for mandate in _scripted_(quant, held, balance=1_010.0, mode="Sum").mandates] == [1, 0]
+
+def test_a_stop_out_closes_the_position_with_the_most_margin_whichever_mandate_holds_it(quant):
+    """The stop-out looks at the positions of every mandate of the account, and closes the largest first."""
+    system = _scripted_(quant, {"Small": ("EURUSD", ("2 Buy 2000",)), "Large": ("EURUSD", ("2 Buy 26000",))}, balance=1_010.0, stop=95.0)
+    small, large = (mandate.Book for mandate in system.mandates)
+    assert len(large.closed()) == 1 and not large.BuyPositions and len(small.BuyPositions) == 1 and not small.closed()
+
+def _pair_(seed: int) -> tuple[list, list, dict]:
+    """Draw two random scripts and an account too small for both.
+
+    Args:
+        seed: What decides them.
+
+    Returns:
+        The `(bar, step)` list of each script and the account's settings.
+    """
+    chance, scripts = Random(seed), []
+    for _ in range(2):
+        steps = []
+        for bar in sorted(chance.sample(range(2, 90), chance.randint(3, 8))):
+            side, volume, kind = chance.choice(("Buy", "Sell")), 1000 * chance.randint(3, 25), chance.random()
+            guard = "".join(f" {name} {chance.randint(5, 60)}" for name in ("Stop", "Target") if chance.random() < 0.6)
+            steps.append((bar, f"{side} {volume}{guard}" if kind < 0.6 else f"{side}{chance.choice(('Limit', 'Stop'))} {volume} {chance.randint(2, 25)}{guard}"))
+        scripts.append(steps)
+    return *scripts, {"balance": chance.choice((600.0, 900.0, 1500.0, 5000.0)), "stop": chance.choice((30.0, 50.0, 90.0)), "mode": chance.choice(("Max", "Net", "Sum"))}
+
+@pytest.mark.parametrize("seed", [11113, 11124, 11138, 12023, 12029, 12045, 12099, 13002, 13024, 13061, 14068, 14100, 1, 2, 3, 4])
+def test_two_mandates_of_one_product_trade_like_one_that_holds_both(quant, seed):
+    """On an account too small for both, two strategies on one product are filled, refused and stopped out exactly as one strategy with both scripts, at the same prices and margin."""
+    first, second, settings = _pair_(seed)
+    lines = lambda steps: tuple(f"{bar} {step}" for bar, step in steps)
+    apart = _scripted_(quant, {"First": ("EURUSD", lines(first)), "Second": ("EURUSD", lines(second))}, **settings)
+    one = _scripted_(quant, {"Both": ("EURUSD", lines(sorted([*first, *second], key=lambda pair: pair[0])))}, **settings)
+    dealt = [sorted((str(each[0]), *each[1:]) for deals in _dealt_(system) for each in deals) for system in (apart, one)]
+    held = [sorted((str(position.Direction), position.Volume, position.EntryTimestamp.DateTime, position.EntryPrice.Price, position.UsedMargin) for mandate in system.mandates for position in mandate.Book.BuyPositions + mandate.Book.SellPositions) for system in (apart, one)]
+    assert dealt[0] == dealt[1] and held[0] == held[1]
+    assert (apart.account.MarginUsed, apart.portfolio.Book._used_margin_peak_) == (one.account.MarginUsed, one.portfolio.Book._used_margin_peak_) and apart.account.Balance == pytest.approx(one.account.Balance, abs=1e-6)
+
+def test_a_netted_account_refuses_a_product_traded_twice(quant):
+    """A netted account holds one position per product, which cannot belong to two mandates, so the run is refused by name."""
+    with pytest.raises(ValueError, match="Mandates: Refused · A netted account holds one position of EURUSD · First · Second trade it"): _scripted_(quant, {"First": ("EURUSD", ()), "Second": ("EURUSD", ()), "Third": ("USDJPY", ())}, kind="Netted")
+
+def test_a_name_used_twice_is_refused(quant):
+    """Mandates are known by their name, so two of one name, or one security given twice without names, are refused."""
+    with pytest.raises(ValueError, match="Mandates: Refused · EURUSD names two of them"):
+        BacktestingAPI(strategy=ScriptStrategyAPI, security=[quant[0][0]] * 2, timeframe=quant[1], resolution=MISSING, start="2023-01-02", stop="2023-01-06", account=("USD", 10_000.0, 30.0), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
+                       swap=(SwapType.Accurate, MISSING, MISSING), parameters=Parameter({}, "Script.yml"))

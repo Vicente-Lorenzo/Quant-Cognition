@@ -6,10 +6,12 @@ import pytest
 
 from Library.Book.Account import MarginMode, StopOutMode
 from Library.Book.Trade import TradeAPI
+from Library.Database.Dataframe import np
 from Library.Market.Price import Direction
 from Library.Protocol.Action import ActionID, IncreaseBuyPositionVolumeActionAPI, DecreaseBuyPositionVolumeActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Universe.Contract import ContractAPI
+from Library.Universe.Security import SecurityAPI
 from Tests.System.test_Hedging import _hedging_, _open_
 from Tests.System.test_Netting import _Tick_
 
@@ -26,7 +28,7 @@ def _account_(engine, equity: float, asset: str = "EUR", mode: MarginMode = Marg
     Returns:
         The same engine.
     """
-    engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=equity))
+    engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=equity, UnrealizedPnL=0.0))
     engine.account.MarginMode = mode
     engine._account_asset_, engine._account_digits_ = asset, digits
     return engine
@@ -71,12 +73,12 @@ def test_an_open_beyond_the_free_margin_is_denied_as_no_money():
 
 def test_under_max_margin_an_opposite_position_up_to_the_larger_side_needs_no_free_margin():
     """Under max margin mode an opposite position up to the larger side adds no margin, while under sum mode it is denied."""
-    engine = _account_(_hedging_(), 1_000.0)
+    engine = _account_(_hedging_(), 1_010.0)
     _open_(engine, Direction.Buy, 100_000.0)
     assert engine.account.MarginUsed == 1_000.0
     _open_(engine, Direction.Sell, 60_000.0)
     assert len(engine._positions_) == 2 and not _denied_(engine) and engine.account.MarginUsed == 1_000.0
-    engine = _account_(_hedging_(), 1_000.0, mode=MarginMode.Sum)
+    engine = _account_(_hedging_(), 1_010.0, mode=MarginMode.Sum)
     _open_(engine, Direction.Buy, 100_000.0)
     _open_(engine, Direction.Sell, 60_000.0)
     assert len(engine._positions_) == 1 and _denied_(engine) == ["NoMoney"]
@@ -154,6 +156,8 @@ def test_a_stop_out_counts_the_other_mandates_at_their_own_latest_tick():
     engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
     engine.account = sibling.account
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
+    sibling._security_ = SimpleNamespace(UID=2)
+    engine._tick_at_, sibling._tick_at_ = lambda stamp: engine._tick_, lambda stamp: sibling._tick_
     _open_(sibling, Direction.Buy, 50_000.0, ask=1.06618, bid=1.06616)
     _open_(engine, Direction.Sell, 40_000.0, ask=1.06618, bid=1.06616)
     assert engine.account.MarginUsed == 900.0
@@ -161,6 +165,18 @@ def test_a_stop_out_counts_the_other_mandates_at_their_own_latest_tick():
     assert sibling._floating_(sibling._tick_) < -300.0
     alone = (1_000.0 + engine._floating_(engine._tick_)) / engine.account.MarginUsed * 100.0
     assert engine._level_at_(engine._tick_) == pytest.approx(alone + sibling._floating_(sibling._tick_) / engine.account.MarginUsed * 100.0)
+
+def test_free_margin_counts_every_mandate_at_its_price_of_that_instant():
+    """An order is afforded by the equity of its own instant: a loss another mandate has made since its last bar already leaves less room."""
+    engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
+    engine.account = sibling.account
+    engine._siblings_ = sibling._siblings_ = [engine, sibling]
+    sibling._security_ = SimpleNamespace(UID=2)
+    engine._tick_at_, sibling._tick_at_ = lambda stamp: engine._tick_, lambda stamp: sibling._tick_
+    _open_(sibling, Direction.Buy, 50_000.0, ask=1.06618, bid=1.06616)
+    assert engine._affordable_(Direction.Buy, 45_000.0)
+    sibling._tick_at_ = lambda stamp: _Tick_(1.0592, 1.0590, datetime(2024, 1, 2))
+    assert not engine._affordable_(Direction.Buy, 45_000.0) and engine._affordable_(Direction.Buy, 10_000.0)
 
 def test_the_side_that_changes_is_repriced_at_the_current_rate_and_the_other_side_keeps_its_price():
     """Under sum margin only the side that changes is repriced at the current rate, and the other side keeps its margin."""
@@ -235,15 +251,32 @@ def test_a_stop_out_closes_the_position_holding_most_margin_on_any_mandate():
     engine, sibling = _stop_out_(1_000.0), _stop_out_(1_000.0)
     engine.account = sibling.account
     engine._siblings_ = sibling._siblings_ = [engine, sibling]
+    sibling._security_ = SimpleNamespace(UID=2)
     engine._resend_ = sibling._resend_ = {}
     sibling._mandate_, caught = 1, []
-    sibling._catch_up_, sibling._tick_at_ = caught.append, lambda stamp: sibling._tick_
+    sibling._catch_up_, sibling._tick_at_ = lambda stamp, security: caught.append(stamp), lambda stamp: sibling._tick_
     big = _open_(sibling, Direction.Buy, 50_000.0, ask=1.06618, bid=1.06616)
     _open_(engine, Direction.Sell, 40_000.0, ask=1.06618, bid=1.06616)
     sibling._tick_ = _Tick_(1.0400, 1.0398, datetime(2024, 1, 2))
     list(engine._liquidate_(datetime(2024, 1, 2), 1.0700, 1.0699, 1.0700, 1.0699))
     assert _calls_(sibling) == [UpdateID.MarginCallBuyPosition] and big not in sibling._positions_ and len(engine._positions_) == 1
     assert caught == [engine._epoch_(datetime(2024, 1, 2))] and engine._resend_ == {1: caught[0]}
+
+@pytest.mark.parametrize("security, ask", [(1, 1.0702), (2, 1.0701)], ids=["same", "another"])
+def test_an_order_fills_at_the_quote_of_its_instant_only_on_the_security_being_handled(security, ask):
+    """While one security's tick is handled, a mandate on that security trades at that tick, and one on another security at its quote before the instant, as cTrader does.
+
+    Args:
+        security: The security whose tick is being handled.
+        ask: The ask the mandate then trades at.
+    """
+    engine, moment = _stop_out_(1_000.0), datetime(2024, 1, 2)
+    _open_(engine, Direction.Sell, 1_000.0, ask=1.0700, bid=1.0699)
+    stamp, engine._walked_, engine._cut_ = engine._epoch_(moment), None, lambda stamp: None
+    engine._effective_ask_bid_ = lambda ask, bid: (ask, bid)
+    engine._span_ = lambda bar: (np.array([stamp - 5, stamp, stamp + 5]), np.array([1.0701, 1.0702, 1.0703]), np.array([1.0700, 1.0701, 1.0702]))
+    engine._catch_up_(stamp, SecurityAPI(UID=security))
+    assert engine._tick_.Ask.Price == ask and engine._epoch_(engine._tick_.Timestamp.DateTime) == stamp
 
 def _alarmed_(levels: tuple):
     """Build a stop-out engine with margin-call levels armed and a sell position open.

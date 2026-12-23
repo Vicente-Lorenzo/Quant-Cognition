@@ -109,12 +109,13 @@ def test_a_triggered_order_the_account_cannot_afford_is_closed_without_a_fill_or
 @pytest.mark.parametrize("held, volume, affordable", [(None, 10_000.0, False), (Direction.Buy, 1_000.0, True), (Direction.Buy, 2_000.0, False), (Direction.Sell, 1_000.0, True), (Direction.Sell, 20_000.0, False)])
 def test_a_netted_fill_needs_margin_only_for_what_it_adds(held, volume, affordable):
     """Under netting a fill needs margin only for the volume it adds beyond what offsets the held position."""
-    engine = _book_(equity=60.0)
+    # What is held needs 50, and the spread it has already cost comes out of the rest
+    engine = _book_(equity=62.0)
     engine._netting_ = True
     if held is not None:
         engine.portfolio.Book.Equity = 1_000_000.0
         _net_(engine, held, 5_000.0)
-        engine.portfolio.Book.Equity = 60.0
+        engine.portfolio.Book.Equity = 62.0
     assert engine._affordable_(Direction.Buy, volume) is affordable
 def test_a_volume_outside_the_contract_is_denied_as_bad_volume_on_every_path():
     """An open, an order amendment and a position volume change outside the contract limits are each denied as `BadVolume` and change nothing."""

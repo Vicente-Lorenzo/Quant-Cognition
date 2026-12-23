@@ -128,7 +128,8 @@ class BacktestingAPI(SystemAPI):
                  history: Union[dict, Missing] = MISSING,
                  spans: Union[dict, Missing] = MISSING,
                  revival: int = 0,
-                 limits: Union[dict, None] = None) -> None:
+                 limits: Union[dict, None] = None,
+                 names: Union[list, Missing] = MISSING) -> None:
         """Reads the run's settings and starts empty.
 
         Args:
@@ -157,8 +158,9 @@ class BacktestingAPI(SystemAPI):
             spans: The shared execution bars by `(start, stop)`, as the parent published them.
             revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
             limits: The hard limits given beside the parameters, which win over those of the `LimitManagement` section.
+            names: The name of each mandate, by which several may trade one security; without them each is named after its security.
         """
-        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits)
+        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits, names=names)
         self._injected_: Union[DatasetAPI, None] = dataset
         self._readers_: int = max(1, readers)
         self._shelf_: dict = shelf if shelf is not MISSING else {}
@@ -1303,8 +1305,22 @@ class BacktestingAPI(SystemAPI):
         """
         return self._contract_.margin(volume, self._conversions_(tick)[0], self._account_leverage_)
 
+    def _partners_(self) -> list[BacktestingAPI]:
+        """Lists the engines of the mandates that trade this one's security, itself included: the broker holds one margin for all their positions."""
+        return [executor for executor in self._siblings_ or [self] if executor._security_.UID == self._security_.UID]
+
+    def _used_(self, without: Union[BacktestingAPI, None] = None) -> float:
+        """Sums the margin the account holds, that of each security once.
+
+        Args:
+            without: An engine whose security is left out.
+        """
+        held = {executor._security_.UID: executor._held_ for executor in self._siblings_ or [self]}
+        if without is not None: del held[without._security_.UID]
+        return sum(held.values())
+
     def _combined_(self, margins: list) -> float:
-        """Combines the margins of a symbol's positions by the account's margin mode.
+        """Combines the margins of a security's positions by the account's margin mode.
 
         Args:
             margins: The `(direction, margin)` of each position.
@@ -1320,7 +1336,7 @@ class BacktestingAPI(SystemAPI):
             case _: return buys + sells
 
     def _side_(self, direction: Direction, replaced: Union[PositionAPI, None] = None) -> list:
-        """Lists the margins of every position as they would stand after a change on one side.
+        """Lists the margins of every position in the security, whichever mandate holds it, as they would stand after a change on one side.
 
         Args:
             direction: The side being changed; its positions are priced again at the current tick.
@@ -1329,7 +1345,8 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The `(direction, margin)` pairs; the other side keeps the price it was last held at.
         """
-        return [(position.Direction, self._margin_(position.Volume, self._tick_) if position.Direction == direction else self._priced_.get(position.UID, 0.0)) for position in self._positions_.values() if position is not replaced]
+        return [(position.Direction, self._margin_(position.Volume, self._tick_) if position.Direction == direction else executor._priced_.get(position.UID, 0.0))
+                for executor in self._partners_() for position in executor._positions_.values() if position is not replaced]
 
     def _affords_(self, direction: Direction, margin: float, replaced: Union[PositionAPI, None] = None) -> bool:
         """Tells whether the free margin covers a new or larger position.
@@ -1343,28 +1360,35 @@ class BacktestingAPI(SystemAPI):
             `True` when the extra margin the account would hold does not exceed its free equity.
         """
         needed = self._combined_([*self._side_(direction, replaced), (direction, margin)]) - self._held_
-        return needed <= self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0) + EPSILON
+        return needed <= self._free_() + EPSILON
+
+    def _free_(self) -> float:
+        """Returns the account's free margin at the current tick, every security at its price of that instant."""
+        return self._equity_at_(self._tick_, datetime_to_epoch(self._tick_.Timestamp.DateTime)) - (self.account.MarginUsed or 0.0)
 
     def _hold_(self, direction: Direction) -> None:
-        """Prices the margin of one side's positions at the current tick and updates the account.
+        """Prices the margin of one side's positions at the current tick, whichever mandate holds them, and updates the account.
 
         The other side keeps its price. Each position shows its margin truncated and the account holds the unrounded sum
-        truncated once, summed over the mandates, as cTrader does.
+        truncated once, summed over the securities, as cTrader does.
 
         Args:
             direction: The side whose volume changed.
         """
-        for position in self._positions_.values():
-            if position.Direction != direction: continue
-            self._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
-            position.UsedMargin = truncate(self._priced_[position.UID], self._account_digits_)
+        partners = self._partners_()
+        for executor in partners:
+            for position in executor._positions_.values():
+                if position.Direction != direction: continue
+                executor._priced_[position.UID] = self._margin_(position.Volume, self._tick_)
+                position.UsedMargin = truncate(executor._priced_[position.UID], self._account_digits_)
         # What the equity allows the other mandates to skip was worked out with this side's old volume
         self._bound_ = None
         for sibling in self._siblings_:
             if sibling is not self and sibling._positions_: sibling._stale_ = True
-        self._held_ = self._combined_([(position.Direction, self._priced_.get(position.UID, 0.0)) for position in self._positions_.values()])
+        held = self._combined_([(position.Direction, executor._priced_.get(position.UID, 0.0)) for executor in partners for position in executor._positions_.values()])
+        for executor in partners: executor._held_ = held
         account = self.account
-        account.MarginUsed = truncate(sum(executor._held_ for executor in self._siblings_ or [self]), self._account_digits_)
+        account.MarginUsed = truncate(self._used_(), self._account_digits_)
         equity = self.portfolio.Book.Equity
         account.MarginFree = equity - account.MarginUsed
         account.MarginLevel = equity / account.MarginUsed * 100.0 if account.MarginUsed > EPSILON else None
@@ -1406,8 +1430,7 @@ class BacktestingAPI(SystemAPI):
             stamp: The instant at which the other mandates are priced; without one each counts at the last tick it walked.
         """
         others = [sibling for sibling in self._siblings_ if sibling is not self and sibling._positions_]
-        # A price of the same instant counts, whichever mandate's comes first
-        return self._booked_() + sum(sibling._floating_(sibling._tick_ if stamp is None else sibling._tick_at_(stamp + 1)) for sibling in others)
+        return self._booked_() + sum(sibling._floating_(sibling._tick_ if stamp is None else sibling._tick_at_(stamp)) for sibling in others)
 
     def _line_(self) -> tuple[float, float, float, float]:
         """Writes the net P&L of this mandate's positions as a line in its bid and ask, at the current conversion.
@@ -1497,8 +1520,9 @@ class BacktestingAPI(SystemAPI):
             equity: The equity before the close.
         """
         remaining = position.Volume - volume
-        margins = [(held.Direction, executor._margin_(remaining if held is position else held.Volume, executor._tick_) if held.Direction == position.Direction else executor._priced_.get(held.UID, 0.0)) for held in executor._positions_.values() if held is not position or remaining > EPSILON]
-        used = truncate(sum(other._held_ for other in self._siblings_ or [self] if other is not executor) + executor._combined_(margins), self._account_digits_)
+        margins = [(held.Direction, executor._margin_(remaining if held is position else held.Volume, executor._tick_) if held.Direction == position.Direction else partner._priced_.get(held.UID, 0.0))
+                   for partner in executor._partners_() for held in partner._positions_.values() if held is not position or remaining > EPSILON]
+        used = truncate(self._used_(without=executor) + executor._combined_(margins), self._account_digits_)
         return used <= EPSILON or (equity + executor._fee_(volume, executor._tick_)) / used * 100.0 > self._account_stop_out_ + EPSILON
 
     def _smart_volume_(self, executor: BacktestingAPI, position: PositionAPI, equity: float) -> float:
@@ -1567,7 +1591,7 @@ class BacktestingAPI(SystemAPI):
                 case _: chosen = [max(held, key=lambda pair: pair[0]._priced_.get(pair[1].UID, 0.0))]
             for executor, position in chosen:
                 if executor is not self:
-                    executor._catch_up_(self._epoch_(timestamp))
+                    executor._catch_up_(self._epoch_(timestamp), self._security_)
                     self._resend_[executor._mandate_] = self._epoch_(timestamp)
                 volume = self._smart_volume_(executor, position, equity) if self._stop_out_mode_ is StopOutMode.Smart else position.Volume
                 self._log_.debug(lambda level=level, position=position, volume=volume: f"Margin Operation: Stopped Out ({self._stop_out_mode_.name} · Position {position.UID} · Volume {volume:g} of {position.Volume:g} · Margin {position.UsedMargin}) · Level {level:.2f}%")
@@ -1658,7 +1682,7 @@ class BacktestingAPI(SystemAPI):
         self._tick_ = tick
         for executor in executors:
             if executor is self or not (executor._positions_ or executor._orders_): continue
-            executor._catch_up_(stamp)
+            executor._catch_up_(stamp, self._security_)
             self._resend_[executor._mandate_] = stamp
         # The waiting orders go first, so none fills while the positions close
         for executor, order in [(executor, order) for executor in executors for order in executor._orders_.values()]:
@@ -1713,7 +1737,7 @@ class BacktestingAPI(SystemAPI):
             action: The refused action.
             reason: Why, such as `NoMoney` or `BadVolume`.
         """
-        self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0):.2f}")
+        self._log_.debug(lambda: f"Execution Operation: Denied ({action.ActionID.name} · {reason}) · Free {self._free_():.2f}")
         self._enqueue_(UpdateID.Denied, action.ActionID, reason)
 
     def _now_(self) -> datetime:
@@ -2351,7 +2375,7 @@ class BacktestingAPI(SystemAPI):
             self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
             return
         if not self._affordable_(order.Direction, order.Volume):
-            self._log_.debug(lambda: f"Margin Operation: Refused (Order {order.UID} · NoMoney) · Free {self.portfolio.Book.Equity - (self.account.MarginUsed or 0.0):.2f}")
+            self._log_.debug(lambda: f"Margin Operation: Refused (Order {order.UID} · NoMoney) · Free {self._free_():.2f}")
             order.OrderStatus, order.LastUpdateTimestamp = OrderStatus.Rejected, stamp
             self._enqueue_(self._order_update_("Closed", order), self._bar_, order)
             return
@@ -2375,8 +2399,9 @@ class BacktestingAPI(SystemAPI):
         if not self._executors_: return self
         executor = self._executors_[self._mandate_at_(action).Index]
         if executor._mandate_ != self._running_:
-            now = datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime)
-            executor._catch_up_(now)
+            running = self._executors_[self._running_]
+            now = datetime_to_epoch(running._tick_.Timestamp.DateTime)
+            executor._catch_up_(now, running._security_)
             self._resend_[executor._mandate_] = now
         return executor
 
@@ -2936,29 +2961,31 @@ class BacktestingAPI(SystemAPI):
         self._walking_ = False
         return (yield close)
 
-    def _tick_at_(self, stamp: int) -> TickAPI:
+    def _tick_at_(self, stamp: int, heard: bool = True) -> TickAPI:
         """Returns the quote in force at an instant of the walked bar, stamped at that instant.
 
         Args:
             stamp: The instant.
+            heard: Whether a quote of that very instant counts.
 
         Returns:
-            The last quote before the instant, or the mandate's current tick when none came since.
+            The last quote by then, or the mandate's current tick when none came since.
         """
         stamps, asks, bids = self._span_(self._walked_)
-        index = int(np.searchsorted(stamps, stamp, side="left")) - 1
+        index = int(np.searchsorted(stamps, stamp, side="right" if heard else "left")) - 1
         if index < 0 or stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime): return self._tick_
         raw_ask, raw_bid = float(asks[index]), float(bids[index])
         ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
         return self._synth_tick_(stamp, ask, bid, raw_ask, raw_bid)
 
-    def _catch_up_(self, stamp: int) -> None:
+    def _catch_up_(self, stamp: int, security: SecurityAPI) -> None:
         """Brings the mandate's tick and book to an instant that another mandate has reached.
 
         Args:
             stamp: The instant.
+            security: The security whose tick is being handled. As in cTrader, an order for another one fills at the quote before that instant.
         """
-        tick = self._tick_at_(stamp)
+        tick = self._tick_at_(stamp, security.UID == self._security_.UID)
         if tick is self._tick_: return
         self._tick_ = tick
         self._cut_(stamp)
