@@ -20,7 +20,7 @@ from typing import Any, Iterable, Sequence, Union, TYPE_CHECKING
 
 from Library.Statistic.Composition import backtest, excursion
 from Library.Statistic.Label import ACCOUNT_LABEL, BENCHMARK_LABEL, STATISTICS_METRICS_LABEL
-from Library.Database.Dataframe import DataframeAPI, pl
+from Library.Database.Dataframe import DataframeAPI, np, pl
 from Library.Indicator.Fundamental.Calendar import CalendarAPI
 from Library.Indicator.Indicator import IndicatorAPI
 from Library.Logging import LoggingAPI, VerboseLevel
@@ -139,6 +139,7 @@ from Library.System.Limit import LimitAPI, StandingAPI, AdditionAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.Outlook import OutlookAPI, UnderwayAPI
 from Library.System.Record import RecordAPI
+from Library.System.Risk import RiskAPI
 from Library.System.View import ViewAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
@@ -2553,6 +2554,27 @@ class SystemAPI(ServiceAPI, ABC):
             weeks = " to ".join(dict.fromkeys((self._unknown_[0], self._unknown_[-1])))
             self._log_.warning(lambda: f"Limit News: Unknown · Nothing Opens In {len(self._unknown_)} Weeks Without A Calendar · {weeks}")
 
+    def _daily_bids_(self, ticker: str, edges: list[int]) -> np.ndarray:
+        """Reads the last bid of each of some spans of a product the run trades.
+
+        Args:
+            ticker: The product.
+            edges: Where each span starts and, last, where the last one ends, in epoch milliseconds.
+        """
+        return TapeAPI.finals(self._db_, next(mandate.Security.UID for mandate in self.mandates if mandate.Ticker == ticker), edges)
+
+    def _gauge_(self) -> None:
+        """Gives the portfolio its risk measures, at the confidence and over the days of the limit when there is one.
+
+        Raises:
+            ValueError: If the value at risk is limited and a product has too few days to measure it, so that every order would be refused.
+        """
+        limit = self._limit_.VaR
+        self._view_.Risk = risk = RiskAPI(self._view_, self._daily_bids_, self._now_, self._extent_, *(limit[1:] if limit is not None else ()))
+        for ticker in dict.fromkeys(mandate.Ticker for mandate in self.mandates) if limit is not None else ():
+            known = risk.known(ticker, risk.Days)
+            if known < risk.Days: raise ValueError(f"Limit VaR: Refused · {ticker} has {known} of the {risk.Days} days before {self._now_():%Y-%m-%d}")
+
     def _overrun_(self, action: ActionAPI, opening: bool) -> Union[str, None]:
         """Checks an action that raises exposure against its mandate's own limits, over what that mandate holds and awaits.
 
@@ -2587,6 +2609,7 @@ class SystemAPI(ServiceAPI, ABC):
         """
         book = self.portfolio.Book
         standing = StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders), Equity=equity)
+        if self._limit_.VaR is not None: standing.Values, standing.Assess = self._view_.Risk.values(), self._view_.Risk.assess
         for order in self._underway_: standing.grow(order.Addition, order.Opening)
         if not self._limit_.Measuring: return standing
         standing.Margin += self.account.MarginUsed or 0.0
@@ -2630,8 +2653,9 @@ class SystemAPI(ServiceAPI, ABC):
         # A position turned around may end smaller than it was, which frees nothing: what an action gives back counts once it is told
         added = max(abs(after) - before, 0.0)
         margin = self._view_.margin(mandate.Name, added, self._taken_(mandate, action.Direction))
+        change = abs(after - before) if action.Direction is Direction.Buy else -abs(after - before)
         return AdditionAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Volume=added, Exposure=self._view_.value(mandate.Name, added), Margin=margin, Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
-                         Age=(now - quote.Timestamp.DateTime).total_seconds())
+                         Age=(now - quote.Timestamp.DateTime).total_seconds(), Ticker=mandate.Ticker, Value=self._view_.value(mandate.Name, change), Waits="Order" in action.ActionID.name)
 
     @staticmethod
     def _confirms_(update_id: UpdateID, action_id: ActionID) -> bool:
@@ -3079,6 +3103,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._limit_, self._underway_, self._denied_ = LimitAPI(self._limits_), [], ()
         self._halting_, self._withdrawing_, self._aimed_, self._unknown_ = True, {}, {}, []
         if self._limit_.News is not None: self._look_ahead_()
+        self._gauge_()
         # A mandate's day begins when the account's does, and its losses count from the same balance
         shared = {key: self._limits_[key] for key in ("Zone", "StartBalance") if key in self._limits_}
         for mandate, own in zip(self.mandates, self._mandate_limits_): mandate.Limit = LimitAPI({**shared, **own})

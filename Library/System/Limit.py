@@ -9,20 +9,21 @@ from argparse import ArgumentParser, Namespace
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Any, Union
+from typing import Any, Callable, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from Library.Book.Account import AccountType
 from Library.System.News import NewsAPI
 from Library.Utility.Math import EPSILON
 from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING, Missing
 
 @dataclass(slots=True)
 class AdditionAPI:
     """What one action adds to the account, and the quote it was decided on.
 
     `Volume` is in units and `Assets` are the two currencies its `Exposure` counts against; `Exposure` and `Margin` are in the account's
-    currency, `Spread` in pips and `Age` in seconds.
+    currency, `Spread` in pips and `Age` in seconds. `Value` is what it adds of the product `Ticker`, a sale below zero, and `Waits` tells an order that may never fill.
     """
 
     Assets: tuple = ()
@@ -31,18 +32,45 @@ class AdditionAPI:
     Margin: float = 0.0
     Spread: float = 0.0
     Age: float = 0.0
+    Ticker: str = ""
+    Value: float = 0.0
+    Waits: bool = False
 
 @dataclass(slots=True)
 class StandingAPI:
     """What the account holds at one moment, as the limits count it: waiting orders count as if they had filled.
 
-    `Exposure` is each currency's, longs and shorts added.
+    `Exposure` is each currency's, longs and shorts added. `Values` is what is held of each product and `Assess` measures it (`RiskAPI.values`, `RiskAPI.assess`),
+    both given only when the value at risk is limited.
     """
 
     Positions: int = 0
     Equity: float = 0.0
     Margin: float = 0.0
     Exposure: dict = field(default_factory=dict)
+    Values: dict = field(default_factory=dict)
+    Assess: Union[Callable, Missing] = MISSING
+
+    def _joined_(self, addition: AdditionAPI, waits: bool) -> dict:
+        """Returns what is held of each product with what an action adds.
+
+        Args:
+            addition: What the action adds.
+            waits: Whether it counts only on the days it would lose, since it may not fill.
+        """
+        held, buying, selling = self.Values.get(addition.Ticker, (0.0, 0.0, 0.0))
+        if not waits: held += addition.Value
+        elif addition.Value > 0.0: buying += addition.Value
+        else: selling -= addition.Value
+        return {**self.Values, addition.Ticker: (held, buying, selling)}
+
+    def risk(self, addition: Union[AdditionAPI, None] = None) -> float:
+        """Returns the value at risk of what is held, with what an action adds when one is given.
+
+        Args:
+            addition: What the action adds.
+        """
+        return self.Assess(self.Values if addition is None else self._joined_(addition, addition.Waits))[0]
 
     def grow(self, addition: Union[AdditionAPI, None], opening: bool) -> None:
         """Counts an action let through at once, so those sent together cannot pass a limit together.
@@ -54,6 +82,7 @@ class StandingAPI:
         if opening: self.Positions += 1
         if addition is None: return
         self.Margin += addition.Margin
+        if self.Assess is not MISSING: self.Values = self._joined_(addition, True)
         for asset in addition.Assets: self.Exposure[asset] = self.Exposure.get(asset, 0.0) + addition.Exposure
 
 class LimitAPI:
@@ -65,6 +94,7 @@ class LimitAPI:
 
     - `Volume`: the largest volume of one order. `Positions`: the most open positions and waiting orders.
     - `Exposure`: the most one currency may hold, longs and shorts added, and `Margin`: the most margin used, waiting orders included; both a percent of the equity.
+    - `VaR`: the most the account may lose in a day, a percent of the equity, at a confidence and over a number of days (`RiskAPI`). Above it only what lowers it goes; the account's only.
     - `Spread` in pips and `Age` in seconds: the widest and the oldest quote an order may be decided on, the last one the run has seen, and leave on, which the broker side checks.
     - `Requests`: the most a minute may hold. Changes stop too; exits count but always go.
     - `RoundsPerInstant`: how often what was answered may be answered again within one instant, orders and messages alike; the account's only, and kept by `SystemAPI._decide_`.
@@ -93,11 +123,12 @@ class LimitAPI:
         self._requests_: Union[int, None] = limits.get("Requests")
         self._rounds_: Union[int, None] = limits.get("RoundsPerInstant")
         self.News: Union[NewsAPI, None] = NewsAPI(limits["News"]) if limits.get("News") else None
+        self.VaR: Union[list, None] = limits.get("VaR")
         self._sent_: deque = deque()
         self._given_: Union[float, None] = limits.get("StartBalance")
         self._start_: Union[float, None] = self._given_
         self._zone_ = ZoneInfo(limits.get("Zone") or "UTC")
-        self._measuring_: bool = any(limit is not None for limit in (self._exposure_, self._margin_, self._spread_, self._age_))
+        self._measuring_: bool = any(limit is not None for limit in (self._exposure_, self._margin_, self.VaR, self._spread_, self._age_))
         self._active_: bool = self._measuring_ or self.News is not None or any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_, self._requests_))
         self._day_: Union[date, None] = None
         self._opening_: Union[float, None] = None
@@ -199,6 +230,25 @@ class LimitAPI:
         if not 0.0 <= number < math.inf or (kind is int and not number.is_integer()): raise ValueError(f"Limit {key}: Refused · {value} is not a {'whole ' if kind is int else ''}number of zero or more")
         return kind(number)
 
+    @classmethod
+    def _tail_(cls, value: Any) -> list:
+        """Reads the limit on the value at risk.
+
+        Args:
+            value: The percent of the equity, alone or followed by the confidence in percent (95) and by the days it is measured over (250).
+
+        Returns:
+            The three.
+
+        Raises:
+            ValueError: If one of them is no number it can be.
+        """
+        given = value if isinstance(value, (list, tuple)) else (value,)
+        percent, confidence, days = (*map(cls._number_, given[:3]), *(95.0, 250.0)[max(len(given) - 1, 0):])
+        if len(given) > 3 or not (0.0 <= percent < math.inf and 0.0 < confidence < 100.0 and 2.0 <= days < math.inf and days.is_integer()):
+            raise ValueError(f"Limit VaR: Refused · {' '.join(map(str, given))} is not a percent of the equity, a confidence between 0 and 100 and two days or more")
+        return [percent, confidence, int(days)]
+
     @staticmethod
     def _entries_() -> tuple:
         """Lists every setting as its key in the parameter file, its flag and its type; a `list` is one of several words (`_listed_`)."""
@@ -206,6 +256,7 @@ class LimitAPI:
                 ("Positions", "--max-positions", int),
                 ("Exposure", "--max-exposure", float),
                 ("Margin", "--max-margin", float),
+                ("VaR", "--max-var", list),
                 ("Spread", "--max-spread", float),
                 ("Age", "--max-age", float),
                 ("Requests", "--max-requests", int),
@@ -229,6 +280,7 @@ class LimitAPI:
         """
         match key:
             case "News": return NewsAPI.read(value)
+            case "VaR": return cls._tail_(value)
             case _:
                 percent, closes = cls._loss_(key, value)
                 return [percent, "Close"] if closes else percent
@@ -250,7 +302,7 @@ class LimitAPI:
 
         Args:
             settings: The parsed flags, any of which may be absent.
-            section: The `LimitManagement` section of the parameter file, each value alone or as a list's first element; the list of a loss limit may add `Close`, and `News` is a list of its own.
+            section: The `LimitManagement` section of the parameter file, each value alone or as a list's first element; the list of a loss limit may add `Close`, and `News` and `VaR` are lists of their own.
 
         Returns:
             The limits given, keyed as the constructor reads them; a flag wins over the file.
@@ -492,4 +544,8 @@ class LimitAPI:
         if self._margin_ is not None:
             share = self._share_(standing.Margin + addition.Margin, standing.Equity)
             if not share <= self._margin_ + 1e-9: return f"Margin {share:.4g}% above {self._margin_:g}%"
+        if self.VaR is not None:
+            risk = standing.risk(addition)
+            share = self._share_(risk, standing.Equity)
+            if not (share <= self.VaR[0] + 1e-9 or risk <= standing.risk()): return f"VaR {share:.4g}% above {self.VaR[0]:g}%"
         return None

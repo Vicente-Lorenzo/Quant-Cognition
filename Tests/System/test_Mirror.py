@@ -230,6 +230,7 @@ SCENARIOS = {
     "limit of age": (("10 Buy 10000", "21 Buy 10000", "22 Buy 10000"), {"start": "2023-01-06", "stop": "2023-01-10", "limits": {"Age": [3600.0]}}),
     "limit of requests": (("2 Buy 10000", "2 Buy 10000", "2 Buy 10000", "3 StopLoss P1 50", "3 StopLoss P2 50", "3 StopLoss P1 60", "3 Close P1", "3 Close P2"), {"limits": {"Requests": [2]}}),
     "limit of news": (("80 Buy 20000 Stop 200", "81 BuyLimit 10000 300", "81 SellStop 10000 300", "85 Buy 10000", "85 Decrease P1 10000", "86 Buy 10000", "87 Buy 10000"), {"ticker": "EURUSD,GBPUSD", "limits": {"News": ["High", 40, 45]}}),
+    "value at risk": (("2 Buy 20000 Stop 200", "3 SellLimit 20000 30", "4 Buy 10000", "4 Sell 10000", "5 BuyStop 20000 10", "20 Sell 40000", "30 Close P1", "31 Buy 30000"), {"ticker": "EURUSD,GBPUSD", "limits": {"VaR": [6, 90, 60]}}),
     "news that closes": (("60 Buy 20000 Stop 200", "61 BuyLimit 10000 300", "80 Sell 10000", "86 Buy 10000", "100 BuyStop 10000 300"), {"ticker": "EURUSD,GBPUSD", "strategy": _replying_(ClosedBuyPosition="Buy 5000", Denied="Sell 5000"), "limits": {"News": ["Medium", 17, 12, "Close"], "DailyLoss": [2.0], "Zone": ["Asia/Kolkata"]}}),
     "daily loss": (("2 Sell 100000", "30 Buy 10000", "30 Close P1", "60 Buy 10000"), {"limits": {"DailyLoss": [2.0], "Zone": ["Europe/Prague"]}}),
     "total loss": (("2 Sell 100000", "60 Buy 10000", "60 Close P1", "80 Buy 10000"), {"limits": {"TotalLoss": [2.0], "StartBalance": [9900.0]}}),
@@ -411,6 +412,7 @@ def _random_(seed: int) -> tuple:
         "ticker": source.choice(["EURUSD", "USDJPY", "EURUSD,USDJPY", "EURUSD,GBPUSD"]),
         "account": (source.choice(["USD", "EUR"]), 10000.0, 30.0, None, source.choice(["Hedged", "Netted"]))}
     if source.random() < 0.4: drawn["limits"]["News"] = [source.choice(["Low", "Medium", "High"]), source.choice([0, 7, 45]), source.choice([1, 20, 90]), source.choice(["Stop", "Close"])]
+    if source.random() < 0.4: drawn["limits"]["VaR"] = [source.choice([1, 3, 8]), source.choice([75, 90, 95]), source.choice([20, 60])]
     return steps, drawn
 
 @pytest.mark.parametrize("seed", range(20))

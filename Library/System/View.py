@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from Library.Book.Order import OrderAPI
     from Library.Market.Tick import TickAPI
     from Library.System.Mandate import MandateAPI
+    from Library.System.Risk import RiskAPI
 
 @dataclass(slots=True)
 class AmountAPI:
@@ -79,10 +80,11 @@ class ViewAPI:
     """The portfolio as it stands, read only: the total book, the mandates and what is held per product and per currency.
 
     Everything is worked out when it is read, so it is never stale and costs nothing to whoever does not look. A product without a quote,
-    or without a rate to the account's currency, measures as not a number, which no limit lets through.
+    or without a rate to the account's currency, measures as not a number, which no limit lets through. `Risk` measures what could be lost (`RiskAPI`);
+    the run sets it.
     """
 
-    __slots__ = ("_mandates_", "_book_")
+    __slots__ = ("_mandates_", "_book_", "Risk")
 
     def __init__(self, mandates: list[MandateAPI], book: BookAPI) -> None:
         """Keeps what it shows.
@@ -93,6 +95,7 @@ class ViewAPI:
         """
         self._mandates_ = {mandate.Name: mandate for mandate in mandates}
         self._book_ = book
+        self.Risk: Union[RiskAPI, Missing] = MISSING
 
     @staticmethod
     def quote(mandate: MandateAPI) -> Union[TickAPI, None]:
@@ -124,6 +127,14 @@ class ViewAPI:
         tick = self.quote(self._mandates_[name])
         base, quote = (getattr(tick, side, None) for side in ("BidBaseConversion", "BidQuoteConversion"))
         return getattr(base, "Price", base) or math.nan, getattr(quote, "Price", quote) or math.nan
+
+    def quoted(self, name: str) -> tuple[Union[TickAPI, None], float]:
+        """Returns the last quote of a mandate's product and the rate from its quote currency to the account's, not a number while unknown.
+
+        Args:
+            name: The mandate.
+        """
+        return self.quote(self._mandates_[name]), self._rates_(name)[1]
 
     def _lost_(self, name: str, direction: Direction, entry: Union[float, None], stop: Union[float, None], volume: float, rates: tuple[float, float]) -> float:
         """Works out what a volume loses at its stop, at rates already read.
@@ -221,6 +232,11 @@ class ViewAPI:
     def Mandates(self) -> dict[str, MemberAPI]:
         """What each mandate shows of itself, by name."""
         return {name: MemberAPI(Name=name, Ticker=mandate.Ticker, Book=mandate.Book, Weight=mandate.Weight, Suspended=mandate.Halt) for name, mandate in self._mandates_.items()}
+
+    @property
+    def Asset(self) -> str:
+        """The account's currency."""
+        return self._book_.Account.Asset
 
     @property
     def Book(self) -> BookAPI:

@@ -575,6 +575,27 @@ class TapeAPI:
         return cls._previous_(db, security, TickAPI.encode(security, moment))
 
     @classmethod
+    def finals(cls, db: PostgresDatabaseAPI, security: int, edges: list[int]) -> np.ndarray:
+        """Reads the last bid of each of some spans that follow each other, and none of the ticks before it.
+
+        Args:
+            db: The open connection.
+            security: The security's UID.
+            edges: Where each span starts and, last, where the last one ends, in epoch milliseconds.
+
+        Returns:
+            One bid per span, not a number where it has no tick.
+        """
+        floor, _ = cls._bounds_(security)
+        found, spans = np.full(max(len(edges) - 1, 0), np.nan), list(enumerate(zip(edges, edges[1:])))
+        # A name for every span lets each one look at its own chunk alone; a few hundred at a time keep the plan short
+        for group in (spans[first:first + 200] for first in range(0, len(spans), 200)):
+            parts = (f'(SELECT {place} AS "Span", "Bid" FROM {cls._table_()} WHERE "UID" >= {floor + start} AND "UID" < {floor + stop} ORDER BY "UID" DESC LIMIT 1)' for place, (start, stop) in group)
+            frame = db.executeone(QueryAPI(" UNION ALL ".join(parts))).fetchall(legacy=False)
+            if frame.height: found[frame["Span"].to_numpy()] = frame["Bid"].to_numpy() / 100_000.0
+        return found
+
+    @classmethod
     def _rows_(cls, security: int, frame: pl.DataFrame, by: str) -> pl.DataFrame:
         """Builds the table rows of a merged frame, stamped with the writer and the time.
 
