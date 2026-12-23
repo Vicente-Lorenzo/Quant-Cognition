@@ -1,22 +1,24 @@
-"""The Forex Factory economic calendar: scrapes a week's events, stores them with the history of their revisions and reads them back.
+"""The Forex Factory economic calendar: reads the current week from its weekly export, stores it with the history of its revisions and reads it back.
 
-Main classes: `CalendarAPI` (the events table and its scraper) and `CalendarHistoryAPI` (each event's changes of actual, forecast, previous and revision).
+Main classes: `CalendarAPI` (the releases table and its reader) and `CalendarHistoryAPI` (each release's changes of actual, forecast, previous and revision).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
 from typing import ClassVar, TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
-from Library.Logging import LoggingAPI
 from Library.Database.Dataframe import pl
 from Library.Database.Database import IdentityKey, PrimaryKey, ForeignKey
 from Library.Database.Datapoint import DatapointAPI
 from Library.Database.Query import QueryAPI
-from Library.Utility.Datetime import timestamp_to_datetime, utc_now, week_start
+from Library.Utility.Datetime import iso_to_datetime, utc_now
 
 if TYPE_CHECKING:
     from Library.Database.Database import DatabaseAPI
@@ -24,29 +26,17 @@ if TYPE_CHECKING:
 @dataclass
 class CalendarAPI(DatapointAPI):
     """
-    The economic calendar events table, with the scraper that fills it.
+    The economic calendar's releases table, with the reader that fills it.
 
-    `_BASE_` is the page address, `_HEADERS_` the request headers, `_IMPACT_` maps the page's impact icons to levels, `_BETTER_` maps the page's better-or-worse
-    flag to 1, 0 and -1 and `_SCALE_` maps a magnitude suffix to its factor. Each text value has a numeric `*Value` twin.
+    `_SOURCE_` is the address of the weekly export and `_SCALE_` maps a magnitude suffix to its factor. Each text value has a numeric `*Value` twin.
+    The export holds the current week only, from Sunday to Saturday in New York, and gives neither an actual nor a revision: those columns are filled for the
+    releases stored before 2026-12.
     """
 
     Schema: ClassVar[str] = "Indicator"
     Table: ClassVar[str] = "Calendar"
 
-    _BASE_: ClassVar[str] = "https://www.forexfactory.com/calendar?week="
-    _HEADERS_: ClassVar[dict] = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Connection": "close"
-    }
-    _IMPACT_: ClassVar[dict] = {
-        "icon--ff-impact-red": "High",
-        "icon--ff-impact-ora": "Medium",
-        "icon--ff-impact-yel": "Low",
-        "icon--ff-impact-gra": "Holiday"
-    }
-    _BETTER_: ClassVar[dict] = {1: 1, 0: 0, 2: -1}
+    _SOURCE_: ClassVar[str] = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     _SCALE_: ClassVar[dict] = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
 
     UID: int | None = None
@@ -70,7 +60,7 @@ class CalendarAPI(DatapointAPI):
     @property
     def Structure(self) -> dict:
         """
-        Declares the table's columns: the event UID is the primary key.
+        Declares the table's columns: the release's UID is the primary key.
 
         Returns:
             The column types by field, with the base stamps.
@@ -97,17 +87,42 @@ class CalendarAPI(DatapointAPI):
         }
 
     @staticmethod
-    def _url_(day: datetime) -> str:
+    def sunday(moment: datetime) -> date:
         """
-        Builds the address of the page that holds a day's week.
+        Returns the day that starts the calendar's week of a moment: a Sunday, in New York.
 
         Args:
-            day: A day of the week.
+            moment: The moment, naive and in UTC.
+        """
+        day = moment.replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/New_York")).date()
+        return day - timedelta(days=(day.weekday() + 1) % 7)
+
+    @staticmethod
+    def currency(asset: str) -> str:
+        """
+        Returns the currency whose releases move an asset: its own, and for the offshore yuan the one yuan the calendar names.
+
+        Args:
+            asset: The asset.
+        """
+        return "CNY" if asset == "CNH" else asset
+
+    @staticmethod
+    def _uid_(sunday: date, currency: str, title: str, place: int) -> int:
+        """
+        Names a release, for which the export gives no UID, by what stays when it moves within its week.
+
+        Args:
+            sunday: The day that starts its week.
+            currency: Its currency.
+            title: Its title.
+            place: How many of that currency and title come before it in the week.
 
         Returns:
-            The Forex Factory calendar address for that day.
+            The same number every time, from 2 to the power of 48 on, far above the UIDs of the releases the source numbered itself.
         """
-        return f"{CalendarAPI._BASE_}{day.strftime('%b').lower()}{day.day}.{day.year}"
+        digest = hashlib.blake2b(f"{sunday.isoformat()}|{currency}|{title}|{place}".encode("utf-8"), digest_size=6).digest()
+        return (1 << 48) + int.from_bytes(digest, "big")
 
     @classmethod
     def _value_(cls, text: str | None) -> float | None:
@@ -129,7 +144,7 @@ class CalendarAPI(DatapointAPI):
     @classmethod
     def _request_(cls, url: str, retries: int = 3, backoff: float = 3.0) -> str:
         """
-        Downloads a page, retrying on failure.
+        Downloads a text, retrying on failure.
 
         Args:
             url: The address.
@@ -137,97 +152,54 @@ class CalendarAPI(DatapointAPI):
             backoff: The wait in seconds, multiplied by the attempt number, between attempts.
 
         Returns:
-            The page text, decoded as UTF-8 or else Windows-1252.
+            The text.
 
         Raises:
             Exception: The last attempt failed.
         """
         for attempt in range(1, retries + 1):
             try:
-                request = urllib.request.Request(url, headers=cls._HEADERS_)
-                with urllib.request.urlopen(request, timeout=30) as response:
-                    raw = response.read()
-                try:
-                    return raw.decode("utf-8")
-                except UnicodeDecodeError:
-                    return raw.decode("windows-1252", "replace")
+                request = urllib.request.Request(url, headers={"User-Agent": "Calendar/1.0", "Accept": "application/json"})
+                with urllib.request.urlopen(request, timeout=30) as response: return response.read().decode("utf-8")
             except Exception:
                 if attempt == retries: raise
                 time.sleep(backoff * attempt)
         return ""
 
-    @staticmethod
-    def _extract_(html: str) -> list:
-        """
-        Extracts the days embedded in a page.
-
-        The page holds them as a JavaScript array; the scan counts brackets outside quoted strings to find where the array ends.
-
-        Args:
-            html: The page text.
-
-        Returns:
-            The decoded list of days, or an empty list when the page has none.
-        """
-        marker = html.find("calendarComponentStates[1]")
-        if marker == -1: return []
-        anchor = html.find("days:", marker)
-        if anchor == -1: return []
-        start = html.find("[", anchor)
-        if start == -1: return []
-        depth, index, quoted, escaped = 0, start, False, False
-        while index < len(html):
-            char = html[index]
-            if quoted:
-                if escaped: escaped = False
-                elif char == "\\": escaped = True
-                elif char == '"': quoted = False
-            elif char == '"': quoted = True
-            elif char == "[": depth += 1
-            elif char == "]":
-                depth -= 1
-                if depth == 0: return json.loads(html[start:index + 1])
-            index += 1
-        return []
-
     @classmethod
-    def _rows_(cls, days: list) -> list:
+    def _rows_(cls, events: list) -> list:
         """
-        Flattens the days into table rows.
+        Turns the releases of the export into table rows.
 
         Args:
-            days: The decoded days, each with its events.
+            events: The releases, each with its title, its currency as `country`, its time as `date`, its impact, forecast and previous.
 
         Returns:
-            One row per event, keyed by column, with empty values as None.
+            One row per release in the order of time, keyed by column, with empty values as None and without what the export does not give.
+
+        Raises:
+            ValueError: A time says no offset.
         """
-        rows = []
-        for day in days:
-            for event in day.get("events", []):
-                dateline = event.get("dateline")
-                actual = event.get("actual") or None
-                forecast = event.get("forecast") or None
-                previous = event.get("previous") or None
-                revision = event.get("revision") or None
-                rows.append({
-                    str(cls.ID.UID): event.get("id"),
-                    str(cls.ID.Timestamp): timestamp_to_datetime(dateline) if dateline else None,
-                    str(cls.ID.Event): event.get("ebaseId"),
-                    str(cls.ID.Currency): event.get("currency") or None,
-                    str(cls.ID.Country): event.get("country") or None,
-                    str(cls.ID.Title): event.get("name") or None,
-                    str(cls.ID.Impact): cls._IMPACT_.get(event.get("impactClass")),
-                    str(cls.ID.Actual): actual,
-                    str(cls.ID.Forecast): forecast,
-                    str(cls.ID.Previous): previous,
-                    str(cls.ID.Revision): revision,
-                    str(cls.ID.ActualValue): cls._value_(actual),
-                    str(cls.ID.ForecastValue): cls._value_(forecast),
-                    str(cls.ID.PreviousValue): cls._value_(previous),
-                    str(cls.ID.RevisionValue): cls._value_(revision),
-                    str(cls.ID.ActualBetter): cls._BETTER_.get(event.get("actualBetterWorse")) if actual else None,
-                    str(cls.ID.RevisionBetter): cls._BETTER_.get(event.get("revisionBetterWorse")) if revision else None
-                })
+        moments, rows, places = [], [], Counter()
+        for event in events:
+            moment = iso_to_datetime(event["date"].replace("Z", "+00:00"))
+            if moment.tzinfo is None: raise ValueError(f"{event['date']} has no offset")
+            moments.append((moment.astimezone(timezone.utc).replace(tzinfo=None), event))
+        for moment, event in sorted(moments, key=lambda each: each[0]):
+            currency, title, forecast, previous = event["country"], event["title"], event.get("forecast") or None, event.get("previous") or None
+            series = cls.sunday(moment), currency, title
+            rows.append({
+                str(cls.ID.UID): cls._uid_(*series, places[series]),
+                str(cls.ID.Timestamp): moment,
+                str(cls.ID.Currency): currency,
+                str(cls.ID.Title): title,
+                str(cls.ID.Impact): event["impact"] or None,
+                str(cls.ID.Forecast): forecast,
+                str(cls.ID.Previous): previous,
+                str(cls.ID.ForecastValue): cls._value_(forecast),
+                str(cls.ID.PreviousValue): cls._value_(previous)
+            })
+            places[series] += 1
         return rows
 
     @classmethod
@@ -239,61 +211,28 @@ class CalendarAPI(DatapointAPI):
             rows: The rows from `_rows_`.
 
         Returns:
-            The frame in the table's schema, without the update stamps.
+            The frame in the table's schema, without the update stamps; what a row leaves out is None.
         """
         stamps = (cls.ID.UpdatedAt, cls.ID.UpdatedBy)
         return pl.DataFrame(rows, schema={str(name): kind.dtype if isinstance(kind, PrimaryKey) else kind for name, kind in cls().Structure.items() if name not in stamps})
 
     @classmethod
-    def _page_(cls, day: datetime) -> list:
+    def week(cls) -> list:
         """
-        Fetches and parses one page.
-
-        Args:
-            day: A day of the week to read.
+        Reads the releases of the current week.
 
         Returns:
-            The page's event rows.
+            One row per release, from Sunday to Saturday in New York.
 
         Raises:
-            ValueError: The page carries no calendar data (blocked or changed).
+            ValueError: The answer is not a list of releases (blocked or changed).
         """
-        page = cls._request_(cls._url_(day))
-        if "calendarComponentStates" not in page: raise ValueError(f"Calendar Fetch: Failed ({day:%Y-%m-%d}) · The page carries no calendar data · Blocked or changed")
-        return cls._rows_(cls._extract_(page))
-
-    @classmethod
-    def _within_(cls, rows: list, start: datetime, stop: datetime) -> list:
-        """
-        Keeps the rows inside a time range.
-
-        Args:
-            rows: The rows.
-            start: The first moment, inclusive.
-            stop: The end of the range, exclusive.
-
-        Returns:
-            The rows whose timestamp is in the range, plus the ones with no timestamp.
-        """
-        stamp = str(cls.ID.Timestamp)
-        return [row for row in rows if row[stamp] is None or start <= row[stamp] < stop]
-
-    @classmethod
-    def week(cls, day: datetime) -> list:
-        """
-        Reads the events of the week of a day.
-
-        A page runs Sunday to Saturday while a week here runs Monday to Sunday, so the Monday's page and the Sunday's page are both read.
-
-        Args:
-            day: A day of the week.
-
-        Returns:
-            The events from Monday through Sunday.
-        """
-        monday = week_start(day)
-        sunday = monday + timedelta(days=6)
-        return cls._within_(cls._page_(monday) + cls._page_(sunday), monday, sunday + timedelta(days=1))
+        answer = cls._request_(cls._SOURCE_)
+        try:
+            events = json.loads(answer)
+            if not isinstance(events, list) or not events: raise ValueError("Not a list of releases")
+            return cls._rows_(events)
+        except (AttributeError, KeyError, TypeError, ValueError) as error: raise ValueError(f"Calendar Read: Failed · The export carries no releases · Blocked or changed · {error}") from error
 
     @staticmethod
     def _terms_() -> tuple:
@@ -306,19 +245,38 @@ class CalendarAPI(DatapointAPI):
         return "Actual", "Forecast", "Previous", "Revision"
 
     @classmethod
-    def store(cls, db: DatabaseAPI, rows: list, by: str) -> tuple[int, int]:
+    def _completed_(cls, db: DatabaseAPI, rows: list) -> list:
         """
-        Stores events and records the changes of their tracked fields.
+        Fills in the series and the country of the releases that lack them, from the latest release of the same currency and title that has them.
 
         Args:
             db: The database.
-            rows: The event rows.
+            rows: The rows, which are left as they are.
+
+        Returns:
+            The rows, with `Event` and `Country` where they are known.
+        """
+        titles = sorted({row["Title"] for row in rows if row.get("Event") is None})
+        if not titles: return rows
+        frame = db.executeone(QueryAPI(f"""SELECT DISTINCT ON ("Currency", "Title") "Currency", "Title", "Event", "Country" FROM "{cls.Schema}"."{cls.Table}"
+            WHERE "Title" = ANY(:titles:) AND "Event" IS NOT NULL ORDER BY "Currency", "Title", "Timestamp" DESC"""), titles=titles).fetchall(legacy=False)
+        known = {(row["Currency"], row["Title"]): {"Event": row["Event"], "Country": row["Country"]} for row in frame.iter_rows(named=True)}
+        return [row if row.get("Event") is not None else {**row, **known.get((row["Currency"], row["Title"]), {})} for row in rows]
+
+    @classmethod
+    def store(cls, db: DatabaseAPI, rows: list, by: str) -> tuple[int, int]:
+        """
+        Stores releases and records the changes of their tracked fields.
+
+        Args:
+            db: The database.
+            rows: The release rows.
             by: The name stored as the author of the update.
 
         Returns:
-            The number of events stored and the number of them new or changed.
+            The number of releases stored and the number of them new or changed.
         """
-        frame = cls._frame_(rows).filter(pl.col(str(cls.ID.UID)).is_not_null()).unique(subset=[str(cls.ID.UID)], keep="last")
+        frame = cls._frame_(cls._completed_(db, rows)).unique(subset=[str(cls.ID.UID)], keep="last")
         if frame.is_empty(): return 0, 0
         terms, now = cls._terms_(), utc_now()
         stored = {row["UID"]: row for row in db.records(schema=cls.Schema, table=cls.Table, columns=["UID", *terms], condition='"UID" = ANY(:uids:)', parameters={"uids": frame["UID"].to_list()})}
@@ -327,45 +285,14 @@ class CalendarAPI(DatapointAPI):
         if changed: db.upsert(schema=CalendarHistoryAPI.Schema, table=CalendarHistoryAPI.Table, data=[{"Calendar": row["UID"], "Timestamp": now, **{term: row[term] for term in terms}, "UpdatedAt": now, "UpdatedBy": by} for row in changed], key=["Calendar", "Timestamp"])
         return frame.height, len(changed)
 
-    @classmethod
-    def weeks(cls, db: DatabaseAPI) -> set:
-        """
-        Lists the weeks the table already holds.
-
-        Args:
-            db: The database.
-
-        Returns:
-            The start of each week with an event.
-        """
-        frame = db.executeone(QueryAPI(f"""SELECT DISTINCT DATE_TRUNC('week', "Timestamp") AS "Week" FROM "{cls.Schema}"."{cls.Table}" WHERE "Timestamp" IS NOT NULL""")).fetchall(legacy=False)
-        return set(frame["Week"].to_list()) if frame.height else set()
-
-    @classmethod
-    def incomplete(cls, db: DatabaseAPI, since: datetime, until: datetime) -> set:
-        """
-        Lists the weeks with an event that has a forecast but no actual yet.
-
-        Args:
-            db: The database.
-            since: The first moment to check.
-            until: The last moment to check.
-
-        Returns:
-            The start of each such week.
-        """
-        frame = db.executeone(QueryAPI(f"""SELECT DISTINCT DATE_TRUNC('week', "Timestamp") AS "Week" FROM "{cls.Schema}"."{cls.Table}"
-            WHERE "Timestamp" BETWEEN :since: AND :until: AND "Actual" IS NULL AND "Forecast" IS NOT NULL"""), since=since, until=until).fetchall(legacy=False)
-        return set(frame["Week"].to_list()) if frame.height else set()
-
     @staticmethod
     def push(db: DatabaseAPI, data) -> None:
         """
-        Writes events to the table, replacing the ones with the same UID.
+        Writes releases to the table, replacing the ones with the same UID.
 
         Args:
             db: The database.
-            data: The events to write.
+            data: The releases to write.
         """
         db.upsert(schema=CalendarAPI.Schema, table=CalendarAPI.Table, data=data, key=["UID"])
 
@@ -378,44 +305,33 @@ class CalendarAPI(DatapointAPI):
             db: The database.
 
         Returns:
-            The events ordered by time.
+            The releases ordered by time.
         """
         return db.select(schema=CalendarAPI.Schema, table=CalendarAPI.Table, order='"Timestamp"', legacy=False)
 
     @classmethod
-    def download(cls, db: DatabaseAPI, start: datetime, stop: datetime, by: str = "Calendar", delay: float = 3.0) -> int:
+    def releases(cls, db: DatabaseAPI, start: datetime, stop: datetime) -> pl.DataFrame:
         """
-        Downloads and stores the events of a time range, a week at a time.
+        Reads when the releases of a span come out, both ends included.
 
         Args:
             db: The database.
-            start: The first moment.
-            stop: The last moment.
-            by: The name stored as the author of the update.
-            delay: The pause in seconds between pages.
+            start: The first moment, naive and in UTC.
+            stop: The last one.
 
         Returns:
-            The number of events stored.
+            Their `Timestamp`, `Currency`, `Impact` and `Title`, ordered by time.
         """
-        log = LoggingAPI()
-        cls(db=db, migrate=True, autoload=False)
-        CalendarHistoryAPI(db=db, migrate=True, autoload=False)
-        first, last = week_start(start), week_start(stop) + timedelta(days=7)
-        total, monday = 0, first
-        while monday <= last:
-            rows = cls._within_(cls._page_(monday), first, last)
-            total += cls.store(db, rows, by)[0]
-            log.debug(lambda moment=monday, count=len(rows): f"Fetch Operation: Retrieved {count} Events ({moment:%Y-%m-%d})")
-            monday += timedelta(days=7)
-            if monday <= last: time.sleep(delay)
-        return total
+        return db.executeone(QueryAPI(f"""SELECT "Timestamp", "Currency", "Impact", "Title" FROM "{cls.Schema}"."{cls.Table}"
+            WHERE "Timestamp" BETWEEN :start: AND :stop: ORDER BY "Timestamp", "UID"
+        """), start=start, stop=stop).fetchall(legacy=False)
 
 @dataclass
 class CalendarHistoryAPI(DatapointAPI):
     """
-    The history of an event's tracked fields: one row each time its actual, forecast, previous or revision changed.
+    The history of a release's tracked fields: one row each time its actual, forecast, previous or revision changed.
 
-    Rows are deleted with their event.
+    Rows are deleted with their release.
     """
 
     Schema: ClassVar[str] = CalendarAPI.Schema
@@ -432,7 +348,7 @@ class CalendarHistoryAPI(DatapointAPI):
     @property
     def Structure(self) -> dict:
         """
-        Declares the table's columns: an identity key, the event as a foreign key and the moment of the change as part of the primary key.
+        Declares the table's columns: an identity key, the release as a foreign key and the moment of the change as part of the primary key.
 
         Returns:
             The column types by field, with the base stamps.

@@ -50,7 +50,7 @@ WORKFLOWS = [
             {"uid": "Setup.Universe", "name": "Universe Setup", "path": "Script/Setup/Universe.py", "kind": Kind.Scheduled, "description": "Creates the Universe schema (categories · providers · tickers · securities · dated contracts) and seeds the timeframes · the catalog comes from the Universe service"},
             {"uid": "Setup.Market", "name": "Market Setup", "path": "Script/Setup/Market.py", "kind": Kind.Scheduled, "description": "Creates the Market schema (the Tick hypertable and the Download record)"},
             {"uid": "Setup.Book", "name": "Book Setup", "path": "Script/Setup/Book.py", "kind": Kind.Scheduled, "description": "Creates the Book schema (Account · Order · Position · Trade · Cashflow), the mirror of the tracked broker accounts"},
-            {"uid": "Setup.Indicator", "name": "Indicator Setup", "path": "Script/Setup/Indicator.py", "kind": Kind.Scheduled, "description": "Creates the Indicator schema (Calendar)"},
+            {"uid": "Setup.Indicator", "name": "Indicator Setup", "path": "Script/Setup/Indicator.py", "kind": Kind.Scheduled, "description": "Creates the Indicator schema (Calendar · CalendarHistory)"},
             {"uid": "Setup.Notification", "name": "Notification Setup", "path": "Script/Setup/Notification.py", "kind": Kind.Scheduled, "description": "Creates the Notification schema (Recipient · Message · Delivery)"},
             {"uid": "Setup.Recovery", "name": "Recovery Setup", "path": "Script/Setup/Recovery.py", "kind": Kind.Scheduled, "description": "Creates the Recovery schema (Snapshot) holding the state each live deployment saves after every change"}
         ],
@@ -114,7 +114,7 @@ WORKFLOWS = [
             {"uid": "Data.Universe", "name": "Universe Service", "path": "Script/Data/Universe.py", "kind": Kind.Service, "description": "Mirrors every current symbol of the broker with its dated term sheet into the Universe schema, daily and on every symbol change"},
             {"uid": "Data.Market", "name": "Market Service", "path": "Script/Data/Market.py", "kind": Kind.Service, "description": "Saves every tick of the tracked securities as it streams, and downloads the past and whatever the stream missed in a second process that never delays the first"},
             {"uid": "Data.Book", "name": "Book Service", "path": "Script/Data/Book.py", "kind": Kind.Service, "description": "Mirrors every tracked broker account (orders · positions · trades · cash flows) and derives each position's balances and excursions from the tick tape"},
-            {"uid": "Data.Calendar", "name": "Economic Calendar", "path": "Script/Data/Calendar.py", "kind": Kind.Service, "description": "Backfills the missing weeks of the Forex Factory economic calendar, then keeps the current and next week fresh and follows each release until its actual lands, keeping every revision"}
+            {"uid": "Data.Calendar", "name": "Economic Calendar", "path": "Script/Data/Calendar.py", "kind": Kind.Service, "description": "Reads the current week of the Forex Factory economic calendar every hour, keeping every change of a forecast or a previous value"}
         ],
         "edges": [
             ("Data.Credential", "Data.Universe"),
