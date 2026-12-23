@@ -14,7 +14,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 
 | Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| now | **Design** | Strategies, mandates and the portfolio — steps 5 to 12 of `DESIGN.md` (section 10): strategies that talk under one portfolio, then the same live; step 7 closes 2.3 | — |
+| now | **Design** | Strategies, mandates and the portfolio — steps 5 to 12 of `DESIGN.md` (section 10), step 5's tasks in `BUILD.md`: strategies that talk under one portfolio, then the same live; step 7 closes 2.3 | — |
 | 1 | **1** | Live trading — built 2026-10-21; what remains: notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
 | 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | — |
 | 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
