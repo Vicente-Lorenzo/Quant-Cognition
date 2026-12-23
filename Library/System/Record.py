@@ -157,17 +157,28 @@ class RecordAPI:
         """
         if id(action) in self._rows_: self._answer_(self._rows_.pop(id(action))[1], stage, "Refused", reason)
 
-    def send(self, action: ActionAPI, mandate: int) -> None:
+    def send(self, action: ActionAPI, mandate: int, first: bool = False) -> None:
         """Notes that an action left for the broker, whose answer is awaited.
 
         Args:
             action: The action.
             mandate: The position of its mandate in the run.
+            first: Whether its answer comes before those of the orders that left earlier.
         """
         if id(action) not in self._rows_: return
         _, decision = self._rows_.pop(id(action))
         self._answer_(decision, "Broker", "Sent")
-        self._sent_[mandate, action.ActionID.name].append((getattr(action, "PositionID", getattr(action, "OrderID", None)), decision))
+        waiting = self._sent_[mandate, action.ActionID.name]
+        (waiting.appendleft if first else waiting.append)((getattr(action, "PositionID", getattr(action, "OrderID", None)), decision))
+
+    def expect(self, mandate: int, side: str) -> None:
+        """Notes that a waiting order filled, so that the position told next is its own and answers no market order.
+
+        Args:
+            mandate: The position of the mandate in the run.
+            side: The side of the order: `Buy` or `Sell`.
+        """
+        self._sent_[mandate, f"Open{side}Position"].appendleft((None, None))
 
     def answer(self, told: str, mandate: int, uid: int) -> None:
         """Notes what the broker carried out, on the first order of the mandate it answers.
@@ -182,6 +193,7 @@ class RecordAPI:
             for place, (target, decision) in enumerate(waiting):
                 if target not in (None, uid): continue
                 del waiting[place]
+                if decision is None: return
                 decision.UID = uid
                 return self._answer_(decision, "Broker", "Approved")
 
@@ -193,7 +205,11 @@ class RecordAPI:
             mandate: The position of the mandate in the run.
             reason: Why.
         """
-        if waiting := self._sent_.get((mandate, asked)): self._answer_(waiting.popleft()[1], "Broker", "Refused", reason)
+        waiting = self._sent_.get((mandate, asked), ())
+        for place, (_, decision) in enumerate(waiting):
+            if decision is None: continue
+            del waiting[place]
+            return self._answer_(decision, "Broker", "Refused", reason)
 
     def refused(self) -> dict:
         """Counts the orders of each sender that were refused, wholly or in part, at any stage."""

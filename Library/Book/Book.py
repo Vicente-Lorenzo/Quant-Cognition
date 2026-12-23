@@ -849,25 +849,23 @@ class BookAPI(DatapointAPI):
         """
         return next((t for t in self._trades_ if t.UID == uid), None)
 
-    def offsets(self, direction: Direction, volume: float, taken: dict) -> tuple[list[tuple[PositionAPI, float]], float]:
+    @staticmethod
+    def plan(positions: list[PositionAPI], volume: float) -> tuple[list[tuple[PositionAPI, float]], float]:
         """
-        Plans which open positions an order of a direction would offset, oldest first.
+        Plans which positions a volume closes, oldest first.
 
         Args:
-            direction: The direction of the order; it offsets the positions of the other side.
-            volume: The volume of the order.
-            taken: The volume already claimed by earlier plans, by position UID.
+            positions: The positions.
+            volume: The volume.
 
         Returns:
             The positions with the volume taken from each, and the volume left over.
         """
         plan, left = [], volume
-        for position in sorted(self.SellPositions if direction == Direction.Buy else self.BuyPositions, key=lambda position: (position.EntryTimestamp.DateTime, position.UID)):
-            free = position.Volume - taken.get(position.UID, 0.0)
+        for position in sorted(positions, key=lambda position: (position.EntryTimestamp.DateTime, position.UID)):
             if left <= EPSILON: break
-            if free <= EPSILON: continue
-            plan.append((position, min(free, left)))
-            left -= min(free, left)
+            plan.append((position, min(position.Volume, left)))
+            left -= min(position.Volume, left)
         return plan, max(left, 0.0)
 
     @property

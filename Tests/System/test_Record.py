@@ -6,9 +6,12 @@ from random import Random
 
 import pytest
 
+from Library.Book.Position import PositionType
+from Library.Protocol.Action import OpenBuyPositionActionAPI
+from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.System.Record import RecordAPI
-from Tests.System.test_Message import TalkingStrategyAPI
+from Tests.System.test_Message import NOTES, TalkingStrategyAPI
 from Tests.System.test_Portfolio import PassingAPI, quant
 from Tests.System.test_Weight import SteeringAPI, _run_
 
@@ -29,6 +32,15 @@ class NettingStrategyAPI(TalkingStrategyAPI):
         """
         return [replace(action, Net=True) for action in super()._act_(update, words[1:])] if words[0] == "Net" else super()._act_(update, words)
 
+class AddingStrategyAPI(NettingStrategyAPI):
+    """A script that buys 3,000 more as soon as it hears that its waiting order filled."""
+
+    def signal_management(self):
+        """Build the script's machine and wire the fill."""
+        machine = super().signal_management()
+        machine._states_["Running"].on(event=UpdateID.FilledBuyLimitOrder, action=lambda update: self._act_(update, ["Buy", "3000"]))
+        return machine
+
 def _recorded_(tmp_path, quant: dict, mandates: dict, *rest, **settings) -> tuple:
     """Run and export, and read the record back.
 
@@ -42,7 +54,7 @@ def _recorded_(tmp_path, quant: dict, mandates: dict, *rest, **settings) -> tupl
     Returns:
         The finished engine and the rows of `Decisions.csv`.
     """
-    system = _run_(quant, mandates, *rest, export=str(tmp_path), strategy=NettingStrategyAPI, **settings)
+    system = _run_(quant, mandates, *rest, export=str(tmp_path), **{"strategy": NettingStrategyAPI, **settings})
     [path] = tmp_path.rglob("Decisions.csv")
     with path.open(encoding="utf-8", newline="") as file: return system, list(csv.DictReader(file))
 
@@ -103,6 +115,28 @@ def test_every_order_is_on_record_once(quant, tmp_path, kind, seed):
         waited = sorted(row["UID"] for row in rows if row["Mandate"] == mandate.Name and "Order" in row["Action"] and row["Broker"] == "Approved")
         orders = mandate.Book.Orders
         assert waited == sorted(str(uid) for uid in ([] if orders.is_empty() else orders["UID"]))
+
+def test_an_order_sent_on_a_fill_is_not_answered_by_that_fill(quant, tmp_path):
+    """The position a waiting order opens is told right after its fill, and is not the answer to the market order sent in between."""
+    system, rows = _recorded_(tmp_path, quant, {"First": ("EURUSD", "H1", ("2 BuyLimit 8000 1",))}, strategy=AddingStrategyAPI)
+    held = {position.Volume: str(position.UID) for position in system.mandates[0].Book.BuyPositions}
+    assert set(held) == {8_000.0, 3_000.0} and [(row["Action"], row["Broker"]) for row in rows] == [("OpenBuyLimitOrder", "Approved"), ("OpenBuyPosition", "Approved")] and rows[1]["UID"] == held[3_000.0]
+
+def test_a_refusal_told_before_the_brokers_answers_takes_its_own_row():
+    """An order that never left, since its snapshot could not be saved, is refused ahead of an earlier one that still waits on the broker."""
+    record, orders = RecordAPI(), [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=volume, StopLoss=None, TakeProfit=None) for volume in (1000.0, 2000.0)]
+    for order, first in zip(orders, (False, True)):
+        record.note(order, None, "First", "First", "EURUSD")
+        record.send(order, 0, first)
+    record.deny("OpenBuyPosition", 0, "Snapshot Unsaved")
+    record.answer("OpenedBuyPosition", 0, 7)
+    assert [(row.Broker, row.UID, row.Reason) for row in record.Decisions] == [("Approved", 7, None), ("Refused", None, "Snapshot Unsaved")]
+
+def test_a_mandate_that_has_not_begun_hears_nothing_of_the_portfolios_orders(quant):
+    """The portfolio may order for a mandate without a price yet; the broker refuses that, and only the portfolio is told that the order had been let through."""
+    NOTES.clear()
+    _run_(quant, {"First": ("EURUSD", "M15", ()), "Second": ("USDJPY", "H4", ())}, portfolio={"Portfolio": ["Steering"], "Plan": ["1 Second Buy 1000", "60 Second Buy 2000"]}, strategy=NettingStrategyAPI)
+    assert ("Second", "Approved", None) in NOTES and NOTES.count(("Second", "Approved", None)) == 1
 
 def test_a_run_that_delivers_nothing_records_nothing(quant):
     """A search keeps nothing in memory."""

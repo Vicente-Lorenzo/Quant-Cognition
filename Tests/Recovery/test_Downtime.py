@@ -569,6 +569,30 @@ def test_an_entry_left_from_the_downtime_gives_way_to_the_one_of_the_first_bar_a
     assert system.Sent == ["OpenBuyPosition"]
     assert [(deal["Direction"], deal["Volume"]) for deal in system.Deals if not deal["Closing"]] == [("Sell", 20000.0)]
 
+def _resumed_(patch, **values) -> _DowntimeAPI_:
+    """Runs a strategy that wants to buy 10,000 while it is down, under `Act`, with its mandate changed when it is back and before that order leaves.
+
+    Args:
+        patch: The monkeypatch fixture.
+        **values: What changes on the mandate.
+    """
+    resume = RealtimeAPI._resume_
+    def change(system) -> list:
+        """Choose what to send, then change the mandate."""
+        waiting = resume(system)
+        for name, value in values.items(): setattr(system.mandates[0], name, value)
+        system._tracking_ = system._halting_ = True
+        return waiting
+    patch.setattr(RealtimeAPI, "_resume_", change)
+    return _run_(patch, ScriptStrategyAPI, _script_("8 Buy 10000 Stop 100"), "2023-01-09", "2023-01-14", (_at_(9, 5), _at_(9, 15)), policy="Act")
+
+def test_an_entry_left_from_the_downtime_is_judged_when_it_leaves(monkeypatch):
+    """A mandate suspended since then does not open it, and a weight, which already scaled it when it was wanted, does not scale it twice."""
+    with monkeypatch.context() as patch: held = _resumed_(patch, Suspended="Weak")
+    with monkeypatch.context() as patch: weighed = _resumed_(patch, Weight=0.5)
+    assert held.Sent == ["OpenBuyPosition"] and not held.Deals
+    assert weighed.Sent == ["OpenBuyPosition"] and weighed.Deals[0]["Volume"] == 10000.0
+
 # Each case: the strategy, its securities, the chart, the window and when the strategy is down
 STRATEGIES = {
     "a target crossed and a partial close wanted": (Rule.TestStrategyAPI, "EURUSD", "H1", "2023-01-09", "2023-01-14", _at_(11, 13), _at_(12, 13)),

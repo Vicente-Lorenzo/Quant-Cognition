@@ -1116,13 +1116,16 @@ class RealtimeAPI(SystemAPI):
     def _recover_(self) -> None:
         """Brings a restarted run back to where it was.
 
-        It checks the strategy's layout against the snapshot's, restores its state, reads the broker's records since the snapshot,
+        It checks the strategy's layout and its securities against the snapshot's, restores its state, reads the broker's records since the snapshot,
         reconciles them and lines up, in time order, the broker's events and the missed bars, which replay detached together with the
-        price targets crossed between them. A layout change or an inconsistency halts the deployment.
+        price targets crossed between them. A change of layout or securities or an inconsistency halts the deployment.
         """
         self._recovering_ = False
         layout = self.layout()
         if self._latest_["Layout"] != layout: self._halt_(f"Layout {self._latest_['Layout']} saved · {layout} now")
+        # Each state goes back to the mandate in the same place, so the products must be the same ones in the same order
+        saved, present = [record["Ticker"] for record in self._saved_["Mandates"]], [mandate.Ticker for mandate in self.mandates]
+        if saved != present: self._halt_(f"Securities {' · '.join(saved)} saved · {' · '.join(present)} now")
         self.restore(self._saved_)
         self._targets_ = self._saved_.get("Targets") or {}
         if self._saved_.get("Limits"): self._limit_.recall(self._saved_["Limits"])
@@ -1207,9 +1210,9 @@ class RealtimeAPI(SystemAPI):
             kind = self._kind_(action)
             latest.pop(kind, None)
             latest[kind] = action
-        actions = []
+        actions, raising = [], self._raising_(latest.values())
         for action in latest.values():
-            if self._adds_(action):
+            if any(action is each for each in raising):
                 if policy is CatchUp.Act: actions.append(action)
                 continue
             if policy is CatchUp.Alert: continue
@@ -1266,7 +1269,7 @@ class RealtimeAPI(SystemAPI):
         return "Snapshot Unsaved" if self._unsaved_ else None
 
     def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
-        """Passes the actions of a deployed run through the pause, the snapshot's state and the hard limits, together with those that waited to be sent.
+        """Passes the actions of a deployed run through the pause, the snapshot's state and the hard limits.
 
         Nothing is checked while the run replays or recovers, since nothing is sent then.
 
@@ -1279,10 +1282,20 @@ class RealtimeAPI(SystemAPI):
         if self._task_ is None: return super()._limited_(actions)
         if self._detached_ or self._recovering_ or self._engine_.System.At.Name != "Execution": return actions
         self._refresh_()
-        # What waited to be sent gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart
+        return self._enforce_(actions)
+
+    def _waited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Returns what was wanted while the run was down and is still to be sent, once it is sent again.
+
+        It gives way to what the strategy decided since, such as the same entry on the bar that closed at the restart.
+
+        Args:
+            actions: What is ordered now.
+        """
+        if not self._pending_ or not self._acting_(): return []
         decided = {self._kind_(action) for action in actions}
-        waiting, self._pending_ = [action for action in self._pending_ if self._kind_(action) not in decided], []
-        return self._enforce_(waiting + actions)
+        waited, self._pending_ = [action for action in self._pending_ if self._kind_(action) not in decided], []
+        return waited
 
     def _save_(self, actions: list) -> bool:
         """Saves the run's state and the actions about to be sent as a snapshot, before they are sent.
@@ -1347,9 +1360,13 @@ class RealtimeAPI(SystemAPI):
                     self._announced_ = True
                     self._notify_(Severity.Info, "Started")
                 if not self._save_(actions):
-                    raising = [action for action in actions if self._adds_(action)]
+                    raising = self._raising_(actions)
                     for action in raising: self._answer_(action, "Snapshot Unsaved")
-                    actions = [action for action in actions if action not in raising]
+                    # The refusals are told before anything the broker still has to answer
+                    for action in reversed(raising) if self._decisions_ is not None else ():
+                        self._note_([action])
+                        self._decisions_.send(action, self._mandate_at_(action).Index, True)
+                    actions = [action for action in actions if not any(action is each for each in raising)]
                     if raising and not terminated:
                         self._outgoing_ = actions
                         return

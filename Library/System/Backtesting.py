@@ -1878,7 +1878,8 @@ class BacktestingAPI(SystemAPI):
             terminated: Whether the strategy has terminated.
         """
         # A market order executes here, so from now on the account's margin holds it
-        if self._underway_: self._underway_ = [(mandate, asked, replace(addition, Margin=0.0) if addition is not None and "Order" not in asked.name else addition, opening) for mandate, asked, addition, opening in self._underway_]
+        for order in self._underway_:
+            if order.Addition is not None and "Order" not in order.Action.ActionID.name: order.Addition = replace(order.Addition, Margin=0.0)
         super()._process_actions_(actions, terminated)
 
     def _breach_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float, mandate: Union[MandateAPI, None] = None) -> Iterator:

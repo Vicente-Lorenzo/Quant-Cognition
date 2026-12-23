@@ -28,7 +28,7 @@ class ProposalsUpdateAPI(UpdateAPI):
     Attributes:
         Event: The event that raised the review.
         Proposals: The `ProposalAPI` list, in the run's order of mandates.
-        Books: The books by the mandate's name.
+        Books: What each mandate holds, by its name, with the orders let through before carried out already (`OutlookAPI`); what those opened has no `UID` yet.
         Markets: The markets by the mandate's name.
         Securities: The securities by the mandate's name.
     """

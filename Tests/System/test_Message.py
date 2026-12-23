@@ -1,4 +1,6 @@
 """Tests for the messages strategies and the portfolio send each other: they arrive in the same instant, reach whom they name, change no rule for an order, and end when the file caps the rounds."""
+import csv
+
 from random import Random
 
 import pytest
@@ -99,13 +101,24 @@ class HearingAPI(PassingAPI):
         next(state for name, state in machine._states_.items() if name not in ("Initialization", "Termination")).on(event=UpdateID.Message, action=self._hear_)
         return machine
 
+class KeepingAPI(PassingAPI):
+    """A portfolio that lets nothing be closed."""
+
+    def _weigh_(self, update) -> list:
+        """Let through whatever is not a close.
+
+        Args:
+            update: The proposals.
+        """
+        return [proposal.Action for proposal in update.Proposals if not proposal.Action.ActionID.name.startswith("Close")]
+
 @pytest.fixture(autouse=True)
 def talking(monkeypatch) -> None:
     """Make the portfolio of these tests known by name and empty the notes."""
-    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (HearingAPI,))
+    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (HearingAPI, KeepingAPI))
     NOTES.clear()
 
-def _run_(quant: dict, mandates: dict, portfolio: dict = MISSING, limits: dict = MISSING) -> BacktestingAPI:
+def _run_(quant: dict, mandates: dict, portfolio: dict = MISSING, limits: dict = MISSING, export: str = MISSING) -> BacktestingAPI:
     """Run talking scripts over the first week of 2023, on an account in dollars.
 
     Args:
@@ -113,6 +126,7 @@ def _run_(quant: dict, mandates: dict, portfolio: dict = MISSING, limits: dict =
         mandates: The `(ticker, timeframe, steps, replies)` of each mandate, by its name.
         portfolio: The settings of the portfolio, without one when missing.
         limits: The hard limits of the account.
+        export: Where to write the run, nowhere when missing.
 
     Returns:
         The finished engine.
@@ -121,7 +135,7 @@ def _run_(quant: dict, mandates: dict, portfolio: dict = MISSING, limits: dict =
     parameters = [Parameter({"SignalManagement": {"Script": list(steps), "Replies": list(replies)}, "PortfolioManagement": {"PositionMode": ["Native"]}}, "Mandate.yml") for *_, steps, replies in mandates.values()]
     system = BacktestingAPI(strategy=TalkingStrategyAPI, security=pick([quant[ticker] for ticker, *_ in mandates.values()]), timeframe=pick([TimeframeAPI(UID=timeframe) for _, timeframe, *_ in mandates.values()]), resolution=MISSING,
                             start="2023-01-02", stop="2023-01-06", names=list(mandates), account=("USD", 100_000.0, 30.0, None, "Hedged"), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
-                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False, parameters=pick(parameters), limits=limits or None, portfolio=MISSING if portfolio is MISSING else Parameter({"Portfolio": ["Hearing"], **portfolio}, "Portfolio.yml"))
+                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=export or False, parameters=pick(parameters), limits=limits or None, portfolio=MISSING if portfolio is MISSING else Parameter({"Portfolio": ["Hearing"], **portfolio}, "Portfolio.yml"))
     with system: system.run()
     return system
 
@@ -179,6 +193,16 @@ def test_rounds_stop_a_strategy_that_orders_on_every_approval(quant):
     NOTES.clear()
     system = _run_(quant, {"First": ("EURUSD", "H1", ("3 Buy 1000", "5 Buy 2000"), ("Approved Close P1",))}, limits={"RoundsPerInstant": 0})
     assert [position.Volume for position in system.mandates[0].Book.BuyPositions] == [2_000.0]
+
+def test_a_close_refused_past_the_rounds_is_told_once_too(quant, tmp_path):
+    """A close still goes past the rounds, so one that the portfolio refuses there is told like the orders the rounds refuse; what answers that is dropped."""
+    system = _run_(quant, {"First": ("EURUSD", "H1", ("2 Buy 1000", "3 Buy 1000", "5 Close P1"), ("Denied Close P2", "Denied Buy 2000", "Denied Say Everyone Again"))}, {"Portfolio": ["Keeping"]}, {"RoundsPerInstant": 0}, str(tmp_path))
+    past = "RoundsPerInstant 0 reached"
+    assert [note[1:] for note in NOTES if len(note) == 3] == [("Approved", None), ("Approved", None), ("Denied", "Portfolio"), ("Denied", past), ("Denied", "Portfolio")] and len(system.mandates[0].Book.BuyPositions) == 2
+    [path] = tmp_path.rglob("Decisions.csv")
+    with path.open(encoding="utf-8", newline="") as file: rows = [(row["Action"], row["Portfolio"], row["Limits"], row["Reason"]) for row in csv.DictReader(file)]
+    # What the first denial was answered with is on record, each with what stopped it
+    assert rows[3:6] == [("OpenBuyPosition", "", "Refused", past), ("Message", "", "", past), ("CloseBuyPosition", "Refused", "", "Portfolio")]
 
 @pytest.mark.parametrize("seed", range(4))
 def test_runs_that_talk_are_the_same_every_time(quant, seed):

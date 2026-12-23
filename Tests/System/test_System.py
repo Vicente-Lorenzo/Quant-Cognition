@@ -80,6 +80,20 @@ def _book_(*positions):
     for uid, direction, volume, minute in positions: book.open_position(None, PositionAPI(UID=uid, Direction=direction, Volume=volume, EntryTimestamp=datetime(2026, 10, 9, 12, minute)))
     return book
 
+def _splitting_(system):
+    """Give a stand-in system what it needs to split a net open.
+
+    Args:
+        system: The stand-in.
+
+    Returns:
+        The stand-in.
+    """
+    from types import MethodType
+    system._trading_ = SystemAPI._trading_
+    system._outlook_, system._parts_ = MethodType(SystemAPI._outlook_, system), MethodType(SystemAPI._parts_, system)
+    return system
+
 def _policy_(account_type, mode, book):
     """Build a stand-in system for the offset policy, with a book, an account type and a position mode.
 
@@ -94,7 +108,8 @@ def _policy_(account_type, mode, book):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from Library.Book.Account import AccountAPI
-    return SimpleNamespace(_decisions_=None, account=AccountAPI(AccountType=account_type), book=book, _book_of_=lambda action: book, _parameters_of_=lambda action: None, _position_mode_=lambda parameters=None: mode, _log_=MagicMock())
+    system = SimpleNamespace(_decisions_=None, _underway_=[], account=AccountAPI(AccountType=account_type), _mandate_at_=lambda action: SimpleNamespace(Index=0, Book=book, Security=None, Reads={}), _parameters_of_=lambda action: None, _position_mode_=lambda parameters=None: mode, _log_=MagicMock())
+    return _splitting_(system)
 
 def test_a_position_mode_accepts_only_the_accounts_it_can_trade_on():
     """Each position mode accepts only the account types it can trade on and maps to the account type it needs."""
@@ -127,25 +142,25 @@ def test_each_security_is_offset_and_admitted_under_its_own_position_mode():
     from Library.Utility.Parameter import Parameter
     mandate = lambda index, ticker, mode, book: MandateAPI(Index=index, Name=ticker, Ticker=ticker, Security=None, Parameters=Parameter({"PortfolioManagement": {"PositionMode": [mode]}}, "."), Strategy=None, Markets={}, Timeframes={}, Indicators={}, Book=book)
     mandates = [mandate(0, "EURUSD", "Native", _book_((1, Direction.Buy, 10000.0, 0))), mandate(1, "GBPUSD", "Hybrid", _book_((2, Direction.Buy, 10000.0, 0)))]
-    system = SimpleNamespace(_decisions_=None, account=AccountAPI(AccountType=AccountType.Hedged), mandates=mandates, _several_=True, _mandate_parameters_=[each.Parameters for each in mandates], _log_=MagicMock())
+    system = SimpleNamespace(_decisions_=None, _underway_=[], account=AccountAPI(AccountType=AccountType.Hedged), mandates=mandates, _several_=True, _mandate_parameters_=[each.Parameters for each in mandates], _log_=MagicMock())
     system._mandate_at_ = MethodType(SystemAPI._mandate_at_, system)
     system._parameters_of_ = MethodType(SystemAPI._parameters_of_, system)
-    system._book_of_ = MethodType(SystemAPI._book_of_, system)
     system._position_mode_ = MethodType(SystemAPI._position_mode_, system)
+    _splitting_(system)
     sell = lambda ticker: OpenSellPositionActionAPI(PositionType=PositionType.Normal, Volume=10000.0, StopLoss=None, TakeProfit=None, Net=True, Security=ticker)
     assert [(type(action).__name__, action.PositionID, action.Security) for action in SystemAPI._offset_(system, [sell("GBPUSD"), sell("EURUSD")])] == [("CloseBuyPositionActionAPI", 2, "GBPUSD")]
     system._log_.error.assert_called_once()
     SystemAPI._admit_(system, AccountType.Hedged)
     with pytest.raises(ValueError, match="Position Mode Hybrid: Refused · Needs a Hedged account · Got Netted"): SystemAPI._admit_(system, AccountType.Netted)
 
-def test_offsets_take_the_oldest_opposite_positions_first():
-    """A net open offsets the oldest opposite positions first and reports the volume left over."""
+def test_a_plan_takes_the_oldest_positions_first():
+    """A volume closes the oldest positions first, and what they do not hold is left over."""
     from Library.Market.Price import Direction
     book = _book_((3, Direction.Buy, 5000.0, 2), (1, Direction.Buy, 10000.0, 0), (7, Direction.Sell, 4000.0, 1))
-    plan, left = book.offsets(Direction.Sell, 12000.0, {})
+    plan, left = book.plan(book.BuyPositions, 12000.0)
     assert ([(position.UID, volume) for position, volume in plan], left) == ([(1, 10000.0), (3, 2000.0)], 0.0)
-    plan, left = book.offsets(Direction.Sell, 20000.0, {1: 10000.0})
-    assert ([(position.UID, volume) for position, volume in plan], left) == ([(3, 5000.0)], 15000.0)
+    plan, left = book.plan(book.BuyPositions, 20000.0)
+    assert ([(position.UID, volume) for position, volume in plan], left) == ([(1, 10000.0), (3, 5000.0)], 5000.0)
 
 def test_a_hybrid_net_open_closes_the_oldest_opposite_positions_and_opens_the_remainder():
     """Under the hybrid mode a net open closes or reduces the oldest opposite positions and opens only the remainder."""

@@ -273,12 +273,13 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     total._account_ = account
     engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
                              _task_={}, _underway_=[], _refused_=[], _answered_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
-    engine.mandates, engine._mandate_, engine._limiting_ = [SimpleNamespace(Book=book, Name=str(index), Ticker=str(index), Index=index, Reads={}, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits)
+    engine.mandates, engine._mandate_, engine._limiting_, engine._tracking_ = [SimpleNamespace(Book=book, Name=str(index), Ticker=str(index), Index=index, Security=None, Tick=None, Markets={}, Reads={}, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits), False
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_
-    engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
+    engine._mandate_at_, engine._book_of_, engine._raising_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._raising_))
     engine._watch_, engine._follow_, engine._overrun_, engine._log_ = partial(RealtimeAPI._watch_, engine), partial(RealtimeAPI._follow_, engine), partial(RealtimeAPI._overrun_, engine), Mock()
     engine._worth_, engine._even_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), lambda: True, partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
+    engine._outlook_, engine._parts_ = partial(RealtimeAPI._outlook_, engine), partial(RealtimeAPI._parts_, engine)
     engine._standing_, engine._addition_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._addition_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
@@ -390,7 +391,8 @@ def test_an_unsaved_snapshot_holds_back_a_raised_volume():
     lowered, raised = ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=5000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0)
     engine._replaying_, engine._recovering_, engine._announced_, engine._task_, engine._detached_, engine._uids_, engine._outgoing_ = False, False, True, {}, False, [], []
     engine._engine_ = SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution")))
-    engine._limited_, engine._save_, engine._book_of_, engine._answer_ = lambda actions: actions, lambda actions: False, lambda action: book, lambda action, reason: sent.append(reason)
+    engine._several_, engine.mandates, engine._decisions_ = False, [SimpleNamespace(Book=book, Name="0", Ticker="0", Index=0)], None
+    engine._limited_, engine._save_, engine._answer_ = lambda actions: actions, lambda actions: False, lambda action, reason: sent.append(reason)
     with patch.object(SystemAPI, "_process_actions_", lambda self, actions, terminated: sent.append(actions)):
         engine._process_actions_([lowered, raised])
         assert sent == ["Snapshot Unsaved"]

@@ -221,7 +221,7 @@ class ExposureAPI(PortfolioAPI):
 
     def _tally_(self, update: ProposalsUpdateAPI) -> TallyAPI:
         """
-        Adds up what the mandates hold and have waiting.
+        Adds up what the mandates hold and have waiting; what was let through and is not filled yet, which has no UID, covers nothing.
 
         Args:
             update: The proposals update.
@@ -229,7 +229,7 @@ class ExposureAPI(PortfolioAPI):
         view = update.Portfolio
         tally = TallyAPI(view)
         for mandate, book in update.Books.items():
-            for item in (*book.BuyPositions, *book.SellPositions): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1, True)
+            for item in (*book.BuyPositions, *book.SellPositions): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1, item.UID is not None)
             for item in (*book.BuyOrders, *book.SellOrders): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1)
         return tally
 

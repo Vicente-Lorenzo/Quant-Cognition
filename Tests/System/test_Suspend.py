@@ -1,9 +1,12 @@
 """Tests for a mandate that may open nothing: one the portfolio suspends and one a reached loss limit holds back. It manages what it holds, and none of its orders is left waiting."""
+from types import SimpleNamespace
+
 import pytest
 
 from Library.Protocol.Action import SuspendActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
+from Library.System.Realtime import RealtimeAPI
 from Tests.System.test_Portfolio import PassingAPI, _dealt_, quant
 from Tests.System.test_Weight import NOTES, NotingStrategyAPI, SteeringAPI, _run_, _volumes_
 
@@ -76,7 +79,8 @@ def test_a_cancellation_the_broker_refuses_is_asked_again_on_the_next_bar(quant,
     mandate.Suspended = "Weak"
     for bar in ("10:00", "10:00", "11:00", "11:00"):
         monkeypatch.setattr(system, "_last_bar_time_", lambda market, bar=bar: bar)
-        asked.append([action.ActionID.name for action in system._withdrawn_([])])
+        asked.append([action.ActionID.name for action in system._withdrawn_()])
+        system._underway_.clear()
     assert asked == [["CloseBuyLimitOrder"], [], ["CloseBuyLimitOrder"], []]
 
 def test_an_order_let_through_with_the_suspension_does_not_wait(quant):
@@ -122,6 +126,18 @@ def test_a_saved_weight_gives_way_to_a_new_one_in_the_file(quant):
     mandate.Weight, mandate.Suspended = 2.0, None
     system.restore(state, book=False)
     assert (mandate.Weight, mandate.Suspended) == (2.0, None)
+
+def test_a_saved_state_goes_back_to_the_products_it_came_from():
+    """A deployment whose products are listed in another order would give each mandate what another saved, so it halts and says so."""
+    engine = object.__new__(RealtimeAPI)
+    engine._latest_, engine._saved_, engine._recovering_ = {"Layout": "Same"}, {"Mandates": [{"Ticker": "EURUSD"}, {"Ticker": "USDJPY"}]}, True
+    engine.account = None
+    engine.layout, engine.mandates = lambda: "Same", [SimpleNamespace(Ticker="USDJPY"), SimpleNamespace(Ticker="EURUSD")]
+    def halt(reason: str) -> None:
+        """Stop as the engine would."""
+        raise RuntimeError(reason)
+    engine._halt_ = halt
+    with pytest.raises(RuntimeError, match="Securities EURUSD · USDJPY saved · USDJPY · EURUSD now"): engine._recover_()
 
 def test_a_mandate_cannot_suspend(quant):
     """Only the portfolio suspends and resumes, and it names one of the run's mandates."""
