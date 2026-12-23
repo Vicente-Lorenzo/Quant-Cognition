@@ -140,6 +140,23 @@ class _BalancingAPI_(ExposureAPI):
         """Build the reviewing machine, with the bars."""
         return self._reviewer_(self._balance_)
 
+class _HaltingAPI_(ExposureAPI):
+    """An `Exposure` that suspends every mandate on its fifth closed bar and resumes it on its tenth."""
+
+    def _halt_(self, update) -> list:
+        """Count the bars of the mandate whose bar closed, and suspend or resume it.
+
+        Args:
+            update: The closed bar.
+        """
+        name = next(name for name, each in update.Portfolio.Mandates.items() if each.Ticker == update.Security.Ticker.UID)
+        self._bars_ = {**getattr(self, "_bars_", {}), name: getattr(self, "_bars_", {}).get(name, 0) + 1}
+        return [Actions.SuspendActionAPI(Mandate=name, Reason="Halted")] if self._bars_[name] == 5 else [Actions.ResumeActionAPI(Mandate=name)] if self._bars_[name] == 10 else []
+
+    def portfolio_management(self):
+        """Build the reviewing machine, with the bars."""
+        return self._reviewer_(self._halt_)
+
 def _amended_(orders: tuple = ORDERS) -> tuple:
     """Return the steps that place every kind of order far away, change each of its fields and take it back.
 
@@ -186,6 +203,8 @@ SCENARIOS = {
     "approvals answered": (("2 Buy 10000 Stop 30 Target 30", "5 SellLimit 10000 300", "8 Close P1"), {"strategy": _replying_(Approved="Buy 5000")}),
     "weights": (("2 Buy 10000", "3 Buy 10000", "4 SellLimit 10000 5", "6 Sell 3000", "7 Increase P1 20000", "9 Buy 1000", "12 Close P1"),
                 {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Sell 5000"), "portfolio": {"Portfolio": ["_BalancingAPI_"], "MaxCurrencyRisk": [15.0], "MaxNetCurrencyRisk": [12.0]}}),
+    "a suspension": (("2 Buy 10000 Stop 40", "3 BuyLimit 10000 90", "4 SellStop 10000 90", "5 Buy 10000", "6 Decrease P1 5000", "7 Increase P1 20000", "8 StopLoss P1 30", "11 SellLimit 10000 90", "12 Close P1"),
+                     {"ticker": "EURUSD,USDJPY", "strategy": _replying_(ClosedBuyLimitOrder="Buy 1000", Approved="Sell 1000"), "portfolio": {"Portfolio": ["_HaltingAPI_"], "MaxPositions": [9]}}),
     "messages": (("2 Buy 10000", "4 Say Ping", "9 Say Pong", "12 Close P1"), {"ticker": "EURUSD,USDJPY", "strategy": _TalkingAPI_, "limits": {"RoundsPerInstant": [3], "Positions": [9]}}),
     "exits answered": (("2 Buy 10000 Stop 10 Target 10", "2 Sell 10000 Stop 10 Target 10", "6 Sell 10000", "8 Close P3"), {"strategy": _replying_(StopLossBuyPosition="Buy 5000", StopLossSellPosition="Sell 5000", TakeProfitBuyPosition="Buy 6000 Stop 10", TakeProfitSellPosition="Sell 6000 Stop 10", ClosedSellPosition="Buy 7000")}),
     "orders answered": (("2 BuyLimit 10000 5", "2 SellLimit 10000 300 Expiry 200", "2 Buy 10000 Stop 10 Trail"), {"strategy": _replying_(FilledBuyLimitOrder="Sell 5000", ExpiredSellLimitOrder="Buy 6000", ModifiedBuyPositionStopLoss="Sell 7000")}),
@@ -221,7 +240,9 @@ APART = {
         "Unsubscribe": "The same, taken back",
         "Complete": "It ends a cycle and asks for nothing; a refusal decided here needs no answer from the Connector",
         "Message": "It goes from one machine to another and never to the broker",
-        "Weigh": "The portfolio moves a weight, which never leaves the run"},
+        "Weigh": "The portfolio moves a weight, which never leaves the run",
+        "Suspend": "The portfolio stops a mandate inside the run; the cancellations that follow are actions of their own",
+        "Resume": "The same, taken back"},
     "setting": {
         "account": "The broker's account, which the backtest describes with its `--account-*` flags",
         "transport": "How the cBot is reached",
@@ -321,7 +342,7 @@ def _traced_(label: str, live: bool) -> tuple:
     if "limits" in given: parameters["LimitManagement"] = given["limits"]
     with pytest.MonkeyPatch.context() as patch:
         notes.listen(patch)
-        patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _BalancingAPI_))
+        patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _BalancingAPI_, _HaltingAPI_))
         if live: system = _run_(patch, given["strategy"], parameters, given["start"], given["stop"], ticker=given["ticker"], timeframe=given["timeframe"], account=given["account"])
         else:
             with PostgresDatabaseAPI(database="Quant") as db:

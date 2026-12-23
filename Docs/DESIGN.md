@@ -192,6 +192,9 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **`MaxNetCurrencyRisk` is one cap for all,** since it measures the mandates against each other, so there the first to ask is judged first. A waiting order counts as risk but covers nothing until it fills.
 - **A refused close is wanted until the mandate's next bar.** When the other side asks to leave in that time, both go; after it, the mandate must ask again.
 - **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
+- **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
+- **A paused deployment keeps its waiting orders,** which may still fill; step 6 can have a pause cancel them, as a suspension does.
+- **What a portfolio itself remembers is not saved yet** (the clock of `Rotation`, a close `Exposure` refused): step 6, which lets one run live.
 - **`RoundsPerInstant` counts the answers given before the orders leave.** A strategy that opens again on every fill is not stopped by it, but by the other limits. Past it a close still goes.
 - A total loss limit, once breached, stays until a person lifts it.
 - An opening stop inside the spread is left out by the broker, which says nothing: 8 positions of the demo ran without one, all in the hour after the daily rollover. Both engines do the same, and the strategy sees a position without a stop; the `Spread` limit of section 6 is what prevents it. The other way would be to refuse such an order.

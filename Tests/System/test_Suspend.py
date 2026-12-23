@@ -1,0 +1,130 @@
+"""Tests for a mandate that may open nothing: one the portfolio suspends and one a reached loss limit holds back. It manages what it holds, and none of its orders is left waiting."""
+import pytest
+
+from Library.Protocol.Action import SuspendActionAPI
+from Library.Protocol.Update import UpdateID
+from Library.Strategy.Catalog import CatalogAPI
+from Tests.System.test_Portfolio import PassingAPI, _dealt_, quant
+from Tests.System.test_Weight import NOTES, NotingStrategyAPI, SteeringAPI, _run_, _volumes_
+
+class WaitingStrategyAPI(NotingStrategyAPI):
+    """A script that also notes when each of its waiting orders is cancelled, and may suspend a mandate itself: `<bar> Suspend <mandate>`."""
+
+    def _act_(self, update, words: list) -> list:
+        """Suspend a mandate, or take the script's own step.
+
+        Args:
+            update: What it answers.
+            words: The step's words.
+        """
+        return [SuspendActionAPI(Mandate=words[1])] if words[0] == "Suspend" else super()._act_(update, words)
+
+    def signal_management(self):
+        """Build the script's machine and note the cancellations."""
+        machine = super().signal_management()
+        for event in (UpdateID.ClosedBuyLimitOrder, UpdateID.ClosedSellLimitOrder, UpdateID.ClosedBuyStopOrder, UpdateID.ClosedSellStopOrder):
+            machine._states_["Running"].on(event=event, action=lambda update: NOTES.append((update.Security.Ticker.UID, update.Order.OrderType.name, update.Order.LastUpdateTimestamp.DateTime)))
+        return machine
+
+class ShuttingAPI(PassingAPI):
+    """A portfolio that lets the first order through and suspends its mandate with the same answer."""
+
+    def _weigh_(self, update) -> list:
+        """Let the proposals through and suspend whoever proposed them.
+
+        Args:
+            update: The proposals.
+        """
+        return [*super()._weigh_(update), *(SuspendActionAPI(Mandate=proposal.Mandate, Reason="Once") for proposal in update.Proposals)]
+
+@pytest.fixture(autouse=True)
+def steering(monkeypatch) -> None:
+    """Make the portfolios of these tests known by name and empty the notes."""
+    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (PassingAPI, SteeringAPI, ShuttingAPI))
+    NOTES.clear()
+
+def _cancelled_() -> list:
+    """Return the notes that are cancellations."""
+    return [note for note in NOTES if isinstance(note, tuple)]
+
+def test_a_suspended_mandate_can_only_reduce(quant):
+    """It may close, shrink and protect what it holds, and opens or enlarges nothing until it is resumed; the other mandate trades on."""
+    steps = ("2 Buy 10000 Stop 90", "4 Sell 6000", "5 Increase P1 20000", "6 Decrease P1 7000", "7 StopLoss P1 80", "8 BuyLimit 5000 90", "10 Buy 3000", "12 Close P1")
+    plan = ["4 First Suspend Too Much Risk", "9 First Resume"]
+    system = _run_(quant, {"First": ("EURUSD", "H1", steps)}, portfolio={"Portfolio": ["Steering"], "Plan": plan}, strategy=WaitingStrategyAPI)
+    assert NOTES == [10_000.0, "Suspended · Too Much Risk", "Suspended · Too Much Risk", 7_000.0, None, "Suspended · Too Much Risk", 3_000.0, None] and _volumes_(system) == [[3_000.0]]
+    other = {"First": ("EURUSD", "H1", ("2 Buy 10000", "4 Buy 6000")), "Second": ("USDJPY", "H1", ("2 Buy 10000", "4 Buy 6000"))}
+    assert _volumes_(_run_(quant, other, portfolio={"Portfolio": ["Steering"], "Plan": ["5 First Suspend"]})) == [[10_000.0], [10_000.0, 6_000.0]] and "Suspended" in NOTES
+
+def test_a_suspended_mandate_may_shrink_a_netted_position_but_not_turn_it(quant):
+    """An order against the position passes while it only closes, and one that would open the other side is refused whole, as a hard limit does."""
+    system = _run_(quant, {"First": ("EURUSD", "H1", ("2 Buy 10000", "5 Sell 4000", "6 Sell 20000"))}, portfolio={"Portfolio": ["Steering"], "Plan": ["4 First Suspend"]}, kind="Netted")
+    assert NOTES == [10_000.0, 4_000.0, "Suspended"] and _volumes_(system) == [[6_000.0]]
+
+def test_suspending_cancels_waiting_entries(quant):
+    """Its orders are taken back in the instant it is suspended, once each, those of the other mandate stay, and after it resumes a new one may wait again."""
+    steps = ("2 BuyLimit 10000 900", "3 SellStop 9000 900", "8 BuyLimit 4000 900")
+    system = _run_(quant, {"First": ("EURUSD", "H1", steps), "Second": ("USDJPY", "H1", steps)}, portfolio={"Portfolio": ["Steering"], "Plan": ["9 First Suspend", "14 First Resume"]}, strategy=WaitingStrategyAPI)
+    first = _cancelled_()
+    assert [note[:2] for note in first] == [("EURUSD", "Limit"), ("EURUSD", "Stop")] and len({note[2] for note in first}) == 1
+    assert _volumes_(system) == [[4_000.0], [10_000.0, 4_000.0, 9_000.0]]
+
+def test_a_cancellation_the_broker_refuses_is_asked_again_on_the_next_bar(quant, monkeypatch):
+    """An order that still waits is asked for once a bar, so a broker that refuses at first cannot leave it to fill."""
+    system = _run_(quant, {"First": ("EURUSD", "H1", ("2 BuyLimit 10000 900",))}, strategy=WaitingStrategyAPI)
+    mandate, asked = system.mandates[0], []
+    mandate.Suspended = "Weak"
+    for bar in ("10:00", "10:00", "11:00", "11:00"):
+        monkeypatch.setattr(system, "_last_bar_time_", lambda market, bar=bar: bar)
+        asked.append([action.ActionID.name for action in system._withdrawn_([])])
+    assert asked == [["CloseBuyLimitOrder"], [], ["CloseBuyLimitOrder"], []]
+
+def test_an_order_let_through_with_the_suspension_does_not_wait(quant):
+    """An order the portfolio approved in the very answer that suspends its mandate leaves, and is taken back as soon as it waits."""
+    system = _run_(quant, {"First": ("EURUSD", "H1", ("2 BuyLimit 10000 900", "5 Buy 1000"))}, portfolio={"Portfolio": ["Shutting"]}, strategy=WaitingStrategyAPI)
+    assert _volumes_(system) == [[]] and len(_cancelled_()) == 1 and NOTES[-1] == "Suspended · Once"
+
+@pytest.mark.parametrize("scope", ["limits", "own"])
+@pytest.mark.parametrize("limit, bar", [("TotalLoss", 0.2), ("DailyLoss", 0.2)])
+def test_a_reached_loss_leaves_no_entry_waiting(quant, scope, limit, bar):
+    """A loss limit takes back the entries it holds for at the tick it is reached, as one that also closes does, and keeps the position; a mandate's own touches only that mandate."""
+    steps = ("2 Buy 200000", "2 SellStop 9000 900", "3 BuyLimit 8000 900")
+    mandates = {"First": ("EURUSD", "H1", steps), "Second": ("USDJPY", "H1", ("2 BuyLimit 7000 900",))}
+    seen = {}
+    for closes in (False, True):
+        NOTES.clear()
+        limits = {limit: [bar, "Close"] if closes else bar}
+        system = _run_(quant, mandates, strategy=WaitingStrategyAPI, **{scope: limits if scope == "limits" else [limits, {}]})
+        seen[closes] = _cancelled_(), _volumes_(system)
+    (kept, held), (closed, left) = seen[False], seen[True]
+    assert kept == closed and len(kept) == (3 if scope == "limits" else 2) and kept[0][2].minute != 0
+    waiting = [] if scope == "limits" else [7_000.0]
+    assert held == [[200_000.0], waiting] and left == [[], waiting]
+
+def test_a_restart_finds_weights_and_suspensions(quant):
+    """A run whose strategies start again from the saved state after every cycle weighs and refuses as one that never stops."""
+    steps = tuple(f"{bar} {side} 10000 Stop 40 Target 40" for bar, side in zip(range(2, 60, 3), ("Buy", "Sell") * 10))
+    mandates, results = {"First": ("EURUSD", "H1", steps), "Second": ("USDJPY", "H1", steps)}, []
+    for revival in (0, 1):
+        NOTES.clear()
+        results.append((_dealt_(_run_(quant, mandates, [0.5, 1.0], {"Portfolio": ["Steering"], "Plan": ["9 First 2", "20 Second Suspend Weak", "50 Second Resume"]}, revival=revival)), list(NOTES)))
+    assert results[0] == results[1] and {5_000.0, 10_000.0, 20_000.0, "Suspended · Weak"} <= set(results[0][1])
+
+def test_a_saved_weight_gives_way_to_a_new_one_in_the_file(quant):
+    """What the portfolio made of a weight holds across a restart until a person writes another weight in the file."""
+    system = _run_(quant, {"First": ("EURUSD", "H1", ())}, 0.5, {"Portfolio": ["Steering"], "Plan": ["4 First 0.75", "6 First Suspend Weak"]})
+    mandate, state = system.mandates[0], system._saved_state_()
+    for given, weight in ((0.5, 0.75), (2.0, 2.0)):
+        system._mandate_weights_, mandate.Weight, mandate.Suspended = (given,), given, None
+        system.restore(state, book=False)
+        assert (mandate.Weight, mandate.Suspended) == (weight, "Weak")
+    del state["Mandates"][0]["Weight"], state["Mandates"][0]["Suspended"]
+    mandate.Weight, mandate.Suspended = 2.0, None
+    system.restore(state, book=False)
+    assert (mandate.Weight, mandate.Suspended) == (2.0, None)
+
+def test_a_mandate_cannot_suspend(quant):
+    """Only the portfolio suspends and resumes, and it names one of the run's mandates."""
+    with pytest.raises(ValueError, match="Suspend First: Refused · Only the portfolio steers a mandate"): _run_(quant, {"First": ("EURUSD", "H1", ("3 Suspend First",))}, strategy=WaitingStrategyAPI)
+    with pytest.raises(ValueError, match="Action Routing: Refused · Third is not one of the run's mandates"):
+        _run_(quant, {"First": ("EURUSD", "H1", ()), "Second": ("USDJPY", "H1", ())}, portfolio={"Portfolio": ["Steering"], "Plan": ["3 Third Suspend"]})

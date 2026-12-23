@@ -89,6 +89,8 @@ class ActionID(EnumerationAPI):
     ModifySellStopLimitOrderExpiry = 67
     Message = 68
     Weigh = 69
+    Suspend = 70
+    Resume = 71
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
@@ -208,6 +210,23 @@ class WeighActionAPI(ActionAPI):
 
     ActionID: ClassVar[ActionID] = ActionID.Weigh
     Weight: float = 1.0
+
+@dataclass(slots=True)
+class SuspendActionAPI(ActionAPI):
+    """Action with which the portfolio suspends the mandate it names: it runs on and manages what it holds, opens nothing, and its waiting orders are cancelled.
+
+    Attributes:
+        Reason: Why, which every refusal then tells.
+    """
+
+    ActionID: ClassVar[ActionID] = ActionID.Suspend
+    Reason: str = ""
+
+@dataclass(slots=True)
+class ResumeActionAPI(ActionAPI):
+    """Action with which the portfolio lets a suspended mandate open again."""
+
+    ActionID: ClassVar[ActionID] = ActionID.Resume
 
 @dataclass(slots=True)
 class InitActionAPI(ActionAPI):
@@ -359,6 +378,8 @@ __all__ = [
     "ShutdownActionAPI",
     "MessageActionAPI",
     "WeighActionAPI",
+    "SuspendActionAPI",
+    "ResumeActionAPI",
     "InitActionAPI",
     "ExecutionActionAPI",
     "AskAboveTargetActionAPI",

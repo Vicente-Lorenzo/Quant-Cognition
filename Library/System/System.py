@@ -37,6 +37,7 @@ from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, Pos
 from Library.Book.Sizing import calculate_normalized_volume
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
+import Library.Protocol.Action as Actions
 from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI, ShutdownActionAPI, Stream
 from Library.Protocol.Update import (
     UpdateID,
@@ -290,6 +291,8 @@ class SystemAPI(ServiceAPI, ABC):
         self._reviewing_: bool = False
         self._approving_: bool = False
         self._underway_: list = []
+        self._halting_: bool = True
+        self._withdrawing_: dict = {}
         self._refused_: list = []
         self._answered_: tuple = ()
         self._event_: Union[UpdateID, None] = None
@@ -2029,7 +2032,7 @@ class SystemAPI(ServiceAPI, ABC):
         return leaving
 
     def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
-        """Weighs what was ordered and passes it through the portfolio and the hard limits, and keeps what was said apart.
+        """Weighs what was ordered and passes it through the portfolio and the hard limits, keeps what was said apart and takes back what may not wait any more.
 
         Args:
             engine: The dispatcher engine.
@@ -2038,16 +2041,19 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions let through, and the messages to hand on, those of the portfolio's review among them.
         """
-        if not actions: return self._limited_(actions), []
-        actions, messages = self._apart_(actions)
-        actions = self._weighted_(actions)
-        if self._reviewing_:
-            actions, spoken = self._apart_(self._review_(engine, actions))
-            messages = messages + spoken
-        return self._limited_(actions), messages
+        messages = []
+        if actions:
+            actions, messages = self._apart_(actions)
+            actions = self._weighted_(self._admitted_(actions))
+            if self._reviewing_:
+                actions, spoken = self._apart_(self._review_(engine, actions))
+                messages = messages + spoken
+        allowed = self._limited_(actions)
+        if self._halting_ and self._acting_(): allowed = [*self._withdrawn_(allowed), *allowed]
+        return allowed, messages
 
     def _apart_(self, actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
-        """Takes out what never leaves the run: a weight is moved at once, so that whatever is not judged yet feels it, and the messages are handed over.
+        """Takes out what never leaves the run: what the portfolio decides about a mandate counts at once, for whatever is not judged yet, and the messages are handed over.
 
         Args:
             actions: The actions.
@@ -2055,10 +2061,27 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The other actions, and the messages.
         """
-        if not any(action.ActionID in (ActionID.Message, ActionID.Weigh) for action in actions): return actions, []
+        inner = ActionID.Message, ActionID.Weigh, ActionID.Suspend, ActionID.Resume
+        if not any(action.ActionID in inner for action in actions): return actions, []
         for action in actions:
-            if action.ActionID is ActionID.Weigh: self._reweigh_(action)
-        return [action for action in actions if action.ActionID not in (ActionID.Message, ActionID.Weigh)], [action for action in actions if action.ActionID is ActionID.Message]
+            match action.ActionID:
+                case ActionID.Weigh: self._reweigh_(action)
+                case ActionID.Suspend: self._suspend_(action)
+                case ActionID.Resume: self._readmit_(action)
+        return [action for action in actions if action.ActionID not in inner], [action for action in actions if action.ActionID is ActionID.Message]
+
+    def _steered_(self, action: ActionAPI) -> MandateAPI:
+        """Returns the mandate a decision of the portfolio is about.
+
+        Args:
+            action: The action.
+
+        Raises:
+            ValueError: If a mandate and not the portfolio asks for it.
+        """
+        mandate = self._mandate_at_(action)
+        if not action.Own: raise ValueError(f"{action.ActionID.name} {mandate.Name}: Refused · Only the portfolio steers a mandate")
+        return mandate
 
     def _reweigh_(self, action: ActionAPI) -> None:
         """Moves the weight of a mandate, within the portfolio's bounds; nothing it holds is touched.
@@ -2067,13 +2090,78 @@ class SystemAPI(ServiceAPI, ABC):
             action: The action, with the mandate and its new weight.
 
         Raises:
-            ValueError: If a mandate and not the portfolio asks for it, or if the weight is not a number of zero or more.
+            ValueError: If the weight is not a number of zero or more.
         """
-        mandate = self._mandate_at_(action)
-        if not action.Own: raise ValueError(f"Weight {mandate.Name}: Refused · Only the portfolio weighs")
+        mandate = self._steered_(action)
         if not 0.0 <= action.Weight < math.inf: raise ValueError(f"Weight {mandate.Name}: Refused · {action.Weight:g} is not a number of zero or more")
         before, mandate.Weight = mandate.Weight, self.portfolio.bound(action.Weight)
         if mandate.Weight != before: self._log_.info(lambda: f"Weight Operation: Moved ({mandate.Name} · From {before:g} to {mandate.Weight:g})")
+
+    def _suspend_(self, action: ActionAPI) -> None:
+        """Lets a mandate open nothing until it is resumed.
+
+        Args:
+            action: The action, with the mandate and the reason.
+        """
+        mandate = self._steered_(action)
+        if mandate.Suspended is None: self._log_.info(lambda: f"Mandate Operation: Suspended ({' · '.join(filter(None, (mandate.Name, action.Reason)))})")
+        mandate.Suspended, self._halting_ = action.Reason, True
+
+    def _readmit_(self, action: ActionAPI) -> None:
+        """Lets a suspended mandate open again.
+
+        Args:
+            action: The action, with the mandate.
+        """
+        mandate = self._steered_(action)
+        if mandate.Suspended is not None: self._log_.info(lambda: f"Mandate Operation: Resumed ({mandate.Name})")
+        mandate.Suspended = None
+
+    def _admitted_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Refuses what a suspended mandate would open or enlarge; it closes, shrinks and protects as before, and the portfolio's own orders for it go.
+
+        Args:
+            actions: The actions.
+
+        Returns:
+            The actions that may go on.
+        """
+        if all(mandate.Suspended is None for mandate in self.mandates): return actions
+        kept = []
+        for action in actions:
+            mandate = self._mandate_at_(action) if self._trading_(action) and not action.Own else None
+            if mandate is None or mandate.Suspended is None:
+                kept.append(action)
+                continue
+            # What a `Net` order closes may go without what it would open
+            for part in self._offset_([action]):
+                if LimitAPI.adds(part, mandate.Book): self._refuse_order_(part, " · ".join(filter(None, ("Suspended", mandate.Suspended))))
+                else: kept.append(part)
+        return kept
+
+    def _withdrawn_(self, allowed: list[ActionAPI]) -> list[ActionAPI]:
+        """Takes back the waiting orders of the mandates that may open nothing: those the portfolio suspended, and those a reached loss limit holds back.
+
+        It looks on every cycle while there is such a mandate, since an order let through before may only start to wait later. An order that still waits on its mandate's next bar, as when the broker refused, is asked for again.
+
+        Args:
+            allowed: The actions let through, which may already take some back.
+
+        Returns:
+            The cancellations.
+        """
+        halted = [mandate for mandate in self.mandates if mandate.Suspended is not None or mandate.Limit.Reached or self._limit_.Reached]
+        self._halting_, now = bool(halted), self._now_()
+        waiting = {(mandate.Index, order.UID): (mandate, order) for mandate in halted for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)}
+        asked = {(self._mandate_at_(action).Index, action.OrderID) for action in allowed if action.ActionID.name.startswith("Close") and action.ActionID.name.endswith("Order")}
+        self._withdrawing_, before, actions = {key: self._last_bar_time_(mandate.Market) for key, (mandate, _) in waiting.items()}, self._withdrawing_, []
+        for key, (mandate, order) in waiting.items():
+            if key in asked or (key in before and before[key] == self._withdrawing_[key]): continue
+            cancel = getattr(Actions, f"Close{'Buy' if order.IsBuy else 'Sell'}{order.OrderType.name}OrderActionAPI")
+            actions.append(cancel(OrderID=order.UID, Mandate=mandate.Name, Security=mandate.Ticker, Own=True))
+            self._limit_.count(now)
+            mandate.Limit.count(now)
+        return actions
 
     def _weighted_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Multiplies what the mandates open by their weights, down to the volume step; the portfolio's own orders and what only closes go as they were given.
@@ -2164,7 +2252,11 @@ class SystemAPI(ServiceAPI, ABC):
 
     def _heeding_(self) -> bool:
         """Tells whether what is let through is told as approved: some machine waits for it, and it will be sent."""
-        return self._approving_ and self._engine_.System.At.Name == "Execution"
+        return self._approving_ and self._acting_()
+
+    def _acting_(self) -> bool:
+        """Tells whether what is let through will be sent."""
+        return self._engine_.System.At.Name == "Execution"
 
     def _tell_(self, engine: DispatcherAPI, action: ActionAPI, reason: Union[str, None]) -> list[ActionAPI]:
         """Tells the mandate an order is for, and the portfolio, what was decided on it.
@@ -2236,6 +2328,7 @@ class SystemAPI(ServiceAPI, ABC):
         limit, balance = (self._limit_, self.account.Balance) if mandate is None else (mandate.Limit, mandate.Book.Balance)
         limit.track(balance, now)
         reached = limit.breach(equity) if self._even_() else None
+        if reached is not None: self._halting_ = True
         if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({f'{mandate.Name} · ' if mandate is not None else ''}{reached} · Equity {equity:.2f})")
         return limit.Closing
 
@@ -2552,7 +2645,7 @@ class SystemAPI(ServiceAPI, ABC):
         return frame[column][-1].isoformat() if frame.height and column in frame.columns else None
 
     def _mandate_state_(self, mandate: MandateAPI) -> dict:
-        """Captures a mandate's state: its machines' states, its strategy's memory, its open positions and orders and the last bar of each market.
+        """Captures a mandate's state: its machines' states, its strategy's memory, its weight and suspension, its open positions and orders and the last bar of each market.
 
         Args:
             mandate: The mandate.
@@ -2564,6 +2657,9 @@ class SystemAPI(ServiceAPI, ABC):
             "Ticker": mandate.Ticker,
             "Machines": [machine.At.Name for machine in self._engine_.mandate(mandate.Index)],
             "Memory": mandate.Strategy.memory(),
+            "Weight": mandate.Weight,
+            "Given": self._mandate_weights_[mandate.Index],
+            "Suspended": mandate.Suspended,
             "Positions": [self._plain_record_(position, ("UID", "Type", "Direction", "EntryTimestamp", "EntryPrice", "Volume", "Quantity", "GrossPnL", "SpreadPnL", "CommissionPnL", "SwapPnL", "NetPnL", "UsedMargin", "StopLossPrice", "TakeProfitPrice", "Label", "Comment")) for position in positions],
             "Orders": [self._plain_record_(order, ("UID", "Direction", "OrderType", "Volume", "LimitPrice", "StopPrice", "StopLossPrice", "TakeProfitPrice", "ExpirationTimestamp", "Label")) for order in orders],
             "Bars": {name: self._last_bar_time_(market) for name, market in mandate.Markets.items()}
@@ -2615,7 +2711,11 @@ class SystemAPI(ServiceAPI, ABC):
             if self.account is not None: mandate.Book.Account = self.account
             for machine, name in zip(self._engine_.mandate(mandate.Index), record["Machines"]): machine.restore(name)
             mandate.Strategy.recall(record["Memory"])
+            # A weight a person has since written in the file wins over what the portfolio made of the earlier one
+            if record.get("Given") == self._mandate_weights_[mandate.Index]: mandate.Weight = self.portfolio.bound(record["Weight"])
+            mandate.Suspended = record.get("Suspended")
             if book: mandate.Book.restore([self._position_of_(mandate, each) for each in record["Positions"]], [self._order_of_(mandate, each) for each in record["Orders"]])
+        self._halting_ = True
         portfolio = self._engine_.Portfolio
         if portfolio is not None and state["Portfolio"] is not None: portfolio.restore(state["Portfolio"])
 
@@ -2655,6 +2755,7 @@ class SystemAPI(ServiceAPI, ABC):
             if self._several_: strategy.tag(mandate.Name)
             strategy.Recording, strategy.Signals = old.Recording, old.Signals
             mandate.Strategy = strategy
+            mandate.Weight, mandate.Suspended = self._mandate_weights_[mandate.Index], None
         self.strategy = self.mandates[self._mandate_].Strategy
         engine = self._dispatcher_(self._engine_.System)
         engine.focus(self._mandate_)
@@ -2698,6 +2799,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._wire_(engine)
         # Fresh for each deployment, so a candidate or an episode never starts from the losses of the one before
         self._limit_, self._underway_ = LimitAPI(self._limits_), []
+        self._halting_, self._withdrawing_ = True, {}
         # A mandate's day begins when the account's does, and its losses count from the same balance
         shared = {key: self._limits_[key] for key in ("Zone", "StartBalance") if key in self._limits_}
         for mandate, own in zip(self.mandates, self._mandate_limits_): mandate.Limit = LimitAPI({**shared, **own})

@@ -9,11 +9,6 @@ The build plan of `DESIGN.md`, step 5 (sections 4, 5, 6 and 7). It is deleted wh
 
 ## Tasks
 
-### 5. Suspend and resume
-- `SuspendActionAPI(Mandate, Reason)` and `ResumeActionAPI(Mandate)`, the portfolio's: a suspended mandate runs on, only reductions pass (`Denied` with the reason) and its waiting entries are cancelled. A loss limit that is reached cancels the waiting entries it holds for too, which today still fill.
-- Weights and suspensions are in the live snapshot, so a restart finds them.
-- **Tests:** `test_a_suspended_mandate_can_only_reduce` · `test_suspending_cancels_waiting_entries` · `test_a_reached_loss_leaves_no_entry_waiting` · `test_a_restart_finds_weights_and_suspensions`.
-
 ### 6. The decisions on record
 - `Export/Decisions.csv` in both engines: one row for each order and each message, with the instant, who sent it, the volume asked and weighted, the portfolio's answer, the limits' and the broker's, and the reasons. Kept only when a run exports.
 - **Tests:** `test_every_order_is_on_record_once` (against the orders and deals) · `test_a_run_that_does_not_export_records_nothing`.

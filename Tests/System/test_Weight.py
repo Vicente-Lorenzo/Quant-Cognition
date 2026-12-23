@@ -1,7 +1,7 @@
 """Tests for the weights of the mandates: what each opens is scaled by its own, the portfolio alone moves it within its bounds, and nothing held is touched."""
 import pytest
 
-from Library.Protocol.Action import MessageActionAPI, OpenBuyPositionActionAPI, WeighActionAPI
+from Library.Protocol.Action import MessageActionAPI, OpenBuyPositionActionAPI, ResumeActionAPI, SuspendActionAPI, WeighActionAPI
 from Library.Book.Position import PositionType
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
@@ -36,7 +36,22 @@ class NotingStrategyAPI(ScriptStrategyAPI):
         return machine
 
 class SteeringAPI(PassingAPI):
-    """A portfolio that follows its setting `Plan`: on the closed bar of that number it weighs `<bar> <mandate> <weight>`, or buys `<bar> <mandate> Buy <volume>`."""
+    """A portfolio that follows its setting `Plan`: on the closed bar of that number it weighs `<bar> <mandate> <weight>`, or takes `<bar> <mandate> <Buy volume | Suspend reason | Resume>`."""
+
+    @staticmethod
+    def _step_(mandate: str, verb: str, *rest: str):
+        """Build the action of a step.
+
+        Args:
+            mandate: The mandate.
+            verb: What to do, or its weight.
+            *rest: What the verb needs.
+        """
+        match verb:
+            case "Buy": return OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=float(rest[0]), StopLoss=None, TakeProfit=None, Mandate=mandate)
+            case "Suspend": return SuspendActionAPI(Mandate=mandate, Reason=" ".join(rest))
+            case "Resume": return ResumeActionAPI(Mandate=mandate)
+        return WeighActionAPI(Mandate=mandate, Weight=float(verb))
 
     def _steer_(self, update) -> list:
         """Take the steps of a bar.
@@ -45,8 +60,7 @@ class SteeringAPI(PassingAPI):
             update: The closed bar.
         """
         self._bars_ = getattr(self, "_bars_", 0) + 1
-        steps = [words[1:] for words in (str(step).split() for step in self.PortfolioManagement["Plan"]) if int(words[0]) == self._bars_]
-        return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=float(words[2]), StopLoss=None, TakeProfit=None, Mandate=words[0]) if words[1] == "Buy" else WeighActionAPI(Mandate=words[0], Weight=float(words[1])) for words in steps]
+        return [self._step_(*words[1:]) for words in (str(step).split() for step in self.PortfolioManagement["Plan"]) if int(words[0]) == self._bars_]
 
     def portfolio_management(self):
         """Build the reviewing machine and wire the bars."""
@@ -101,7 +115,7 @@ def _run_(quant: dict, mandates: dict, weights=MISSING, portfolio: dict = MISSIN
         portfolio: The settings of the portfolio, without one when missing.
         mode: The position mode.
         strategy: The strategy of every mandate.
-        **settings: The account's `kind`.
+        **settings: The account's `kind`, its `limits`, the `own` ones of each mandate and the `revival`.
 
     Returns:
         The finished engine.
@@ -110,7 +124,7 @@ def _run_(quant: dict, mandates: dict, weights=MISSING, portfolio: dict = MISSIN
     parameters = [Parameter({"SignalManagement": {"Script": list(steps)}, "PortfolioManagement": {"PositionMode": [mode]}}, "Mandate.yml") for *_, steps in mandates.values()]
     system = BacktestingAPI(strategy=strategy, security=pick([quant[ticker] for ticker, *_ in mandates.values()]), timeframe=pick([TimeframeAPI(UID=timeframe) for _, timeframe, _ in mandates.values()]), resolution=MISSING,
                             start="2023-01-02", stop="2023-01-06", names=list(mandates), account=("USD", 100_000.0, 30.0, None, settings.get("kind", "Hedged")), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING),
-                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False, parameters=pick(parameters), weights=weights, portfolio=MISSING if portfolio is MISSING else Parameter(portfolio, "Portfolio.yml"))
+                            swap=(SwapType.Accurate, MISSING, MISSING), report=False, export=False, parameters=pick(parameters), weights=weights, limits=settings.get("limits"), mandate_limits=settings.get("own", MISSING), revival=settings.get("revival", 0), portfolio=MISSING if portfolio is MISSING else Parameter(portfolio, "Portfolio.yml"))
     with system: system.run()
     return system
 
@@ -155,7 +169,7 @@ def test_a_weight_and_a_message_given_with_a_review_are_carried_out(quant):
     """What the portfolio says and weighs while it reviews stays in the run: the first order goes whole and the next one halved."""
     assert _volumes_(_run_(quant, {"First": ("EURUSD", "H1", ("3 Buy 10000", "5 Buy 10000"))}, portfolio={"Portfolio": ["Speaking"]})) == [[10_000.0, 5_000.0]]
 
-@pytest.mark.parametrize("steps, plan, refusal", [(("3 Weigh First 2",), (), "Weight First: Refused · Only the portfolio weighs"), ((), ("3 Third 2",), "Action Routing: Refused · Third is not one of the run's mandates"), ((), ("3 First -1",), "Weight First: Refused · -1 is not a number of zero or more"),
+@pytest.mark.parametrize("steps, plan, refusal", [(("3 Weigh First 2",), (), "Weigh First: Refused · Only the portfolio steers a mandate"), ((), ("3 Third 2",), "Action Routing: Refused · Third is not one of the run's mandates"), ((), ("3 First -1",), "Weight First: Refused · -1 is not a number of zero or more"),
                                                   ((), ("3 First nan",), "Weight First: Refused · nan is not a number of zero or more")])
 def test_a_weight_that_cannot_be_is_refused_by_name(quant, steps, plan, refusal):
     """A mandate cannot weigh, a name must be one of the run's, and a weight must be a number."""

@@ -129,7 +129,7 @@ def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, w
     """
     books, closes, weights, account = books or {}, closes or {}, weights or {}, SimpleNamespace(Leverage=30.0, Balance=equity)
     total = SimpleNamespace(Equity=equity, Account=account)
-    mandates = [SimpleNamespace(Name=ticker, Ticker=ticker, Security=_security_(ticker), Markets={"Main": _market_(closes.get(ticker, (1.0,)))}, Reads={}, Tick=None, Book=books.get(ticker, _book_()), Weight=weights.get(ticker, 1.0)) for ticker in traded]
+    mandates = [SimpleNamespace(Name=ticker, Ticker=ticker, Security=_security_(ticker), Markets={"Main": _market_(closes.get(ticker, (1.0,)))}, Reads={}, Tick=None, Book=books.get(ticker, _book_()), Weight=weights.get(ticker, 1.0), Suspended=None) for ticker in traded]
     for each in mandates: each.Markets["Main"].Bar.Timestamp.DateTime = datetime(2024, 1, 2, hour)
     return ProposalsUpdateAPI(Account=account, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=total, Portfolio=ViewAPI(mandates, total), Event=event, Proposals=proposals,
                               Books={each.Name: each.Book for each in mandates}, Markets={each.Name: each.Markets["Main"] for each in mandates}, Securities={each.Name: each.Security for each in mandates})

@@ -1231,9 +1231,9 @@ class RealtimeAPI(SystemAPI):
         self._queue_(UpdateID.Denied, mandate.Index, (action.ActionID, reason), False)
         self._warn_(action, reason)
 
-    def _heeding_(self) -> bool:
+    def _acting_(self) -> bool:
         """Tells whether what is let through will be sent: not while the run replays or recovers."""
-        return super()._heeding_() and not self._detached_ and not self._recovering_
+        return super()._acting_() and not self._detached_ and not self._recovering_
 
     def _warn_(self, action: ActionAPI, reason: str) -> None:
         """Logs an order that a hard limit refused and notifies.

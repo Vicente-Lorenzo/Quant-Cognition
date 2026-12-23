@@ -1882,7 +1882,7 @@ class BacktestingAPI(SystemAPI):
         super()._process_actions_(actions, terminated)
 
     def _breach_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float, mandate: Union[MandateAPI, None] = None) -> Iterator:
-        """Has the loss limits follow the equity and, when one that closes is reached, cancels every waiting order and closes every position they hold for.
+        """Has the loss limits follow the equity and, when one is reached, cancels every waiting order they hold for; one that closes also closes every position.
 
         Args:
             timestamp: The tick's time.
@@ -1897,11 +1897,12 @@ class BacktestingAPI(SystemAPI):
         """
         tick, stamp = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid), self._epoch_(timestamp)
         executors = [self] if mandate is not None or not self._siblings_ else self._siblings_
-        if not self._watch_(self._equity_at_(tick, stamp) if mandate is None else self._alone_at_(tick), tick.Timestamp.DateTime, mandate): return
+        closing = self._watch_(self._equity_at_(tick, stamp) if mandate is None else self._alone_at_(tick), tick.Timestamp.DateTime, mandate)
+        if not closing and not ((self._limit_ if mandate is None else mandate.Limit).Reached and any(executor._orders_ for executor in executors)): return
         self._cut_(stamp)
         self._tick_ = tick
         for executor in executors:
-            if executor is self or not (executor._positions_ or executor._orders_): continue
+            if executor is self or not (executor._orders_ or (closing and executor._positions_)): continue
             executor._catch_up_(stamp, self._security_)
             self._resend_[executor._mandate_] = stamp
         # The waiting orders go first, so none fills while the positions close
@@ -1909,6 +1910,7 @@ class BacktestingAPI(SystemAPI):
             if order.UID not in executor._orders_: continue
             executor._withdraw_(order)
             yield
+        if not closing: return
         for executor, position in [(executor, position) for executor in executors for position in executor._positions_.values()]:
             if position.UID not in executor._positions_: continue
             executor._emit_close_(position, executor._tick_, UpdateID.ClosedBuyPosition if position.Direction == Direction.Buy else UpdateID.ClosedSellPosition)

@@ -122,6 +122,11 @@ class LimitAPI:
         return self._daily_ is not None or self._total_ is not None
 
     @property
+    def Reached(self) -> bool:
+        """Whether a loss limit has been reached, so nothing more may be opened."""
+        return self._daily_reached_ or self._total_reached_
+
+    @property
     def Closing(self) -> bool:
         """Whether a loss limit that closes has been reached, so nothing may stay held."""
         return (self._daily_reached_ and self._daily_closes_) or (self._total_reached_ and self._total_closes_)

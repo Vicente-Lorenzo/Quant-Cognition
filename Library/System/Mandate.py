@@ -26,7 +26,7 @@ class MandateAPI:
     market's by its name, the main market's first, and `Reads` the product of each market that belongs to another one, which the mandate reads and
     never trades. The optional fields are the mandate's main market and indicators, the technical, fundamental and
     sentimental ones, which a run fills in once built, the last tick an update brought and the hard limits of the mandate alone. `Weight` multiplies the
-    volumes it opens and sets its share of the portfolio's limits.
+    volumes it opens and sets its share of the portfolio's limits. `Suspended` is why the portfolio lets it open nothing, `None` while it may.
     """
 
     Index: int
@@ -48,5 +48,6 @@ class MandateAPI:
     Limit: LimitAPI = field(default_factory=lambda: LimitAPI({}))
     Reads: dict = field(default_factory=dict)
     Weight: float = 1.0
+    Suspended: Union[str, None] = None
 
 __all__ = ["MandateAPI"]
