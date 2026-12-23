@@ -179,6 +179,18 @@ def test_a_stress_that_leaves_nothing_is_refused(market):
     system, _ = _run_(market, "2 Buy 10000", tickers=("EURUSD",), given=(100.0, 90.0, DAYS))
     with pytest.raises(ValueError, match="Risk Stress: Refused"): system._view_.Risk.stress({"USD": -100.0})
 
+def test_the_runs_of_a_search_read_the_days_once(market, monkeypatch):
+    """Runs over the same span share what the first one read, and one over another span reads its own."""
+    from Library.System.Backtesting import BacktestingAPI
+    BacktestingAPI._BIDS_CACHE_.clear()
+    reads, real = [], TapeAPI.finals.__func__
+    monkeypatch.setattr(TapeAPI, "finals", classmethod(lambda cls, db, security, edges: reads.append(security) or real(cls, db, security, edges)))
+    given = {"given": (100.0, 90.0, DAYS)}
+    runs = [_run_(market, "2 Buy 10000", **given)[0]._view_.Risk.VaR for _ in range(3)]
+    assert len(reads) == 2 and runs[0] == runs[1] == runs[2] > 0.0
+    _run_(market, "2 Buy 10000", stop="2023-01-05", **given)
+    assert len(reads) == 4
+
 def test_a_run_that_never_looks_reads_no_days(market):
     """The daily closes are read when a measure is first asked for, and only then."""
     with pytest.MonkeyPatch.context() as patch:

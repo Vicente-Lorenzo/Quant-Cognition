@@ -96,6 +96,8 @@ class BacktestingAPI(SystemAPI):
     _TAPE_LOCK_ = threading.Lock()
     _WATCH_CACHE_: dict = {}
     _WATCH_LOCK_ = threading.Lock()
+    _BIDS_CACHE_: dict = {}
+    _BIDS_LOCK_ = threading.Lock()
 
     _db_: DatabaseAPI
     _feed_: Iterator
@@ -968,6 +970,17 @@ class BacktestingAPI(SystemAPI):
                 cache.clear()
                 cache[key] = build()
             return cache[key], reused
+
+    def _daily_bids_(self, ticker: str, edges: list[int]) -> np.ndarray:
+        """Reads the last bid of each of some spans of a product, once for all the runs of a process over the same ones, such as the candidates of a search.
+
+        Args:
+            ticker: The product.
+            edges: Where each span starts and, last, where the last one ends, in epoch milliseconds.
+        """
+        found, _ = self._memoize_(self._BIDS_CACHE_, self._BIDS_LOCK_, (*self._scope_(), len(edges), edges[0], edges[-1]), dict)
+        if ticker not in found: found[ticker] = super()._daily_bids_(ticker, edges)
+        return found[ticker]
 
     def _tape_(self) -> tuple:
         """Returns the run's tape data, reading it once per scope."""
