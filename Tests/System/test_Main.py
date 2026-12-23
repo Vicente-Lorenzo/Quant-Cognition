@@ -156,6 +156,33 @@ def test_every_offline_system_accepts_pinned_parameters(system, monkeypatch):
     monkeypatch.setattr("sys.argv", ["Main.py", system, "--start", "2020-01-01", "--stop", "2021-01-01", "--parameters", "Pinned.yml"])
     assert Main.SystemCommandAPI().parse().parameters == "Pinned.yml"
 
+@pytest.mark.parametrize("system", ["Backtesting", "Optimization", "Learning"])
+def test_every_offline_system_takes_the_slippage_and_the_delay(system, monkeypatch):
+    """Every offline system reads both from the command line, has none when they are not given, and hands them to its engine.
+
+    Args:
+        system: System name.
+        monkeypatch: Pytest fixture that sets the command line.
+    """
+    period = ["Main.py", system, "--start", "2020-01-01", "--stop", "2021-01-01"]
+    monkeypatch.setattr("sys.argv", period)
+    args = Main.SystemCommandAPI().parse()
+    assert (args.slippage_type, args.slippage_value, args.slippage_seed, args.delay) == ("Off", Main.MISSING, None, 0)
+    monkeypatch.setattr("sys.argv", [*period, "--slippage-type", "Impact", "--slippage-value", "0.54", "--delay", "300"])
+    args = Main.SystemCommandAPI().parse()
+    assert (args.slippage_type, args.slippage_value, args.delay) == ("Impact", 0.54, 300)
+    assert {"slippage", "delay"} <= constructed()[f"{system}API"]
+
+@pytest.mark.parametrize("name", ["OptimizationAPI", "LearningAPI"])
+def test_a_worker_pays_every_cost_of_the_run_that_started_it(name):
+    """What a search or a learning takes as costs reaches the runs of its workers.
+
+    Args:
+        name: System class name.
+    """
+    source = inspect.getsource(resolve(name))
+    for cost in ("spread", "commission", "swap", "slippage", "delay"): assert f'{cost}=payload["{cost}"]' in source and f"{cost}={cost}" in source, f"{name} loses the {cost}"
+
 def test_a_realtime_system_takes_the_parameters_file_the_connector_passes_and_the_ladder_without_one(monkeypatch):
     """A realtime system takes the parameters file it is given, and uses the ladder when it is given none."""
     monkeypatch.setattr("sys.argv", ["Main.py", "Simulation", "--parameters", "Pinned.yml"])

@@ -685,7 +685,7 @@ def test_the_quote_of_a_quiet_product_ages(market):
     """An order for a product that is not the one ticking leaves on its last quote, as old as the time since its tick, at the spread that quote had."""
     engine, now = object.__new__(BacktestingAPI), datetime(2023, 1, 3, 10)
     engine._tick_, engine._raw_, engine._walked_ = TickAPI(Security=market["EURUSD"], Timestamp=now, Ask=1.05012, Bid=1.05), None, None
-    engine._contract_, stamp = market["EURUSD"].Contract, datetime_to_epoch(now)
+    engine._contract_, engine._delay_, stamp = market["EURUSD"].Contract, 0, datetime_to_epoch(now)
     engine._span_ = lambda bar: (np.array([stamp - 9000, stamp - 2500, stamp + 40]), None, None)
     assert engine._leaving_() == (pytest.approx(1.2), 2.5)
     engine._span_ = lambda bar: (np.array([stamp - 2500, stamp]), None, None)

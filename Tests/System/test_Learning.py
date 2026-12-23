@@ -503,7 +503,7 @@ def test_parallel_payload_is_picklable(tmp_path):
     assert restored["provider"] == "Spotware(cTrader)" and restored["ticker"] == "EURUSD"
     assert restored["seed"] == 43 and restored["weights"].endswith("Seed 43")
     assert restored["rolling"] is True and restored["folds"] == folds and restored["test"] == test
-    assert restored["spread"][1] is None and restored["account"] == ("EUR", 10000.0, 100.0, None, None, None, 50.0, "Max", "Fair", ())
+    assert restored["spread"].Accurate and restored["slippage"].Off and restored["delay"] == 0 and restored["account"] == ("EUR", 10000.0, 100.0, None, None, None, 50.0, "Max", "Fair", ())
     assert restored["shelf"] == [(7, "Tape", 3, (0, 1))]
     assert restored["history"][folds[0][0][0]][0]["Close"].to_list() == [1.1, 1.2] and restored["history"][folds[0][0][0]][1] == 2
 

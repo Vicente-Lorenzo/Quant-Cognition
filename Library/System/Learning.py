@@ -72,6 +72,7 @@ class LearningAPI(BacktestingAPI):
                  reward: Union[str, RewardType],
                  episodes: int,
                  slippage: Union[tuple[SlippageType, Union[float, Missing, None]], SlippageAPI, Missing] = MISSING,
+                 delay: int = 0,
                  epochs: int = 1,
                  gradient_frequency: int = 1,
                  gradient_steps: int = 1,
@@ -111,7 +112,7 @@ class LearningAPI(BacktestingAPI):
         Args:
             strategy: The strategy class, a DDPG one.
             security: The traded security.
-            timeframe: The execution timeframe, also the walk's resolution.
+            timeframe: The execution timeframe, also the walk's resolution unless there is a delay, which needs every tick.
             parameters: The resolved parameters.
             start: The first day of the range.
             stop: The last day of the range.
@@ -122,6 +123,7 @@ class LearningAPI(BacktestingAPI):
             reward: The reward type or its name.
             episodes: The most episodes per fold.
             slippage: The slippage settings; none when missing.
+            delay: The milliseconds an order takes; a run with one walks the ticks and takes longer.
             epochs: The gradient epochs per training pass.
             gradient_frequency: The bars between gradient updates.
             gradient_steps: The gradient steps per update.
@@ -160,7 +162,7 @@ class LearningAPI(BacktestingAPI):
         Raises:
             ValueError: If the run has several securities.
         """
-        super().__init__(strategy=strategy, security=security, timeframe=timeframe, resolution=timeframe, parameters=parameters, start=start, stop=stop, account=account, spread=spread, commission=commission, swap=swap, slippage=slippage, risk_free=risk_free, benchmark=benchmark, report=False, export=False, plot=False, run=run, description=description, readers=readers, shelf=shelf, history=history)
+        super().__init__(strategy=strategy, security=security, timeframe=timeframe, resolution=MISSING if delay else timeframe, parameters=parameters, start=start, stop=stop, account=account, spread=spread, commission=commission, swap=swap, slippage=slippage, delay=delay, risk_free=risk_free, benchmark=benchmark, report=False, export=False, plot=False, run=run, description=description, readers=readers, shelf=shelf, history=history)
         if self._several_: raise ValueError("Learning: Refused · Several securities are not supported in Learning yet")
         self._walk_forward_(deliverables=(report, export, plot), fitness=fitness, selection=selection, election=election, training=training, validation=validation, testing=testing, rolling=rolling, continuous=continuous, purge=purge, embargo=embargo)
         self._reward_type_: RewardType = RewardType.parse(reward)
@@ -718,7 +720,7 @@ class LearningAPI(BacktestingAPI):
         log = LoggingAPI("Worker")
         log.file.set_level(VerboseLevel.Debug)
         security, timeframe = LearningAPI._worker_(payload, log)
-        learner = LearningAPI(strategy=payload["strategy"], security=security, timeframe=timeframe, parameters=Parameter(payload["parameters"], "."), start=payload["start"], stop=payload["stop"], account=payload["account"], spread=payload["spread"], commission=payload["commission"], swap=payload["swap"], slippage=payload["slippage"], reward=payload["reward"], episodes=payload["episodes"], epochs=payload["epochs"], gradient_frequency=payload["gradient_frequency"], gradient_steps=payload["gradient_steps"], training=payload["training"], validation=payload["validation"], testing=payload["testing"], rolling=payload["rolling"], continuous=payload["continuous"], fitness=payload["fitness"], selection=payload["selection"], election=payload["election"], patience=payload["patience"], activity=payload.get("activity", 0), balance=payload.get("balance", 0), ratio=payload.get("ratio", 0.0), mirror=payload.get("mirror", False), mirror_ratio=payload.get("mirror_ratio", 0.5), final=payload.get("final", False), seed=payload["seed"], seeds=1, workers=1, risk_free=payload["risk_free"], report=False, export=False, readers=payload["readers"], shelf=ShareAPI.attach(payload["shelf"]), history=payload["history"])
+        learner = LearningAPI(strategy=payload["strategy"], security=security, timeframe=timeframe, parameters=Parameter(payload["parameters"], "."), start=payload["start"], stop=payload["stop"], account=payload["account"], spread=payload["spread"], commission=payload["commission"], swap=payload["swap"], slippage=payload["slippage"], delay=payload["delay"], reward=payload["reward"], episodes=payload["episodes"], epochs=payload["epochs"], gradient_frequency=payload["gradient_frequency"], gradient_steps=payload["gradient_steps"], training=payload["training"], validation=payload["validation"], testing=payload["testing"], rolling=payload["rolling"], continuous=payload["continuous"], fitness=payload["fitness"], selection=payload["selection"], election=payload["election"], patience=payload["patience"], activity=payload.get("activity", 0), balance=payload.get("balance", 0), ratio=payload.get("ratio", 0.0), mirror=payload.get("mirror", False), mirror_ratio=payload.get("mirror_ratio", 0.5), final=payload.get("final", False), seed=payload["seed"], seeds=1, workers=1, risk_free=payload["risk_free"], report=False, export=False, readers=payload["readers"], shelf=ShareAPI.attach(payload["shelf"]), history=payload["history"])
         try:
             return learner._train_seed_(payload["seed"], Path(payload["weights"]), payload["folds"], payload["test"])
         finally:

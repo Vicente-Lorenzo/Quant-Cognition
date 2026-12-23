@@ -41,7 +41,7 @@ def _trail_(engine, ask: float, bid: float) -> list:
     Returns:
         The stop-loss modification updates queued so far.
     """
-    list(engine._trail_(ask, bid))
+    list(engine._trail_(ask, bid, 0))
     return [item for item in engine._uid_queue_ if item in (UpdateID.ModifiedBuyPositionStopLoss, UpdateID.ModifiedSellPositionStopLoss)]
 
 def test_a_trailing_buy_keeps_its_distance_from_the_bid_at_entry_and_only_rises():

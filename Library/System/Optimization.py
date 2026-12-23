@@ -45,6 +45,7 @@ class OptimizationAPI(BacktestingAPI):
                  commission: Union[tuple[CommissionType, Union[float, Missing, None]], CommissionAPI],
                  swap: Union[tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]], SwapAPI],
                  slippage: Union[tuple[SlippageType, Union[float, Missing, None]], SlippageAPI, Missing] = MISSING,
+                 delay: int = 0,
                  fitness: Union[str, FitnessType] = FitnessType.AnnualizedReturn,
                  selection: Union[str, SelectionMode] = SelectionMode.Best,
                  election: Union[str, ElectionMode] = ElectionMode.Frequency,
@@ -83,6 +84,7 @@ class OptimizationAPI(BacktestingAPI):
             commission: The commission settings.
             swap: The swap settings.
             slippage: The slippage settings; none when missing.
+            delay: The milliseconds an order takes.
             fitness: The score to maximize.
             selection: How a candidate is picked inside a fold.
             election: How one candidate is elected across folds.
@@ -122,6 +124,7 @@ class OptimizationAPI(BacktestingAPI):
             commission=commission,
             swap=swap,
             slippage=slippage,
+            delay=delay,
             risk_free=risk_free,
             benchmark=benchmark,
             report=False,
@@ -517,6 +520,7 @@ class OptimizationAPI(BacktestingAPI):
             commission=payload["commission"],
             swap=payload["swap"],
             slippage=payload["slippage"],
+            delay=payload["delay"],
             fitness=payload["fitness"],
             risk_free=payload["risk_free"],
             report=False,

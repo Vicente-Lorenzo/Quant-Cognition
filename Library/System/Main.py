@@ -97,6 +97,7 @@ class SystemCommandAPI(CommandAPI):
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
                     slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
+                    delay=args.delay,
                     risk_free=args.risk_free,
                     benchmark=args.benchmark,
                     report=args.report,
@@ -128,6 +129,7 @@ class SystemCommandAPI(CommandAPI):
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
                     slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
+                    delay=args.delay,
                     fitness=args.fitness,
                     selection=args.selection,
                     election=args.election,
@@ -161,6 +163,7 @@ class SystemCommandAPI(CommandAPI):
                     commission=(CommissionType(args.commission_type), args.commission_value),
                     swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
                     slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
+                    delay=args.delay,
                     reward=args.reward,
                     episodes=args.episodes,
                     epochs=args.epochs,
@@ -461,6 +464,7 @@ class SystemCommandAPI(CommandAPI):
         cost_parser.add_argument("--slippage-type", type=str, default=SlippageType.Off.name, choices=SlippageType.names())
         cost_parser.add_argument("--slippage-value", type=float, default=MISSING)
         cost_parser.add_argument("--slippage-seed", type=int, default=None)
+        cost_parser.add_argument("--delay", type=int, default=0, metavar="MILLISECONDS")
         walk_parser = ArgumentParser(add_help=False)
         walk_parser.add_argument("--training", type=int, default=0)
         walk_parser.add_argument("--validation", type=int, default=0)

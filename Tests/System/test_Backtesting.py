@@ -135,7 +135,7 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._start_, engine._stop_ = datetime(2015, 1, 1), datetime(2024, 1, 1)
     engine._rolls_ = engine._schedule_()
     engine._spread_cost_, engine._commission_cost_, engine._swap_cost_ = SpreadAPI(*spread), CommissionAPI(*commission), SwapAPI(*swap)
-    engine._slippage_cost_, engine._modeled_ = SlippageAPI(), False
+    engine._slippage_cost_, engine._modeled_, engine._delay_, engine._asked_, engine._since_ = SlippageAPI(), False, 0, None, {}
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
     engine._digits_, engine._account_digits_ = 5, 2
     engine._orders_, engine._relative_, engine._account_stop_out_, engine._trailing_, engine._armed_, engine._margin_calls_ = {}, {}, 0.0, {}, [], ()
@@ -877,7 +877,7 @@ def test_a_worker_payload_carries_the_contract_and_the_whole_account_and_the_wor
     parent = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-9.0)).Contract
     engine = SimpleNamespace(_strategy_="Trend", _security_=SimpleNamespace(_provider_=parent._owner_.Provider, _ticker_=parent._owner_.Ticker, Contract=parent), _timeframe_=SimpleNamespace(UID="H1"),
                              _account_asset_="EUR", _bridge_=MISSING, _account_type_=AccountType.Hedged, _account_digits_=2, _account_balance_=10000.0, _account_leverage_=30.0, _account_stop_out_=30.0, _account_margin_=MarginMode.Sum, _stop_out_mode_=StopOutMode.Loss, _margin_calls_=(100.0, 60.0), _spread_cost_=SpreadAPI(),
-                             _commission_cost_=CommissionAPI(), _swap_cost_=SwapAPI(), _slippage_cost_=SlippageAPI(), _risk_free_=0.02)
+                             _commission_cost_=CommissionAPI(), _swap_cost_=SwapAPI(), _slippage_cost_=SlippageAPI(), _delay_=0, _risk_free_=0.02)
     payload = BacktestingAPI._dispatch_(engine, SimpleNamespace(data={}), datetime(2023, 1, 1), datetime(2024, 1, 1))
     assert payload["contract"] == parent.snapshot() and payload["risk_free"] == 0.02 and payload["account"][5:] == (2, 30.0, "Sum", "Loss", (100.0, 60.0))
     stored = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-2.445)).Contract
