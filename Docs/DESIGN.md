@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 10 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 11 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
@@ -49,19 +49,17 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 | Step | Design |
 |---|---|
-| Adding a mandate live | The deployment reads its file again. A mandate on products it already streams starts after its warm-up; one on a new product restarts the deployment from its snapshot in seconds, since the Connector names its products at the start. A mandate is removed only once it holds nothing; the portfolio can close what it holds first. Every change is in the decision log |
 | Crossing inside the portfolio | `Crossing: On`: opposite orders of two mandates on one product, or an order against another mandate's position, send only the difference to the broker. Each mandate is filled at the price it would have had alone; the spread saved goes to a `Crossing` line, so everything still adds up. Mandates then hold shares of one broker position, which also lets two mandates share a product on a netted account. **Risk:** live, the stop of a crossed share is watched by the program, so it cannot fire while the program is down |
 
 ## 10. Order of work
 
 Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
 
-- **Steps 11 and 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
+- **Step 12 is built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
 
 | Step | What | Proof |
 |---|---|---|
-| 11 | Adding a mandate live | On demo: added, warmed up, trading; removed only when flat |
 | 12 | Crossing inside the portfolio, then netted accounts | Each mandate's result equals its run without crossing; the `Crossing` line equals the spread saved |
 
 ## 11. Decided
@@ -126,8 +124,11 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
 - **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
 - **A paused deployment keeps its waiting orders,** which may still fill; a mandate a person suspends loses them. The pause could do the same.
-- **An unknown name in `--suspended`** refuses the start, and only warns every 10 s once the run is going, since stopping it would be worse.
-- **A deployment whose mandates changed name or product halts at its restart** and says so; it is not matched by guess.
+- **An unknown name in `--suspended`** is a warning, told once: a mandate that has left stays named there until a person takes it out.
+- **A mandate joins or leaves by a restart of some seconds, for any product,** and not inside the running engine: a restart already restores everything exactly, so one way is enough. Given up: those seconds, in which only the stops at the broker watch.
+- **A mandate leaves only when a person suspended it before and it holds nothing.** The change waits and says why; the program closes nothing by itself.
+- **A mandate that changed product, or strategy under the same name, halts the restart** and is never matched by guess. A renamed one is one that leaves and one that joins.
+- **Who joined or left is in the log and in a message,** and not in the record of decisions, which begins with the process.
 - **After a downtime, closes, price targets and what the broker did are replayed; bars' opens and plain ticks are not.** Missed bars of a product that is only read carry no conversion rates, and the other rates are the last live ones.
 - **Nobody watches the loss limits while a live run is down.** The stops at the broker still hold.
 - **A close the broker refuses at a loss limit** is asked again at the next ticks of its own product. A reached limit is only logged; nobody is notified yet.
