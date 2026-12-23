@@ -16,7 +16,8 @@ from Library.Strategy import LadderAPI, RewardType, StrategyAPI, StrategyType
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Markets import MarketsAPI
 from Library.Strategy.Syntax import SweepAPI
-from Library.System import BacktestingAPI, ElectionMode, FitnessType, LearningAPI, OptimizationAPI, RealtimeAPI, SelectionMode, SystemAPI, SystemType
+from Library.Statistic.Weight import WeightType
+from Library.System import AllocationAPI, BacktestingAPI, ElectionMode, FitnessType, LearningAPI, OptimizationAPI, RealtimeAPI, SelectionMode, SystemAPI, SystemType
 from Library.System.Limit import LimitAPI
 from Library.System.Plan import EntryAPI, PlanAPI
 from Library.Universe import CommissionType, SecurityAPI, SlippageType, SpreadType, SwapType, TickerAPI, TimeframeAPI
@@ -51,7 +52,7 @@ class SystemCommandAPI(CommandAPI):
             plan: The file of the run's mandates, in which case the strategy, the security and the timeframe are lists with one for each when it has several.
 
         Returns:
-            The `RealtimeAPI`, `BacktestingAPI`, `OptimizationAPI` or `LearningAPI` the subcommand names.
+            The `RealtimeAPI`, `BacktestingAPI`, `OptimizationAPI` or `LearningAPI` the subcommand names, or the `AllocationAPI` of an optimization given a portfolio.
         """
         system = SystemType(args.system)
         match system:
@@ -114,6 +115,46 @@ class SystemCommandAPI(CommandAPI):
                 )
             case SystemType.Optimization:
                 params: Parameter = resolve("Backtesting", args.parameters)
+                if plan:
+                    plan.compare(params if isinstance(params, list) else [params])
+                    read = {"--fitness": args.fitness == FitnessType.AnnualizedReturn.name, "--selection": args.selection == SelectionMode.Best.name, "--election": args.election == ElectionMode.Frequency.name, "--continuous": not args.continuous}
+                    if not all(read.values()): raise ValueError(f"Optimization: Refused · {next(flag for flag, still in read.items() if not still)} chooses parameters, and a portfolio is searched for its weights · Give --rule")
+                    return AllocationAPI(
+                        plan=plan,
+                        rule=args.rule if args.rule is not MISSING else WeightType.Risk,
+                        strategy=strategy,
+                        security=security,
+                        timeframe=timeframe,
+                        resolution=args.resolution,
+                        parameters=params,
+                        start=args.start,
+                        stop=args.stop,
+                        account=(args.account_asset, args.account_balance, args.account_leverage, args.bridge, args.account_type, args.account_digits, args.account_stop_out_level, args.account_margin_mode, args.account_stop_out_mode, tuple(args.account_margin_call)),
+                        spread=(SpreadType(args.spread_type), args.spread_value, args.spread_seed),
+                        commission=(CommissionType(args.commission_type), args.commission_value),
+                        swap=(SwapType(args.swap_type), args.swap_buy, args.swap_sell),
+                        slippage=(SlippageType(args.slippage_type), args.slippage_value, args.slippage_seed),
+                        delay=args.delay,
+                        purge=args.purge,
+                        embargo=args.embargo,
+                        training=args.training,
+                        validation=args.validation,
+                        testing=args.testing,
+                        rolling=args.rolling,
+                        risk_free=args.risk_free,
+                        benchmark=args.benchmark,
+                        report=args.report,
+                        export=args.export,
+                        plot=args.plot,
+                        run=args.run,
+                        description=args.description,
+                        limits=plan.Limits,
+                        names=[entry.Name for entry in plan.Mandates],
+                        portfolio=plan.portfolio(params if isinstance(params, list) else [params]),
+                        mandate_limits=[entry.Limits for entry in plan.Mandates],
+                        weights=[entry.Weight for entry in plan.Mandates]
+                    )
+                if args.rule is not MISSING: raise ValueError("Optimization: Refused · --rule finds the weights of a portfolio · Give its file with --portfolio")
                 space: Parameter = resolve("Optimization")
                 return OptimizationAPI(
                     strategy=strategy,
@@ -477,6 +518,7 @@ class SystemCommandAPI(CommandAPI):
         optimization_scoring_parser.add_argument("--fitness", type=str, default=FitnessType.AnnualizedReturn.name, choices=FitnessType.names())
         optimization_scoring_parser.add_argument("--selection", type=str, default=SelectionMode.Best.name, choices=SelectionMode.names(), help="which candidate wins each fold")
         optimization_scoring_parser.add_argument("--election", type=str, default=ElectionMode.Frequency.name, choices=ElectionMode.names(), help="which fold winner the run keeps across folds")
+        optimization_scoring_parser.add_argument("--rule", type=str, default=MISSING, choices=WeightType.names(), help="with --portfolio, how the weights of its mandates are found, in place of a fitness: the same risk for each, the best Sharpe ratio or the smallest fall of the sum")
         learning_scoring_parser = ArgumentParser(add_help=False)
         learning_scoring_parser.add_argument("--fitness", type=str, default=FitnessType.AnnualizedReturn.name, choices=FitnessType.names())
         learning_scoring_parser.add_argument("--selection", type=str, default=SelectionMode.Best.name, choices=SelectionMode.names(), help="which candidate wins each fold")
@@ -519,7 +561,7 @@ class SystemCommandAPI(CommandAPI):
         system_parser.add_parser(SystemType.Simulation.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Testing.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, portfolio_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, limit_parser, laboratory_parser, output_parser, logging_parser])
-        system_parser.add_parser(SystemType.Optimization.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, walk_parser, optimization_scoring_parser, worker_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Optimization.name, parents=[identity_parser, portfolio_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, walk_parser, optimization_scoring_parser, worker_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Learning.name, parents=[identity_parser, period_parser, input_parser, account_parser, cost_parser, walk_parser, learning_scoring_parser, learning_parser, worker_parser, thread_parser, output_parser, logging_parser])
 
     @staticmethod

@@ -39,6 +39,20 @@ def resolve(name: str):
     target = getattr(Main, name, None)
     return target if inspect.isclass(target) else None
 
+def accepted(system) -> set:
+    """Return the names a constructor takes; one that hands its other settings on takes those of its base too.
+
+    Args:
+        system: The system's class.
+    """
+    names = set()
+    for each in system.__mro__:
+        if "__init__" not in vars(each): continue
+        parameters = inspect.signature(each.__init__).parameters
+        names |= {name for name, parameter in parameters.items() if parameter.kind is not parameter.VAR_KEYWORD}
+        if not any(parameter.kind is parameter.VAR_KEYWORD for parameter in parameters.values()): break
+    return names - {"self"}
+
 def test_main_builds_every_system():
     """`_system_` constructs at least one system."""
     assert constructed(), "no system constructors found in _system_"
@@ -52,9 +66,8 @@ def test_every_argument_is_accepted(name):
     """
     system = resolve(name)
     if system is None: pytest.skip(f"{name} is not importable from Main")
-    accepted = set(inspect.signature(system.__init__).parameters) - {"self"}
     passed = constructed()[name]
-    assert not (passed - accepted), f"{name} is handed {sorted(passed - accepted)} by SystemCommandAPI._system_ but does not accept it"
+    assert not (passed - accepted(system)), f"{name} is handed {sorted(passed - accepted(system))} by SystemCommandAPI._system_ but does not accept it"
 
 @pytest.mark.parametrize("name", sorted(constructed()))
 def test_every_system_forwards_the_shared_surface(name):

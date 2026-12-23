@@ -15,6 +15,7 @@ from Library.Universe.Ticker import TickerAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.IO import read_yaml
 from Library.Utility.Parameter import Parameter
+from Library.Utility.Typing import MISSING
 
 @dataclass(frozen=True, slots=True)
 class EntryAPI:
@@ -33,7 +34,7 @@ class PlanAPI:
     The file given with `--portfolio`: a `Portfolio` that reviews every order, the account's `Limits` and the `Mandates` by name.
 
     A mandate gives its `Strategy`, its `Products` and its `Timeframe`, and may change any section of the strategy's parameters. It may also have
-    `Limits` of its own, over what it alone holds and earns, and a `Weight`, one when missing, that multiplies what it opens. Each of its products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
+    `Limits` of its own, over what it alone holds and earns, and a `Weight`, one when missing, that multiplies what it opens: one for all its products or a value for each. Each of its products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
     """
 
     def __init__(self, path: Union[str, Path]) -> None:
@@ -51,6 +52,7 @@ class PlanAPI:
         try: document = read_yaml(self.Path, safe=False, sets=SweepAPI, unique=True)
         except Exception as error: raise self._refusal_(f"It cannot be read · {' '.join(str(error).split())}") from error
         self.Content: bytes = self.Path.read_bytes()
+        self._document_: dict = document
         self._check_("", document, ("Portfolio", "Limits", "Mandates"))
         self.Portfolio: Union[Parameter, None] = self._review_(document.get("Portfolio"))
         self.Limits: dict = self._limits_("Limits", document.get("Limits"))
@@ -141,8 +143,6 @@ class PlanAPI:
         strategy = CatalogAPI.CATALOG[body["Strategy"]]
         sections = list(strategy.defaults("Backtesting"))
         self._check_(place, body, ("Strategy", "Products", "Timeframe", "Weight", "Limits", *sections))
-        weight = body.get("Weight", 1.0)
-        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0.0 <= weight < math.inf: raise self._refusal_(f"{place} · Weight · {weight} is not a number of zero or more")
         changes = {key: self._mapping_(f"{place} · {key}", body[key]) for key in sections if body.get(key) is not None}
         # The names in the other sections are the author's own: markets and indicators
         for section in ("MoneyManagement", "RiskManagement", "SignalManagement"): self._check_(f"{place} · {section}", changes.get(section, {}), strategy.settings("Backtesting", section))
@@ -153,9 +153,31 @@ class PlanAPI:
         try: timeframe = str(TimeframeAPI(UID=str(body["Timeframe"])).UID)
         except ValueError as error: raise self._refusal_(f"{place} · {error}") from error
         products = [TickerAPI.normalize(str(product)) for product in (body["Products"] if isinstance(body["Products"], list) else [body["Products"]])]
+        given = body.get("Weight", 1.0)
+        weights = {TickerAPI.normalize(str(product)): weight for product, weight in given.items()} if isinstance(given, dict) else dict.fromkeys(products, given)
+        self._check_(f"{place} · Weight", weights, products)
+        wrong = next((weight for weight in weights.values() if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0.0 <= weight < math.inf), MISSING)
+        if wrong is not MISSING: raise self._refusal_(f"{place} · Weight · {wrong} is not a number of zero or more")
         named = next((product for product in products if re.search(r'[<>:"/\\|?*]', f"{name} {product}")), None)
         if named: raise self._refusal_(f"{place} · {name} {named} cannot name a folder")
-        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes, limits, float(weight)) for product in products]
+        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes, limits, float(weights.get(product, 1.0))) for product in products]
+
+    def weighted(self, weights: dict[str, float]) -> dict:
+        """
+        Returns the content of the file with other weights and nothing else changed.
+
+        Args:
+            weights: The weight of each mandate by its name, that of its product included.
+
+        Returns:
+            The content; a mandate of several products gives one weight for each.
+        """
+        mandates = {}
+        for name, body in self._document_["Mandates"].items():
+            products = [TickerAPI.normalize(str(product)) for product in (body["Products"] if isinstance(body["Products"], list) else [body["Products"]])]
+            found = {product: weights[f"{name} {product}"] for product in products}
+            mandates[name] = {**body, "Weight": found if len(products) > 1 else found[products[0]]}
+        return {**self._document_, "Mandates": mandates}
 
     @classmethod
     def _plain_(cls, value: Any) -> Any:

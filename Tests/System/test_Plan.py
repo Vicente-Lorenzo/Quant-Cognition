@@ -76,6 +76,11 @@ def test_a_file_lists_its_mandates_in_order(tmp_path):
 
 ENTRY = "{Strategy: Test, Products: [EURUSD], Timeframe: H1}"
 
+def test_a_weight_may_differ_by_product(tmp_path):
+    """A mandate of several products gives one weight for all or one for each, and one it leaves out weighs one."""
+    text = "Mandates:\n  A: {Strategy: Test, Products: [EURUSD, GBPUSD, USDJPY], Timeframe: H1, Weight: {eurusd: 1.5, USDJPY: 0}}\n  B: {Strategy: Trend, Products: [EURUSD, GBPUSD], Timeframe: H1, Weight: 2}"
+    assert [(each.Name, each.Weight) for each in PlanAPI(_written_(tmp_path, text)).Mandates] == [("A EURUSD", 1.5), ("A GBPUSD", 1.0), ("A USDJPY", 0.0), ("B EURUSD", 2.0), ("B GBPUSD", 2.0)]
+
 @pytest.mark.parametrize("text, refusal", [
     (f"Mandates:\n  A: {ENTRY}\n  A: {ENTRY}", "A is written twice"),
     (f"Mandate:\n  A: {ENTRY}", "Mandate is not one of Portfolio · Limits · Mandates"),
@@ -96,7 +101,10 @@ ENTRY = "{Strategy: Test, Products: [EURUSD], Timeframe: H1}"
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {TotalLoss: [3, Halt]}}", "Mandate A · Limits · Limit TotalLoss: Refused · Halt is not one of Stop · Close"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {Positions: 0.9}}", "Mandate A · Limits · Limit Positions: Refused · 0.9 is not a whole number of zero or more"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Weight: half}", "Mandate A · Weight · half is not a number of zero or more"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Weight: }", "Mandate A · Weight · None is not a number of zero or more"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Weight: -1}", "Mandate A · Weight · -1 is not a number of zero or more"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD, GBPUSD], Timeframe: H1, Weight: {EURUSD: 1, USDJPY: 2}}", "Mandate A · Weight · USDJPY"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD, GBPUSD], Timeframe: H1, Weight: {EURUSD: much}}", "Mandate A · Weight · much is not a number of zero or more"),
     ("Mandates:\n  A/B: {Strategy: Test, Products: [EURUSD], Timeframe: H1}", "Mandate A/B · A/B EURUSD cannot name a folder"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: Hourl}", "Mandate A · Timeframe HOURL: Refused"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, PortfolioManagement: {Portfolio: [Exposure]}}", "Mandate A · PortfolioManagement · Portfolio is not one of PositionMode"),

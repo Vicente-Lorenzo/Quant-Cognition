@@ -7,6 +7,7 @@ from Library.System.Realtime import RealtimeAPI
 from Library.System.Backtesting import DatasetAPI, BacktestingAPI
 from Library.System.Learning import LearningAPI
 from Library.System.Optimization import OptimizationAPI
+from Library.System.Allocation import AllocationAPI
 
 __all__ = [
     "DispatcherAPI",
@@ -21,5 +22,6 @@ __all__ = [
     "DatasetAPI",
     "BacktestingAPI",
     "LearningAPI",
-    "OptimizationAPI"
+    "OptimizationAPI",
+    "AllocationAPI"
 ]
