@@ -90,9 +90,11 @@ class TiltAPI:
         # A weight that is not the one asked for was moved by somebody else, and the next ones start from it
         for name, weight in weights.items():
             if self._asked_.get(name) != weight: self._starts_[name] = self._asked_[name] = weight
+        # A mandate that has left is forgotten, so one that joins under its name later starts anew
+        for kept in (self._days_, self._starts_, self._asked_, self._equities_):
+            for name in kept.keys() - weights.keys(): del kept[name]
         for name, before in self._equities_.items():
-            # A mandate that has left since has no weight
-            if weights.get(name): self._days_[name] = [*self._days_.get(name, ()), (equities[name] - before) / weights[name]][-self._lookback_:]
+            if weights[name]: self._days_[name] = [*self._days_.get(name, ()), (equities[name] - before) / weights[name]][-self._lookback_:]
         # The first day's end is where the first whole day starts
         self._day_, self._count_, self._equities_ = day, self._count_ + bool(self._equities_), dict(equities)
         if self._count_ < self._lookback_ or self._count_ % self._period_: return {}

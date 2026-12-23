@@ -1354,7 +1354,8 @@ class RealtimeAPI(SystemAPI):
     def _crossed_(self, start: datetime, stop: datetime) -> list[dict]:
         """Finds the next armed price targets that the ticks of a span reached.
 
-        A target already told is not told again until the strategy moves it, for what it answers while down is refused and every later tick would ask again.
+        A target already told is not told again until the strategy moves it, for what it answers while down is refused and every later tick would ask again. A
+        mandate that has just joined was not there to wait for one.
 
         Args:
             start: The start of the span.
@@ -1366,6 +1367,7 @@ class RealtimeAPI(SystemAPI):
         events, low, high = [], datetime_to_epoch(start), datetime_to_epoch(stop)
         if low >= high: return events
         for mandate in self.mandates:
+            if mandate.Name in self._joined_: continue
             armed = {name: record for name, record in (self._targets_.get(mandate.Name) or {}).items() if self._target_price_(record) not in (None, self._fired_.get((mandate.Name, name)))}
             tape = self._absence_(mandate.Security) if armed else None
             if tape is None: continue
@@ -1421,11 +1423,14 @@ class RealtimeAPI(SystemAPI):
         mandate, kept = self.mandates[index], dict(warmups)
         marks, moments = self._by_name_(self._saved_).get(mandate.Name, {}).get("Bars", {}), self._warmups_[index].Moments
         for name, frame in warmups.items():
-            mark = self._mark_of_(marks, name)
-            if mark is MISSING or frame is None or not frame.height: continue
-            security = self._reading_[mandate.Reads[name]] if name in mandate.Reads else mandate.Security
+            if frame is None or not frame.height: continue
+            security, main = self._reading_[mandate.Reads[name]] if name in mandate.Reads else mandate.Security, name == self._markets_[0].Name
+            if (mark := self._mark_of_(marks, name)) is MISSING:
+                # What the broker did meanwhile is told with a bar, and this market has only the last of its history
+                if main: self._last_bar_[index] = self._rated_(BarAPI.row(frame.row(-1, named=True), security, self._timeframes_[name]))
+                continue
             kept[name] = self._part_(frame, mark, moments.get(name, []), security, self._timeframes_[name], index, name, mandate.Markets[name])
-            if kept[name].height and name == self._markets_[0].Name: self._last_bar_[index] = mandate.Markets[name].Bar
+            if kept[name].height and main: self._last_bar_[index] = mandate.Markets[name].Bar
         return kept
 
     def _trade_of_(self, mandate: MandateAPI, record: dict) -> TradeAPI:
@@ -1569,23 +1574,15 @@ class RealtimeAPI(SystemAPI):
         return quotes
 
     def _match_(self, outbox: list[dict]) -> None:
-        """Checks that the run may go on from its snapshot, and takes out of it the mandates that have left the file since.
-
-        Each state goes back to the mandate of its name, which must trade the same product with a strategy of the same layout; so must the portfolio. A mandate
-        the snapshot does not name has joined since and begins here. Anything else halts the deployment.
+        """Checks that the run may go on from its snapshot (`DeploymentAPI.misfits`), or halts the deployment, and takes out of it the mandates that have left the file since.
 
         Args:
             outbox: The actions sent with the snapshot.
         """
-        saved, present = {name: record["Ticker"] for name, record in self._by_name_(self._saved_).items()}, {mandate.Name: mandate.Ticker for mandate in self.mandates}
-        moved = [f"{name} on {saved[name]} saved and on {ticker} now" for name, ticker in present.items() if saved.get(name, ticker) != ticker]
-        if moved: self._halt_(f"Mandates {' · '.join(moved)}")
-        if self._latest_["Layout"] != self.layout():
-            before, now = self._saved_.get("Layouts", {}), self.layouts()
-            changed = [name for name in {**before, **now} if name not in saved.keys() ^ present.keys() and before.get(name) != now.get(name)]
-            # A snapshot that does not tell the layouts apart fits only the very same run
-            if changed or not before: self._halt_(f"Layout of {' · '.join(changed) or 'the run'} is not the saved one")
-        if reasons := DeploymentAPI.leaving(self._saved_, outbox, present): self._halt_(" · ".join(reasons))
+        saved, present = self._by_name_(self._saved_), {mandate.Name: mandate.Ticker for mandate in self.mandates}
+        # A snapshot from before the layouts were told apart still fits the very same run
+        layouts = MISSING if self._latest_["Layout"] == self.layout() else self.layouts()
+        if reasons := DeploymentAPI.misfits(self._saved_, outbox, present, layouts): self._halt_(" · ".join(reasons))
         self._joined_, left = tuple(name for name in present if name not in saved), [name for name in saved if name not in present]
         for names, change in ((self._joined_, "Joined"), (left, "Left")):
             if not names: continue
@@ -1618,6 +1615,9 @@ class RealtimeAPI(SystemAPI):
         self._match_(outbox)
         self.restore(self._saved_)
         self._targets_ = self._saved_.get("Targets") or {}
+        for mandate in self.mandates:
+            # What the others lost before a mandate joined is not its own, so its losses count from what it begins with
+            if mandate.Name in self._joined_: mandate.Limit.recall({**mandate.Limit.memory(), "Start": mandate.Book.Balance, "Total": None})
         if self._saved_.get("Limits"): self._limit_.recall(self._saved_["Limits"])
         created, broker = self._latest_["CreatedAt"], BrokerAPI(database=self._database_)
         with broker.client(self._settings_.account) as client: data = BrokerAPI.read(client, created - timedelta(days=1))

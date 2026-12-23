@@ -3755,6 +3755,8 @@ class BacktestingAPI(SystemAPI):
             self._transition_(self._execution_timer_, "Execution", self._finalization_timer_)
             if self._auto_: self._log_.debug(lambda: f"Phase Resolution: Completed · Auto · {sum(executor._descended_ for executor in self._executors_ or [self])} Descended · {sum(executor._skipped_ for executor in self._executors_ or [self])} Skipped")
             self._report_(self.portfolio.Book if self._executors_ else update.Book, self.account, self._start_.date(), self._stop_.date())
+            # Written last, so it also tells that the run finished
+            self._annotate_(Layouts=self.layouts())
 
         initialization.on(event=UpdateID.Execution, action=execute, to=execution, reason="Market Initialized")
         initialization.on(event=UpdateID.Shutdown, to=termination, reason="Abruptly Terminated")

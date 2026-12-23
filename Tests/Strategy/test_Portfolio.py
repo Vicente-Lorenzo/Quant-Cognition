@@ -282,6 +282,15 @@ def test_both_sides_of_a_hedge_leave_together():
     late = _exposure_(MaxNetCurrencyRisk=0.7)
     assert late.review(_update_([first()], HEDGED)) == [] and late.review(_update_([second()], HEDGED, hour=1)) == []
 
+def test_a_close_held_back_for_a_mandate_that_has_left_is_forgotten():
+    """Its position was closed by its stop and the mandate left the file; what the portfolio remembers of it after the restart keeps nobody else's order from being judged."""
+    exposure, after = _exposure_(MaxNetCurrencyRisk=0.7), _exposure_(MaxNetCurrencyRisk=0.7)
+    assert exposure.review(_update_([_closing_("EURUSD", 1)], HEDGED)) == []
+    after.recall(exposure.memory())
+    update = _update_([_open_("GBPUSD", stop=10.0)], {})
+    for part in (update.Books, update.Markets, update.Securities): part.pop("EURUSD")
+    assert _asked_(after, update) == [True] and not after.memory()["Leaving"]
+
 def test_an_order_that_waits_covers_nothing_yet():
     """A waiting order counts where it would add once filled and not where it would cover, so what stands uncovered today is never hidden by it and it can always be cancelled."""
     order = SimpleNamespace(UID=9, Direction=Direction.Sell, Volume=10_000.0, StopPrice=None, LimitPrice=SimpleNamespace(Price=1.1000), StopLossPrice=SimpleNamespace(Price=1.1100))

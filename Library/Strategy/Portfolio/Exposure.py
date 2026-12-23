@@ -377,7 +377,8 @@ class ExposureAPI(PortfolioAPI):
             The approved actions.
         """
         bar = lambda proposal: update.Markets[proposal.Mandate].Bar.Timestamp.DateTime
-        earlier = [proposal for proposal, stamp in self._leaving_ if stamp == bar(proposal) and not any(proposal.Mandate == each.Mandate and proposal.Action == each.Action for each in proposals)]
+        # A mandate may have left the run since it asked
+        earlier = [proposal for proposal, stamp in self._leaving_ if proposal.Mandate in update.Markets and stamp == bar(proposal) and not any(proposal.Mandate == each.Mandate and proposal.Action == each.Action for each in proposals)]
         approved, waiting = [], {}
         for proposal in (*earlier, *proposals):
             freed = self._freed_(update, proposal)

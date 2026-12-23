@@ -5,6 +5,7 @@ import pytest
 
 from Library.System.Deployment import DeploymentAPI, Transport
 from Library.System.Limit import LimitAPI
+from Library.Utility.Typing import MISSING
 
 ARGUMENTS = '--strategy Test --ticker "EURUSD, GBPUSD;USDJPY" --timeframe Minute --account 123456 --parameters "C:/Parameters Folder/Test.yml" --catch-up Act --max-volume 2 --daily-loss 5 --zone Europe/Prague --paused --run "C:/Runs/abc" --user owner'
 
@@ -23,11 +24,28 @@ def test_a_person_names_the_mandates_that_are_suspended():
 
 def test_a_mandate_leaves_only_with_empty_hands_and_a_persons_word():
     """What a mandate that left the file still holds or has sent is named, or else that nobody suspended it; those still in the file are not looked at."""
-    record = lambda name, positions=0, orders=0: {"Mandate": name, "Positions": [{}] * positions, "Orders": [{}] * orders}
+    record = lambda name, positions=0, orders=0: {"Mandate": name, "Ticker": "EURUSD", "Positions": [{}] * positions, "Orders": [{}] * orders}
     state = {"Mandates": [record("Here", 3), record("Holding", 1, 2), record("Sending"), record("Free"), record("Gone")], "Stopped": ["Holding", "Sending", "Gone"]}
-    assert DeploymentAPI.leaving(state, [{"Mandate": "Sending"}, {"Mandate": "Here"}], {"Here", "New"}) == [
+    assert DeploymentAPI.misfits(state, [{"Mandate": "Sending"}, {"Mandate": "Here"}], {"Here": "EURUSD", "New": "GBPUSD"}) == [
         "Holding left the file and still has 1 position and 2 orders", "Sending left the file and still has 1 unanswered action", "Free left the file and was not suspended before"]
-    assert DeploymentAPI.leaving({"Mandates": [record("Old")]}, [], {"Here"}) == ["Old left the file and was not suspended before"]
+    assert DeploymentAPI.misfits({"Mandates": [record("Old")]}, [], {"Here": "EURUSD"}) == ["Old left the file and was not suspended before"]
+
+@pytest.mark.parametrize("before, now, reasons", [
+    ({"A": "1", "B": "2"}, {"A": "1", "B": "2"}, []), ({"A": "1", "B": "2"}, {"A": "1", "B": "3"}, ["B has other states or memory than the saved ones"]),
+    ({"A": "1", "B": "2"}, {"A": "1", "B": "2", "Portfolio": "4"}, ["Portfolio has other states or memory than the saved ones"]),
+    ({"A": "1", "B": "2", "Portfolio": "4"}, {"A": "3", "B": "2"}, ["A · Portfolio have other states or memory than the saved ones"]),
+    ({}, {"A": "1", "B": "2"}, ["The snapshot was written by older code and fits only the very same run"]), ({}, MISSING, [])
+])
+def test_a_snapshot_fits_a_run_whose_parts_are_built_the_same(before, now, reasons):
+    """Each mandate and the portfolio must have the states and the memory it was saved with; a mandate on another product never fits."""
+    state = {"Mandates": [{"Mandate": name, "Ticker": "EURUSD", "Positions": [], "Orders": []} for name in "AB"], "Layouts": before}
+    assert DeploymentAPI.misfits(state, [], {"A": "EURUSD", "B": "EURUSD"}, now) == reasons
+    assert DeploymentAPI.misfits(state, [], {"A": "EURUSD", "B": "GBPUSD"}, now)[0] == "B traded EURUSD and trades GBPUSD now"
+
+def test_a_mandate_that_joined_or_left_is_no_other_layout():
+    """What only one side names is not compared, or no mandate could ever join."""
+    state = {"Mandates": [{"Mandate": "Old", "Ticker": "EURUSD", "Positions": [], "Orders": []}], "Stopped": ["Old"], "Layouts": {"Old": "1"}}
+    assert DeploymentAPI.misfits(state, [], {"New": "EURUSD"}, {"New": "2"}) == []
 
 def test_missing_or_wrong_settings_are_refused():
     """Missing required arguments and an invalid catch-up mode exit with `SystemExit`."""

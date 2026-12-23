@@ -21,6 +21,7 @@ from Library.System.Plan import PlanAPI
 from Library.System.System import SystemAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Utility.Datetime import epoch_to_datetime, utc_now
+from Library.Utility.IO import read_json
 from Library.Utility.Path import inspect_temporary
 from Library.Utility.Typing import MISSING
 
@@ -40,7 +41,7 @@ class RehearsalAPI:
         self._manager_ = ManagerAPI(database=database)
 
     @staticmethod
-    def _plot_(settings: Namespace) -> tuple:
+    def plot(settings: Namespace) -> tuple:
         """Returns what two deployments must share to be the same strategy: its name, its securities, its chart and its timeframe, or the mandates of its file.
 
         Args:
@@ -69,7 +70,7 @@ class RehearsalAPI:
         return min(starts)
 
     def _spans_(self, settings: Namespace) -> list[tuple[str, datetime, datetime]]:
-        """Finds the deployments of the same strategy and the span each one covers, from the launch of its first run to the end of its last.
+        """Finds the deployments of the same strategy and the span each one covers, from the launch of its first run, or from when it last changed its mandates or their parameters, to the end of its last run.
 
         Args:
             settings: The settings about to go live.
@@ -77,14 +78,17 @@ class RehearsalAPI:
         Returns:
             One `(task, start, stop)` per deployment, the longest first. Whether its account is a demo is for the book to tell.
         """
-        spans = []
+        spans, wanted = [], self.plot(settings)
         for task in self._manager_.tasks(workflow="Trading"):
-            runs = []
+            runs, since = [], read_json(DeploymentAPI.taken(task["UID"]) / "Judged.json").get("Since")
             for run in self._manager_.runs(task=task["UID"]):
-                try: plot = self._plot_(DeploymentAPI.parse(run["Arguments"] or ""))
+                try: plot = self.plot(DeploymentAPI.kept(task["UID"], DeploymentAPI.parse(run["Arguments"] or "")))
                 except (Exception, SystemExit): continue
-                if plot == self._plot_(settings) and run["StartedAt"] is not None: runs.append(run)
-            if runs: spans.append((task["UID"], min(run["StartedAt"] for run in runs), max(run["StoppedAt"] or utc_now() for run in runs)))
+                if plot == wanted and run["StartedAt"] is not None: runs.append(run)
+            if not runs: continue
+            start, stop = min(run["StartedAt"] for run in runs), max(run["StoppedAt"] or utc_now() for run in runs)
+            if since is not None: start = max(start, datetime.fromisoformat(since))
+            if start < stop: spans.append((task["UID"], start, stop))
         return sorted(spans, key=lambda span: span[2] - span[1], reverse=True)
 
     @staticmethod

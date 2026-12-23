@@ -3,6 +3,7 @@
 These tests need the `Quant` tape and skip when it is unavailable.
 """
 import sys
+import json
 import filecmp
 import subprocess
 from datetime import timedelta
@@ -116,9 +117,10 @@ def test_a_run_on_any_bar_reports_and_repeats_itself(security, tmp_path, strateg
     assert _different_(tmp_path / "First", tmp_path / "Again") == []
 
 def test_a_window_without_a_bar_ends_normally(security, tmp_path):
-    """A day too quiet for one brick of 500 pips ends normally, with a report and no trade."""
+    """A day too quiet for one brick of 500 pips ends normally, with a report and no trade, and its manifest says how the strategy was built, which only a finished run tells."""
     assert _start_(tmp_path / "Empty", "Test", "R500", "2023-01-09", "2023-01-09", {}).wait(timeout=300) == 0
     assert _trades_(tmp_path / "Empty") == 0 and (tmp_path / "Empty" / "Output" / "Result.json").is_file()
+    assert list(json.loads((tmp_path / "Empty" / "Run.json").read_text(encoding="utf-8"))["Layouts"]) == ["EURUSD"]
 
 def test_a_history_too_short_for_the_warmup_is_told(security, tmp_path):
     """A run that starts a few days into the stored history says how many of the bars its indicators need were found; one with enough history says nothing."""

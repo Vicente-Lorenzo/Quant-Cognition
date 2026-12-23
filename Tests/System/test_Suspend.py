@@ -182,10 +182,10 @@ def _returning_(saved: dict, present: dict, layouts: dict, **state) -> RealtimeA
 BOTH = {"Fast": "EURUSD", "Slow": "EURUSD"}
 
 @pytest.mark.parametrize("saved, present, layouts, state, told", [
-    (BOTH, {"Fast": "EURUSD", "Slow": "USDJPY"}, {}, {}, "Mandates Slow on EURUSD saved and on USDJPY now"),
-    (BOTH, BOTH, {"Slow": "Other"}, {}, "Layout of Slow is not the saved one"),
-    (BOTH, BOTH, {"Portfolio": "Other"}, {}, "Layout of Portfolio is not the saved one"),
-    (BOTH, BOTH, {}, {"Layouts": {}}, "Layout of Fast · Slow · Portfolio is not the saved one"),
+    (BOTH, {"Fast": "EURUSD", "Slow": "USDJPY"}, {}, {}, "Slow traded EURUSD and trades USDJPY now"),
+    (BOTH, BOTH, {"Slow": "Other"}, {}, "Slow has other states or memory than the saved ones"),
+    (BOTH, BOTH, {"Portfolio": "Other"}, {}, "Portfolio has other states or memory than the saved ones"),
+    (BOTH, BOTH, {}, {"Layouts": {}}, "The snapshot was written by older code and fits only the very same run"),
     (BOTH, {"Fast": "EURUSD"}, {}, {}, "Slow left the file and was not suspended before"),
     ({"EURUSD": "EURUSD"}, {"Fast": "EURUSD"}, {}, {}, "EURUSD left the file and was not suspended before")
 ])

@@ -1,4 +1,5 @@
 """Tests of the demo a strategy must pass before it trades a live account."""
+import json
 import subprocess
 from contextlib import nullcontext
 from datetime import datetime, timedelta
@@ -89,6 +90,21 @@ def test_a_file_of_the_same_mandates_is_the_same_strategy(floor, tmp_path):
     (tmp_path / "Copy.yml").write_text((tmp_path / "Portfolio.yml").read_text(encoding="utf-8"), encoding="utf-8")
     judge = _rehearsal_({"Trading.Same": [_run_(0, 3, floor.replace("Portfolio.yml", "Copy.yml") + " --chart GBPUSD")], "Trading.Other": [_run_(0, 90, floor.replace("Portfolio.yml", "Other.yml")), _run_(0, 90, ARGUMENTS), _run_(0, 90, floor.replace("Portfolio.yml", "None.yml"))]})
     assert [task for task, *_ in judge._spans_(DeploymentAPI.parse(floor))] == ["Trading.Same"]
+
+@pytest.mark.parametrize("since, days", [(None, 20), (15, 5), (25, None)])
+def test_the_days_of_a_demo_count_from_its_last_change_of_mandates(monkeypatch, floor, tmp_path, since, days):
+    """Twenty days of a file that took a mandate in on the fifteenth are five days of the file as it is, and a run that ended before the change is none."""
+    monkeypatch.setattr(DeploymentAPI, "taken", staticmethod(lambda uid: tmp_path if uid == "Trading.Demo" else tmp_path / "None"))
+    if since is not None: (tmp_path / "Judged.json").write_text(json.dumps({"Since": (LAUNCHED + timedelta(days=since)).isoformat()}), encoding="utf-8")
+    spans = _rehearsal_({"Trading.Demo": [_run_(0, 12, floor), _run_(12, 20, floor)]})._spans_(DeploymentAPI.parse(floor))
+    assert [(stop - start).days for _, start, stop in spans] == ([days] if days else [])
+
+def test_a_demo_is_judged_by_the_file_it_runs_and_not_by_the_one_it_waits_for(monkeypatch, floor, tmp_path):
+    """The task names a file with another mandate, which a check still keeps from being taken, so its days are not days of that file."""
+    (tmp_path / "Taken").mkdir()
+    (tmp_path / "Taken" / "Portfolio.yml").write_text((tmp_path / "Portfolio.yml").read_text(encoding="utf-8").replace("H4", "H1"), encoding="utf-8")
+    monkeypatch.setattr(DeploymentAPI, "taken", staticmethod(lambda uid: tmp_path / "Taken"))
+    assert _rehearsal_({"Trading.Demo": [_run_(0, 20, floor)]})._spans_(DeploymentAPI.parse(floor)) == []
 
 def test_the_replay_starts_where_the_deployment_did(monkeypatch, floor):
     """A live run goes on from the last bar its finest market had when it was launched, so the replay starts at that bar, the earliest of them when there are several strategies."""

@@ -847,6 +847,8 @@ def test_a_market_without_a_bar_is_still_without_one_after_a_second_crash(monkey
 class _EagerAPI_(ScriptStrategyAPI):
     """A strategy that asks for a position and a price target when it starts after the hour of the crashes, and counts the refusals and the targets it hears of."""
 
+    Level = 1.0745
+
     def _start_(self, update) -> list:
         """Asks for both.
 
@@ -854,7 +856,7 @@ class _EagerAPI_(ScriptStrategyAPI):
             update: The start.
         """
         if update.Market.dataframe()["Timestamp"][-1] < _at_(9, 6): return []
-        return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None), AskAboveTargetActionAPI(Ask=1.0745)]
+        return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None), AskAboveTargetActionAPI(Ask=self.Level)]
 
     def _hear_(self, update) -> list:
         """Notes what it is told and takes the target back.
@@ -863,6 +865,7 @@ class _EagerAPI_(ScriptStrategyAPI):
             update: The refusal, or the tick that reached the target.
         """
         self.Heard.append(type(update).__name__)
+        if not hasattr(update, "Reason"): self.At = update.Tick.Timestamp.DateTime
         return [] if hasattr(update, "Reason") else [AskAboveTargetActionAPI(Ask=None)]
 
     def signal_management(self):
@@ -921,13 +924,32 @@ def test_a_mandate_that_joins_knows_the_history_it_needs(monkeypatch):
           ticker="EURUSD,USDJPY", timeframe="H1,H1", names=("Fast", "Late"), account=("EUR", 100000.0, 30.0, None, "Hedged"), before=_joined_("Late"))
     assert seen and all(height >= needed > 1 for height, needed in seen)
 
-@pytest.mark.parametrize("policy, opened", [("Wait", 0), ("Act", 1)])
-def test_what_a_mandate_asks_as_it_joins_waits_for_the_others(monkeypatch, policy, opened):
-    """Its first order is refused while the run recovers and then sent or not as the policy says, and its price target is armed once the run is back."""
+@pytest.mark.parametrize("policy, opened, level", [("Wait", 0, 1.0745), ("Act", 1, 1.0745), ("Wait", 0, 1.071)])
+def test_what_a_mandate_asks_as_it_joins_waits_for_the_others(monkeypatch, policy, opened, level):
+    """Its first order is refused while the run recovers and then sent or not as the policy says, and its price target is armed once the run is back; a price reached before the mandate was there is not one it waited for."""
+    monkeypatch.setattr(_EagerAPI_, "Level", level)
     system = _run_(monkeypatch, [_EagerAPI_, ScriptStrategyAPI], [_script_(), _script_("2 Buy 10000 Stop 200")], "2023-01-09", "2023-01-11", (_at_(9, 5), _at_(9, 15)),
                    ticker="EURUSD,EURUSD", timeframe="H1,H1", names=("Late", "Fast"), account=("EUR", 100000.0, 30.0, None, "Hedged"), policy=policy, before=_joined_("Late"))
-    assert system.mandates[0].Strategy.Heard == ["DeniedUpdateAPI", "TickUpdateAPI"]
+    assert system.mandates[0].Strategy.Heard == ["DeniedUpdateAPI", "TickUpdateAPI"] and system.mandates[0].Strategy.At >= _at_(9, 15)
     assert [deal["Volume"] for deal in system.Deals if not deal["Closing"]].count(1000.0) == opened
+
+@pytest.mark.parametrize("loss, opened", [(5.0, [4000.0, 5000.0]), (0.001, [4000.0])], ids=["of the others", "of its own"])
+def test_a_mandate_that_joins_answers_only_for_its_own_losses(monkeypatch, loss, opened):
+    """An account a tenth below its starting balance leaves the total loss of a mandate that joins whole, and it counts from there after a second restart too."""
+    late, fast = _script_("3 Buy 4000 Stop 5", "20 Buy 5000"), _script_("2 Buy 10000 Stop 200")
+    # Only at the first of the two restarts is it new
+    changes = iter([_joined_("Late")])
+    system = _crew_(monkeypatch, [("Late", "EURUSD", "H1", late), ("Fast", "EURUSD", "H1", fast)], None, (_at_(9, 5), _at_(9, 15)), (_at_(10, 2), _at_(10, 3)), stop="2023-01-12",
+                    before=lambda saved: next(changes, lambda state: None)(saved), mandate_limits=[{"TotalLoss": loss, "StartBalance": 110000.0}, {}])
+    assert [deal["Volume"] for deal in system.Deals if not deal["Closing"] and deal["Volume"] in (4000.0, 5000.0)] == opened
+
+def test_a_mandate_whose_market_has_another_name_since_hears_what_the_broker_did(monkeypatch):
+    """A changed `MarketManagement` gives a kept mandate a market the snapshot does not know; its position was stopped while the run was down, and the strategy hears of it."""
+    def renamed(saved: dict) -> None:
+        """Has the saved market bear another name."""
+        for record in saved["Mandates"]: record["Bars"] = {"Other": next(iter(record["Bars"].values()))}
+    system = _crew_(monkeypatch, [("Fast", "EURUSD", "H1", _script_("2 Buy 10000 Stop 40 Target 40"))], None, (_at_(9, 5), _at_(9, 15)), before=renamed)
+    assert not system.book.BuyPositions and [trade.Volume for trade in system.book.BuyTrades] == [10000.0]
 
 def test_a_mandate_that_left_holding_nothing_leaves_the_others_as_they_were(monkeypatch):
     """What the snapshot kept of it, a price target included, is dropped, and the others go on."""

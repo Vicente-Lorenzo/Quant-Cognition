@@ -14,7 +14,7 @@ START, STOP = datetime(2026, 10, 21, 12, 0), datetime(2026, 10, 21, 13, 0)
 def _system_(targets: dict) -> SimpleNamespace:
     """Build a stand-in for the real time system with one mandate, `Fast` on EURUSD, and the given targets."""
     security = SecurityAPI(UID=1, Ticker=TickerAPI(UID="EURUSD", BaseAsset="EUR", QuoteAsset="USD"))
-    system = SimpleNamespace(mandates=[SimpleNamespace(Name="Fast", Ticker="EURUSD", Index=0, Security=security)], _targets_={"Fast": targets}, _db_=None, account=SimpleNamespace(Asset="EUR"), _live_rates_={}, _tapes_={}, _reached_=START, _horizon_=STOP, _fired_={}, _target_price_=RealtimeAPI._target_price_)
+    system = SimpleNamespace(mandates=[SimpleNamespace(Name="Fast", Ticker="EURUSD", Index=0, Security=security)], _targets_={"Fast": targets}, _db_=None, _joined_=(), account=SimpleNamespace(Asset="EUR"), _live_rates_={}, _tapes_={}, _reached_=START, _horizon_=STOP, _fired_={}, _target_price_=RealtimeAPI._target_price_)
     system._latest_ = {"CreatedAt": START}
     system._absence_ = lambda security: RealtimeAPI._absence_(system, security)
     system._rate_ = lambda tick: RealtimeAPI._rate_(system, tick)

@@ -4,7 +4,7 @@ import sys
 from argparse import ArgumentParser, Namespace
 from datetime import datetime
 from pathlib import Path
-from typing import Collection, Union
+from typing import Union
 
 from Library.Recovery.Snapshot import CatchUp
 from Library.Scheduler.Task import TaskAPI
@@ -103,20 +103,31 @@ class DeploymentAPI:
         return cls._listed_(settings.suspended)
 
     @staticmethod
-    def leaving(state: dict, outbox: list[dict], present: Collection[str]) -> list[str]:
-        """Tells what keeps the mandates that left the file from leaving the run: nobody would manage what they hold or have on its way.
+    def misfits(state: dict, outbox: list[dict], mandates: dict[str, str], layouts: Union[dict[str, str], Missing] = MISSING) -> list[str]:
+        """Tells what keeps a run from going on from a snapshot.
+
+        Each state goes back to the mandate of its name, which must trade the same product with the states and the memory it had; so must the portfolio. A mandate
+        the snapshot does not name joins. One the run no longer has leaves only if a person had suspended it, and never while it holds something or has something
+        on its way, which nobody would manage.
 
         Args:
-            state: The state of the last snapshot.
+            state: The state of the snapshot.
             outbox: The actions sent with it.
-            present: The names of the mandates in the file.
+            mandates: The product of each mandate of the run, by name.
+            layouts: The fingerprints of its parts (`SystemAPI.layouts`); not compared when missing.
 
         Returns:
-            The reasons, none when they may leave.
+            The reasons, none when it may.
         """
-        reasons, stopped = [], state.get("Stopped", ())
+        saved, stopped = {record["Mandate"]: record["Ticker"] for record in state["Mandates"]}, state.get("Stopped", ())
+        reasons = [f"{name} traded {saved[name]} and trades {ticker} now" for name, ticker in mandates.items() if saved.get(name, ticker) != ticker]
+        if layouts is not MISSING:
+            before = state.get("Layouts", {})
+            changed = [name for name in {**before, **layouts} if name not in saved.keys() ^ mandates.keys() and before.get(name) != layouts.get(name)]
+            if not before: reasons.append("The snapshot was written by older code and fits only the very same run")
+            elif changed: reasons.append(f"{' · '.join(changed)} {'have' if len(changed) > 1 else 'has'} other states or memory than the saved ones")
         for record in state["Mandates"]:
-            if (name := record["Mandate"]) in present: continue
+            if (name := record["Mandate"]) in mandates: continue
             sent = sum(action["Mandate"] == name for action in outbox)
             held = [f"{count} {what}{'s' if count > 1 else ''}" for count, what in ((len(record["Positions"]), "position"), (len(record["Orders"]), "order"), (sent, "unanswered action")) if count]
             if held: reasons.append(f"{name} left the file and still has {' and '.join(held)}")
@@ -172,6 +183,36 @@ class DeploymentAPI:
             parameters = LadderAPI.merge(read_yaml(pinned / f"{name}.yml" if pinned.is_dir() else pinned), changes)
             found.append((ticker, MarketsAPI.finest(parameters.get("MarketManagement"), TimeframeAPI.normalize(timeframe), ticker)))
         return found
+
+    @staticmethod
+    def taken(uid: str) -> Path:
+        """Names the folder with a deployment's own copy of its file of mandates and their parameters, laid out as the input of a run, and `Judged.json`: what its last start was judged by, and since when it trades the same.
+
+        Args:
+            uid: The task's UID.
+        """
+        return inspect_persistent("Deployments", uid, "Taken")
+
+    @staticmethod
+    def placed(settings: Namespace, folder: Path) -> Namespace:
+        """Returns the settings of a deployment with the file of mandates and the parameters of a folder laid out as `taken`.
+
+        Args:
+            settings: The parsed settings.
+            folder: The folder.
+        """
+        return Namespace(**{**vars(settings), "portfolio": str(folder / SystemAPI.PORTFOLIO), "parameters": str(folder / Path(SystemAPI.PARAMETERS).stem)})
+
+    @classmethod
+    def kept(cls, uid: str, settings: Namespace) -> Namespace:
+        """Returns the settings a deployment runs with: those of the last file of mandates it took, whatever its task names now, or the given ones when it has taken none.
+
+        Args:
+            uid: The task's UID.
+            settings: The parsed settings of the task.
+        """
+        folder = cls.taken(uid)
+        return cls.placed(settings, folder) if settings.portfolio is not None and (folder / SystemAPI.PORTFOLIO).is_file() else settings
 
     @staticmethod
     def code(uid: str, commit: Union[str, None]) -> Path:

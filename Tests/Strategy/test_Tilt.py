@@ -29,6 +29,17 @@ def test_the_days_go_on_when_a_mandate_leaves_and_another_joins():
     moved = tilt.hear(_day_(5), equities, dict.fromkeys(equities, 1.0))
     assert moved["Good"] > moved["New"] > moved["Bad"] and "Old" not in moved
 
+def test_a_mandate_that_comes_back_has_no_days_from_before():
+    """One that left and joins again under its name starts like any new one, so what it lost a month ago moves no weight."""
+    tilt, equities = TiltAPI(0.5, 3, 1, (0.1, 10.0)), {"Old": 10_000.0, "Good": 10_000.0}
+    for day in range(5):
+        equities = {"Old": equities["Old"] - 10.0 - day % 2, "Good": equities["Good"] + 10.0 + day % 2}
+        tilt.hear(_day_(day), equities, dict.fromkeys(equities, 1.0))
+    alone = {"Good": equities["Good"] + 10.0}
+    tilt.hear(_day_(5), alone, {"Good": 1.0})
+    tilt.hear(_day_(6), {"Good": alone["Good"] + 11.0, "Old": 10_000.0}, {"Good": 1.0, "Old": 1.0})
+    assert not tilt.memory()["Days"].get("Old")
+
 def _days_(tilt: TiltAPI, results: dict, weights: dict = None) -> list:
     """Let days pass.
 
