@@ -103,6 +103,25 @@ def _replying_(**replies: str) -> type:
 
     return _ReplyingAPI_
 
+class _TalkingAPI_(_ProbeAPI_):
+    """Script that also says a subject to everyone: `<bar> Say <subject>`; whoever hears `Ping` buys and says `Pong`, and whoever hears `Pong` says `Ping` again, without end."""
+
+    def _act_(self, update, words: list) -> list:
+        """Say something, or take the script's own step.
+
+        Args:
+            update: What it answers.
+            words: The step's words.
+        """
+        return [Actions.MessageActionAPI(Subject=words[1], Value=len(update.Book.BuyPositions))] if words[0] == "Say" else super()._act_(update, words)
+
+    def signal_management(self):
+        """Build the script's machine and wire the messages by their subject."""
+        machine = super().signal_management()
+        machine._states_["Running"].on(event=UpdateID.Message, trigger=lambda update: update.Subject == "Ping", action=lambda update: self._act_(update, ["Buy", "1000"]) + self._act_(update, ["Say", "Pong"]))
+        machine._states_["Running"].on(event=UpdateID.Message, action=lambda update: self._act_(update, ["Say", "Ping"]))
+        return machine
+
 def _amended_(orders: tuple = ORDERS) -> tuple:
     """Return the steps that place every kind of order far away, change each of its fields and take it back.
 
@@ -147,6 +166,7 @@ SCENARIOS = {
     "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [1]}}),
     "a portfolio answered": (("2 Buy 10000", "4 Sell 20000", "9 Buy 10000"), {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Close P1", Approved="Buy 3000"), "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [2]}}),
     "approvals answered": (("2 Buy 10000 Stop 30 Target 30", "5 SellLimit 10000 300", "8 Close P1"), {"strategy": _replying_(Approved="Buy 5000")}),
+    "messages": (("2 Buy 10000", "4 Say Ping", "9 Say Pong", "12 Close P1"), {"ticker": "EURUSD,USDJPY", "strategy": _TalkingAPI_, "limits": {"RoundsPerInstant": [3], "Positions": [9]}}),
     "exits answered": (("2 Buy 10000 Stop 10 Target 10", "2 Sell 10000 Stop 10 Target 10", "6 Sell 10000", "8 Close P3"), {"strategy": _replying_(StopLossBuyPosition="Buy 5000", StopLossSellPosition="Sell 5000", TakeProfitBuyPosition="Buy 6000 Stop 10", TakeProfitSellPosition="Sell 6000 Stop 10", ClosedSellPosition="Buy 7000")}),
     "orders answered": (("2 BuyLimit 10000 5", "2 SellLimit 10000 300 Expiry 200", "2 Buy 10000 Stop 10 Trail"), {"strategy": _replying_(FilledBuyLimitOrder="Sell 5000", ExpiredSellLimitOrder="Buy 6000", ModifiedBuyPositionStopLoss="Sell 7000")}),
     "limit of volume": (("2 Buy 10000", "3 Buy 20000", "4 Increase P1 15000", "5 Increase P1 25000"), {"limits": {"Volume": [15000.0]}}),
@@ -179,7 +199,8 @@ APART = {
         "Execution": "The live engine has warmed up; the backtest starts warm",
         "Subscribe": "The Connector sends the ticks and opens it is asked for; the backtest reads what the machines wait for",
         "Unsubscribe": "The same, taken back",
-        "Complete": "It ends a cycle and asks for nothing; a refusal decided here needs no answer from the Connector"},
+        "Complete": "It ends a cycle and asks for nothing; a refusal decided here needs no answer from the Connector",
+        "Message": "It goes from one machine to another and never to the broker"},
     "setting": {
         "account": "The broker's account, which the backtest describes with its `--account-*` flags",
         "transport": "How the cBot is reached",
@@ -235,6 +256,7 @@ class _NotesAPI_:
         if tick is not None: facts["Tick"] = (self._moment_(tick.Timestamp), *self.figures(tick, "Ask", "Bid"))
         if event in (UpdateID.BarOpened, UpdateID.BarClosed): facts["Bar"] = (update.Market.Name, self._moment_(update.Bar.Timestamp), *(self.figures(getattr(update.Bar, point), "Ask", "Bid") for point in ("OpenPoint", "HighPoint", "LowPoint", "ClosePoint")), update.Bar.Volume)
         if event is UpdateID.Denied: facts["Refusal"] = (update.ActionID.name, update.Reason, update.Action is None)
+        if event is UpdateID.Message: facts["Message"] = (update.From, update.To, update.Subject, update.Value)
         if event is UpdateID.Approved: facts["Approval"] = (update.Action.ActionID.name, getattr(update.Action, "Volume", None))
         if event is UpdateID.MarginCallTrigger: facts["Level"] = (update.Level, update.Threshold)
         if event is UpdateID.Proposals: facts["Proposals"] = [(proposal.Mandate, proposal.Action.ActionID.name) for proposal in update.Proposals]
@@ -247,7 +269,7 @@ class _NotesAPI_:
         Args:
             patch: The fixture that puts the notes in between.
         """
-        for name in ("perform", "decide", "broadcast", "review"):
+        for name in ("perform", "decide", "broadcast", "review", "deliver"):
             def telling(engine, event, update, *rest, told=getattr(DispatcherAPI, name)):
                 """Note what the machines are told, then tell them."""
                 if event is not UpdateID.Complete: self.Told.extend((event.name, None if each.Security is None else each.Security.Ticker.UID, self._facts_(event, each)) for each in (update if isinstance(update, list) else [update]))

@@ -9,11 +9,6 @@ The build plan of `DESIGN.md`, step 5 (sections 4, 5, 6 and 7). It is deleted wh
 
 ## Tasks
 
-### 3. Messages
-- `MessageActionAPI(To, Subject, Value)` and `MessageUpdateAPI(From, To, Subject, Value)`: to a mandate, a strategy's name, `Portfolio` or everyone (never the sender), in the order sent, in the loop of `SystemAPI._decide_`. The portfolio hears every message. A receiver that is not in the run is refused by name before it is lost.
-- `RoundsPerInstant` in `Limits`: past it, orders are refused and messages dropped, with one warning. No limit unless set.
-- **Tests:** `test_a_message_arrives_in_the_same_instant` · `test_a_message_reaches_whom_it_names` · `test_an_order_in_answer_to_a_message_passes_the_limits` · `test_rounds_stop_an_exchange_that_never_settles` · random runs that talk, twice each and identical.
-
 ### 4. Weights and shares
 - `Weight` of a mandate in the file (1 by default). What it opens is multiplied by it and brought to the product's volume step before the portfolio sees it; a volume that falls below the smallest is refused with that reason. A change of volume of what it holds is not multiplied, since it starts from the weighted volume.
 - `WeighActionAPI(Mandate, Weight)`: the portfolio moves a weight, within its `MinWeight` and `MaxWeight`; the next order feels it.

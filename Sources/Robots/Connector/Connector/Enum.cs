@@ -137,6 +137,7 @@ public enum UpdateID
     MarginCallTrigger = 91,
     Proposals = 92,
     Approved = 93,
+    Message = 94,
 }
 
 public enum ActionID
@@ -209,6 +210,7 @@ public enum ActionID
     ModifySellLimitOrderExpiry = 65,
     ModifyBuyStopLimitOrderExpiry = 66,
     ModifySellStopLimitOrderExpiry = 67,
+    Message = 68,
 }
 
 [System.Flags]

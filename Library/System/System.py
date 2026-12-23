@@ -48,6 +48,7 @@ from Library.Protocol.Update import (
     TickUpdateAPI,
     ProposalAPI,
     ProposalsUpdateAPI,
+    MessageUpdateAPI,
     OpenedBuyPositionUpdateAPI,
     OpenedSellPositionUpdateAPI,
     DecreasedBuyPositionVolumeUpdateAPI,
@@ -1985,10 +1986,10 @@ class SystemAPI(ServiceAPI, ABC):
         return [action for action in actions if not self._trading_(action)] + approved + [action for action in actions if self._trading_(action) and action.Own]
 
     def _decide_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
-        """Passes a cycle's actions through the portfolio and the hard limits, and tells every mandate at once what became of its orders.
+        """Passes a cycle's actions through the portfolio and the hard limits, tells every mandate at once what became of its orders and hands on what was said.
 
-        What a mandate answers takes the same way in the same instant, until nobody has anything to add; only then does everything that was let through leave,
-        in the order it was decided. The refusals of a round are told before its approvals.
+        What a mandate answers takes the same way in the same instant, until nobody has anything to add or the rounds the file allows are spent; only then does
+        everything that was let through leave, in the order it was decided. Each round tells its refusals, then its approvals, then its messages.
 
         Args:
             engine: The dispatcher engine.
@@ -1998,23 +1999,102 @@ class SystemAPI(ServiceAPI, ABC):
             The actions to send.
         """
         self._answered_, self._refused_ = (), []
+        actions, messages = self._apart_(actions)
         allowed = self._limited_(self._review_(engine, actions) if self._reviewing_ else actions)
-        # Most cycles order nothing, and most runs have nobody who waits for an approval
-        if not self._refused_ and not (allowed and self._approving_): return allowed
-        running, leaving, answers = self._mandate_, [], deque()
+        # Most cycles order and say nothing, and most runs have nobody who waits for an approval
+        if not self._refused_ and not messages and not (allowed and self._approving_): return allowed
+        running, leaving, told, rounds, turn, late = self._mandate_, [], deque(), self._limit_.Rounds, 0, []
         while True:
             leaving += allowed
-            answers.extend((action, reason, (*self._answered_, action)) for action, reason in self._refused_)
-            if self._heeding_(): answers.extend((action, None, ()) for action in allowed if self._trading_(action))
+            spent = rounds is not None and turn > rounds
+            # Past the rounds an order is refused and told once, and what answers that is dropped, so the exchange ends
+            refused = [(action, f"RoundsPerInstant {rounds} reached") for action in late] if spent else self._refused_
+            told.extend((action, reason, (*self._answered_, action), turn + 1) for action, reason in refused)
+            if not spent and self._heeding_(): told.extend((action, None, (), turn + 1) for action in allowed if self._trading_(action))
+            told.extend((message, listener, (), turn + 1) for message in messages for listener in self._listeners_(message))
             actions = []
-            while answers and not actions and not engine.IsTerminated:
-                action, reason, self._answered_ = answers.popleft()
-                actions = self._tell_(engine, action, reason)
+            while told and not actions and not engine.IsTerminated:
+                action, word, self._answered_, turn = told.popleft()
+                actions = self._pass_on_(engine, action, word) if action.ActionID is ActionID.Message else self._tell_(engine, action, word)
             if not actions: break
             self._refused_ = []
+            actions, messages = self._apart_(actions)
+            if rounds is not None and turn > rounds: actions, messages, late = self._curtail_(actions, turn - rounds == 1)
             allowed = self._limited_(self._review_(engine, actions) if self._reviewing_ else actions)
         if self._several_: self._enter_(running)
         return leaving
+
+    @staticmethod
+    def _apart_(actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
+        """Tells what is said from what is done.
+
+        Args:
+            actions: The actions.
+
+        Returns:
+            The actions without the messages, and the messages.
+        """
+        messages = [action for action in actions if action.ActionID is ActionID.Message]
+        return ([action for action in actions if action.ActionID is not ActionID.Message], messages) if messages else (actions, messages)
+
+    def _curtail_(self, actions: list[ActionAPI], first: bool) -> tuple[list[ActionAPI], list[ActionAPI], list[ActionAPI]]:
+        """Stops an exchange whose rounds are spent; what only takes exposure away still goes.
+
+        Args:
+            actions: What was ordered in the last answer.
+            first: Whether this is the first answer past the rounds, whose orders are told as refused.
+
+        Returns:
+            The actions that may go on, no messages, and the orders to refuse.
+        """
+        late = [action for action in actions if self._trading_(action) and not LimitAPI.exits(action, self._book_of_(action))]
+        if first: self._log_.warning(lambda: f"Exchange Operation: Stopped · More than {self._limit_.Rounds} Rounds in one instant ({self._where_()})")
+        return [action for action in actions if not any(action is each for each in late)], [], late if first else []
+
+    def _begun_(self, mandate: MandateAPI) -> bool:
+        """Tells whether a mandate has a price to act on, so that it can be told something.
+
+        Args:
+            mandate: The mandate.
+        """
+        return True
+
+    def _listeners_(self, message: ActionAPI) -> list[Union[MandateAPI, None]]:
+        """Finds who hears a message: whom it names or everyone, but the sender and mandates that have not begun, and then the portfolio, which hears all but its own.
+
+        Args:
+            message: The message.
+
+        Returns:
+            The mandates in the run's order, and `None` for the portfolio.
+
+        Raises:
+            ValueError: If it names nobody of the run.
+        """
+        sender = None if message.Own else self._mandate_at_(message)
+        named = [mandate for mandate in self.mandates if message.To is None or message.To in (mandate.Name, mandate.Strategy.key())]
+        if not named and message.To != "Portfolio": raise ValueError(f"Message Routing: Refused · {message.To} is not in the run · {' · '.join(mandate.Name for mandate in self.mandates)}")
+        return [mandate for mandate in named if mandate is not sender and self._begun_(mandate)] + ([None] if self._reviewing_ and sender is not None else [])
+
+    def _pass_on_(self, engine: DispatcherAPI, message: ActionAPI, listener: Union[MandateAPI, None]) -> list[ActionAPI]:
+        """Hands a message to one listener.
+
+        Args:
+            engine: The dispatcher engine.
+            message: The message.
+            listener: The mandate, or `None` for the portfolio, which is shown the sender's product beside its own book.
+
+        Returns:
+            What the listener orders and says in answer.
+        """
+        sender = None if message.Own else self._mandate_at_(message)
+        self._enter_((sender if listener is None else listener).Index)
+        self._event_ = UpdateID.Message
+        speaker = "Portfolio" if sender is None else sender.Name
+        self._log_.debug(lambda: f"Message Operation: Told ({speaker} to {'Portfolio' if listener is None else listener.Name} · {message.Subject})")
+        update = MessageUpdateAPI(Account=self.account, Security=self.security, Market=self.market, Technical=self.technical, Fundamental=self.fundamental, Sentimental=self.sentimental, Book=self.portfolio.Book if listener is None else self.book,
+                                  From=speaker, To=message.To, Subject=message.Subject, Value=message.Value)
+        return engine.deliver(UpdateID.Message, update, listener is None)
 
     def _heeding_(self) -> bool:
         """Tells whether what is let through is told as approved: some machine waits for it, and it will be sent."""

@@ -122,6 +122,7 @@ class UpdateID(EnumerationAPI):
     MarginCallTrigger = 91
     Proposals = 92
     Approved = 93
+    Message = 94
 
 @dataclass(slots=True)
 class UpdateAPI(DataclassAPI):

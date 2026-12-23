@@ -87,6 +87,7 @@ class ActionID(EnumerationAPI):
     ModifySellLimitOrderExpiry = 65
     ModifyBuyStopLimitOrderExpiry = 66
     ModifySellStopLimitOrderExpiry = 67
+    Message = 68
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
@@ -180,6 +181,21 @@ class ShutdownActionAPI(_EmptyActionAPI_):
     """Action that ends a run that was terminated."""
 
     ActionID: ClassVar[ActionID] = ActionID.Shutdown
+
+@dataclass(slots=True)
+class MessageActionAPI(ActionAPI):
+    """Action that tells other strategies or the portfolio something, in the same instant; it never leaves for the broker and changes no rule for an order.
+
+    Attributes:
+        To: A mandate, a strategy for all its mandates, `Portfolio`, or `None` for everyone; the sender never hears itself.
+        Subject: What it is about, which a trigger can select.
+        Value: What goes with it.
+    """
+
+    ActionID: ClassVar[ActionID] = ActionID.Message
+    To: Union[str, None] = None
+    Subject: str = ""
+    Value: Any = None
 
 @dataclass(slots=True)
 class InitActionAPI(ActionAPI):
@@ -329,6 +345,7 @@ __all__ = [
     "ActionAPI",
     "CompleteActionAPI",
     "ShutdownActionAPI",
+    "MessageActionAPI",
     "InitActionAPI",
     "ExecutionActionAPI",
     "AskAboveTargetActionAPI",

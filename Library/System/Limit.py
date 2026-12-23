@@ -65,6 +65,7 @@ class LimitAPI:
     - `Exposure`: the most one currency may hold, longs and shorts added, and `Margin`: the most margin used, waiting orders included; both a percent of the equity.
     - `Spread` in pips and `Age` in seconds: the widest and the oldest quote an order may be decided on, the last one the run has seen.
     - `Requests`: the most a minute may hold. Changes stop too; exits count but always go.
+    - `RoundsPerInstant`: how often what was answered may be answered again within one instant, orders and messages alike; the account's only, and kept by `SystemAPI._decide_`.
     - `DailyLoss` and `TotalLoss`: a percent of the day's opening balance and of the starting one. Reached, nothing new opens and, with `Close`, everything held closes.
 
     It follows the balance (`track`) and the equity (`breach`), and remembers the day and
@@ -87,6 +88,7 @@ class LimitAPI:
         self._spread_: Union[float, None] = limits.get("Spread")
         self._age_: Union[float, None] = limits.get("Age")
         self._requests_: Union[int, None] = limits.get("Requests")
+        self._rounds_: Union[int, None] = limits.get("RoundsPerInstant")
         self._sent_: deque = deque()
         self._given_: Union[float, None] = limits.get("StartBalance")
         self._start_: Union[float, None] = self._given_
@@ -101,8 +103,13 @@ class LimitAPI:
         self._total_reached_: bool = False
 
     def __bool__(self) -> bool:
-        """Tells whether any limit is set; without one nothing is ever refused."""
+        """Tells whether any limit is set that an order is checked against as it leaves."""
         return self._active_
+
+    @property
+    def Rounds(self) -> Union[int, None]:
+        """How often what was answered may be answered again within one instant, or `None` for as often as it takes."""
+        return self._rounds_
 
     @property
     def Weighing(self) -> bool:
@@ -188,6 +195,7 @@ class LimitAPI:
                 ("Spread", "--max-spread", float),
                 ("Age", "--max-age", float),
                 ("Requests", "--max-requests", int),
+                ("RoundsPerInstant", "--max-rounds", int),
                 ("DailyLoss", "--daily-loss", list),
                 ("TotalLoss", "--total-loss", list),
                 ("StartBalance", "--start-balance", float),

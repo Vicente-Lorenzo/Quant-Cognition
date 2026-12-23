@@ -2616,6 +2616,14 @@ class BacktestingAPI(SystemAPI):
             self._resend_[executor._mandate_] = now
         return executor
 
+    def _begun_(self, mandate: MandateAPI) -> bool:
+        """Tells whether a mandate has reached its first full bar, before which it has no price to act on.
+
+        Args:
+            mandate: The mandate.
+        """
+        return (self._executors_[mandate.Index] if self._executors_ else self)._tick_ is not None
+
     def send_action(self, action: ActionAPI) -> None:
         """Executes an action of the strategy; one of a run of several goes to its mandate's engine.
 

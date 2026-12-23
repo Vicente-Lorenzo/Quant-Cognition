@@ -183,6 +183,23 @@ class DispatcherAPI(EngineAPI):
         for action in actions: action.Own = True
         return actions
 
+    def deliver(self, event: Any, args: Any, portfolio: bool = False) -> list:
+        """Hands an event to one listener alone: the focused mandate or the portfolio.
+
+        Args:
+            event: The event.
+            args: The event's payload.
+            portfolio: Whether it is for the portfolio machine.
+
+        Returns:
+            The actions produced, those of a mandate tagged with its name and security.
+        """
+        if portfolio: return self.oversee(event, args)
+        actions = []
+        if self._view_ is not None: args.Portfolio = self._view_
+        for machine in self._route_[1:]: actions.extend(machine.perform(event, args))
+        return self._mark_(actions, self._tag_, self._read_)
+
     def settle(self, event: Any, args: Any, source: Any = MISSING) -> list:
         """Hands an event to the system and strategy machines of the focused mandate.
 
