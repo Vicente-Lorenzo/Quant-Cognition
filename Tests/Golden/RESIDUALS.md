@@ -1555,3 +1555,25 @@ order in which the pairs happened to tick first. The closes of one instant there
 other's trade numbers: 37 trades of 17 pairs changed `UID` in `Trades.csv` and `Deals.csv`, and nothing else in them. The
 account's average balance run-ups moved by at most 0.5 %, since they follow the order in which trades of one instant are booked.
 No price, time, volume or result changed.
+
+---
+
+## Orders at once and caps in shares — Goldens 35 and 36 recorded again, 2026-12-23
+
+A run of several mandates now answers every order in its own instant instead of waiting for the other products' bars, and
+`ExposureAPI` divides `MaxCurrencyRisk` among the mandates by weight. A share of the old 2 % over 28 pairs is less than one
+position risks, so Golden 36 would never have traded: its caps are now 5 positions, 30 % per currency (1.07 % each) and 2 %
+net per currency.
+
+| Golden | Trades in cTrader · engine | Difference |
+|---|---|---|
+| 35 | 29 · 29, every open and close at the same second, price and volume | swap and commission |
+| 36 | 327 · 334 | money, as before: the first 52 opens are identical in time, side and volume |
+
+**The first decision apart in Golden 36** is USDCAD's buy of 11 January 18:00, on the 2 % net cap of the dollar. The engine
+measures 1.989 % and approves it. cTrader charged no swap on the first night, so its balance is 15.84 EUR higher and its
+GBPUSD short was sized 27 000 instead of 26 000, which makes 2.024 %: refused. Replayed without swap the engine refuses it
+too, and the first 72 opens are identical, up to a volume one step apart from commission truncation.
+
+Products that tick in the same millisecond are answered in the run's order by the engine and in cTrader's own order by
+cTrader; before that first decision it changed no answer.

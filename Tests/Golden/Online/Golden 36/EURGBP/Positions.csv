@@ -1,1 +1,2 @@
 Security,UID,Direction,Volume (EUR),Quantity,EntryTimestamp,EntryPrice (GBP),ExitPrice (GBP),EntryBalance (EUR),MidBalance (EUR),Points,MaxEquityDrawdownPoints,MaxEquityRunupPoints,Return,MaxEquityDrawdownReturn,MaxEquityRunupReturn,RiskAdjustedReturn,GrossPnL (EUR),SpreadPnL (EUR),CommissionPnL (EUR),SwapPnL (EUR),NetPnL (EUR)
+EURGBP,254,Buy,35000.0,0.35,2023-01-20T21:00:00.271000,0.87592,,5921.931238297871,5921.931238297871,0.0,0.0,0.0,-0.0009355056276527034,0.0,0.0,0.0,-2.4,-2.397479221849142,-1.57,0.0,-5.54

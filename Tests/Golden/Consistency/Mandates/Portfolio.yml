@@ -1,13 +1,16 @@
 Portfolio:
   Strategy: Exposure
-  MaxCurrencyRisk: 1.5
+  MaxCurrencyRisk: 6.0
+  MaxNetCurrencyRisk: 2.5
+  MaxMarginUsage: 80.0
   MaxPositions: 4
+  MaxWeight: 2.0
   MarketManagement: {Daily: D1}
   TechnicalManagement: {Daily: {Volatility: [ATR, 14]}}
-Limits: {Positions: 4, DailyLoss: 3.0, TotalLoss: [20.0, Close], Zone: Europe/Prague}
+Limits: {Positions: 4, RoundsPerInstant: 4, DailyLoss: 3.0, TotalLoss: [20.0, Close], Zone: Europe/Prague}
 Mandates:
-  Steady: {Strategy: Trend, Products: [EURUSD, GBPUSD], Timeframe: H1}
-  Fast: {Strategy: Test, Products: [EURUSD], Timeframe: M30, MoneyManagement: {RiskPercentage: [0.5]}, Limits: {DailyLoss: 1.0}}
+  Steady: {Strategy: Trend, Products: [EURUSD, GBPUSD], Timeframe: H1, Weight: 1.5}
+  Fast: {Strategy: Test, Products: [EURUSD], Timeframe: M30, Weight: 0.7, MoneyManagement: {RiskPercentage: [0.5]}, Limits: {DailyLoss: 1.0}}
   Filtered:
     Strategy: Context
     Products: [USDJPY]

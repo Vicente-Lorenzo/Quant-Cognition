@@ -43,9 +43,10 @@ def _mandates_(golden) -> list:
     return sorted(path.stem for path in (golden / "Parameters").glob("*.yml"))
 
 def _exports_(golden, names: tuple = EXPORTS) -> list:
-    """Return the export files a golden holds, one set per mandate when it has mandates."""
+    """Return the export files a golden holds, one set per mandate and whatever it keeps of the account when it has mandates."""
     mandates = _mandates_(golden)
-    return [f"{mandate}/{name}.csv" for mandate in mandates for name in names] if mandates else [f"{name}.csv" for name in names]
+    if not mandates: return [f"{name}.csv" for name in names]
+    return [*(f"{mandate}/{name}.csv" for mandate in mandates for name in names), *(f"Account/{path.name}" for path in sorted((golden / "Account").glob("*.csv")))]
 
 def test_every_golden_folder_is_complete():
     """Every golden folder holds its manifest, its inputs and its exports."""
