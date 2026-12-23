@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 6 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 9 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
@@ -36,9 +36,7 @@ Every bar and every mix run in all engines (`ARCHITECTURE.md`: `Library/Market`,
 
 Built, and one runs in both engines (`ARCHITECTURE.md`, `Library/Strategy`). Left:
 
-- **Weights that follow performance** (step 9): a setting, off by default. On, the portfolio moves each weight from the one in the file over time, on its own clock, between a smallest and a largest weight, with performance measured per unit of risk so that a small share is no handicap. Equal weights are the start it must beat.
-
-  Simulated on 2026-12-22, five mandates of equal skill over five years, 1,000 trials: letting only the best three trade shut some mandate out for over a year in every trial, and shares in none. Weights moved by performance did better than equal ones only when some mandates were really worthless (Sharpe 1.19 against 1.13).
+- **Weights that follow performance are off by default.** Simulated on 2026-12-22, five mandates of equal skill over five years, 1,000 trials: letting only the best three trade shut some mandate out for over a year in every trial, and shares in none. Weights moved by performance did better than equal ones only when some mandates were really worthless (Sharpe 1.19 against 1.13).
 - **Set aside:** closing a weaker mandate's position to make room (refused 2026-12-22), and keeping room for the best ranked, which freezes the record of the others.
 
 ## 6. The limit: hard limits
@@ -51,7 +49,6 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 | Step | Design |
 |---|---|
-| Weights by optimization | Weights proposed from each mandate's own results over the same span by a chosen rule (equal risk, best Sharpe within a cap, smallest drawdown), with equal risk as the start that any other rule must beat out of sample, then confirmed by one full portfolio backtest, since limits and messages make the mandates depend on each other. Walk-forward: chosen on one window, judged on the next |
 | Trial mandates | `Trial: true` runs a mandate on live prices with the backtest's fill rules: its orders are never sent, its book and report are its own, and it counts in neither the account nor the limits. Promoting it removes the flag; it starts with nothing held |
 | Adding a mandate live | The deployment reads its file again. A mandate on products it already streams starts after its warm-up; one on a new product restarts the deployment from its snapshot in seconds, since the Connector names its products at the start. A mandate is removed only once it holds nothing; the portfolio can close what it holds first. Every change is in the decision log |
 | Crossing inside the portfolio | `Crossing: On`: opposite orders of two mandates on one product, or an order against another mandate's position, send only the difference to the broker. Each mandate is filled at the price it would have had alone; the spread saved goes to a `Crossing` line, so everything still adds up. Mandates then hold shares of one broker position, which also lets two mandates share a product on a netted account. **Risk:** live, the stop of a crossed share is watched by the program, so it cannot fire while the program is down |
@@ -62,11 +59,9 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 
 - **Steps 9 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
-- **The demo restarts on the new live engine after step 8,** against its twin (the user's yes, 2026-12-23). Its snapshot names no mandates yet; once it has recovered, the fallback to `Ticker` goes.
 
 | Step | What | Proof |
 |---|---|---|
-| 9 | Weights by optimization | The chosen weights, run in full, give what the proposal promised within a named margin |
 | 10 | Trial mandates | A trial mandate equals the same mandate backtested over the same span |
 | 11 | Adding a mandate live | On demo: added, warmed up, trading; removed only when flat |
 | 12 | Crossing inside the portfolio, then netted accounts | Each mandate's result equals its run without crossing; the `Crossing` line equals the spread saved |
@@ -98,7 +93,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A live tick bar can drift from the stored one** by the ticks the platform does not deliver, until the session day ends. To measure on the demo.
 - **A market may name any whole number of a unit** (`H5`, `M90`), not only cTrader's timeframes.
 - **Commissions stay in whole cents,** as all 1,069 trades of the demo have them; cTrader's backtester stopped rounding them (seen 2026-12-23), so its goldens recorded before then stand.
-- **Equity counts only the commission already paid,** as the broker's server does (measured on the demo, 2026-12-23), though cTrader shows a cBot a net with the one of closing taken off too. To check on the demo: that `Commissions` of a live position holds the opening one alone, as in the backtester.
+- **Equity counts only the commission already paid,** as the broker's server does (measured on the demo, 2026-12-23), though cTrader shows a cBot a net with the one of closing taken off too. A live position holds the opening one alone, as in the backtester (the demo, 2026-12-23: 45 a million open, 90 closed).
 - **The average run-up and drawdown, and the Sterling ratio, depend on how many times a bar is marked,** once more for each moment a mandate has to look again (330 or 338 times in 9,483 bars moved them by up to 0.13 %). The curve and its worst point do not. Marking closed bars alone would end it, and move goldens.
 - **The value at risk is history, not a model:** what is held now, over the last 250 days (each day the same weight), at a confidence of 95 %. Two years, an exponential weight or a normal curve would be other choices of the same place in the code.
 - **There is no soft `MaxVaR`.** The hard limit holds for all, and the portfolio reads `update.Portfolio.Risk` when it wants a rule of its own.
@@ -116,6 +111,13 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **Products that tick in the same millisecond** are handled in the run's order here and in cTrader's own order there: 7 of 470 entries of a trial were priced one quote apart, none lost.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own. Live, an order that adds may be told `Approved` and then `Denied` (`Snapshot Unsaved`), when that state cannot be saved.
+- **The weights of a portfolio are found by `Optimization --portfolio`,** with a rule in place of a fitness, and not by a command of their own. They keep the sum they have in the file, so a rule moves size between mandates and never adds any.
+- **A rule judged on no window stands, with a warning;** one that loses to equal risk over all windows together gives way to it, however it did on each.
+- **The days of a mandate count its costs and its size,** so the search takes a unit of it to make the same at any weight. The last full run tells how far limits, volume steps and messages make that wrong.
+- **A performance of zero is a neutral score:** when the others lose, a mandate with too few days gains weight against them. Its period is counted in days heard, from the start of the run.
+- **The rules learn from the day every mandate has begun,** so one that starts late shortens the past for all, and a warning says by how much.
+- **`Tilt` asks for a `MinWeight` above zero,** or a mandate that fell to zero could never trade its way back.
+- **The day of `Tilt` is the platform's daily bar,** the one a chart shows, and not the day of the value at risk, which ends at 17:00 in New York.
 - The portfolio can read every message; mandates read only those sent to them.
 - **A message to a name the run does not have stops the run,** as an order for an unknown mandate does, so a strategy that names another cannot run or be optimized alone; one to everyone can. A message to `Portfolio` in a run without one is not heard.
 - **A mandate above its share keeps what it holds, and the others divide the rest,** so a soft cap holds as a whole also after a weight moved. While weights and prices stand still this is the plain share.
