@@ -7,7 +7,7 @@ import subprocess
 import sys
 import uuid
 from argparse import Namespace
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Union
 
@@ -16,14 +16,16 @@ from Library.Book.Position import PositionAPI
 from Library.Book.Trade import TradeAPI
 from Library.Database import PostgresDatabaseAPI
 from Library.Database.Dataframe import pl
+from Library.Market.Tape import TapeAPI
 from Library.Scheduler.Manager import ManagerAPI
 from Library.System.Deployment import DeploymentAPI
 from Library.System.Limit import LimitAPI
+from Library.System.Plan import PlanAPI
 from Library.System.System import SystemAPI
 from Library.Universe.Security import SecurityAPI
-from Library.Universe.Timeframe import TimeframeAPI
-from Library.Utility.Datetime import utc_now
+from Library.Utility.Datetime import epoch_to_datetime, utc_now
 from Library.Utility.Path import inspect_temporary
+from Library.Utility.Typing import MISSING
 
 class RehearsalAPI:
     """Judges whether the demo deployments of a strategy ran long enough and did what their offline twins do."""
@@ -42,26 +44,32 @@ class RehearsalAPI:
 
     @staticmethod
     def _plot_(settings: Namespace) -> tuple:
-        """Returns what two deployments must share to be the same strategy: its name, its securities, its chart and its timeframe.
+        """Returns what two deployments must share to be the same strategy: its name, its securities, its chart and its timeframe, or the mandates of its file.
 
         Args:
             settings: The parsed settings of a deployment.
         """
-        tickers = DeploymentAPI.tickers(settings)
-        return settings.strategy, frozenset(tickers), settings.chart or tickers[0], TimeframeAPI.normalize(settings.timeframe)
+        if settings.portfolio is not None: return tuple((entry.Name, entry.Strategy, entry.Product, entry.Timeframe) for entry in PlanAPI(settings.portfolio).Mandates)
+        return settings.strategy, frozenset(DeploymentAPI.tickers(settings)), *DeploymentAPI.chart(settings)
 
     @staticmethod
-    def _start_(moment: datetime, timeframe: str) -> datetime:
-        """Returns the start of the first whole bar from a moment on, which is the first one a deployment launched at that moment acts on.
+    def _start_(db, settings: Namespace, account: dict, moment: datetime) -> datetime:
+        """Returns the start that gives the replay the history a deployment launched at a moment began with: the last bar its finest market had by then.
 
-        Bars longer than an hour follow the broker's day, so for them it is the moment itself: the replay then starts on a partial bar, which can only add a position.
+        Of several mandates the earliest counts, as it does for the deployment itself.
 
         Args:
+            db: The open database.
+            settings: The parsed settings.
+            account: The demo account's record.
             moment: When the deployment was launched.
-            timeframe: The chart's timeframe.
         """
-        epoch, seconds = datetime(1970, 1, 1), TimeframeAPI(UID=TimeframeAPI.normalize(timeframe)).Seconds
-        return moment + (epoch - moment) % timedelta(seconds=seconds) if seconds <= 3600.0 else moment
+        starts = []
+        for ticker, timeframe in DeploymentAPI.finest(settings):
+            security = SecurityAPI(Provider=account["Provider"], Ticker=ticker, db=db, autoload=True)
+            _, bars = TapeAPI.before(db, security.UID, timeframe, moment, 1, pip=security.Contract.PipSize if security.Contract is not None else MISSING)
+            starts.append(epoch_to_datetime(bars["Timestamp"][0]) if bars.height else moment)
+        return min(starts)
 
     def _spans_(self, settings: Namespace) -> list[tuple[str, datetime, datetime]]:
         """Finds the deployments of the same strategy and the span each one covers, from the launch of its first run to the end of its last.
@@ -122,11 +130,12 @@ class RehearsalAPI:
         Raises:
             RuntimeError: When the replay fails.
         """
-        folder, tickers = inspect_temporary(SystemAPI.RUNS, uuid.uuid4().hex), DeploymentAPI.tickers(settings)
+        folder, (chart, timeframe) = inspect_temporary(SystemAPI.RUNS, uuid.uuid4().hex), DeploymentAPI.chart(settings)
         terms = {"provider": account["Provider"], "account-asset": account["Asset"], "account-balance": account["Balance"], "account-type": account["AccountType"], "account-leverage": account["Leverage"],
                  "account-digits": account["AssetDigits"], "account-margin-mode": account["MarginMode"], "account-stop-out-level": account["MarginStopLevel"]}
-        command = [sys.executable, "-m", "Library.System.Main", "Backtesting", "--strategy", settings.strategy, "--ticker", ",".join(tickers), "--chart", settings.chart or tickers[0], "--timeframe", settings.timeframe,
-                   "--start", str(start), "--stop", str(stop), "--parameters", str(Path(settings.parameters).resolve()), "--export", "--run", str(folder), "--description", "Rehearsal", "--console", "Error"]
+        if settings.portfolio is not None: traded = ["--portfolio", str(Path(settings.portfolio).resolve())]
+        else: traded = ["--strategy", settings.strategy, "--ticker", ",".join(DeploymentAPI.tickers(settings)), "--chart", chart, "--timeframe", timeframe]
+        command = [sys.executable, "-m", "Library.System.Main", "Backtesting", *traded, "--start", str(start), "--stop", str(stop), "--parameters", str(Path(settings.parameters).resolve()), "--export", "--run", str(folder), "--description", "Rehearsal", "--console", "Error"]
         for name, value in terms.items():
             if value is not None: command += [f"--{name}", str(value)]
         command += LimitAPI.flags(settings)
@@ -172,9 +181,10 @@ class RehearsalAPI:
                 account, demo = self._opened_(db, task, launched, stop)
                 if demo: break
             else: return [f"No demo of this strategy opened a position · run it on a demo account for {settings.rehearsal:g} days first"]
+            start = self._start_(db, settings, account, launched)
         days = (stop - launched).total_seconds() / 86400.0
         if days < settings.rehearsal: return [f"{days:.1f} of {settings.rehearsal:g} days on demo ({task})"]
-        missing = self.unmatched(demo, self._twin_(settings, root, account, self._start_(launched, settings.timeframe), stop))
+        missing = self.unmatched(demo, self._twin_(settings, root, account, start, stop))
         if not missing: return []
         first = missing[0]
         return [f"{len(missing)} of {len(demo)} demo positions were not opened by the replay ({task}) · the first is a {first['Direction']} of {first['Security']} at {first['EntryTimestamp']:%Y-%m-%d %H:%M:%S}"]

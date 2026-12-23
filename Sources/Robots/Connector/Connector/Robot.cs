@@ -205,6 +205,8 @@ public class RobotAPI : IDisposable
     private readonly string _description_;
     /// <summary>Parameters file or folder handed to Python.</summary>
     private readonly string _parameters_;
+    /// <summary>File of a run of several strategies handed to Python; empty for a run of the strategy chosen here.</summary>
+    private readonly string _plan_;
     /// <summary>Deployment the run belongs to.</summary>
     private readonly string _deployment_;
     /// <summary>Folder Python runs from.</summary>
@@ -286,6 +288,7 @@ public class RobotAPI : IDisposable
     /// <param name="terminal">Whether Python runs in a visible terminal.</param>
     /// <param name="description">The free-text description of the run.</param>
     /// <param name="parameters">The parameters file or folder.</param>
+    /// <param name="plan">The file of a run of several strategies.</param>
     /// <param name="margin_calls">The margin call levels as text.</param>
     /// <param name="deployment">The deployment of the run.</param>
     /// <param name="root">The folder Python runs from.</param>
@@ -293,7 +296,7 @@ public class RobotAPI : IDisposable
     /// <param name="handshake">The seconds Python has to answer the start.</param>
     public RobotAPI(Robot algo, VerboseLevel console, VerboseLevel file, StrategyType strategy, EnvironmentType environment, string tickers, Symbol[] picked,
                     string timeframes, TimeFrame[] timeframes_picked, bool benchmark, string benchmarks, Symbol[] benchmarks_picked,
-                    bool report, bool export, bool plot, bool profile, bool terminal, string description, string parameters, string margin_calls,
+                    bool report, bool export, bool plot, bool profile, bool terminal, string description, string parameters, string plan, string margin_calls,
                     string deployment, string root, int timeout, int handshake)
     {
         _robot_ = algo;
@@ -314,6 +317,7 @@ public class RobotAPI : IDisposable
         _terminal_ = terminal;
         _description_ = description;
         _parameters_ = parameters;
+        _plan_ = plan == null ? "" : plan.Trim();
         _deployment_ = deployment;
         _root_ = root;
         _timeout_ = timeout;
@@ -588,12 +592,16 @@ public class RobotAPI : IDisposable
         var parameters = _parameters_ == null ? "" : _parameters_.Trim();
         var parameters_arg = parameters.Length == 0 ? "" : $" --parameters \"{parameters}\"";
         var tickers = string.Join(",", _requested_);
+        // The file names the strategies, the symbols and the timeframes; symbols chosen here beside it are passed on so that Python refuses them
+        var traded = _plan_.Length > 0
+            ? $" --portfolio \"{_plan_}\"" + (tickers.Length > 0 ? $" --ticker=\"{tickers}\"" : "")
+            : $" --strategy \"{_strategy_}\" --chart \"{_robot_.Symbol.Name}\" --ticker=\"{tickers}\" --timeframe \"{_robot_.TimeFrame.Name}\"";
         var broker = _robot_.Account.BrokerName;
         var provider_arg = string.IsNullOrWhiteSpace(broker) ? "" : $" --provider \"{broker}\"";
         var deployment = _deployment_ == null ? "" : _deployment_.Trim();
         var deployment_arg = deployment.Length == 0 ? "" : $" --deployment \"{deployment}\"";
         var timeout_arg = _system_mode_ == SystemMode.Live && _timeout_ > 0 ? $" --timeout {_timeout_}" : "";
-        var script_args = $"{_system_mode_} --console \"{_console_}\" --file \"{_file_}\" --strategy \"{_strategy_}\"{provider_arg} --chart \"{_robot_.Symbol.Name}\" --ticker=\"{tickers}\" --timeframe \"{_robot_.TimeFrame.Name}\" --iid \"{_channel_}\"{benchmark_arg}{report_arg}{export_arg}{plot_arg}{profile_arg}{description_arg}{parameters_arg}{deployment_arg}{timeout_arg}";
+        var script_args = $"{_system_mode_} --console \"{_console_}\" --file \"{_file_}\"{traded}{provider_arg} --iid \"{_channel_}\"{benchmark_arg}{report_arg}{export_arg}{plot_arg}{profile_arg}{description_arg}{parameters_arg}{deployment_arg}{timeout_arg}";
         var inner_cmd = $"cd /d \"{base_directory}\" && conda run --no-capture-output -n {_environment_} python -m Library.System.Main {script_args}";
         _log_.Debug($"Activation Operation: Launching Python · {_environment_} · {script_args}");
         if (_terminal_) SpawnTerminal(inner_cmd);

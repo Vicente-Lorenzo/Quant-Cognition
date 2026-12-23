@@ -32,6 +32,10 @@ public class Connector : Robot
     [Parameter("Parameters", Group = "Engine Management", DefaultValue = "", Description = "A parameters file, or a folder of one file per symbol, to run with · empty resolves the overrides")]
     public string Parameters { get; set; }
 
+    /// <summary>Path of the file of a run of several strategies, handed to Python; it names the strategies, the symbols and the timeframes, so those of the cBot are then not used.</summary>
+    [Parameter("Portfolio", Group = "Engine Management", DefaultValue = "", Description = "The file of a run of several strategies · names the strategies, symbols and timeframes in place of the fields above")]
+    public string Portfolio { get; set; }
+
     /// <summary>Margin levels in percent at which a margin call is raised as the account margin level falls to them.</summary>
     [Parameter("Margin Calls", Group = "Engine Management", DefaultValue = "", Description = "Margin levels in % that raise a margin call as the account falls to them · separated by , or ;")]
     public string MarginCalls { get; set; }
@@ -106,7 +110,7 @@ public class Connector : Robot
     /// <summary>Creates the bridge from the parameters and, in live mode with a timeout, starts the one-second timer that beats the heartbeat.</summary>
     protected override void OnStart()
     {
-        _robot_api_ = new RobotAPI(this, Console, File, Strategy, Environment, SymbolText, SymbolPicker, TimeframeText, TimeframePicker, Benchmark, BenchmarkText, BenchmarkPicker, Report, Export, Plot, Profile, Terminal, Description, Parameters, MarginCalls, Deployment, Root, Timeout, Handshake);
+        _robot_api_ = new RobotAPI(this, Console, File, Strategy, Environment, SymbolText, SymbolPicker, TimeframeText, TimeframePicker, Benchmark, BenchmarkText, BenchmarkPicker, Report, Export, Plot, Profile, Terminal, Description, Parameters, Portfolio, MarginCalls, Deployment, Root, Timeout, Handshake);
         if (RunningMode == RunningMode.RealTime && Timeout > 0) Timer.Start(TimeSpan.FromSeconds(1));
     }
 

@@ -22,9 +22,9 @@ from Library.Scheduler.Manager import ManagerAPI
 from Library.Scheduler.Run import RunAPI
 from Library.System.Automate import AutomateAPI
 from Library.System.Deployment import DeploymentAPI
+from Library.System.Plan import PlanAPI
 from Library.System.Rehearsal import RehearsalAPI
 from Library.System.System import SystemAPI
-from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.IO import copy, read_json, read_yaml
 from Library.Utility.Path import inspect_application, inspect_persistent, inspect_temporary, traceback_root
 from Library.Utility.Runtime import windowless
@@ -40,7 +40,7 @@ class DeploymentServiceAPI(DataServiceAPI):
     def __init__(self, *, settings: Namespace, vault: Union[str, Missing] = MISSING, poll: float = 10.0, scan: int = 500, patience: float = 1800.0) -> None:
         """
         Args:
-            settings: The parsed deployment arguments (account, strategy, parameters file, commit, chart and timeframe).
+            settings: The parsed deployment arguments (account, strategy or file of mandates, parameters, commit, chart and timeframe).
             vault: The database holding the vault; the same as the settings' database when missing.
             poll: Seconds between two looks at whether the task was stopped.
             scan: How many of the newest run folders `_tested_` examines.
@@ -180,16 +180,35 @@ class DeploymentServiceAPI(DataServiceAPI):
     def _tested_(self) -> bool:
         """Tells whether these parameters were backtested.
 
-        Looks at the newest `scan` run folders, temporary and persistent, for a backtest of the same strategy whose input parameters have the same content.
+        Looks at the newest `scan` run folders, temporary and persistent, for a backtest of the same strategy, or of the same file of mandates, whose input parameters have the same content.
         """
-        digest = self.digest(Path(self._settings_.parameters))
+        pinned, digests = Path(self._settings_.parameters), {}
+        if self._settings_.portfolio is None: digests[SystemAPI.PARAMETERS] = self.digest(pinned)
+        else:
+            digests[SystemAPI.PORTFOLIO] = self.digest(Path(self._settings_.portfolio))
+            for entry in PlanAPI(self._settings_.portfolio).Mandates: digests[f"{Path(SystemAPI.PARAMETERS).stem}/{entry.Name}.yml"] = self.digest(pinned / f"{entry.Name}.yml")
         folders = [folder for base in (inspect_temporary(SystemAPI.RUNS), inspect_persistent(SystemAPI.RUNS)) if base.is_dir() for folder in base.iterdir() if (folder / SystemAPI.MANIFEST).is_file()]
         for folder in sorted(folders, key=lambda folder: folder.stat().st_mtime, reverse=True)[:self._scan_]:
             manifest = read_json(folder / SystemAPI.MANIFEST)
-            if manifest.get("System") != "Backtesting" or manifest.get("Strategy") != self._settings_.strategy: continue
-            parameters = folder / "Input" / "Parameters.yml"
-            if parameters.is_file() and self.digest(parameters) == digest: return True
+            if manifest.get("System") != "Backtesting" or self._settings_.strategy is not None and manifest.get("Strategy") != self._settings_.strategy: continue
+            if all((path := folder / SystemAPI.INPUT / name).is_file() and self.digest(path) == digest for name, digest in digests.items()): return True
         return False
+
+    def _inputs_(self) -> list[str]:
+        """Checks the files the run is made from: its parameters, or its file of mandates and the parameters of each, and that a backtest ran them.
+
+        Returns:
+            The problems found.
+        """
+        pinned, portfolio = Path(self._settings_.parameters), self._settings_.portfolio
+        if portfolio is None:
+            if not pinned.is_file(): return [f"No parameters file at {pinned}"]
+        else:
+            if not Path(portfolio).is_file(): return [f"No file of mandates at {portfolio}"]
+            try: missing = [entry.Name for entry in PlanAPI(portfolio).Mandates if not (pinned / f"{entry.Name}.yml").is_file()]
+            except ValueError as error: return [str(error)]
+            if missing: return [f"No parameters of {' · '.join(missing)} in {pinned}"]
+        return [] if self._tested_() else ["No backtest of these parameters among the run folders"]
 
     def _neighbors_(self, account: dict) -> list[tuple[dict, Namespace]]:
         """Lists the other enabled deployments that trade on the same broker account.
@@ -247,17 +266,19 @@ class DeploymentServiceAPI(DataServiceAPI):
         try: password = self._vault_.resolve(service="Spotware", name="cTrader CLI", by=self._vault_.administrator())
         except Exception: password = None
         if password is None: problems.append("No Spotware · cTrader CLI password in the vault")
-        if not Path(self._settings_.parameters).is_file(): problems.append(f"No parameters file at {self._settings_.parameters}")
-        elif not self._tested_(): problems.append("No backtest of these parameters among the run folders")
+        problems += (inputs := self._inputs_())
         # A stale Connector build would speak different enum values than the Python side
         if not self._matched_(root): problems.append("The Connector's enums differ from Python's · run python -m Script.Setup.Enum and rebuild")
         problems += [f"{name} is not running · the tape or the account may be stale" for name in self._behind_()]
         with PostgresDatabaseAPI(database=self._database_) as db:
             book = db.first(schema=AccountAPI.Schema, table=AccountAPI.Table, condition='"Number" = :number:', parameters={"number": account.get("Login")})
-            if book is not None and book.get("AccountType") == "Netted":
+            if not inputs and book is not None and book.get("AccountType") == "Netted":
                 tickers = set(DeploymentAPI.tickers(self._settings_))
                 for other, settings in self._neighbors_(account):
-                    shared = tickers & set(DeploymentAPI.tickers(settings))
+                    try: shared = tickers & set(DeploymentAPI.tickers(settings))
+                    except ValueError as error:
+                        problems.append(f"{other['Name']} may trade the same on the same netting account · {error}")
+                        continue
                     if shared: problems.append(f"{other['Name']} trades {', '.join(sorted(shared))} on the same netting account")
             # Refuses to start close to a stop-out
             if book is not None and book.get("MarginLevel") and book.get("MarginStopLevel") and book["MarginLevel"] < 2.0 * book["MarginStopLevel"]: problems.append(f"Margin level {book['MarginLevel']:.0f}% within twice the stop-out")
@@ -273,11 +294,11 @@ class DeploymentServiceAPI(DataServiceAPI):
         Args:
             root: The folder of the code to run; reported only when it is not the repository.
         """
-        tickers = DeploymentAPI.tickers(self._settings_)
-        chart = self._settings_.chart or tickers[0]
+        # A file of mandates names the strategies and the products itself, and a run refuses a symbol given beside it
+        if self._settings_.portfolio is not None: traded = {"Portfolio": str(Path(self._settings_.portfolio).resolve())}
+        else: traded = {"Strategy": self._settings_.strategy, "SymbolText": ",".join(ticker for ticker in DeploymentAPI.tickers(self._settings_) if ticker != DeploymentAPI.chart(self._settings_)[0])}
         return {
-            "Strategy": self._settings_.strategy,
-            "SymbolText": ",".join(ticker for ticker in tickers if ticker != chart),
+            **traded,
             "Parameters": str(Path(self._settings_.parameters).resolve()),
             "Deployment": self._uid_,
             "Root": str(root) if root != traceback_root() else "",
@@ -314,10 +335,10 @@ class DeploymentServiceAPI(DataServiceAPI):
         problems = self._preflight_(task, account, root)
         if problems: return self._halt_(task, f"Pre-flight refused · {' · '.join(problems)}")
         self.ready(task["Name"])
-        tickers = DeploymentAPI.tickers(self._settings_)
+        symbol, timeframe = DeploymentAPI.chart(self._settings_)
         automate = AutomateAPI(database=self._database_, algo=root / "Sources" / "Robots" / "Connector.algo", live=bool(account.get("Live")))
         self._log_.info(lambda: f"Deployment Supervision: Launching ({task['Name']}) · {'Live' if account.get('Live') else 'Demo'} {BrokerAPI.masked(account.get('Login'))}")
-        outcome = automate.deploy(account=int(account["Login"]), symbol=self._settings_.chart or tickers[0], period=TimeframeAPI.normalize(self._settings_.timeframe).value.lower(), description=f"Deployment {task['Name']}", parameters=self._parameters_(root), stopping=self._stopping_, poll=self._poll_)
+        outcome = automate.deploy(account=int(account["Login"]), symbol=symbol, period=timeframe.lower(), description=f"Deployment {task['Name']}", parameters=self._parameters_(root), stopping=self._stopping_, poll=self._poll_)
         if self._stopping_():
             self._log_.info(lambda: f"Deployment Supervision: Stopped ({task['Name']}) · Exit {outcome.Code}")
             return
@@ -330,7 +351,7 @@ def main() -> int:
     Returns:
         The exit code of the service.
     """
-    settings = DeploymentAPI.parser().parse_args()
+    settings = DeploymentAPI.parse()
     log = LoggingAPI()
     log.console.set_level(VerboseLevel.Info)
     log.file.set_level(VerboseLevel.Info)

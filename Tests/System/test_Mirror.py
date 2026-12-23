@@ -257,8 +257,7 @@ APART = {
         "commit": "The version a deployment runs, where a backtest runs the code it is started from",
         "rehearsal": "The backtest that comes before a deployment",
         "paused": "A person's button",
-        "database": "Where the deployment's records go"},
-    "offline": {"portfolio": "A deployment runs one strategy, so only a backtest takes a file of several"}}
+        "database": "Where the deployment's records go"}}
 
 class _NotesAPI_:
     """What a run tells its strategy and what the strategy sends, as plain values taken at that moment."""
@@ -411,12 +410,12 @@ def test_both_engines_give_the_same_answers_to_a_random_script(monkeypatch, seed
     assert len(told) == len(told_live) and rest == rest_live
 
 def test_every_setting_of_a_deployment_is_one_of_the_backtest():
-    """A setting that only a deployment takes stands in `APART` with its reason, as does the file only a backtest takes, and some scenario uses every limit there is."""
+    """A setting that only a deployment takes stands in `APART` with its reason, both take the file of several strategies, and some scenario uses every limit there is."""
     parser = ArgumentParser()
     SystemCommandAPI().arguments(parser)
     offline = {option.dest for option in parser._subparsers._group_actions[0].choices[SystemType.Backtesting.name]._actions}
     online = {option.dest for option in DeploymentAPI.parser()._actions}
-    assert online - offline == set(APART["setting"]) and set(APART["offline"]) <= offline - online
+    assert online - offline == set(APART["setting"]) and "portfolio" in online & offline
     assert {key for _, given in SCENARIOS.values() for key in given.get("limits", {})} == {key for key, *_ in LimitAPI._entries_()}
 
 def test_every_event_and_action_is_met_in_both_engines():

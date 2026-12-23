@@ -57,6 +57,7 @@ class SystemCommandAPI(CommandAPI):
         match system:
             case SystemType.Live | SystemType.Simulation | SystemType.Testing:
                 params: Parameter = resolve("Realtime", args.parameters)
+                if plan: plan.compare(params if isinstance(params, list) else [params])
                 return RealtimeAPI(
                     system=system,
                     strategy=strategy,
@@ -73,7 +74,12 @@ class SystemCommandAPI(CommandAPI):
                     run=args.run,
                     description=args.description,
                     timeout=args.timeout,
-                    deployment=args.deployment
+                    deployment=args.deployment,
+                    limits=plan.Limits if plan else MISSING,
+                    names=[entry.Name for entry in plan.Mandates] if plan else MISSING,
+                    portfolio=plan.portfolio(params if isinstance(params, list) else [params]) if plan else MISSING,
+                    mandate_limits=[entry.Limits for entry in plan.Mandates] if plan else MISSING,
+                    weights=[entry.Weight for entry in plan.Mandates] if plan else MISSING
                 )
             case SystemType.Backtesting:
                 params: Parameter = resolve("Backtesting", args.parameters)
@@ -499,9 +505,9 @@ class SystemCommandAPI(CommandAPI):
         logging_parser.add_argument("--file", type=str, default=VerboseLevel.Debug.name, choices=VerboseLevel.names())
         logging_parser.add_argument("--storage", type=str, default=VerboseLevel.Warning.name, choices=VerboseLevel.names())
         system_parser = parser.add_subparsers(dest="system", required=True)
-        system_parser.add_parser(SystemType.Live.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
-        system_parser.add_parser(SystemType.Simulation.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
-        system_parser.add_parser(SystemType.Testing.name, parents=[identity_parser, realtime_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Live.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Simulation.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Testing.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, portfolio_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, limit_parser, laboratory_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Optimization.name, parents=[identity_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, walk_parser, optimization_scoring_parser, worker_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Learning.name, parents=[identity_parser, period_parser, input_parser, account_parser, cost_parser, walk_parser, learning_scoring_parser, learning_parser, worker_parser, thread_parser, output_parser, logging_parser])

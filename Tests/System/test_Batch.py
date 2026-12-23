@@ -173,6 +173,15 @@ def test_the_history_is_the_one_a_backtest_starts_with(stored, monkeypatch, mome
     # In summer an H4 bar closes at 13 UTC, together with the hour's, and none does at 12
     assert frames["Slow"].height == run._measure_(run.indicators["Slow"]) + together
 
+def test_mandates_of_different_timeframes_start_from_one_moment(stored):
+    """A backtest starts all its mandates at one moment, so each market holds its window before the oldest of their last bars and every bar since, the portfolio's own too."""
+    run = _started_(_system_({"Signal": "H4"}, {"Fast": "M5"}, tickers=("EURUSD", "GBPUSD"), portfolio={"Risk": ["USDJPY", "H1"]}, technical=None))
+    slow, fast = (run._warmups_[index].Frames for index in (0, 1))
+    assert slow["Signal"]["Timestamp"][-1] == datetime(2024, 5, 14, 9) and slow["Signal"].height == run._measure_(run.mandates[0].Indicators["Signal"]) + 1
+    assert fast["Fast"].height == run._measure_(run.mandates[1].Indicators["Fast"]) + 12 * 4 + 1
+    product = run.portfolio.Products["USDJPY"]
+    assert product.Markets["Risk"].dataframe().height == run._measure_(product.Indicators["Risk"]) + 4
+
 @pytest.mark.parametrize("system", [SystemType.Live, SystemType.Simulation])
 def test_a_run_of_todays_kind_waits_for_bars_without_current_ticks(stored, monkeypatch, system):
     """In cTrader's backtester, and live when the ticks are not followed, the platform's own bars warm the run up as before."""

@@ -1,11 +1,19 @@
 """A deployment's settings: `DeploymentAPI` parses the arguments of a task into them, and `Transport` names how the live run talks to the platform."""
 from argparse import ArgumentParser, Namespace
+from pathlib import Path
+from typing import Union
 
 from Library.Recovery.Snapshot import CatchUp
 from Library.Scheduler.Task import TaskAPI
+from Library.Strategy.Ladder import LadderAPI
+from Library.Strategy.Markets import MarketsAPI
 from Library.System.Limit import LimitAPI
+from Library.System.Plan import PlanAPI
+from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Enumeration import EnumerationAPI
+from Library.Utility.IO import read_yaml
 from Library.Utility.Runtime import split_arguments
+from Library.Utility.Typing import MISSING, Missing
 
 class Transport(EnumerationAPI):
     """How a deployment reaches the platform: through cTrader's command line or through its Open API."""
@@ -24,10 +32,11 @@ class DeploymentAPI:
             The parser, without a help option.
         """
         parser = ArgumentParser(prog="Deployment", add_help=False)
-        parser.add_argument("--strategy", required=True)
-        parser.add_argument("--ticker", required=True)
+        parser.add_argument("--strategy", default=None)
+        parser.add_argument("--ticker", default=None)
+        parser.add_argument("--portfolio", default=None)
         parser.add_argument("--chart", default=None)
-        parser.add_argument("--timeframe", required=True)
+        parser.add_argument("--timeframe", default=None)
         parser.add_argument("--account", type=int, required=True)
         parser.add_argument("--parameters", required=True)
         parser.add_argument("--transport", default=Transport.Command.name, choices=Transport.names())
@@ -44,16 +53,30 @@ class DeploymentAPI:
         return parser
 
     @classmethod
-    def parse(cls, arguments: str) -> Namespace:
+    def parse(cls, arguments: Union[str, Missing] = MISSING) -> Namespace:
         """Parses the argument text of a task.
 
+        A deployment names its strategy, its securities and its timeframe, or the file of mandates that does (`--portfolio`). Beside a file, `--parameters` is the
+        folder with a file for each mandate, and `--chart` and `--timeframe` only choose the chart the cBot stands on.
+
         Args:
-            arguments: The task's arguments as one string.
+            arguments: The task's arguments as one string; those of this process when missing.
 
         Returns:
             The settings.
+
+        Raises:
+            SystemExit: If an argument is missing, wrong, or says what the file says.
         """
-        return cls.parser().parse_args(split_arguments(arguments))
+        parser = cls.parser()
+        settings = parser.parse_args(None if arguments is MISSING else split_arguments(arguments))
+        if settings.portfolio is None:
+            missing = [f"--{key}" for key in ("strategy", "ticker", "timeframe") if getattr(settings, key) is None]
+            if missing: parser.error(f"the following arguments are required without --portfolio: {', '.join(missing)}")
+            return settings
+        beside = [f"--{key}" for key in ("strategy", "ticker") if getattr(settings, key) is not None]
+        if beside: parser.error(f"{', '.join(beside)}: not allowed beside --portfolio, whose mandates name theirs")
+        return settings
 
     @staticmethod
     def tickers(settings: Namespace) -> list[str]:
@@ -63,9 +86,47 @@ class DeploymentAPI:
             settings: The parsed settings.
 
         Returns:
-            The tickers of `--ticker`, split on `,` or `;`, stripped and without empty entries.
+            The products of the file of mandates, each once, or the tickers of `--ticker`, split on `,` or `;`, stripped and without empty entries.
+
+        Raises:
+            ValueError: If the file of mandates is refused.
         """
+        if settings.portfolio is not None: return list(dict.fromkeys(entry.Product for entry in PlanAPI(settings.portfolio).Mandates))
         return [ticker.strip() for ticker in settings.ticker.replace(";", ",").split(",") if ticker.strip()]
+
+    @classmethod
+    def chart(cls, settings: Namespace) -> tuple[str, str]:
+        """Names the chart the cBot stands on: its security, the first one traded unless another is given, and its timeframe, a minute when a file of mandates gives each its own.
+
+        Args:
+            settings: The parsed settings.
+
+        Raises:
+            ValueError: As `tickers`.
+        """
+        return settings.chart or cls.tickers(settings)[0], str(TimeframeAPI.normalize(settings.timeframe or "M1"))
+
+    @classmethod
+    def finest(cls, settings: Namespace) -> list[tuple[str, TimeframeAPI]]:
+        """Lists the timeframe each mandate of a deployment acts on, the finest it hears of the security it trades.
+
+        Args:
+            settings: The parsed settings.
+
+        Returns:
+            The security and the timeframe of each mandate, in the run's order.
+
+        Raises:
+            ValueError: As `tickers`, or if a mandate's markets are malformed.
+        """
+        pinned = Path(settings.parameters)
+        if settings.portfolio is None: mandates = [(ticker, ticker, settings.timeframe, {}) for ticker in cls.tickers(settings)]
+        else: mandates = [(entry.Name, entry.Product, entry.Timeframe, entry.Changes) for entry in PlanAPI(settings.portfolio).Mandates]
+        found = []
+        for name, ticker, timeframe, changes in mandates:
+            parameters = LadderAPI.merge(read_yaml(pinned / f"{name}.yml" if pinned.is_dir() else pinned), changes)
+            found.append((ticker, MarketsAPI.finest(parameters.get("MarketManagement"), TimeframeAPI.normalize(timeframe), ticker)))
+        return found
 
     @classmethod
     def load(cls, db, uid: str) -> tuple[dict, Namespace]:

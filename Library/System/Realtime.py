@@ -127,15 +127,20 @@ class RealtimeAPI(SystemAPI):
                  run: Union[str, Path, None] = None,
                  description: Union[str, None] = None,
                  timeout: float = 0.0,
-                 deployment: Union[str, None] = None) -> None:
+                 deployment: Union[str, None] = None,
+                 limits: Union[dict, Missing] = MISSING,
+                 names: Union[Sequence[str], Missing] = MISSING,
+                 portfolio: Union[Parameter, None, Missing] = MISSING,
+                 mandate_limits: Union[dict, Sequence[dict], Missing] = MISSING,
+                 weights: Union[float, Sequence[float], Missing] = MISSING) -> None:
         """Reads the run's settings and starts unbound.
 
         Args:
             system: The kind of live run.
-            strategy: The strategy class.
+            strategy: The strategy class, or one for each mandate.
             security: The traded security, or the list of them for a run of several.
-            timeframe: The chart's timeframe.
-            parameters: The resolved parameters.
+            timeframe: The chart's timeframe, or one for each mandate.
+            parameters: The resolved parameters, or one set for each mandate.
             iid: The identifier of the shared memory the cBot opened.
             symbols: The products as the platform spells them, for those it does not spell as here.
             database: The database to read history from and save snapshots to.
@@ -148,8 +153,14 @@ class RealtimeAPI(SystemAPI):
             description: The run's description.
             timeout: The seconds to wait for the cBot to bind; 0 waits without limit.
             deployment: The UID of the deployment's task, for a deployed run.
+            limits: The hard limits given beside the parameters; those of the deployment win over them.
+            names: The name of each mandate; without them each is named after its security.
+            portfolio: The section that names the run's portfolio and its settings; the first mandate's `PortfolioManagement` when missing.
+            mandate_limits: The hard limits of each mandate over its own book; none when missing.
+            weights: The weight each mandate starts with; one when missing.
         """
-        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description)
+        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description,
+                         limits=limits or None, names=names, portfolio=portfolio, mandate_limits=mandate_limits, weights=weights)
 
         self._system_: SystemType = system
         self._iid_: str = iid
@@ -1122,28 +1133,28 @@ class RealtimeAPI(SystemAPI):
             product = self.portfolio.Products[ticker]
             window = max(self._measure_(product.Indicators[other]) for other, each in product.Timeframes.items() if each.UID == timeframe.UID)
             listeners.append(((len(self.mandates), place), name, ticker, timeframe, window, briefed[ticker]))
-        # A backtest starts from the window before its first bar and the bars known with it; here that first bar is the last one of the mandate's finest market
-        opened = {}
-        for mandate, (_, timeframes, *_) in zip(self.mandates, self._declared_):
-            _, last = self._history_(mandate.Ticker, self._finest_(mandate, timeframes), moment, 1)
-            if last.height: opened[mandate.Index] = last["Timestamp"][0]
+        # A backtest gives a market its window before the start and tells it every bar after; here that start is the earliest last bar of the mandates' finest markets, so both hold the same bars
+        opened = [last["Timestamp"][0] for mandate, (_, timeframes, *_) in zip(self.mandates, self._declared_) for _, last in [self._history_(mandate.Ticker, self._finest_(mandate, timeframes), moment, 1)] if last.height]
+        start = epoch_to_datetime(min(opened)) if opened else moment
         # One product and timeframe is read at a time, since the ticks of a long history are large, and once for all the markets that hear it
         histories = dict.fromkeys((ticker, timeframe.UID) for _, _, ticker, timeframe, *_ in listeners)
         for ticker, uid in histories:
             alike, security = [each for each in listeners if (each[2], each[3].UID) == (ticker, uid)], self._reading_[ticker]
-            timeframe, count = alike[0][3], max(window for *_, window, _ in alike) + 1
+            timeframe, widest = alike[0][3], max(window for *_, window, _ in alike)
+            count = widest + 2
             while True:
                 tape, bars = self._history_(ticker, timeframe, moment, count)
-                since = {index: int((~tape.settled(bars, timeframe, epoch_to_datetime(start))).sum()) for index, start in opened.items()}
-                needed = max(window + since.get(key[0], 0) for key, *_, window, _ in alike)
-                if needed <= count or bars.height < count: break
-                count = needed
+                since = int((~tape.settled(bars, timeframe, start)).sum())
+                # A bar more than asked for shows that none since the start is missing
+                if widest + since < count or bars.height < count: break
+                count = max(widest + since + 1, 2 * count)
+            needed = widest + since
             frame = tape.materialize(bars, timeframe)
             if frame.height < needed: self._log_.warning(lambda ticker=ticker, uid=uid, frame=frame, needed=needed: f"Phase Warmup: Short · {ticker} · {frame.height} of {needed} {uid} Bars")
             for key, name, _, _, window, frames in alike:
                 self._feeds_[key] = FeedAPI(self._db_, security, timeframe, not self._offered_(timeframe), self._pip_of_(security))
                 self._feeds_[key].resume(tape, bars)
-                frames[name] = frame.tail(window + since.get(key[0], 0))
+                frames[name] = frame.tail(window + since)
         for ticker, product in self.portfolio.Products.items():
             product.Security = self._reading_[ticker]
             self._warm_(product.Markets, product.Indicators, briefed[ticker])

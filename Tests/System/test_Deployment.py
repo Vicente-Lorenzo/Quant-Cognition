@@ -21,6 +21,41 @@ def test_missing_or_wrong_settings_are_refused():
     with pytest.raises(SystemExit): DeploymentAPI.parse("--strategy Test --ticker EURUSD --timeframe Minute --parameters P.yml")
     with pytest.raises(SystemExit): DeploymentAPI.parse(ARGUMENTS + " --catch-up Sometimes")
 
+FLOOR = """
+Mandates:
+  Fast: {Strategy: Test, Products: [EURUSD, USDJPY], Timeframe: M30, MarketManagement: {Signal: M5, Yen: [USDJPY, M1]}}
+  Slow: {Strategy: Trend, Products: [EURUSD], Timeframe: H1}
+"""
+
+@pytest.fixture
+def floor(tmp_path):
+    """A file of several strategies and the folder of their parameters, as a run leaves them."""
+    (tmp_path / "Parameters").mkdir()
+    (tmp_path / "Portfolio.yml").write_text(FLOOR, encoding="utf-8")
+    for name in ("Fast EURUSD", "Fast USDJPY", "Slow EURUSD"): (tmp_path / "Parameters" / f"{name}.yml").write_text("MarketManagement: {Signal: H4, Daily: D1}", encoding="utf-8")
+    return f'--portfolio "{(tmp_path / "Portfolio.yml").as_posix()}" --parameters "{(tmp_path / "Parameters").as_posix()}" --account 123456'
+
+def test_a_deployment_takes_the_file_of_several_strategies(floor):
+    """The strategies and the products come from the file, each product once, and the chart is the first of them unless another is asked for."""
+    settings = DeploymentAPI.parse(floor)
+    assert DeploymentAPI.tickers(settings) == ["EURUSD", "USDJPY"] and DeploymentAPI.chart(settings) == ("EURUSD", "M1")
+    assert DeploymentAPI.chart(DeploymentAPI.parse(f"{floor} --chart USDJPY --timeframe Hour")) == ("USDJPY", "H1")
+    assert DeploymentAPI.chart(DeploymentAPI.parse(ARGUMENTS)) == ("EURUSD", "M1")
+
+@pytest.mark.parametrize("beside", ["--strategy Test", "--ticker EURUSD"])
+def test_what_the_file_names_is_not_given_beside_it(floor, beside):
+    """The mandates name their strategy and their product, so a flag that names one is refused; without a file all three are needed."""
+    with pytest.raises(SystemExit): DeploymentAPI.parse(f"{floor} {beside}")
+    for flag in ("--strategy Test ", "--timeframe Minute "):
+        with pytest.raises(SystemExit): DeploymentAPI.parse(ARGUMENTS.replace(flag, ""))
+
+def test_the_finest_timeframe_each_mandate_acts_on(floor, tmp_path):
+    """Each mandate acts on the finest market of its own product, as the file or its parameters declare it, else on its timeframe; a product only read does not count."""
+    assert [(ticker, timeframe.UID) for ticker, timeframe in DeploymentAPI.finest(DeploymentAPI.parse(floor))] == [("EURUSD", "M5"), ("USDJPY", "M1"), ("EURUSD", "H4")]
+    (tmp_path / "Single.yml").write_text("MoneyManagement: {RiskPercentage: 1}", encoding="utf-8")
+    single = DeploymentAPI.parse(f'--strategy Test --ticker EURUSD,USDJPY --timeframe Hour --account 123456 --parameters "{(tmp_path / "Single.yml").as_posix()}"')
+    assert [(ticker, timeframe.UID) for ticker, timeframe in DeploymentAPI.finest(single)] == [("EURUSD", "H1"), ("USDJPY", "H1")]
+
 def test_a_deployment_loads_from_its_task_row():
     """A deployment loads from its task row by UID, and an unknown UID raises `LookupError`."""
     rows = {"Trading.Drill": {"UID": "Trading.Drill", "Name": "Drill", "Arguments": ARGUMENTS}}

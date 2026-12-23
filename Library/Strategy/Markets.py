@@ -6,6 +6,7 @@ import re
 from typing import Any, Union
 from dataclasses import dataclass
 
+from Library.Universe.Ticker import TickerAPI
 from Library.Universe.Timeframe import Timeframe, TimeframeAPI
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +99,21 @@ class MarketsAPI:
                 specs.append(MarketSpecAPI(Name=name, Securities=cls._terms_(name, value[0]), Timeframes=cls._timeframes_(name, value[1])))
             else: specs.append(MarketSpecAPI(Name=name, Securities=(), Timeframes=cls._timeframes_(name, value)))
         return tuple(specs)
+
+    @classmethod
+    def finest(cls, section: Union[Any, None], timeframe: Union[str, Timeframe], ticker: str) -> TimeframeAPI:
+        """
+        Returns the finest timeframe a strategy hears of the security it trades, which is the one it acts on.
+
+        Args:
+            section: As in `declare`.
+            timeframe: As in `declare`.
+            ticker: The security it trades.
+
+        Raises:
+            ValueError: As `declare`.
+        """
+        return min(TimeframeAPI(UID=uid) for market in cls.declare(section, timeframe) if not market.Securities or {TickerAPI.normalize(each) for each in market.Securities} == {ticker} for uid in market.Timeframes)
 
     @classmethod
     def select(cls, specs: dict, selector: Any) -> tuple:

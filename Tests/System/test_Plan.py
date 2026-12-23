@@ -205,6 +205,48 @@ def test_the_portfolio_and_the_limits_of_the_file_reach_the_engine(tmp_path, mon
     assert portfolio.Products == {}
     assert limits == {"Positions": 7, "TotalLoss": [20.0, "Close"]} and names == ["Fast EURUSD", "Fast USDJPY", "Slow EURUSD", "Steps GBPUSD"]
 
+class _Live_:
+    """Live engine that keeps what it was built with instead of trading."""
+
+    def __init__(self, **settings) -> None:
+        """Keep the settings."""
+        type(self).Settings = settings
+
+    def __enter__(self) -> "_Live_":
+        """Enter the run."""
+        return self
+
+    def __exit__(self, *failure) -> None:
+        """Leave the run."""
+
+    def run(self) -> None:
+        """Do nothing."""
+
+    @classmethod
+    def refuse(cls, iid: str, log) -> None:
+        """Keep the channel of a run that is refused before it starts."""
+        cls.Refused = iid
+
+@pytest.mark.parametrize("system", ["Live", "Simulation"])
+def test_the_live_engine_takes_the_file_a_backtest_takes(tmp_path, monkeypatch, system):
+    """Every mandate of the file reaches the live engine with its name, its strategy, its timeframe, its limits and its weight, beside the portfolio and the account's limits, and the run keeps the file."""
+    monkeypatch.setattr(Main, "RealtimeAPI", _Live_)
+    file = _written_(tmp_path, FLOOR)
+    assert SystemCommandAPI().main([system, "--portfolio", str(file), "--iid", "7", "--console", "Warning", "--file", "Warning", "--run", str(tmp_path / "Run")]) == 0
+    given = _Live_.Settings
+    assert given["names"] == ["Fast EURUSD", "Fast USDJPY", "Slow EURUSD", "Steps GBPUSD"] and given["weights"] == [1.0, 1.0, 0.5, 1.0]
+    assert given["strategy"] == [TestStrategyAPI] * 3 + [ScriptStrategyAPI] and [each.UID for each in given["timeframe"]] == ["M30", "M30", "H1", "H4"]
+    assert [each.Ticker.UID for each in given["security"]] == ["EURUSD", "USDJPY", "EURUSD", "GBPUSD"] and given["parameters"][2].MoneyManagement.RiskPercentage == [0.1]
+    assert given["limits"] == {"Positions": 12, "TotalLoss": [20.0, "Close"]} and given["mandate_limits"] == [{}, {}, {"Positions": 2, "DailyLoss": [1.0, "Close"]}, {}]
+    assert given["portfolio"].Portfolio == ["Exposure"] and (tmp_path / "Run" / "Input" / "Portfolio.yml").read_bytes() == file.read_bytes()
+
+def test_a_live_run_whose_file_is_refused_tells_the_cbot(tmp_path, monkeypatch):
+    """A flag beside the file, or a file that cannot mean anything, refuses the run, and the cBot that waits for it is told."""
+    monkeypatch.setattr(Main, "RealtimeAPI", _Live_)
+    for iid, arguments in (("8", ("--portfolio", str(_written_(tmp_path, FLOOR)), "--ticker", "GBPUSD")), ("9", ("--portfolio", str(tmp_path / "None.yml")))):
+        with pytest.raises(ValueError, match="Portfolio File: Refused"): SystemCommandAPI().main(["Live", *arguments, "--iid", iid, "--console", "Silent", "--file", "Warning", "--run", str(tmp_path / iid)])
+        assert _Live_.Refused == iid
+
 def test_the_markets_of_the_files_portfolio_reach_the_engine(tmp_path, monkeypatch):
     """The portfolio of the file reads its own markets and indicators on every product of the run, and the run it leaves replays itself."""
     built = []

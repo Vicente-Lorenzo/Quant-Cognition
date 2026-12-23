@@ -102,6 +102,69 @@ def test_the_runner_hands_the_connector_its_settings_and_its_task_as_the_label()
     assert (parameters["Strategy"], parameters["SymbolText"], parameters["Deployment"], parameters["Root"], parameters["Timeout"], parameters["Handshake"]) == ("Test", "EURUSD", "Trading.Drill", "", 120, 180)
     assert parameters["Parameters"].endswith("Golden 21.yml")
 
+FLOOR = "Mandates:\n  Fast: {Strategy: Test, Products: [EURUSD, USDJPY], Timeframe: M30}\n"
+
+def _floor_(folder: Path, text: str = FLOOR, risk: float = 1.0) -> str:
+    """Writes a file of mandates and their parameters as a run leaves them, and returns the arguments of a deployment that takes them.
+
+    Args:
+        folder: The folder that receives them.
+        text: The file.
+        risk: The risk percentage of the second mandate.
+    """
+    (folder / "Parameters").mkdir(parents=True)
+    (folder / "Portfolio.yml").write_text(text, encoding="utf-8")
+    for name, value in (("Fast EURUSD", 1.0), ("Fast USDJPY", risk)): (folder / "Parameters" / f"{name}.yml").write_text(f"MoneyManagement: {{RiskPercentage: {value}}}", encoding="utf-8")
+    return f'--portfolio "{(folder / "Portfolio.yml").as_posix()}" --parameters "{(folder / "Parameters").as_posix()}" --account 123456'
+
+def test_the_runner_hands_the_connector_the_file_of_several_strategies(tmp_path):
+    """With a file of mandates the Connector gets its path and the folder of parameters, and neither a strategy nor symbols, which the file names."""
+    service = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))
+    service._uid_ = "Trading.Drill"
+    parameters = service._parameters_(traceback_root())
+    assert Path(parameters["Portfolio"]) == tmp_path / "Portfolio.yml" and Path(parameters["Parameters"]) == tmp_path / "Parameters" and not {"Strategy", "SymbolText"} & set(parameters)
+
+@pytest.mark.parametrize("change, tested", [({}, True), ({"text": FLOOR.replace("M30", "H1")}, False), ({"risk": 2.0}, False)])
+def test_a_file_of_several_strategies_counts_as_tested_when_a_backtest_ran_the_same(monkeypatch, tmp_path, change, tested):
+    """A backtest of the same file with the same parameters of every mandate lets it run; another timeframe in the file, or other parameters of one mandate, does not."""
+    monkeypatch.setattr(Deployment, "inspect_temporary", lambda *folders: tmp_path / "Runs")
+    monkeypatch.setattr(Deployment, "inspect_persistent", lambda *folders: tmp_path / "None")
+    _floor_(tmp_path / "Runs" / "One" / "Input", **change)
+    (tmp_path / "Runs" / "One" / "Run.json").write_text('{"System": "Backtesting", "Strategy": "Test"}', encoding="utf-8")
+    assert DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))._tested_() is tested
+
+def test_a_single_strategy_is_not_tested_by_a_run_of_several(monkeypatch, tmp_path):
+    """The parameters of one mandate of a file say nothing of a deployment that names the strategy itself."""
+    monkeypatch.setattr(Deployment, "inspect_temporary", lambda *folders: tmp_path / "Runs")
+    monkeypatch.setattr(Deployment, "inspect_persistent", lambda *folders: tmp_path / "None")
+    _floor_(tmp_path / "Runs" / "One" / "Input")
+    (tmp_path / "Runs" / "One" / "Run.json").write_text('{"System": "Backtesting", "Strategy": "Test"}', encoding="utf-8")
+    single = (tmp_path / "Runs" / "One" / "Input" / "Parameters" / "Fast EURUSD.yml").as_posix()
+    assert DeploymentServiceAPI(settings=DeploymentAPI.parse(f'--strategy Test --ticker EURUSD --timeframe M30 --account 1 --parameters "{single}"'))._tested_() is False
+
+@pytest.mark.parametrize("break_, reason", [(lambda folder: (folder / "Portfolio.yml").unlink(), "No file of mandates at"), (lambda folder: (folder / "Portfolio.yml").write_text("Mandates: {A: {Strategy: Nobody}}", encoding="utf-8"), "Portfolio File: Refused"),
+                                            (lambda folder: (folder / "Parameters" / "Fast USDJPY.yml").unlink(), "No parameters of Fast USDJPY in")])
+def test_a_deployment_of_a_broken_file_is_refused_with_the_reason(monkeypatch, tmp_path, break_, reason):
+    """A missing or wrong file, or a mandate without its parameters, is told before anything starts."""
+    service = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))
+    break_(tmp_path)
+    service._uid_, service._vault_ = "Trading.Drill", SimpleNamespace(administrator=lambda: None, resolve=lambda **kwargs: "password")
+    netted = {"AccountType": "Netted"}
+    monkeypatch.setattr(Deployment, "PostgresDatabaseAPI", lambda database: nullcontext(SimpleNamespace(first=lambda **kwargs: netted)))
+    for name, value in {"_tested_": True, "_matched_": True, "_behind_": [], "_orphans_": 0, "_neighbors_": []}.items(): monkeypatch.setattr(service, name, lambda *args, value=value: value)
+    problems = service._preflight_(_deployment_("Trading.Drill", "Drill"), {"Live": False, "Login": 1}, tmp_path)
+    assert len(problems) == 1 and problems[0].startswith(reason)
+
+def test_a_neighbor_on_a_netting_account_whose_products_are_unknown_refuses_the_start(monkeypatch, tmp_path):
+    """On a netting account two deployments may not trade one product, so one whose file cannot be read could be trading it."""
+    service = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))
+    service._uid_, service._vault_ = "Trading.Drill", SimpleNamespace(administrator=lambda: None, resolve=lambda **kwargs: "password")
+    monkeypatch.setattr(Deployment, "PostgresDatabaseAPI", lambda database: nullcontext(SimpleNamespace(first=lambda **kwargs: {"AccountType": "Netted"})))
+    others = [({"Name": "Same"}, DeploymentAPI.parse(ARGUMENTS)), ({"Name": "Broken"}, DeploymentAPI.parse(f"--portfolio None.yml --parameters None --account 1"))]
+    for name, value in {"_tested_": True, "_matched_": True, "_behind_": [], "_orphans_": 0, "_neighbors_": others}.items(): monkeypatch.setattr(service, name, lambda *args, value=value: value)
+    first, second = service._preflight_(_deployment_("Trading.Drill", "Drill"), {"Live": False, "Login": 1}, tmp_path)
+    assert first == "Same trades EURUSD on the same netting account" and second.startswith("Broken may trade the same on the same netting account · Portfolio File: Refused")
+
 def test_the_runner_runs_only_through_its_scheduler_task_and_stops_when_it_is_turned_off():
     """The runner refuses to start without a Scheduler run, and stops once its task is disabled."""
     service = DeploymentServiceAPI(settings=DeploymentAPI.parse(ARGUMENTS))

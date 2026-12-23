@@ -11,9 +11,11 @@ import Library.System.Rehearsal as Rehearsal
 from Library.Book.Account import AccountAPI
 from Library.Book.Position import PositionAPI
 from Library.Book.Trade import TradeAPI
+from Library.Database.Dataframe import pl
 from Library.System.Deployment import DeploymentAPI
 from Library.System.Rehearsal import RehearsalAPI
 from Library.Universe.Security import SecurityAPI
+from Library.Utility.Datetime import datetime_to_epoch
 
 ARGUMENTS = "--strategy Test --ticker EURUSD,GBPUSD --chart GBPUSD --timeframe Minute --account 123456 --parameters Parameters.yml"
 LAUNCHED = datetime(2026, 12, 1, 2, 59, 43)
@@ -40,6 +42,7 @@ def judged(monkeypatch):
         """Judge the positions of the demo against the ones of the replay."""
         rehearsal = _rehearsal_({"Trading.Demo": [_run_(0, 20)]})
         monkeypatch.setattr(rehearsal, "_opened_", lambda db, task, start, stop: ({"Balance": 1.0} if demo else None, demo))
+        monkeypatch.setattr(rehearsal, "_start_", lambda db, settings, account, moment: moment)
         monkeypatch.setattr(rehearsal, "_twin_", lambda settings, root, account, start, stop: twin)
         return rehearsal.judge(DeploymentAPI.parse(arguments), Path("."))
     return judge
@@ -72,11 +75,44 @@ def test_a_demo_still_running_lasts_until_now(monkeypatch):
     monkeypatch.setattr(Rehearsal, "utc_now", lambda: LAUNCHED + timedelta(days=8))
     assert _rehearsal_({"Trading.Demo": [_run_(0)]})._spans_(DeploymentAPI.parse(ARGUMENTS))[0][2] == LAUNCHED + timedelta(days=8)
 
-def test_the_replay_starts_on_the_first_whole_bar_the_deployment_acted_on():
-    """Up to an hour the start is the next bar's, unless the launch was on one; longer bars follow the broker's day and start at the launch."""
-    assert RehearsalAPI._start_(LAUNCHED, "Minute") == RehearsalAPI._start_(LAUNCHED, "H1") == datetime(2026, 12, 1, 3, 0)
-    assert RehearsalAPI._start_(LAUNCHED.replace(second=0), "M1") == LAUNCHED.replace(second=0)
-    assert RehearsalAPI._start_(LAUNCHED, "Daily") == LAUNCHED
+@pytest.fixture
+def floor(tmp_path) -> str:
+    """The arguments of a deployment of two strategies from a file."""
+    (tmp_path / "Parameters").mkdir()
+    (tmp_path / "Portfolio.yml").write_text("Mandates:\n  Fast: {Strategy: Test, Products: [EURUSD, GBPUSD], Timeframe: M30}\n  Slow: {Strategy: Trend, Products: [EURUSD], Timeframe: H4}\n", encoding="utf-8")
+    return f'--portfolio "{(tmp_path / "Portfolio.yml").as_posix()}" --parameters "{(tmp_path / "Parameters").as_posix()}" --account 123456'
+
+def test_a_file_of_the_same_mandates_is_the_same_strategy(floor, tmp_path):
+    """A demo of a file counts for the mandates in it, wherever the file is and whatever chart the cBot stood on, and not for other mandates or for one strategy of them."""
+    (tmp_path / "Other.yml").write_text((tmp_path / "Portfolio.yml").read_text(encoding="utf-8").replace("H4", "H1"), encoding="utf-8")
+    (tmp_path / "Copy.yml").write_text((tmp_path / "Portfolio.yml").read_text(encoding="utf-8"), encoding="utf-8")
+    judge = _rehearsal_({"Trading.Same": [_run_(0, 3, floor.replace("Portfolio.yml", "Copy.yml") + " --chart GBPUSD")], "Trading.Other": [_run_(0, 90, floor.replace("Portfolio.yml", "Other.yml")), _run_(0, 90, ARGUMENTS), _run_(0, 90, floor.replace("Portfolio.yml", "None.yml"))]})
+    assert [task for task, *_ in judge._spans_(DeploymentAPI.parse(floor))] == ["Trading.Same"]
+
+def test_the_replay_starts_where_the_deployment_did(monkeypatch, floor):
+    """A live run goes on from the last bar its finest market had when it was launched, so the replay starts at that bar, the earliest of them when there are several strategies."""
+    asked = []
+    def before(cls, db, security, timeframe, stop, count, pip) -> tuple:
+        """Give the last bar of a clock without sessions."""
+        asked.append((security, timeframe.UID, stop, count, pip))
+        opened = datetime(1970, 1, 1) + (stop - datetime(1970, 1, 1)) // timedelta(minutes=timeframe.Minutes) * timedelta(minutes=timeframe.Minutes) - timedelta(minutes=timeframe.Minutes)
+        return None, pl.DataFrame({"Timestamp": [datetime_to_epoch(opened)]})
+    monkeypatch.setattr(Rehearsal.TapeAPI, "before", classmethod(before))
+    monkeypatch.setattr(Rehearsal, "SecurityAPI", lambda Provider, Ticker, db, autoload: SimpleNamespace(UID=f"{Provider} {Ticker}", Contract=SimpleNamespace(PipSize=0.0001)))
+    account = {"Provider": "Broker"}
+    assert RehearsalAPI._start_(None, DeploymentAPI.parse(ARGUMENTS), account, LAUNCHED) == datetime(2026, 12, 1, 2, 58)
+    assert asked == [("Broker EURUSD", "M1", LAUNCHED, 1, 0.0001), ("Broker GBPUSD", "M1", LAUNCHED, 1, 0.0001)]
+    assert RehearsalAPI._start_(None, DeploymentAPI.parse(floor), account, LAUNCHED) == datetime(2026, 11, 30, 20)
+
+def test_the_replay_of_a_file_takes_the_file(monkeypatch, tmp_path, floor):
+    """The replay is given the file and the folder of parameters the deployment is, with the deployment's own limits beside them."""
+    monkeypatch.setattr(Rehearsal.subprocess, "run", lambda command, **kwargs: calls.append(command) or subprocess.CompletedProcess(command, 0, "", ""))
+    monkeypatch.setattr(Rehearsal, "inspect_temporary", lambda *parts: tmp_path.joinpath(*parts))
+    calls = []
+    assert RehearsalAPI(database="Tests")._twin_(DeploymentAPI.parse(f"{floor} --max-positions 3"), tmp_path, dict.fromkeys(("Provider", "Asset", "Balance", "AccountType", "Leverage", "AssetDigits", "MarginMode", "MarginStopLevel")), LAUNCHED, LAUNCHED) == []
+    command = calls[0]
+    assert Path(command[command.index("--portfolio") + 1]) == tmp_path / "Portfolio.yml" and Path(command[command.index("--parameters") + 1]) == tmp_path / "Parameters" and command[command.index("--max-positions") + 1] == "3"
+    assert not {"--strategy", "--ticker", "--chart", "--timeframe"} & set(command)
 
 def test_only_positions_on_a_demo_account_are_read_and_a_partly_closed_one_counts_once():
     """The trades of one position and its open rest are one position, and what the same deployment did on a live account is left out."""
