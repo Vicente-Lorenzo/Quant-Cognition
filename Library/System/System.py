@@ -128,6 +128,7 @@ from Library.Protocol.Update import (
     ExceptionUpdateAPI
 )
 from Library.Strategy.Markets import MarketSpecAPI, MarketsAPI
+from Library.Strategy.Portfolio import ProductAPI
 from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.Dispatcher import DispatcherAPI
@@ -387,22 +388,27 @@ class SystemAPI(ServiceAPI, ABC):
         if unknown: raise ValueError(f"Indicator Management: Refused · {' · '.join(unknown)} names no market · Markets {' · '.join(names)}")
         return parameter[name] if name in parameter.keys() else None
 
-    def _name_markets_(self) -> None:
+    @staticmethod
+    def _name_markets_(markets: dict, indicators: dict) -> None:
         """Makes each market and each market's indicators reachable by the market's name, and names the markets.
+
+        Args:
+            markets: The markets by name.
+            indicators: Their indicators by the same names.
 
         Raises:
             ValueError: If a market's name clashes with an attribute of the object it would be set on.
         """
-        if not self.markets: return
-        groups = [self.markets, *({name: getattr(indicator, kind) for name, indicator in self.indicators.items() if getattr(indicator, kind) is not None} for kind in ("Technical", "Fundamental", "Sentimental"))]
+        if not markets: return
+        groups = [markets, *({name: getattr(indicator, kind) for name, indicator in indicators.items() if getattr(indicator, kind) is not None} for kind in ("Technical", "Fundamental", "Sentimental"))]
         for group in groups:
             # Names are cleared first so the clash check does not see the previous naming
             for each in group.values(): each._named_ = {}
             for each in group.values():
-                clash = next((name for name in self.markets if hasattr(each, name)), None)
+                clash = next((name for name in markets if hasattr(each, name)), None)
                 if clash is not None: raise ValueError(f"Market {clash}: Refused · {type(each).__name__} already has an attribute or indicator named {clash}")
             for each in group.values(): each._named_ = group
-        for name, market in self.markets.items(): market.Name = name
+        for name, market in markets.items(): market.Name = name
 
     @staticmethod
     def _portfolio_(section: Union[Parameter, None]) -> type[PortfolioAPI]:
@@ -454,10 +460,33 @@ class SystemAPI(ServiceAPI, ABC):
         self.portfolio = self._portfolio_(section)(portfolio_management=section)
         self.portfolio.Markets = self.strategy.Markets
         self.portfolio.Mandates, self.portfolio.Book = self.mandates, self.book
+        self.portfolio.Products = self._products_()
         if self._several_:
             self.portfolio.Book = BookAPI()
             self.portfolio.Book.RiskFree = self._risk_free_
             for each in self.mandates: self.portfolio.Book.join(each.Ticker, each.Book)
+
+    def _products_(self) -> dict[str, ProductAPI]:
+        """Builds what the portfolio reads on the markets of its own, and wires its machine by them.
+
+        Returns:
+            Each product by ticker, in the run's order and then as named; none when the portfolio declares no market.
+
+        Raises:
+            ValueError: If a market spans several timeframes, or the portfolio has no machine to hear it.
+        """
+        portfolio, products = self.portfolio, {}
+        if not portfolio.MarketManagement: return products
+        portfolio.Markets = {market.Name: market for market in MarketsAPI.declare(portfolio.MarketManagement, self._timeframe_.UID)}
+        names, traded = list(portfolio.Markets), dict.fromkeys(mandate.Ticker for mandate in self.mandates)
+        for name, market in portfolio.Markets.items():
+            if len(market.Timeframes) > 1: raise ValueError(f"Market {name}: Refused · One market on several timeframes is not supported yet · declare one market per timeframe")
+            for ticker in [TickerAPI.normalize(each) for each in market.Securities] or traded:
+                product = products.setdefault(ticker, ProductAPI(Ticker=ticker))
+                product.Timeframes[name], product.Markets[name] = TimeframeAPI(UID=market.Timeframes[0]), MarketAPI(mode=self.strategy.Pricing)
+                product.Indicators[name] = IndicatorAPI(technical=self._section_(portfolio.TechnicalManagement, names, name), fundamental=self._section_(portfolio.FundamentalManagement, names, name), sentimental=self._section_(portfolio.SentimentalManagement, names, name))
+        if portfolio.portfolio_management() is None: raise ValueError(f"Market {names[0]}: Refused · The portfolio has no machine to hear it")
+        return products
 
     def _connect_(self) -> None:
         """Takes each mandate's indicators, names its markets and marks the system connected."""
@@ -468,7 +497,8 @@ class SystemAPI(ServiceAPI, ABC):
                 self.technical = mandate.Technical = self.indicator.Technical
                 self.fundamental = mandate.Fundamental = self.indicator.Fundamental
                 self.sentimental = mandate.Sentimental = self.indicator.Sentimental
-            self._name_markets_()
+            self._name_markets_(self.markets, self.indicators)
+        for product in self.portfolio.Products.values() if self.portfolio is not None else (): self._name_markets_(product.Markets, product.Indicators)
         self._connected_ = True
 
     def _enter_(self, index: int) -> None:
@@ -1911,6 +1941,17 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return self._mandate_at_(action).Book if self._several_ else self.book
 
+    def _brief_(self, engine: DispatcherAPI) -> list[ActionAPI]:
+        """Tells the portfolio of the bars of its own markets that became known by the running cycle, before anything is reviewed.
+
+        Args:
+            engine: The dispatcher engine.
+
+        Returns:
+            What the portfolio asks for on them; nothing here, as an engine that feeds such markets does it its own way.
+        """
+        return []
+
     def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI], event: UpdateID) -> list[ActionAPI]:
         """Submits the proposed actions to the portfolio machine for review, in the run's order of mandates: which product ticked first never decides who gets the room.
 
@@ -2269,8 +2310,10 @@ class SystemAPI(ServiceAPI, ABC):
         for machine in (*(machine for mandate in self.mandates for machine in engine.mandate(mandate.Index)[1:]), *((engine.Portfolio,) if engine.Portfolio is not None else ())):
             waiting = [event.name for event in unheard if machine.wiring(event)]
             if waiting: raise ValueError(f"Strategy Wiring: Refused · {machine.Name} waits for {' · '.join(waiting)} · Add the stream to the Subscription of {type(self.strategy).__name__}")
-        markets = list(self.markets)
+        if self.portfolio is not None and self.portfolio.Products and engine.Portfolio is not None and engine.Portfolio.wiring(UpdateID.BarOpened):
+            raise ValueError(f"Strategy Wiring: Refused · {engine.Portfolio.Name} waits for a bar to open · A portfolio is told only of the closed bars of its own markets")
         for machine in engine.Deciders:
+            markets = list(self.portfolio.Markets if machine is engine.Portfolio else self.markets)
             for event in (UpdateID.BarOpened, UpdateID.BarClosed):
                 for state, sources in machine.wiring(event):
                     self._log_.debug(lambda machine=machine, state=state, event=event, sources=sources: f"Strategy Wiring: {'Routed' if sources else 'Every Market'} ({machine.Name} · {state} · {event.name}) · {' · '.join(sources or markets)}")
@@ -2403,7 +2446,8 @@ class SystemAPI(ServiceAPI, ABC):
             portfolio_machine=self.portfolio.portfolio_management() if self.portfolio is not None else None,
             mandates=[(mandate.Strategy.strategy_management(), mandate.Strategy.signal_management(), mandate.Strategy.risk_management()) for mandate in self.mandates[1:]],
             tags=[(mandate.Name, mandate.Ticker) for mandate in self.mandates] if self._several_ else (),
-            reads=[frozenset(mandate.Reads.values()) for mandate in self.mandates]
+            reads=[frozenset(mandate.Reads.values()) for mandate in self.mandates],
+            apart=self.portfolio is not None and bool(self.portfolio.Products)
         )
 
     def capture(self) -> dict:
@@ -2531,7 +2575,7 @@ class SystemAPI(ServiceAPI, ABC):
             actions = self._process_updates_(engine)
             # A machine that never ends would make the loop wait for updates that never come
             if self._shutdown_ and not engine.IsTerminated: raise RuntimeError(f"Strategy Shutdown: Failed · {' · '.join(machine.Name for machine in engine._machines_ if not machine.At.End)} never reached an end state")
-            if self._reviewing_: actions = self._review_(engine, actions)
+            if self._reviewing_: actions = self._review_(engine, actions + (self._brief_(engine) if self.portfolio.Products and not self._shutdown_ else []))
             self._process_actions_(self._limited_(actions), engine.IsTerminated)
             if self._revival_ and not engine.IsTerminated and engine.System.At.Name == "Execution":
                 self._cycles_ += 1

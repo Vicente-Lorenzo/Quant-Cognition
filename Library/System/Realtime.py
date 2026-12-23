@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
     from Library.Strategy.Strategy import StrategyAPI
     from Library.Universe.Timeframe import TimeframeAPI
+    from Library.Strategy.Portfolio import ProductAPI
 
 @dataclass(slots=True)
 class WarmupAPI:
@@ -229,6 +230,16 @@ class RealtimeAPI(SystemAPI):
         if any(timeframe.IsTick for timeframe in self._timeframes_.values()): raise ValueError("Market Management: Refused · A tick market runs alone for now")
         for name, timeframe in self._timeframes_.items():
             if not self._nests_(timeframe, finest): raise ValueError(f"Market {name}: Refused · {timeframe.UID} does not nest in {finest.UID} · its bars would close inside one of them")
+
+    def _products_(self) -> dict[str, ProductAPI]:
+        """Refuses a portfolio with markets of its own, whose bars the cBot does not send.
+
+        Raises:
+            ValueError: If the portfolio declares a market.
+        """
+        products = super()._products_()
+        if products: raise ValueError(f"Market {next(iter(self.portfolio.Markets))}: Refused · A portfolio reads markets of its own offline only for now")
+        return products
 
     def _connect_(self) -> None:
         """Binds the shared memory and opens the database, then connects the system.

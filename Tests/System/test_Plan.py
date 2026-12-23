@@ -102,6 +102,7 @@ ENTRY = "{Strategy: Test, Products: [EURUSD], Timeframe: H1}"
     (f"Portfolio: {{MaxPositions: 3}}\nMandates:\n  A: {ENTRY}", "Portfolio has no Strategy"),
     (f"Portfolio: {{Strategy: Exposur}}\nMandates:\n  A: {ENTRY}", "Portfolio Exposur: Refused · Unknown"),
     (f"Portfolio: {{Strategy: Exposure, MaxPosition: 3}}\nMandates:\n  A: {ENTRY}", "Portfolio · MaxPosition is not one of Exposure's settings"),
+    (f"Portfolio: {{Strategy: Exposure, MarketManagement: D1}}\nMandates:\n  A: {ENTRY}", "Portfolio MarketManagement: Refused · Expected names with their values"),
     (f"Limits: {{Position: 3}}\nMandates:\n  A: {ENTRY}", "Limit Position: Refused"),
     ("Mandates: {A: [", "It cannot be read")])
 def test_a_file_that_says_something_it_cannot_mean_is_refused_by_name(tmp_path, text, refusal):
@@ -182,4 +183,26 @@ def test_the_portfolio_and_the_limits_of_the_file_reach_the_engine(tmp_path, mon
     portfolio, limits, names, own = built[0]
     assert own == ({}, {}, {"Positions": 2, "DailyLoss": [1.0, "Close"]}, {})
     assert isinstance(portfolio, ExposureAPI) and (portfolio.MaxPositions, portfolio.Ranking.name) == (9, "Risk")
+    assert portfolio.Products == {}
     assert limits == {"Positions": 7, "TotalLoss": [20.0, "Close"]} and names == ["Fast EURUSD", "Fast USDJPY", "Slow EURUSD", "Steps GBPUSD"]
+
+def test_the_markets_of_the_files_portfolio_reach_the_engine(tmp_path, monkeypatch):
+    """The portfolio of the file reads its own markets and indicators on every product of the run, and the run it leaves replays itself."""
+    built = []
+
+    class Recorder(Main.BacktestingAPI):
+        """Backtest that keeps its portfolio once built, for the test to look at."""
+
+        def _assemble_(self) -> None:
+            """Assemble the run as usual and keep its portfolio."""
+            super()._assemble_()
+            built.append(self.portfolio)
+
+    monkeypatch.setattr(Main, "BacktestingAPI", Recorder)
+    text = FLOOR.replace("Ranking: Risk", "Ranking: Risk, MarketManagement: {Daily: D1, Cross: [USDCHF, H4]}, TechnicalManagement: {Daily: {Volatility: [ATR, 14]}}")
+    first = _run_(tmp_path / "First", "--portfolio", str(_written_(tmp_path, text)))
+    second = _run_(tmp_path / "Second", "--portfolio", str(first / "Input" / "Portfolio.yml"), "--parameters", str(first / "Input" / "Parameters"))
+    assert _different_(first, second) == [] and len(built) == 2
+    for portfolio in built:
+        assert {ticker: list(product.Markets) for ticker, product in portfolio.Products.items()} == {**{ticker: ["Daily"] for ticker in ("EURUSD", "USDJPY", "GBPUSD")}, "USDCHF": ["Cross"]}
+        assert all(portfolio.Products[ticker].Market.Bar is not None for ticker in portfolio.Products) and portfolio.Products["GBPUSD"].Technical.Volatility.Result.last() > 0.0

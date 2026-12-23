@@ -1,16 +1,19 @@
 """The base portfolio strategy: reviews the proposals the mandates make before they become actions.
 
-Main class: `PortfolioAPI`, which passes every proposal through; subclasses restrict or replace them.
+Main classes: `PortfolioAPI`, which passes every proposal through; subclasses restrict or replace them. `ProductAPI` is what one reads of a product on
+the markets of its own.
 """
 from __future__ import annotations
 
-from typing import Any, Union, TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Union, TYPE_CHECKING
 
 from Library.Engine import MachineAPI
 from Library.Protocol.Action import ActionID
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Machine import MarketMachineAPI
 from Library.Utility.Math import EPSILON
+from Library.Utility.Parameter import Parameter
 
 if TYPE_CHECKING:
     from Library.Book.Book import BookAPI
@@ -18,16 +21,60 @@ if TYPE_CHECKING:
     from Library.Book.Position import PositionAPI
     from Library.Protocol.Action import ActionAPI
     from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI
+    from Library.Indicator.Fundamental import FundamentalAPI
+    from Library.Indicator.Sentimental import SentimentalAPI
+    from Library.Indicator.Technical import TechnicalAPI
+    from Library.Market.Market import MarketAPI
     from Library.System.Mandate import MandateAPI
-    from Library.Utility.Parameter import Parameter
+    from Library.Universe.Security import SecurityAPI
+
+@dataclass(slots=True)
+class ProductAPI:
+    """
+    What a portfolio reads of one product on the markets of its own: `Markets`, their `Timeframes` and `Indicators` by the market's name.
+
+    `Market`, `Technical`, `Fundamental` and `Sentimental` are the first market's, from which the others are reached by name as a strategy does.
+    """
+
+    Ticker: str
+    Security: Union[SecurityAPI, None] = None
+    Markets: dict = field(default_factory=dict)
+    Timeframes: dict = field(default_factory=dict)
+    Indicators: dict = field(default_factory=dict)
+
+    @property
+    def Market(self) -> MarketAPI:
+        """Returns the first market."""
+        return next(iter(self.Markets.values()))
+
+    @property
+    def Technical(self) -> Union[TechnicalAPI, None]:
+        """Returns the technical indicators of the first market."""
+        return next(iter(self.Indicators.values())).Technical
+
+    @property
+    def Fundamental(self) -> Union[FundamentalAPI, None]:
+        """Returns the fundamental indicators of the first market."""
+        return next(iter(self.Indicators.values())).Fundamental
+
+    @property
+    def Sentimental(self) -> Union[SentimentalAPI, None]:
+        """Returns the sentimental indicators of the first market."""
+        return next(iter(self.Indicators.values())).Sentimental
 
 class PortfolioAPI:
     """
     Reviews the proposals of all mandates together, the pass-through base of the portfolio strategies.
 
-    `PortfolioManagement` holds the portfolio parameters, `Markets` the strategy's market table, `Mandates` the run's
+    `PortfolioManagement` holds the portfolio parameters, `Markets` the market table its machine is wired by, `Mandates` the run's
     mandates and `Book` the total of their books, which with one mandate is that mandate's own.
+
+    A portfolio may read markets of its own, declared as a strategy's are, in its parameters or in `Defaults`: `MarketManagement` and the
+    indicator sections. One that names no security covers every product of the run. `Products` then holds what it reads, by ticker, and its machine
+    hears the closed bars of those markets in place of the mandates'.
     """
+
+    Defaults: ClassVar[dict] = {}
 
     @classmethod
     def key(cls) -> str:
@@ -48,9 +95,32 @@ class PortfolioAPI:
         """
         self.PortfolioManagement: Union[Parameter, None] = portfolio_management
         self._settings_: list[str] = []
+        self.MarketManagement: Union[Parameter, None] = self._declared_("MarketManagement")
+        self.TechnicalManagement: Union[Parameter, None] = self._declared_("TechnicalManagement")
+        self.FundamentalManagement: Union[Parameter, None] = self._declared_("FundamentalManagement")
+        self.SentimentalManagement: Union[Parameter, None] = self._declared_("SentimentalManagement")
+        self.Products: dict[str, ProductAPI] = {}
         self.Markets: dict = {}
         self.Mandates: list[MandateAPI] = []
         self.Book: Union[BookAPI, None] = None
+
+    def _declared_(self, key: str) -> Union[Parameter, None]:
+        """
+        Reads a section of the portfolio's own, its defaults with what the parameters change.
+
+        Args:
+            key: The section's name.
+
+        Returns:
+            The section, or None when nobody gives one.
+
+        Raises:
+            ValueError: The parameters give the section something else than names with their values.
+        """
+        given = self.PortfolioManagement[key] if self.PortfolioManagement else None
+        if given is not None and not isinstance(given, Parameter): raise ValueError(f"Portfolio {key}: Refused · Expected names with their values")
+        section = {**self.Defaults.get(key, {}), **(given.data if given else {})}
+        return Parameter(section, given.path if given else key) if section else None
 
     def _setting_(self, key: str, default: Any) -> Any:
         """
@@ -72,9 +142,9 @@ class PortfolioAPI:
         Lists the settings this portfolio reads, so that a misspelled one can be refused.
 
         Returns:
-            Their names, in the order they were read.
+            Their names, in the order they were read, then the sections of the portfolio's own markets.
         """
-        return tuple(self._settings_)
+        return *self._settings_, "MarketManagement", "TechnicalManagement", "FundamentalManagement", "SentimentalManagement"
 
     @staticmethod
     def _opening_(action: ActionAPI) -> bool:
@@ -176,4 +246,4 @@ class PortfolioAPI:
         """
         return None
 
-__all__ = ["PortfolioAPI"]
+__all__ = ["ProductAPI", "PortfolioAPI"]

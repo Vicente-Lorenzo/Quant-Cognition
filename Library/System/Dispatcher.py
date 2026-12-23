@@ -13,7 +13,7 @@ class DispatcherAPI(EngineAPI):
     return is tagged with its security.
     """
 
-    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_")
+    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_", "_apart_")
 
     def __init__(self,
                  system_machine: Union[MachineAPI, None] = None,
@@ -23,7 +23,8 @@ class DispatcherAPI(EngineAPI):
                  portfolio_machine: Union[MachineAPI, None] = None,
                  mandates: Sequence[tuple] = (),
                  tags: Sequence[tuple] = (),
-                 reads: Sequence[frozenset] = ()) -> None:
+                 reads: Sequence[frozenset] = (),
+                 apart: bool = False) -> None:
         """Builds the engine and the route of every mandate.
 
         Args:
@@ -35,6 +36,7 @@ class DispatcherAPI(EngineAPI):
             mandates: The `(strategy, signal, risk)` machines of every mandate after the first; a missing machine becomes a dummy.
             tags: The `(name, security)` of each mandate, mandate 0 first; empty leaves the actions untagged.
             reads: The products each mandate reads and does not trade, mandate 0 first.
+            apart: Whether the portfolio machine hears the bars of markets of its own, and so none of the mandates'.
 
         Raises:
             ValueError: If the logic of a machine is badly defined.
@@ -58,6 +60,7 @@ class DispatcherAPI(EngineAPI):
         self._tags_ = tuple(tags) if tags else (None,)
         self._reads_ = tuple(reads) if reads else (frozenset(),) * len(self._tags_)
         self._tag_, self._read_ = self._tags_[0], self._reads_[0]
+        self._apart_ = apart
 
     @property
     def Deciders(self) -> list[MachineAPI]:
@@ -128,7 +131,7 @@ class DispatcherAPI(EngineAPI):
             The actions the machines produced, tagged with the mandate's name and security.
         """
         actions = []
-        for machine in self._route_:
+        for machine in self._route_[:4] if self._apart_ and event in (UpdateID.BarClosed, UpdateID.BarOpened) else self._route_:
             result = machine.perform(event, args, source)
             if result: actions.extend(result)
         return self._mark_(actions, self._tag_, self._read_) if self._tag_ is not None or self._read_ else actions
@@ -178,7 +181,7 @@ class DispatcherAPI(EngineAPI):
         return list(self._machines_[4].perform(event, args))
 
     def decide(self, event: Any, args: Any, source: Any = MISSING) -> list:
-        """Hands an event to the signal, risk and portfolio machines of the focused mandate.
+        """Hands a closed bar to the signal, risk and portfolio machines of the focused mandate.
 
         Args:
             event: The event.
@@ -189,7 +192,7 @@ class DispatcherAPI(EngineAPI):
             The actions produced, tagged with the mandate's name and security.
         """
         actions = []
-        for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))
+        for machine in self._route_[2:4] if self._apart_ else self._route_[2:]: actions.extend(machine.perform(event, args, source))
         return self._mark_(actions, self._tag_, self._read_)
 
     @staticmethod

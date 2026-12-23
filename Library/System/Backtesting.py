@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from Library.Utility.Parameter import Parameter
     from Library.Strategy.Strategy import StrategyAPI
     from Library.System.Mandate import MandateAPI
+    from Library.System.Dispatcher import DispatcherAPI
 
 @dataclass(frozen=True, slots=True)
 class DatasetAPI:
@@ -92,6 +93,8 @@ class BacktestingAPI(SystemAPI):
     _PRELOAD_LOCK_ = threading.Lock()
     _TAPE_CACHE_: dict = {}
     _TAPE_LOCK_ = threading.Lock()
+    _WATCH_CACHE_: dict = {}
+    _WATCH_LOCK_ = threading.Lock()
 
     _db_: DatabaseAPI
     _feed_: Iterator
@@ -227,6 +230,9 @@ class BacktestingAPI(SystemAPI):
         self._resend_: dict[int, int] = {}
         self._siblings_: list[BacktestingAPI] = []
         self._foreign_: list[BacktestingAPI] = []
+        self._watchers_: list[BacktestingAPI] = []
+        self._agenda_: deque = deque()
+        self._summoned_: int = 0
         self._pids_: count = count(start=-1, step=-1)
         self._tids_: count = count(start=-1, step=-1)
         self._positions_: dict[int, PositionAPI] = {}
@@ -275,8 +281,8 @@ class BacktestingAPI(SystemAPI):
         """
         # A run that fans out publishes its tapes first, so the parent holds no private copy and workers attach to the shared ones
         if self._spawns_():
-            # The markets say which tapes those are
-            self._declare_()
+            # The markets of the strategy and of the portfolio say which tapes those are
+            self._assemble_()
             self._shelve_()
         if self._stack_ is None:
             self._stack_ = contextlib.ExitStack()
@@ -304,7 +310,7 @@ class BacktestingAPI(SystemAPI):
             self._pids_, self._tids_, self._oids_ = count(start=-1, step=-1), count(start=-1, step=-1), count(start=-1, step=-1)
             self._uid_queue_ = deque()
             self._arg_queue_ = deque()
-            self._executors_ = []
+            self._executors_, self._watchers_, tapes = [], self._build_watchers_(self._db_), {}
             if self._several_:
                 self._executors_ = [self._executor_(mandate) for mandate in self.mandates]
                 tapes = self._gather_()
@@ -315,13 +321,14 @@ class BacktestingAPI(SystemAPI):
                     executor._shelf_ = {}
                     executor._reset_()
             else: self._preload_()
+            self._agenda_, self._summoned_ = self._oversee_(tapes), 0
             # Mandates share one list of armed margin-call levels, so a level fired by one mandate is not fired again by another
             for executor in self._executors_: executor._siblings_, executor._armed_ = self._executors_, self._executors_[0]._armed_
         except Exception:
             self._hangup_()
             raise
         if not self._several_: self._reset_()
-        self._feed_ = self._merge_() if self._several_ or self._dataset_.Clock.Read else self._generate_()
+        self._feed_ = self._merge_() if self._several_ or self._dataset_.Clock.Read or self._agenda_ else self._generate_()
         super()._connect_()
 
     def _ready_(self) -> None:
@@ -400,27 +407,92 @@ class BacktestingAPI(SystemAPI):
         Raises:
             ValueError: If the provider has no such product.
         """
-        loaders, reads = [], self._reads_(self._markets_)
-        for ticker in dict.fromkeys(reads.values()):
-            markets = [market for market in self._markets_ if reads.get(market.Name) == ticker]
-            security = next((each for each in self._securities_ if self._ticker_(each) == ticker), None)
-            if security is None:
-                try: security = SecurityAPI(Provider=self._security_.Provider, Ticker=ticker, db=db, autoload=True)
-                except ValueError: security = None
-                if security is None or security.UID is None: raise ValueError(f"Market {markets[0].Name}: Refused · {ticker} is not a product of {self._security_.Provider.Name}")
-            engine = object.__new__(BacktestingAPI)
-            engine.__dict__.update(self.__dict__)
-            engine._security_, engine._contract_, engine._foreign_ = security, security.Contract, []
-            engine._base_asset_, engine._quote_asset_ = security.Ticker.BaseAsset, security.Ticker.QuoteAsset
-            engine._markets_ = tuple(replace(market, Securities=()) for market in markets)
-            engine._timeframes_ = {market.Name: self._timeframes_[market.Name] for market in markets}
-            # The timeframe of the run and that of the mandate say how the traded product is walked, and this one is not
-            engine._timeframe_ = min(engine._timeframes_.values())
-            engine._mandate_timeframes_ = (engine._timeframe_,) * len(self._mandate_timeframes_)
-            # The bars and the warmup that workers share are those of the product they trade
-            engine._spans_, engine._history_ = {}, {}
-            loaders.append(engine)
-        return loaders
+        reads = self._reads_(self._markets_)
+        return [self._loader_(db, ticker, [market for market in self._markets_ if reads.get(market.Name) == ticker], self._timeframes_) for ticker in dict.fromkeys(reads.values())]
+
+    def _loader_(self, db: PostgresDatabaseAPI, ticker: str, markets: list, timeframes: dict) -> BacktestingAPI:
+        """Builds an engine that does no more than load the bars of a product: a copy that has that product for its own.
+
+        Args:
+            db: The database.
+            ticker: The product.
+            markets: The markets read of it.
+            timeframes: The timeframe of each market by name, those of other products included.
+
+        Raises:
+            ValueError: If the provider has no such product.
+        """
+        security = next((each for each in self._securities_ if self._ticker_(each) == ticker), None)
+        if security is None:
+            try: security = SecurityAPI(Provider=self._security_.Provider, Ticker=ticker, db=db, autoload=True)
+            except ValueError: security = None
+            if security is None or security.UID is None: raise ValueError(f"Market {markets[0].Name}: Refused · {ticker} is not a product of {self._security_.Provider.Name}")
+        engine = object.__new__(BacktestingAPI)
+        engine.__dict__.update(self.__dict__)
+        engine._security_, engine._contract_, engine._foreign_ = security, security.Contract, []
+        engine._base_asset_, engine._quote_asset_ = security.Ticker.BaseAsset, security.Ticker.QuoteAsset
+        engine._markets_ = tuple(replace(market, Securities=()) for market in markets)
+        engine._timeframes_ = {market.Name: timeframes[market.Name] for market in markets}
+        # The timeframe of the run and that of the mandate say how the traded product is walked, and this one is not
+        engine._timeframe_ = min(engine._timeframes_.values())
+        engine._mandate_timeframes_ = (engine._timeframe_,) * len(self._mandate_timeframes_)
+        # The bars and the warmup that workers share are those of the product they trade
+        engine._spans_, engine._history_ = {}, {}
+        return engine
+
+    def _build_watchers_(self, db: PostgresDatabaseAPI) -> list[BacktestingAPI]:
+        """Builds an engine for each product the portfolio reads on markets of its own, which does no more than load it.
+
+        Args:
+            db: The database.
+
+        Raises:
+            ValueError: If the provider has no such product.
+        """
+        watchers = []
+        for ticker, product in self.portfolio.Products.items():
+            engine = self._loader_(db, ticker, [self.portfolio.Markets[name] for name in product.Markets], product.Timeframes)
+            product.Security, engine.markets, engine.indicators = engine._security_, product.Markets, product.Indicators
+            engine._windows_ = {timeframe: engine._indicator_window_(timeframe) for timeframe in engine._clocks_()}
+            watchers.append(engine)
+        return watchers
+
+    def _observe_(self) -> list[tuple]:
+        """Loads the bars of the markets of a watcher.
+
+        Returns:
+            Each market's name, its warmup, the bars that close during the run, when each becomes known and the indicator values computed so far.
+        """
+        tape = self._bounded_(self._db_, self._start_, self._stop_, self._shelf_.get(self._security_.UID, MISSING))
+        if not tape.Stamps.size: self._log_.warning(lambda: f"Phase Preload: Short · {self._ticker_(self._security_)} has no Ticks to read · Portfolio")
+        frames, sources, histories, observed = self._frames_(tape), self._sources_(tape), {}, []
+        for name, timeframe in self._timeframes_.items():
+            table, moments = BarsAPI.cut(tape, frames[timeframe.UID], self._security_, timeframe, *sources[:2]), ClockAPI.completed(tape, frames[timeframe.UID])
+            known = int(np.searchsorted(moments, datetime_to_epoch(self._start_), side="right"))
+            observed.append((name, self._load_warmup_(timeframe, table.slice(0, known), histories), table.slice(known), moments[known:], {}))
+        return observed
+
+    def _oversee_(self, tapes: dict) -> deque:
+        """Loads the markets of the portfolio's own and lists the bars it will be told of.
+
+        Args:
+            tapes: The tapes read for the mandates, which a product of the run is cut from.
+
+        Returns:
+            The `(moment, product's place, market's place, row, ticker, market name, bars)` of each, in the order they become known.
+        """
+        if not self._watchers_: return deque()
+        for watcher in self._watchers_: watcher._shelf_ = {**self._shelf_, **tapes}
+        key = self._start_, self._stop_, self._account_asset_, self._bridge_, tuple((watcher._security_.UID, tuple((name, timeframe.UID) for name, timeframe in watcher._timeframes_.items()), tuple(watcher._windows_.items())) for watcher in self._watchers_)
+        observed, _ = self._memoize_(self._WATCH_CACHE_, self._WATCH_LOCK_, key, lambda: [watcher._observe_() for watcher in self._watchers_])
+        events = []
+        for place, (watcher, markets) in enumerate(zip(self._watchers_, observed)):
+            # The tapes are only needed while loading
+            watcher._shelf_ = {}
+            for order, (name, warmup, bars, moments, results) in enumerate(markets):
+                watcher._reveal_(name, warmup, bars, results)
+                events.extend((moment, place, order, row, self._ticker_(watcher._security_), name, bars) for row, moment in enumerate(moments.tolist()) if moment < ClockAPI.never())
+        return deque(sorted(events, key=lambda event: event[:4]))
 
     def _gather_(self) -> dict[int, TapeAPI]:
         """Reads every tape the mandates need in one go, each once over the widest window any of them asks for, warmup included.
@@ -432,7 +504,7 @@ class BacktestingAPI(SystemAPI):
         """
         if not self._walks_ticks_(): return {}
         firsts = {}
-        for executor in [engine for executor in self._executors_ for engine in (executor, *executor._foreign_)]:
+        for executor in (*(engine for executor in self._executors_ for engine in (executor, *executor._foreign_)), *self._watchers_):
             wanted = executor._needs_(self._db_, self._start_)
             for name, timeframe in executor._clocks_().items():
                 if executor._windows_[name] <= 0: continue
@@ -555,7 +627,9 @@ class BacktestingAPI(SystemAPI):
             strategy: The strategy; the current mandate's when missing.
         """
         strategy = self.strategy if strategy is MISSING else strategy
-        machines = (strategy.signal_management(), strategy.risk_management(), self.portfolio.portfolio_management() if self.portfolio is not None else None)
+        # A portfolio with markets of its own hears no bar of the mandates'
+        apart = self.portfolio is None or bool(self.portfolio.Products) and event in (UpdateID.BarClosed, UpdateID.BarOpened)
+        machines = (strategy.signal_management(), strategy.risk_management(), self.portfolio.portfolio_management() if not apart else None)
         return [machine for machine in machines if machine is not None and machine.wiring(event)]
 
     def _awaited_(self, event: UpdateID) -> set[str]:
@@ -620,7 +694,7 @@ class BacktestingAPI(SystemAPI):
     def _share_(self, start: datetime, stop: datetime) -> ShareAPI:
         """Reads the tapes of the whole run into shared memory.
 
-        The traded tape and those only read cover the run and each conversion leg a week more, so a worker can cut any window of it.
+        The traded tape and those only read, by the strategy or by the portfolio, cover the run and each conversion leg a week more, so a worker can cut any window of it.
 
         Args:
             start: The run's first moment.
@@ -631,7 +705,7 @@ class BacktestingAPI(SystemAPI):
         """
         with PostgresDatabaseAPI(database="Quant") as db:
             windows = {}
-            for engine in (self, *self._loaders_(db)):
+            for engine in (self, *self._loaders_(db), *(self._build_watchers_(db) if self.portfolio is not None else ())):
                 for security, first in engine._needs_(db, start).items(): windows[security] = (min(windows.get(security, (first, stop))[0], first), stop)
             share = ShareAPI(list(TapeAPI.gather(db, windows, self._readers_, shared=True).values()))
         self._log_.debug(lambda: f"Shared Tapes: Published · {len(windows)} Tapes · {memory_to_string(share.size())}")
@@ -3240,6 +3314,53 @@ class BacktestingAPI(SystemAPI):
             self._enqueue_bars_(*bars)
             yield
 
+    def _summon_(self) -> Iterator[Union[int, None]]:
+        """Gives the portfolio a cycle at each instant a bar of its own markets becomes known, unless one of a mandate already told it there.
+
+        Yields:
+            The time of the next bar, then `None` for its cycle.
+        """
+        while self._agenda_:
+            stamp = self._agenda_[0][0]
+            yield stamp
+            if not self._agenda_ or self._agenda_[0][0] > stamp: continue
+            self._summoned_ = stamp
+            self._uid_queue_.append(UpdateID.Complete)
+            yield
+
+    def _brief_(self, engine: DispatcherAPI) -> list[ActionAPI]:
+        """Tells the portfolio of the bars of its own markets that became known by the running cycle, before anything is reviewed.
+
+        The bars of one instant are all in their markets, and every book is worth what it is at that instant, before the machine hears the first of them.
+
+        Args:
+            engine: The dispatcher engine.
+
+        Returns:
+            What the portfolio asks for on them.
+        """
+        if not self._agenda_: return []
+        now, actions = max(self._summoned_, datetime_to_epoch(self._now_())), []
+        if self._agenda_[0][0] > now: return actions
+        source = self.portfolio.Products[self._agenda_[0][4]].Security
+        for executor in self._executors_ or [self]:
+            # The mandate whose cycle this is stands at its own tick already
+            if executor._mandate_ == self._running_ and self._summoned_ < now or not executor._dataset_.Clock.Moments.size: continue
+            executor._catch_up_(now, source)
+            self._resend_[executor._mandate_] = now
+        while self._agenda_ and self._agenda_[0][0] <= now:
+            stamp, updates = self._agenda_[0][0], []
+            while self._agenda_ and self._agenda_[0][0] == stamp:
+                *_, row, ticker, name, bars = self._agenda_.popleft()
+                product, bar = self.portfolio.Products[ticker], bars[row]
+                market, indicator = product.Markets[name], product.Indicators[name]
+                market.Bar = bar
+                market.update_data(bar)
+                indicator.update_data(market)
+                updates.append(BarUpdateAPI(Account=self.account, Security=product.Security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.portfolio.Book, Bar=bar))
+            for update in updates: actions.extend(engine.Portfolio.perform(UpdateID.BarClosed, update, update.Market.Name))
+        return actions
+
     def _refilter_(self) -> None:
         """Has the mandates that hold positions look again for the ticks that matter to them, after another one's volume changed.
 
@@ -3255,7 +3376,7 @@ class BacktestingAPI(SystemAPI):
         """Generates the updates of a run of several mandates, or of one that waits for the bars of a product it only reads, on one clock.
 
         Each mandate announces the time of its next event, the earliest goes first and ties go in run order, after the bars that are only
-        read. A mandate that another's action reached is asked to announce again.
+        read and before those of the portfolio's own markets. A mandate that another's action reached is asked to announce again.
         """
         executors = self._executors_ or [self]
         self._enqueue_(UpdateID.Account, self.account)
@@ -3270,11 +3391,13 @@ class BacktestingAPI(SystemAPI):
         listening = [executor for executor in executors if executor._dataset_.Clock.Read and executor._dataset_.Clock.Moments.size]
         feeds = [*(executor._traverse_(tracker, True) for executor in executors), *(executor._overhear_() for executor in listening)]
         owners = [executor._mandate_ for executor in (*executors, *listening)]
+        ranks = [*(1 for _ in executors), *(0 for _ in listening)]
+        if self._agenda_: feeds.append(self._summon_()), owners.append(0), ranks.append(2)
         times = [next(feed, None) for feed in feeds]
         # Nothing is walked yet, so nobody has to look again at what the first cycles changed
         self._resend_.clear()
         while True:
-            source = min((index for index, time in enumerate(times) if time is not None), key=lambda index: (times[index], index < len(executors)), default=None)
+            source = min((index for index, time in enumerate(times) if time is not None), key=lambda index: (times[index], ranks[index]), default=None)
             if source is None: break
             times[source], self._running_ = None, owners[source]
             for value in feeds[source]:

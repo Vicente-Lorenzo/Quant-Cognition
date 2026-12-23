@@ -270,12 +270,16 @@ class LearningAPI(BacktestingAPI):
 
         A product that is only read is mirrored around its own prices, so it still moves with or against the traded one as it did.
 
+        Raises:
+            ValueError: If the portfolio reads markets of its own, which the dataset does not hold.
+
         Args:
             dataset: The dataset.
 
         Returns:
             The mirrored dataset, without indicator values.
         """
+        if self.portfolio is not None and self.portfolio.Products: raise ValueError("Mirror: Refused · The markets of a portfolio's own are not mirrored")
         run = self._timeframe_.UID
         def turn(engine: BacktestingAPI, warmup: pl.DataFrame, bars: BarsAPI) -> tuple:
             """Finds what mirrors a product's prices: the square of the first close and which conversions follow it."""
