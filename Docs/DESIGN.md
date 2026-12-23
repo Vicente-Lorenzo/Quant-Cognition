@@ -43,11 +43,7 @@ Built, and one runs in both engines (`ARCHITECTURE.md`, `Library/Strategy`). Lef
 
 ## 6. The limit: hard limits
 
-The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`, "Hard limits"). Still to come:
-
-| Limit | Scope |
-|---|---|
-| News windows (section 9) | Account |
+The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`, "Hard limits").
 
 - **cTrader's own cap:** a demo account that passes 500 new orders, 100 changes or 100 cancellations in a minute stops trading for a minute, closes included, so `Requests` keeps room for exits.
 
@@ -55,8 +51,6 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 | Step | Design |
 |---|---|
-| Risk measures | `update.Portfolio.Risk`: value at risk and expected shortfall of what is held, from the last N days of the tape; stress tests that apply a given move (USD +3 %, every JPY pair −5 %) to what is held. Computed at most once per bar of the portfolio's clock. Read by soft limits; `MaxVaR` can also be a hard limit |
-| News windows | A hard limit: no new exposure on a product whose currencies have a release of a given impact within minutes before and after; optionally `Close`. Offline it reads the stored calendar history (`PLAN.md`, 11.6) |
 | Weights by optimization | Weights proposed from each mandate's own results over the same span by a chosen rule (equal risk, best Sharpe within a cap, smallest drawdown), with equal risk as the start that any other rule must beat out of sample, then confirmed by one full portfolio backtest, since limits and messages make the mandates depend on each other. Walk-forward: chosen on one window, judged on the next |
 | Trial mandates | `Trial: true` runs a mandate on live prices with the backtest's fill rules: its orders are never sent, its book and report are its own, and it counts in neither the account nor the limits. Promoting it removes the flag; it starts with nothing held |
 | Adding a mandate live | The deployment reads its file again. A mandate on products it already streams starts after its warm-up; one on a new product restarts the deployment from its snapshot in seconds, since the Connector names its products at the start. A mandate is removed only once it holds nothing; the portfolio can close what it holds first. Every change is in the decision log |
@@ -66,13 +60,12 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
 
-- **Steps 8 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
+- **Steps 9 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
-- **Waiting for the user's yes:** the demo restarted on the new live engine, against its twin. Its snapshot names no mandates yet; once it has recovered, the fallback to `Ticker` goes.
+- **The demo restarts on the new live engine after step 8,** against its twin (the user's yes, 2026-12-23). Its snapshot names no mandates yet; once it has recovered, the fallback to `Ticker` goes.
 
 | Step | What | Proof |
 |---|---|---|
-| 8 | Risk measures, then news windows | Against an independent calculation; the news window against a calendar case by hand |
 | 9 | Weights by optimization | The chosen weights, run in full, give what the proposal promised within a named margin |
 | 10 | Trial mandates | A trial mandate equals the same mandate backtested over the same span |
 | 11 | Adding a mandate live | On demo: added, warmed up, trading; removed only when flat |
@@ -107,6 +100,14 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **Commissions stay in whole cents,** as all 1,069 trades of the demo have them; cTrader's backtester stopped rounding them (seen 2026-12-23), so its goldens recorded before then stand.
 - **Equity counts only the commission already paid,** as the broker's server does (measured on the demo, 2026-12-23), though cTrader shows a cBot a net with the one of closing taken off too. To check on the demo: that `Commissions` of a live position holds the opening one alone, as in the backtester.
 - **The average run-up and drawdown, and the Sterling ratio, depend on how many times a bar is marked,** once more for each moment a mandate has to look again (330 or 338 times in 9,483 bars moved them by up to 0.13 %). The curve and its worst point do not. Marking closed bars alone would end it, and move goldens.
+- **The value at risk is history, not a model:** what is held now, over the last 250 days (each day the same weight), at a confidence of 95 %. Two years, an exponential weight or a normal curve would be other choices of the same place in the code.
+- **There is no soft `MaxVaR`.** The hard limit holds for all, and the portfolio reads `update.Portfolio.Risk` when it wants a rule of its own.
+- **An order that waits counts on the days it would lose,** and one that is on its way too, so two orders that cover each other cover nothing before they fill.
+- **A week the calendar lacks blocks what would open,** and only that (the user's yes, 2026-12-23). A release called off leaves the calendar at the next read, and its window with it.
+- **A live run with a news limit wakes every 15 minutes to read the calendar again,** and a backtest, whose calendar never changes, does not. It moves no order; the strategy only sees newer prices in its book.
+- **A close makes no room under the value at risk in its own instant,** since the broker may refuse it: the room is there once it is filled.
+- **The value at risk counts the days that every product of the run traded,** so a weekend of one never thins out the days of the others.
+- **An actual value arrives within about an hour of its release,** when the service reads the page again; asking more often risks a refusal, as the source limits its readers. The first figure published is kept apart from its revision.
 - **Slippage and delay are off unless a run asks for them,** and one delay in milliseconds serves every order, stop and target. A stop-out has slippage but no delay, since none was measured.
 - **A close, a cancel or a smaller volume on its way wins over a stop or a trigger reached meanwhile,** since it is booked when it is sent; live, the broker may be first, within the same 300 ms. Every other change leaves the former level in force until it arrives.
 - **A trailing stop rests while its own stop is being changed,** and stop-outs, margin calls and loss limits wait while a volume is on its way, 300 ms each.
