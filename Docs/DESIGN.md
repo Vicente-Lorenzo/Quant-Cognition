@@ -1,13 +1,13 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 and 2 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 4 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
 | Class | What it is |
 |---|---|
 | `StrategyAPI` | The logic: settings sections that feed state machines. Generic, it fits many products |
-| `MandateAPI` | One strategy at work on its products and timeframes, with its own machines, memory and book |
+| `MandateAPI` | One strategy at work on one product and timeframe, with its own machines, memory and book; it may read other products |
 | `BookAPI` | Positions, orders, trades and equity. A book can also add up other books |
 | `PortfolioAPI` | With `Mandates` and `Book`. The strategy above the others, written like one: settings, markets, indicators, a state machine, the total book, the last say |
 | `ExposureAPI`, `RotationAPI` | The ready-made portfolio strategies: one caps currency risk and margin, the other rotates by momentum |
@@ -25,31 +25,6 @@ How several strategies run together under one portfolio on one account, and how 
 **One rule above all: soft and hard limits are never talked around.** A message is only words. Every order, whoever sends it and whatever led to it, passes the portfolio and then the hard limits.
 
 Nothing is dropped: every section, machine, event and setting of today stays.
-
-## 2. Running several strategies
-
-One file, given with `--portfolio`:
-
-```yaml
-Portfolio:
-  Strategy: Exposure
-  MaxCurrencyRisk: 3.0
-  MarketManagement: {Daily: D1}
-  TechnicalManagement: {Daily: {Volatility: [ATR, 14]}}
-Limits: {Positions: 6, DailyLoss: 3.0, TotalLoss: [10.0, Close], RequestsPerMinute: 60}
-Mandates:
-  Trend:     {Strategy: Trend,   Products: [EURUSD, GBPUSD], Timeframe: H1}
-  TrendFast: {Strategy: Trend,   Products: [EURUSD],         Timeframe: M30, TechnicalManagement: {Baseline: [EMA, 20]}}
-  Context:   {Strategy: Context, Products: [EURUSD],         Timeframe: M45, Limits: {Positions: 1}}
-```
-
-- **Four mandates here:** `Trend EURUSD`, `Trend GBPUSD`, `TrendFast EURUSD` and `Context EURUSD`. A strategy over several products gets one independent mandate per product, as today.
-- **A strategy that needs its products together** (a pair, a basket) names them in its own `MarketManagement`, with the `[securities, timeframes]` form that exists today and is refused for several products. It then gets one mandate over all of them.
-- **Traded and read products:** `Products` are what a mandate trades. Any other product its markets name is only read, as a filter or a signal (EURGBP beside EURUSD).
-- **Two mandates may trade the same product and timeframe.** A position belongs to the mandate that opened it; this replaces the rule of 2026-10-20, where it belonged to the product.
-- **Parameters** come from the ladder as today, and the file may change any of them for one mandate.
-- **Names are unique:** a name used twice in the file is refused (a YAML reader would silently keep the last one).
-- **Without the file**, `--strategy` and `--ticker` work as today and give the same results.
 
 ## 3. Any bar, any mix
 
@@ -80,7 +55,7 @@ long.on(event=UpdateID.Message, trigger=lambda update: update.Subject == "Reduce
 
 ## 5. The portfolio: soft limits
 
-It is written like a strategy: the same sections, its own markets and indicators (in the file, or in its class's `Defaults`, as a strategy has), and its own machine. It trades nothing itself. A market it gives only a timeframe covers every product of the portfolio, read per product. Soft limits are states, so they adapt:
+It is written like a strategy, with markets and indicators of its own (built, offline). Soft limits are states, so they adapt:
 
 ```python
 normal.on(event=UpdateID.BarClosed, market="Daily", trigger=self.drawdown_above_five, action=self.halve_everyone, to=cautious, reason="Drawdown")
@@ -132,11 +107,10 @@ What it can do:
 
 ## 6. The limit: hard limits
 
-The account's limits work in both engines (`ARCHITECTURE.md`, "Hard limits"). Still to come:
+The account's limits work in both engines and a mandate's own in the backtest (`ARCHITECTURE.md`, "Hard limits"); live, a mandate's own must also survive a restart (step 6). Still to come:
 
 | Limit | Scope |
 |---|---|
-| Volume of one order · open positions · daily loss · total loss · requests per minute | One mandate, beside the account's |
 | News windows (section 9) | Account |
 | Rounds per instant (`RoundsPerInstant`): how often orders or messages may go back and forth in one instant; past it the rest is refused, with a warning | Account. No limit unless set |
 
@@ -160,7 +134,6 @@ The account's limits work in both engines (`ARCHITECTURE.md`, "Hard limits"). St
 | Only the first leverage tier | Every tier of the contract |
 
 - **`Tests/System/test_Mirror.py` compares both engines** and lists what stands in one alone, with its reason (`APART`); each step empties what it closes: bricks at step 6.
-- **Speed:** each product's prices are read once, shared by every mandate and the portfolio, and read in parallel. Seven pairs over half a year take 30 s today, 22 of them reading; the aim is under 12 s, measured.
 
 ## 9. Later steps, designed now
 
@@ -183,7 +156,6 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 
 | Step | What | Proof |
 |---|---|---|
-| 4 | Several strategies in one backtest: the file, read products, the portfolio's own markets, prices read once | One mandate equals today's run byte for byte; mandates that do not interact equal their single runs, trade for trade; the books add up to the cent |
 | 5 | Talking and control: the view, messages, answers told, weights, suspend, the decision log, the mandate report | Random runs with fixed seeds: two runs are identical, and nothing leaves without the portfolio and the limits |
 | 6 | The same live, with the Connector's tick and Renko bars, the equity watched on every tick so a loss limit can `Close`, and `mandate` where it still says `lane`: orders carry their mandate, restarts find it, a person can suspend one mandate | Crash laboratory, then a demo against its twin |
 | 7 | Costs as classes, delay and slippage, leverage tiers | The demo's fills reproduced within what was measured |
@@ -205,6 +177,13 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 ## 12. Choices made here, to correct if wrong
 
 - What the portfolio opens belongs to the mandate it names; it has no positions of its own.
+- **A mandate trades one product.** A pair traded on both legs is two mandates, each reading the other's product; messages and answers at once (step 5) let them act together. The first idea was one mandate over both.
+- **One market is one product and one timeframe,** and a strategy's first market is the product it trades.
+- **A mandate begins at its own first full bar** and hears the products it only reads from then on. At one instant the read bars come first, then the mandates in the run's order, then the portfolio's own markets.
+- **A mandate's own loss limits count from the account's starting balance plus its own results,** as if it had traded alone; its day is the account's.
+- **An order that needs no margin is still refused while the free margin is negative,** and `Account.MarginFree` and `MarginLevel` offline are brought up to date only when a volume changes.
+- **A trade closed inside a bar replaces the last point of the equity curve,** as before.
+- **Live, until step 6:** every product needs the same markets, and neither a read product nor a portfolio's own market is allowed.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - The portfolio can read every message; mandates read only those sent to them.
 - A total loss limit, once breached, stays until a person lifts it.

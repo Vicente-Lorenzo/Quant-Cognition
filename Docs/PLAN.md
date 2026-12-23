@@ -14,7 +14,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 
 | Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| now | **Design** | Strategies, mandates and the portfolio — steps 4 to 12 of `DESIGN.md` (section 10), step 4's tasks in `BUILD.md`: several strategies at once, then the same live; step 7 closes 2.3 | — |
+| now | **Design** | Strategies, mandates and the portfolio — steps 5 to 12 of `DESIGN.md` (section 10): strategies that talk under one portfolio, then the same live; step 7 closes 2.3 | — |
 | 1 | **1** | Live trading — built 2026-10-21; what remains: notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
 | 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), slippage and latency (2.3) | — |
 | 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
@@ -29,11 +29,11 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 | 12 | **9** | Option strategy pricer and backtester | 8 (chain data) |
 | between | **11** | Remaining — small items, each taken on its own | — |
 
-**Next:** step 4 of the design; after its last step, 2.1 from the demo recording, then 2.2.
+**Next:** step 5 of the design; after its last step, 2.1 from the demo recording, then 2.2.
 
 **Five rules bind the order.**
 
-1. **Nothing touches the engine without the goldens:** `Tests/Golden/Offline` and `Tests/Golden/Online` (the `Test` strategy's Goldens 1-10 and 16, and the matrix, Goldens 21-36) and `Tests/Golden/Consistency/DDPG`; `pytest Tests/Golden --golden` replays every offline golden byte for byte, each with its own parameters and contract pinned.
+1. **Nothing touches the engine without the goldens:** `Tests/Golden/Offline` and `Tests/Golden/Online` (the `Test` strategy's Goldens 1-10 and 16, and the matrix, Goldens 21-36) and `Tests/Golden/Consistency` (`DDPG` and `Mandates`); `pytest Tests/Golden --golden` replays every offline golden byte for byte, each with its own parameters and contract pinned.
 2. **A cTrader re-baseline is a versioned event, never part of a refactor.** The last ones re-based every `Test` golden for the swap time (2026-10-12) and Golden 36 for `Limits` (2026-10-20), each explained in `Tests/Golden/RESIDUALS.md`; an engine change that moves output deliberately gets its own session and section there. **Declared exception, 2026-09-15:** the offline half was re-baselined once outside a session when `shrink_dtype()` was removed from `DataframeAPI.frame` (every database read and preload tape had downcast `Float64` prices to `Float32`) — an input fix, not engine logic; pre-fix exports in commit `578c9a5`, the before/after in `RESIDUALS.md`, "Re-baselined 2026-09-15".
 3. **Trained weights follow the engine.** Every engine change invalidates them, so a model is trained only when needed, after the engine work that would move it.
 4. **No secret lives anywhere but the credential store, and it travels by reference** (`ARCHITECTURE.md`, "Secrets"; nor in git or a repository file). The store is a plain database table, so discipline protects it. Every phase talking to an external API — live trading and its notifications (1), the live panel (6), Interactive Brokers (8) — starts from the store, never retrofits it.
@@ -143,7 +143,7 @@ Measured 2026-09-29, before several securities: offline 6.7-35× faster than cTr
 - **Indicator streaming:** `Technical.update_data` builds a one-row Polars frame per indicator per bar — about 39 of 90 s under cProfile on the DDPG golden. Update on numpy scalars; keep the frame path for the warmup.
 - **`MarketAPI.update_data`** is linear in its 154 columns, 42 µs a bar; build only the series a strategy reads.
 - **The strategy layer and the state machines**, measured on the `Test` and `Trend` strategies.
-- **A run of several securities reads its tapes one after another (measured 2026-12-17).** Half a year of seven majors takes 30 s, 22 of them reading: 19 reads of 13 tapes, EURUSD seven times as the conversion pair. Read each tape once and all of them together.
+- **A run of one mandate that reads other products reads some prices twice** (seen 2026-12-23): a conversion pair, or its own product when its portfolio reads it too. A run of several reads each tape once (`_gather_`); doing it for one must not read anything when the dataset is already in memory, as in an optimization.
 - **A price read that loses its connection ends the whole run (seen 2026-12-22):** with six suites reading at once, Windows ran out of socket buffers (`WSAENOBUFS`) and one golden died; alone it passed. The reads change nothing, so `TapeAPI` can try one once more.
 - **An exact tie is decided by rounding noise (found 2026-12-17).** `SMA.stream` adds the new close and drops the oldest, so its last digit depends on the bar the run started at. On EURUSD H1, 2023-06-07 04:00, the close and the 20-bar average are both 1.06904, and the average comes out as 1.06904 or 1.0690400000000002: no signal or a sell. A restart, a replay or a backtest that starts elsewhere can so differ by a trade from the run it copies. Computing each bar from its own window makes it exact; goldens that hold such a tie would move.
 - **Done when:** each change is measured on the goldens' runs with every golden byte-identical, and the `ARCHITECTURE.md` speed table is re-measured.
