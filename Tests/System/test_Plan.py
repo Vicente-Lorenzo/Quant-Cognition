@@ -92,18 +92,19 @@ ENTRY = "{Strategy: Test, Products: [EURUSD], Timeframe: H1}"
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, MoneyManagement: {MaxVolume: [1.0]}}", "Mandate A · MoneyManagement · MaxVolume is not one of DrawdownFactor"),
     ("Mandates:\n  A: {Strategy: Script, Products: [EURUSD], Timeframe: H1, RiskManagement: {StopLossScale: [1.0]}}", "Mandate A · RiskManagement · StopLossScale is not one of its settings, for it has none"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {Exposure: 3}}", "Mandate A · Limits · Exposure is not one of the limits of one mandate"),
-    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {TotalLoss: [3, Halt]}}", "Limit TotalLoss: Refused · Halt is not one of Stop · Close"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {TotalLoss: [3, Halt]}}", "Mandate A · Limits · Limit TotalLoss: Refused · Halt is not one of Stop · Close"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Limits: {Positions: 0.9}}", "Mandate A · Limits · Limit Positions: Refused · 0.9 is not a whole number of zero or more"),
     ("Mandates:\n  A/B: {Strategy: Test, Products: [EURUSD], Timeframe: H1}", "Mandate A/B · A/B EURUSD cannot name a folder"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: Hourl}", "Mandate A · Timeframe HOURL: Refused"),
     ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, PortfolioManagement: {Portfolio: [Exposure]}}", "Mandate A · PortfolioManagement · Portfolio is not one of PositionMode"),
     (f"Mandates:\n  Fast: {ENTRY}\n  fast: {{Strategy: Test, Products: [EURUSD], Timeframe: M30}}", "Fast EURUSD and fast EURUSD would share a folder"),
-    (f"Mandates:\n  A: {ENTRY}\n  B: {ENTRY}", "A EURUSD and B EURUSD are the same"),
-    ("Mandates:\n  A: {Strategy: Test, Products: [US500, US 500], Timeframe: H1}", "are the same"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [US500, US 500], Timeframe: H1}", "A US500 and A US500 would share a folder"),
     (f"Portfolio: {{MaxPositions: 3}}\nMandates:\n  A: {ENTRY}", "Portfolio has no Strategy"),
     (f"Portfolio: {{Strategy: Exposur}}\nMandates:\n  A: {ENTRY}", "Portfolio Exposur: Refused · Unknown"),
     (f"Portfolio: {{Strategy: Exposure, MaxPosition: 3}}\nMandates:\n  A: {ENTRY}", "Portfolio · MaxPosition is not one of Exposure's settings"),
     (f"Portfolio: {{Strategy: Exposure, MarketManagement: D1}}\nMandates:\n  A: {ENTRY}", "Portfolio MarketManagement: Refused · Expected names with their values"),
-    (f"Limits: {{Position: 3}}\nMandates:\n  A: {ENTRY}", "Limit Position: Refused"),
+    (f"Limits: {{Position: 3}}\nMandates:\n  A: {ENTRY}", "Limits · Limit Position: Refused"),
+    (f"Limits: {{DailyLoss: .nan}}\nMandates:\n  A: {ENTRY}", "Limits · Limit DailyLoss: Refused · nan is not a percentage above 0 and up to 100"),
     ("Mandates: {A: [", "It cannot be read")])
 def test_a_file_that_says_something_it_cannot_mean_is_refused_by_name(tmp_path, text, refusal):
     """What a file misspells, repeats or leaves out is refused with its name, never skipped.
@@ -137,6 +138,21 @@ def test_mandates_that_ask_for_different_portfolios_need_the_file_to_name_one(tm
     asked = [Parameter({"PortfolioManagement": {"Portfolio": ["Exposure"], "MaxPositions": [most], "PositionMode": [mode]}}, tmp_path / "None.yml") for most, mode in ((2, "Native"), (2, "Hedging"), (3, "Native"))]
     assert plan.portfolio(asked[:2]) is asked[0].PortfolioManagement
     with pytest.raises(ValueError, match="Fast EURUSD and Slow EURUSD ask for different portfolios"): plan.portfolio(asked)
+
+def test_mandates_that_would_trade_the_same_are_refused_once_their_parameters_are_known(tmp_path):
+    """Two mandates of one strategy, product, timeframe, parameters and limits are the same, also when one of them writes a default out or a value alone; one difference is enough to tell them apart."""
+    entry = lambda name, *more: f"  {name}: {{{' · '.join(('Strategy: Test, Products: [EURUSD], Timeframe: H1', *more)).replace(' · ', ', ')}}}"
+    risk = lambda value: Parameter({"MoneyManagement": {"RiskPercentage": value}}, tmp_path / "None.yml")
+    plan = PlanAPI(_written_(tmp_path, "\n".join(("Mandates:", entry("A"), entry("B", "MoneyManagement: {RiskPercentage: 0.5}")))))
+    plan.compare([risk([0.5]), risk([1.0])])
+    with pytest.raises(ValueError, match="A EURUSD and B EURUSD are the same"): plan.compare([risk([0.5]), risk(0.5)])
+    PlanAPI(_written_(tmp_path, "\n".join(("Mandates:", entry("A"), entry("B", "Limits: {Positions: 2}"))))).compare([risk([0.5]), risk([0.5])])
+
+def test_the_command_refuses_mandates_that_trade_the_same(tmp_path):
+    """A run made from a file in which a mandate restates the default of another one stops before it loads anything."""
+    default = TestStrategyAPI.defaults("Backtesting")["MoneyManagement"]["RiskPercentage"]
+    file = _written_(tmp_path, f"Mandates:\n  A: {{Strategy: Test, Products: [EURUSD], Timeframe: D1}}\n  B: {{Strategy: Test, Products: [EURUSD], Timeframe: D1, MoneyManagement: {{RiskPercentage: {default}}}}}")
+    with pytest.raises(ValueError, match="A EURUSD and B EURUSD are the same"): _run_(tmp_path / "Run", "--portfolio", str(file))
 
 def test_a_file_of_parameters_does_not_stand_for_every_mandate(tmp_path):
     """The parameters of a run made from a file come from a folder with one file for each mandate."""

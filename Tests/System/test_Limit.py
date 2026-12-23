@@ -513,6 +513,16 @@ def test_a_limit_the_file_misspells_is_refused_by_name():
     """A key that is no limit stops the run, since a limit silently left out would be a limit not respected."""
     with pytest.raises(ValueError, match="MaxPositions"): LimitAPI.collect(None, Parameter({"MaxPositions": [1]}, "Limit.yml"))
 
+@pytest.mark.parametrize("key, value", [("Volume", -5), ("Volume", "many"), ("Volume", True), ("Positions", -1), ("Positions", 0.9), ("Requests", float("nan")), ("Margin", float("inf")), ("StartBalance", -1.0),
+                                        ("DailyLoss", float("nan")), ("DailyLoss", -2.0), ("DailyLoss", 0.0), ("TotalLoss", 250), ("TotalLoss", ["much", "Close"]), ("Zone", "Europe/Atlantis")])
+def test_a_limit_that_could_not_be_kept_is_refused_by_name(key, value):
+    """A number no limit can be, a share of a position, a loss beyond the whole balance and an unknown time zone stop the run instead of leaving it without that limit."""
+    with pytest.raises(ValueError, match=f"Limit {key}: Refused"): LimitAPI.collect(None, Parameter({key: value}, "Limit.yml"))
+
+def test_a_limit_of_nothing_is_a_limit():
+    """Zero positions let nothing open, and a loss of the whole balance is the widest one there is."""
+    assert LimitAPI.collect(None, Parameter({"Positions": 0, "TotalLoss": 100}, "Limit.yml")) == {"Positions": 0, "TotalLoss": 100.0}
+
 def test_securities_that_give_different_limits_are_refused(market):
     """The limits hold for the account, so the files of a run's securities must agree on them."""
     files = [Parameter({"SignalManagement": {"Script": []}, "PortfolioManagement": {"PositionMode": ["Native"]}, "LimitManagement": {"Positions": [each]}}, "Limit.yml") for each in (1, 2)]

@@ -10,7 +10,6 @@ from Library.Market.Price import Direction
 from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI, UpdateID
 from Library.Strategy.Catalog import CatalogAPI
-from Library.Strategy.Markets import MarketsAPI
 from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -235,13 +234,13 @@ def test_a_rotation_holds_the_strongest_long_and_the_weakest_short_and_drops_the
     update.Markets["EURUSD"].Bar.Timestamp.DateTime = datetime(2024, 1, 2, 5)
     assert daily.review(update) == []
 
-@pytest.mark.parametrize("timeframe, refused", [("H1", False), ("T100", True), ("R10", True)])
-def test_a_rotation_refuses_bars_that_last_no_fixed_time(timeframe, refused):
-    """`Rotation` counts its period by the time of its bars, so it is refused on tick and Renko bars when the run starts."""
+@pytest.mark.parametrize("timeframes, refusal", [(("H1", "H1"), None), (("T100",), "T100"), (("H1", "R10"), "H1 · R10"), (("H4", "M30", "H4"), "H4 · M30")])
+def test_a_rotation_refuses_mandates_that_share_no_bar_of_fixed_time(timeframes, refusal):
+    """`Rotation` counts its period by the time of the bar all its mandates close together, so tick and Renko bars and mandates of several timeframes are refused when the run starts."""
     rotation = RotationAPI(Parameter({"Portfolio": ["Rotation"]}, "test.yml"))
-    rotation.Markets = {market.Name: market for market in MarketsAPI.declare(None, timeframe)}
-    if refused:
-        with pytest.raises(ValueError, match=f"Portfolio Rotation: Refused · .*{timeframe}"): rotation.portfolio_management()
+    rotation.Mandates = [SimpleNamespace(Timeframes={"Main": TimeframeAPI(UID=timeframe), "Filter": TimeframeAPI(UID="D1")}) for timeframe in timeframes]
+    if refusal:
+        with pytest.raises(ValueError, match=f"Portfolio Rotation: Refused · .* {refusal}$"): rotation.portfolio_management()
     else: assert rotation.portfolio_management() is not None
 
 def test_a_rotation_passes_the_mandates_protective_actions_unless_it_closes_their_position():

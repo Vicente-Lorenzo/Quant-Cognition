@@ -56,11 +56,9 @@ class PlanAPI:
         if not self.Mandates: raise self._refusal_("It has no mandates")
         known = {}
         for entry in self.Mandates:
-            traded = (entry.Strategy.key(), entry.Product, entry.Timeframe, repr(entry.Changes), repr(entry.Limits))
-            if traded in known: raise self._refusal_(f"{known[traded]} and {entry.Name} are the same")
             # Each mandate has a folder of its own, and some systems do not tell capitals apart in a folder's name
             if entry.Name.casefold() in known: raise self._refusal_(f"{known[entry.Name.casefold()]} and {entry.Name} would share a folder")
-            known[traded] = known[entry.Name.casefold()] = entry.Name
+            known[entry.Name.casefold()] = entry.Name
 
     def _refusal_(self, reason: str) -> ValueError:
         """Builds the error that names the file and what is wrong in it."""
@@ -101,7 +99,10 @@ class PlanAPI:
         Returns:
             The limits as `LimitAPI` takes them.
         """
-        return LimitAPI.collect(section=Parameter(self._mapping_(place, section), self.Path)) if section else {}
+        if not section: return {}
+        section = Parameter(self._mapping_(place, section), self.Path)
+        try: return LimitAPI.collect(section=section)
+        except ValueError as error: raise self._refusal_(f"{place} · {error}") from error
 
     def _review_(self, section: Union[dict, None]) -> Union[Parameter, None]:
         """
@@ -151,6 +152,34 @@ class PlanAPI:
         named = next((product for product in products if re.search(r'[<>:"/\\|?*]', f"{name} {product}")), None)
         if named: raise self._refusal_(f"{place} · {name} {named} cannot name a folder")
         return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes, limits) for product in products]
+
+    @classmethod
+    def _plain_(cls, value: Any) -> Any:
+        """
+        Writes parameters one way, since a value alone and a list of it mean the same.
+
+        Args:
+            value: The parameters, or a value of theirs.
+        """
+        if isinstance(value, dict): return {key: cls._plain_(each) for key, each in value.items()}
+        return value[0] if isinstance(value, list) and len(value) == 1 else value
+
+    def compare(self, parameters: list[Parameter]) -> None:
+        """
+        Refuses two mandates that would trade the same.
+
+        Args:
+            parameters: The resolved parameters of every mandate, in order, so that one that writes a default out is seen to equal another.
+
+        Raises:
+            ValueError: If two have the same strategy, product, timeframe, parameters and limits.
+        """
+        known = []
+        for entry, each in zip(self.Mandates, parameters):
+            traded = entry.Strategy, entry.Product, entry.Timeframe, entry.Limits, self._plain_(each.data)
+            twin = next((name for name, other in known if other == traded), None)
+            if twin is not None: raise self._refusal_(f"{twin} and {entry.Name} are the same")
+            known.append((entry.Name, traded))
 
     def portfolio(self, parameters: list[Parameter]) -> Union[Parameter, None]:
         """

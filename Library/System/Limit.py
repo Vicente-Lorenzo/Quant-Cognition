@@ -9,8 +9,8 @@ from argparse import ArgumentParser, Namespace
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Union
-from zoneinfo import ZoneInfo
+from typing import Any, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from Library.Book.Account import AccountType
 from Library.Utility.Math import EPSILON
@@ -129,8 +129,8 @@ class LimitAPI:
         """
         return amount / equity * 100.0 if equity > 0.0 else math.inf
 
-    @staticmethod
-    def _loss_(key: str, value: Union[float, list, tuple, None]) -> tuple[Union[float, None], bool]:
+    @classmethod
+    def _loss_(cls, key: str, value: Union[float, list, tuple, None]) -> tuple[Union[float, None], bool]:
         """Reads a loss limit.
 
         Args:
@@ -141,12 +141,42 @@ class LimitAPI:
             The percentage, and whether reaching it closes.
 
         Raises:
-            ValueError: If another word follows the percentage.
+            ValueError: If it is no percentage of a balance that can be lost, or another word follows it.
         """
         if value is None: return None, False
         percent, *action = value if isinstance(value, (list, tuple)) else (value,)
         if action not in ([], ["Stop"], ["Close"]): raise ValueError(f"Limit {key}: Refused · {' '.join(map(str, action))} is not one of Stop · Close")
+        if not 0.0 < cls._number_(percent) <= 100.0: raise ValueError(f"Limit {key}: Refused · {percent} is not a percentage above 0 and up to 100")
         return float(percent), action == ["Close"]
+
+    @staticmethod
+    def _number_(value: Any) -> float:
+        """Reads a number, NaN for anything that is none.
+
+        Args:
+            value: What was given.
+        """
+        try: return math.nan if isinstance(value, bool) else float(value)
+        except (TypeError, ValueError): return math.nan
+
+    @classmethod
+    def _read_(cls, key: str, kind: type, value: Any) -> Union[float, int, str]:
+        """Reads a setting that is not a loss limit.
+
+        Args:
+            key: Its key, for the refusal.
+            kind: Its type.
+            value: What was given for it.
+
+        Raises:
+            ValueError: If it is a time zone nobody knows, a negative or endless number, or a part of something counted whole.
+        """
+        if kind is str:
+            try: return ZoneInfo(str(value)).key
+            except (ValueError, OSError, ZoneInfoNotFoundError) as error: raise ValueError(f"Limit {key}: Refused · {value} is not a time zone") from error
+        number = cls._number_(value)
+        if not 0.0 <= number < math.inf or (kind is int and not number.is_integer()): raise ValueError(f"Limit {key}: Refused · {value} is not a {'whole ' if kind is int else ''}number of zero or more")
+        return kind(number)
 
     @staticmethod
     def _entries_() -> tuple:
@@ -186,7 +216,7 @@ class LimitAPI:
             The limits given, keyed as the constructor reads them; a flag wins over the file.
 
         Raises:
-            ValueError: If the section holds a key that is no limit, which would otherwise be a limit not respected, or a loss limit asks for something it cannot do.
+            ValueError: If the section holds a key that is no limit or a value that limit cannot have, which would otherwise be a limit not respected.
         """
         entries, limits = cls._entries_(), {}
         given = dict(section.items()) if section else {}
@@ -200,7 +230,7 @@ class LimitAPI:
             if kind is list:
                 percent, closes = cls._loss_(key, value)
                 limits[key] = [percent, "Close"] if closes else percent
-            else: limits[key] = kind(value[0] if isinstance(value, (list, tuple)) else value)
+            else: limits[key] = cls._read_(key, kind, value[0] if isinstance(value, (list, tuple)) else value)
         return limits
 
     @classmethod

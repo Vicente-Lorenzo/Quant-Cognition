@@ -77,6 +77,7 @@ class SystemCommandAPI(CommandAPI):
                 )
             case SystemType.Backtesting:
                 params: Parameter = resolve("Backtesting", args.parameters)
+                if plan: plan.compare(params if isinstance(params, list) else [params])
                 return BacktestingAPI(
                     strategy=strategy,
                     security=security,
