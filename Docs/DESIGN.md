@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 11 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 11 are done, and step 12 was measured and waits for a decision (section 9); each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
@@ -45,28 +45,39 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 - **cTrader's own cap:** a demo account that passes 500 new orders, 100 changes or 100 cancellations in a minute stops trading for a minute, closes included, so `Requests` keeps room for exits.
 
-## 9. Later steps, designed now
+## 9. Crossing: measured, not built
 
 | Step | Design |
 |---|---|
 | Crossing inside the portfolio | `Crossing: On`: opposite orders of two mandates on one product, or an order against another mandate's position, send only the difference to the broker. Each mandate is filled at the price it would have had alone; the spread saved goes to a `Crossing` line, so everything still adds up. Mandates then hold shares of one broker position, which also lets two mandates share a product on a netted account. **Risk:** live, the stop of a crossed share is watched by the program, so it cannot fire while the program is down |
 
+**Measured 2026-12-23, with accurate costs:**
+
+| Run | Dealt | Opposite at the same instant | Saved |
+|---|---|---|---|
+| Golden month, two mandates on EURUSD | 9.8 M | 0.06 M | 5.84 of 648 EUR |
+| 2023, three mandates on EURUSD (`Trend` H1, `Test` M30, `Context` M15) | 1,156 M | 7.1 M | 868 of 75,640, and 565 of swap: 1.9 % |
+
+- **Recommended: drop it.** It saves little, because mandates seldom trade against each other in the same instant. A buy pays the ask whether it opens or closes, so an order against a position that is already open saves swap and margin, never spread.
+- **The price is high:** the stop of a crossed share is no longer at the broker, and the books, the recovery and the reports would all have to split one broker position into shares. That is costly to undo, so it was not built.
+- **Two mandates on one product of a netted account** need the same shares, so they stay refused. A hedged account does it today.
+
 ## 10. Order of work
 
 Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
 
-- **Step 12 is built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
+- **Built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
 
 | Step | What | Proof |
 |---|---|---|
-| 12 | Crossing inside the portfolio, then netted accounts | Each mandate's result equals its run without crossing; the `Crossing` line equals the spread saved |
+| 12, if wanted | Crossing inside the portfolio, then netted accounts | Each mandate's result equals its run without crossing; the `Crossing` line equals the spread saved |
 
 ## 11. Decided
 
 - **Two identical mandates are refused:** same strategy, same parameters once the ladder is resolved, same products and timeframes. The same strategy with any other parameter is another mandate (2026-12-21).
 - Each mandate sizes from the account's starting balance plus its own result, as today, times its weight (2026-12-21).
-- **Netted accounts** hold one position per product, so two mandates on one product are refused there until step 12 (2026-12-21).
+- **Netted accounts** hold one position per product, so two mandates on one product are refused there (2026-12-21; see section 9).
 - Every mandate has its own share of the soft limits, set by its weight; the portfolio favors by size, never by who gets in, and closes no position to make room (2026-12-22).
 - **An idle mandate's share stays unused.** Mandates seldom all trade at once, so a soft limit can be set higher to make up for it; the hard limits still hold.
 - **A limit that counts positions cannot be divided:** `MaxPositions` and the hard `Positions` stop the whole account, so set them high enough for every mandate, or the first to ask wins again when they fill.
@@ -127,7 +138,13 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **An unknown name in `--suspended`** is a warning, told once: a mandate that has left stays named there until a person takes it out.
 - **A mandate joins or leaves by a restart of some seconds, for any product,** and not inside the running engine: a restart already restores everything exactly, so one way is enough. Given up: those seconds, in which only the stops at the broker watch.
 - **A mandate leaves only when a person suspended it before and it holds nothing.** The change waits and says why; the program closes nothing by itself.
-- **A mandate that changed product, or strategy under the same name, halts the restart** and is never matched by guess. A renamed one is one that leaves and one that joins.
+- **A deployment runs its own copy of the file and of the parameters,** the last ones it took. A start goes on with them and takes a change about a minute later, or at once when they are refused; any other argument that changed waits for a restart of the task.
+- **What passed once is not judged again** until its files, its arguments or its commit change, so a live deployment restarts also after its demo went on to something else, and after its backtest was cleaned up.
+- **A change the engine itself refuses at its start halts the deployment,** for one a new product with too few days for the limit on the value at risk. Correct the file, delete the folder `Taken` and start it again.
+- **Only a finished backtest counts as one,** on the same type of account, and it tells whether the change fits what is saved. Those run before 2026-12-23 do not count.
+- **A mandate that changed product, or strategy under the same name, never fits what is saved** and is not matched by guess: the change waits. A renamed one is one that leaves and one that joins; another portfolio class needs a task of its own.
+- **The 14 days on demo begin again when a mandate joins or leaves or any parameter changes,** and not when a weight does. The replay starts every mandate fresh, so one that went on from before the change may not match it.
+- **A mandate that joins counts its own losses from its own start,** and not from the day the deployment began.
 - **Who joined or left is in the log and in a message,** and not in the record of decisions, which begins with the process.
 - **After a downtime, closes, price targets and what the broker did are replayed; bars' opens and plain ticks are not.** Missed bars of a product that is only read carry no conversion rates, and the other rates are the last live ones.
 - **Nobody watches the loss limits while a live run is down.** The stops at the broker still hold.

@@ -14,7 +14,7 @@ Phases run in the order of this table, agreed 2026-12-17; their numbers only nam
 
 | Order | Phase | Scope | Waits for |
 |---|---|---|---|
-| now | **Design** | Strategies, mandates and the portfolio — steps 8 to 12 of `DESIGN.md` (section 10): risk measures and news, then weights. The demo's restart on the new live engine waits for the user | — |
+| now | **Design** | Strategies, mandates and the portfolio — built, but for step 12 of `DESIGN.md` (crossing, section 9), which waits for the user's decision, as do the choices of its section 12 | — |
 | 1 | **1** | Live trading — built 2026-10-21; what remains: notifications live (1.1) and the internet drop (1.3); other brokers alongside (1.7) | 1.1 and 1.3 need the user |
 | 2 | **2** | Backtesting engine, round two — accuracy against live demo fills (2.1), the comparison with other engines (2.2), what is left of slippage and latency (2.3) | — |
 | 3 | **10** | Free-threaded Python — the investigation only, as its verdict shapes Phases 3 and 4 | — |
