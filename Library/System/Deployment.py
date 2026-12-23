@@ -1,5 +1,8 @@
 """A deployment's settings: `DeploymentAPI` parses the arguments of a task into them, and `Transport` names how the live run talks to the platform."""
+import subprocess
+import sys
 from argparse import ArgumentParser, Namespace
+from datetime import datetime
 from pathlib import Path
 from typing import Union
 
@@ -9,10 +12,12 @@ from Library.Strategy.Ladder import LadderAPI
 from Library.Strategy.Markets import MarketsAPI
 from Library.System.Limit import LimitAPI
 from Library.System.Plan import PlanAPI
+from Library.System.System import SystemAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Enumeration import EnumerationAPI
 from Library.Utility.IO import read_yaml
-from Library.Utility.Runtime import split_arguments
+from Library.Utility.Path import inspect_application, inspect_persistent, traceback_root
+from Library.Utility.Runtime import split_arguments, windowless
 from Library.Utility.Typing import MISSING, Missing
 
 class Transport(EnumerationAPI):
@@ -146,6 +151,58 @@ class DeploymentAPI:
             parameters = LadderAPI.merge(read_yaml(pinned / f"{name}.yml" if pinned.is_dir() else pinned), changes)
             found.append((ticker, MarketsAPI.finest(parameters.get("MarketManagement"), TimeframeAPI.normalize(timeframe), ticker)))
         return found
+
+    @staticmethod
+    def code(uid: str, commit: Union[str, None]) -> Path:
+        """Names the folder a deployment's code runs from: the repository, or the copy of its commit, which its first start makes.
+
+        Args:
+            uid: The task's UID.
+            commit: The commit it is pinned to, `None` for the repository as it is.
+
+        Raises:
+            LookupError: When the repository has no such commit.
+        """
+        if not commit: return traceback_root()
+        resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"], cwd=traceback_root(), capture_output=True, text=True, **windowless())
+        if resolved.returncode: raise LookupError(f"Deployment Lookup: Refused · No commit {commit}")
+        return inspect_persistent("Deployments", uid, resolved.stdout.strip()[:12], inspect_application())
+
+    @classmethod
+    def replay(cls, settings: Namespace, root: Path, account: dict, start: datetime, stop: datetime, folder: Path, *, description: str, timeout: float, trial: Union[str, Missing] = MISSING) -> Path:
+        """Repeats a deployment, or one of its mandates on trial, offline over the stored ticks and on the terms of an account.
+
+        Args:
+            settings: The deployment's settings.
+            root: The folder of the code to run.
+            account: The account's record.
+            start: The start of the span.
+            stop: The end of the span.
+            folder: The run's folder.
+            description: What the run is for.
+            timeout: Seconds the run may take.
+            trial: A mandate on trial to run alone; its limits are its own and not the deployment's.
+
+        Returns:
+            The folder of its exports.
+
+        Raises:
+            RuntimeError: When the run fails.
+        """
+        terms = {"provider": account["Provider"], "account-asset": account["Asset"], "account-balance": account["Balance"], "account-type": account["AccountType"], "account-leverage": account["Leverage"],
+                 "account-digits": account["AssetDigits"], "account-margin-mode": account["MarginMode"], "account-stop-out-level": account["MarginStopLevel"]}
+        pinned = Path(settings.parameters).resolve()
+        if settings.portfolio is not None: traded = ["--portfolio", str(Path(settings.portfolio).resolve())]
+        else: traded = ["--strategy", settings.strategy, "--ticker", ",".join(cls.tickers(settings)), "--chart", cls.chart(settings)[0], "--timeframe", cls.chart(settings)[1]]
+        # The backtest that pinned the parameters of the others left out a mandate on trial, which then takes its strategy's own
+        if trial is MISSING or (pinned / f"{trial}.yml").is_file(): traded += ["--parameters", str(pinned)]
+        command = [sys.executable, "-m", "Library.System.Main", "Backtesting", *traded, "--start", str(start), "--stop", str(stop), "--export", "--run", str(folder), "--description", description, "--console", "Error"]
+        for name, value in terms.items():
+            if value is not None: command += [f"--{name}", str(value)]
+        command += LimitAPI.flags(settings) if trial is MISSING else ["--trial", trial]
+        process = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **windowless())
+        if process.returncode: raise RuntimeError(f"{description} Replay: Failed · {(process.stdout + process.stderr).strip()[-400:]}")
+        return folder / SystemAPI.OUTPUT / "Export"
 
     @classmethod
     def load(cls, db, uid: str) -> tuple[dict, Namespace]:

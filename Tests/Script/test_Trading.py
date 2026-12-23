@@ -12,6 +12,7 @@ from Library.Database.Dataframe import pl
 from Library.Scheduler.Run import RunStatus
 from Library.System.Deployment import DeploymentAPI
 from Library.Utility.Path import inspect_application, traceback_root
+import Library.System.Deployment as Settings
 import Script.Trading.Deployment as Deployment
 import Script.Trading.Kill as Kill
 from Script.Trading.Deployment import DeploymentServiceAPI
@@ -124,9 +125,10 @@ def test_the_runner_hands_the_connector_the_file_of_several_strategies(tmp_path)
     parameters = service._parameters_(traceback_root())
     assert Path(parameters["Portfolio"]) == tmp_path / "Portfolio.yml" and Path(parameters["Parameters"]) == tmp_path / "Parameters" and not {"Strategy", "SymbolText"} & set(parameters)
 
-@pytest.mark.parametrize("change, tested", [({}, True), ({"text": FLOOR.replace("M30", "H1")}, False), ({"risk": 2.0}, False)])
+@pytest.mark.parametrize("change, tested", [({}, True), ({"text": FLOOR.replace("M30", "H1")}, False), ({"risk": 2.0}, False),
+                                            ({"text": FLOOR + "  Late: {Strategy: Trend, Products: [GBPUSD], Timeframe: H1, Trial: 2023-01-04}\n"}, True)])
 def test_a_file_of_several_strategies_counts_as_tested_when_a_backtest_ran_the_same(monkeypatch, tmp_path, change, tested):
-    """A backtest of the same file with the same parameters of every mandate lets it run; another timeframe in the file, or other parameters of one mandate, does not."""
+    """A backtest of the same file with the same parameters of every mandate lets it run, whatever mandates are on trial; another timeframe in the file, or other parameters of one mandate, does not."""
     monkeypatch.setattr(Deployment, "inspect_temporary", lambda *folders: tmp_path / "Runs")
     monkeypatch.setattr(Deployment, "inspect_persistent", lambda *folders: tmp_path / "None")
     _floor_(tmp_path / "Runs" / "One" / "Input", **change)
@@ -242,8 +244,8 @@ def repository(tmp_path, monkeypatch):
         """Writes the cBot of a copy."""
         (code / "Sources" / "Robots").mkdir(parents=True)
         (code / "Sources" / "Robots" / "Connector.algo").write_text((code / "Code.txt").read_text(encoding="utf-8"), encoding="utf-8")
-    monkeypatch.setattr(Deployment, "traceback_root", lambda: folder)
-    monkeypatch.setattr(Deployment, "inspect_persistent", lambda *folders: (tmp_path / "Data").joinpath(*folders))
+    for module in (Deployment, Settings): monkeypatch.setattr(module, "traceback_root", lambda: folder)
+    monkeypatch.setattr(Settings, "inspect_persistent", lambda *folders: (tmp_path / "Data").joinpath(*folders))
     monkeypatch.setattr(DeploymentServiceAPI, "_build_", staticmethod(build))
     return SimpleNamespace(Folder=folder, Commits=commits)
 

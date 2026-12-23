@@ -145,9 +145,11 @@ WORKFLOWS = [
         "edges": []
     },
     {
-        "uid": "Trading", "name": "Trading Services", "schedule": None, "kind": Kind.Service, "tolerates": True,
-        "description": "Live trading — one service task per deployment, each running Script/Trading/Deployment.py with the deployment's settings as its arguments",
-        "tasks": [],
+        "uid": "Trading", "name": "Trading Services", "schedule": "0 7 * * *", "kind": Kind.Scheduled, "tolerates": True,
+        "description": "Live trading — one service task per deployment, each running Script/Trading/Deployment.py with the deployment's settings as its arguments, and the daily run of their mandates on trial",
+        "tasks": [
+            {"uid": "Trading.Trial", "name": "Trial Replay", "path": "Script/Trading/Trial.py", "kind": Kind.Scheduled, "description": "Runs every mandate on trial of the deployments offline, from its first day to now, and tells Operations what it would have made"}
+        ],
         "edges": []
     }
 ]

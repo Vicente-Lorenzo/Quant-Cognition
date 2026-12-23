@@ -3,8 +3,6 @@
 Main class: `RehearsalAPI`. A deployment that ran on a demo account is replayed offline with the parameters and the code about to go live, and every position it
 opened must be one the replay opens too. A parameter or a line of code that changed since the demo shows up as a position the replay does not open.
 """
-import subprocess
-import sys
 import uuid
 from argparse import Namespace
 from datetime import datetime
@@ -19,7 +17,6 @@ from Library.Database.Dataframe import pl
 from Library.Market.Tape import TapeAPI
 from Library.Scheduler.Manager import ManagerAPI
 from Library.System.Deployment import DeploymentAPI
-from Library.System.Limit import LimitAPI
 from Library.System.Plan import PlanAPI
 from Library.System.System import SystemAPI
 from Library.Universe.Security import SecurityAPI
@@ -130,18 +127,8 @@ class RehearsalAPI:
         Raises:
             RuntimeError: When the replay fails.
         """
-        folder, (chart, timeframe) = inspect_temporary(SystemAPI.RUNS, uuid.uuid4().hex), DeploymentAPI.chart(settings)
-        terms = {"provider": account["Provider"], "account-asset": account["Asset"], "account-balance": account["Balance"], "account-type": account["AccountType"], "account-leverage": account["Leverage"],
-                 "account-digits": account["AssetDigits"], "account-margin-mode": account["MarginMode"], "account-stop-out-level": account["MarginStopLevel"]}
-        if settings.portfolio is not None: traded = ["--portfolio", str(Path(settings.portfolio).resolve())]
-        else: traded = ["--strategy", settings.strategy, "--ticker", ",".join(DeploymentAPI.tickers(settings)), "--chart", chart, "--timeframe", timeframe]
-        command = [sys.executable, "-m", "Library.System.Main", "Backtesting", *traded, "--start", str(start), "--stop", str(stop), "--parameters", str(Path(settings.parameters).resolve()), "--export", "--run", str(folder), "--description", "Rehearsal", "--console", "Error"]
-        for name, value in terms.items():
-            if value is not None: command += [f"--{name}", str(value)]
-        command += LimitAPI.flags(settings)
-        process = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=self._timeout_)
-        if process.returncode: raise RuntimeError(f"Rehearsal Replay: Failed · {(process.stdout + process.stderr).strip()[-400:]}")
-        files = [path for path in (folder / SystemAPI.OUTPUT / "Export" / f"{name}.csv" for name in ("Trades", "Positions")) if path.is_file()]
+        folder = DeploymentAPI.replay(settings, root, account, start, stop, inspect_temporary(SystemAPI.RUNS, uuid.uuid4().hex), description="Rehearsal", timeout=self._timeout_)
+        files = [path for path in (folder / f"{name}.csv" for name in ("Trades", "Positions")) if path.is_file()]
         rows = {}
         for path in files:
             for row in pl.read_csv(path, try_parse_dates=True).to_dicts(): rows.setdefault((row["Security"], row.get("Position", row["UID"])), row)

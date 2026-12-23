@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import Library.System.Deployment as Deployment
 import Library.System.Rehearsal as Rehearsal
 from Library.Book.Account import AccountAPI
 from Library.Book.Position import PositionAPI
@@ -106,7 +107,7 @@ def test_the_replay_starts_where_the_deployment_did(monkeypatch, floor):
 
 def test_the_replay_of_a_file_takes_the_file(monkeypatch, tmp_path, floor):
     """The replay is given the file and the folder of parameters the deployment is, with the deployment's own limits beside them."""
-    monkeypatch.setattr(Rehearsal.subprocess, "run", lambda command, **kwargs: calls.append(command) or subprocess.CompletedProcess(command, 0, "", ""))
+    monkeypatch.setattr(Deployment.subprocess, "run", lambda command, **kwargs: calls.append(command) or subprocess.CompletedProcess(command, 0, "", ""))
     monkeypatch.setattr(Rehearsal, "inspect_temporary", lambda *parts: tmp_path.joinpath(*parts))
     calls = []
     assert RehearsalAPI(database="Tests")._twin_(DeploymentAPI.parse(f"{floor} --max-positions 3"), tmp_path, dict.fromkeys(("Provider", "Asset", "Balance", "AccountType", "Leverage", "AssetDigits", "MarginMode", "MarginStopLevel")), LAUNCHED, LAUNCHED) == []
@@ -135,7 +136,7 @@ def test_the_replay_runs_the_code_about_to_go_live_on_the_demo_accounts_terms(mo
         (export / "Trades.csv").write_text("Security,UID,Position,Direction,EntryTimestamp\nEURUSD,-2,-1,Buy,2026-12-01T03:01:00.5\nEURUSD,-3,-1,Buy,2026-12-01T03:01:00.5\nGBPUSD,-2,-1,Sell,2026-12-01T03:02:00.5\n", encoding="utf-8")
         (export / "Positions.csv").write_text("Security,UID,Direction,EntryTimestamp\nEURUSD,-1,Buy,2026-12-01T03:01:00.5\nEURUSD,-4,Sell,2026-12-01T03:03:00.5\n", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")
-    monkeypatch.setattr(Rehearsal.subprocess, "run", execute)
+    monkeypatch.setattr(Deployment.subprocess, "run", execute)
     monkeypatch.setattr(Rehearsal, "inspect_temporary", lambda *parts: tmp_path.joinpath(*parts))
     account = {"Provider": "Broker", "Asset": "EUR", "Balance": 5000.0, "AccountType": "Hedged", "Leverage": 100, "AssetDigits": 2, "MarginMode": "Max", "MarginStopLevel": None}
     judge, settings = RehearsalAPI(database="Tests"), DeploymentAPI.parse(ARGUMENTS)
@@ -144,5 +145,5 @@ def test_the_replay_runs_the_code_about_to_go_live_on_the_demo_accounts_terms(mo
     command, folder = calls[0]
     assert folder == tmp_path and [command[command.index(name) + 1] for name in ("--ticker", "--chart", "--account-balance", "--provider")] == ["EURUSD,GBPUSD", "GBPUSD", "5000.0", "Broker"]
     assert "--account-stop-out-level" not in command
-    monkeypatch.setattr(Rehearsal.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "No tape"))
+    monkeypatch.setattr(Deployment.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "No tape"))
     with pytest.raises(RuntimeError, match="No tape"): judge._twin_(settings, tmp_path, account, LAUNCHED, LAUNCHED + timedelta(days=1))

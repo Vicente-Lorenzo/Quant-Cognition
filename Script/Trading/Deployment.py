@@ -26,7 +26,7 @@ from Library.System.Plan import PlanAPI
 from Library.System.Rehearsal import RehearsalAPI
 from Library.System.System import SystemAPI
 from Library.Utility.IO import copy, read_json, read_yaml
-from Library.Utility.Path import inspect_application, inspect_persistent, inspect_temporary, traceback_root
+from Library.Utility.Path import inspect_persistent, inspect_temporary, traceback_root
 from Library.Utility.Runtime import windowless
 from Library.Utility.Typing import MISSING, Missing
 from Script.Data.Service import DataServiceAPI
@@ -64,15 +64,17 @@ class DeploymentServiceAPI(DataServiceAPI):
 
     @staticmethod
     def digest(path: Path) -> str:
-        """Fingerprints a parameters file by content, independent of its formatting.
+        """Fingerprints a parameters file, or a file of mandates, by content, independent of its formatting.
 
         Args:
             path: The YAML file.
 
         Returns:
-            The SHA-256 of its parsed content.
+            The SHA-256 of its parsed content; the mandates on trial do not count.
         """
-        return hashlib.sha256(json.dumps(read_yaml(path), default=str, separators=(",", ":")).encode("utf-8")).hexdigest()
+        content = read_yaml(path)
+        if "Mandates" in content: content = PlanAPI.traded(content)
+        return hashlib.sha256(json.dumps(content, default=str, separators=(",", ":")).encode("utf-8")).hexdigest()
 
     def _identify_(self) -> dict:
         """Finds the Scheduler task this process runs as.
@@ -121,13 +123,10 @@ class DeploymentServiceAPI(DataServiceAPI):
         Raises:
             LookupError: When the repository has no such commit.
         """
-        if not self._settings_.commit: return traceback_root()
-        resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{self._settings_.commit}^{{commit}}"], cwd=traceback_root(), capture_output=True, text=True, **windowless())
-        if resolved.returncode: raise LookupError(f"Deployment Lookup: Refused · No commit {self._settings_.commit}")
-        commit = resolved.stdout.strip()
-        code = inspect_persistent("Deployments", self._uid_, commit[:12], inspect_application())
+        code = DeploymentAPI.code(self._uid_, self._settings_.commit)
+        if not self._settings_.commit: return code
         # The worktree is created once and reused by later runs of the deployment
-        if not (code / ".git").exists(): subprocess.run(["git", "worktree", "add", "--detach", str(code), commit], cwd=traceback_root(), check=True, capture_output=True, **windowless())
+        if not (code / ".git").exists(): subprocess.run(["git", "worktree", "add", "--detach", str(code), self._settings_.commit], cwd=traceback_root(), check=True, capture_output=True, **windowless())
         if not (code / "Sources" / "Robots" / "Connector.algo").is_file(): self._build_(code)
         return code
 
