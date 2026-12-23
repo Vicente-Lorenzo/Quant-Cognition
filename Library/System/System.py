@@ -2418,10 +2418,6 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return self.portfolio.Book.Equity if mandate is None else mandate.Book.Balance + mandate.Book.UnrealizedPnL
 
-    def _even_(self) -> bool:
-        """Tells whether the prices behind that equity are all of one moment, without which a loss limit is not judged."""
-        return True
-
     def _blocked_(self) -> Union[str, None]:
         """Tells why every action that raises exposure is refused at this moment; `None` when nothing holds them back."""
         return None
@@ -2454,7 +2450,7 @@ class SystemAPI(ServiceAPI, ABC):
         """
         limit, balance = (self._limit_, self.account.Balance) if mandate is None else (mandate.Limit, mandate.Book.Balance)
         limit.track(balance, now)
-        reached = limit.breach(equity) if self._even_() else None
+        reached = limit.breach(equity)
         if reached is not None: self._halting_ = True
         if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({f'{mandate.Name} · ' if mandate is not None else ''}{reached} · Equity {equity:.2f})")
         return limit.Closing

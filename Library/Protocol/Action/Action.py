@@ -174,10 +174,19 @@ class _EmptyActionAPI_(ActionAPI):
         return self._binary_.pack(self.ActionID.value)
 
 @dataclass(slots=True)
-class CompleteActionAPI(_EmptyActionAPI_):
-    """Action that ends a run that finished normally."""
+class CompleteActionAPI(ActionAPI):
+    """Action that ends the answer to a batch of updates.
+
+    Attributes:
+        Again: Whether the Connector must call once more, after telling everything the answer causes.
+    """
 
     ActionID: ClassVar[ActionID] = ActionID.Complete
+    Again: bool = False
+
+    def serialize(self) -> bytes:
+        """Packs the action number, followed by a byte when one more call is asked for."""
+        return bytes((self.ActionID.value, 1)) if self.Again else bytes((self.ActionID.value,))
 
 @dataclass(slots=True)
 class ShutdownActionAPI(_EmptyActionAPI_):
@@ -235,20 +244,19 @@ class InitActionAPI(ActionAPI):
     Attributes:
         ProcessID: The Python process id.
         Label: The run's label.
-        Markets: The first timeframe of each market, joined by `|`.
-        Tickers: The run's tickers, joined by `|`.
+        Mandates: A line for each mandate, its parts joined by `|`: its name when that is not its product's, the product, then a product and a timeframe for each market.
+            The portfolio's own markets are a last line without a name and a product.
     """
 
     ActionID: ClassVar[ActionID] = ActionID.Init
-    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's', 's', 's')
+    _binary_: ClassVar[BinaryAPI] = BinaryAPI('B', 'i', 's', 's')
     ProcessID: int
     Label: str
-    Markets: str = ""
-    Tickers: str = ""
+    Mandates: str
 
     def serialize(self) -> bytes:
-        """Packs the action number, process id, label, markets and tickers."""
-        return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label, self.Markets, self.Tickers)
+        """Packs the action number, process id, label and mandates."""
+        return self._binary_.pack(self.ActionID.value, self.ProcessID, self.Label, self.Mandates)
 
 @dataclass(slots=True)
 class ExecutionActionAPI(_EmptyActionAPI_):

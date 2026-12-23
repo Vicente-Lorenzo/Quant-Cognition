@@ -58,9 +58,9 @@ class ReconcileAPI:
 
     @staticmethod
     def _reference_(comment: Union[str, None]) -> Union[str, None]:
-        """Extracts the order reference, the last part of a `|`-separated comment."""
-        if not comment: return None
-        return comment.split("|")[-1]
+        """Extracts the order reference from a comment: all of it, or the second part of `type|reference` and `type|reference|mandate`."""
+        parts = (comment or "").split("|")
+        return parts[min(len(parts) - 1, 1)] or None
 
     def _sent_(self, row: dict) -> bool:
         """Tells whether a broker's row comes from an action of the outbox, which makes it later than the snapshot whatever the two clocks say."""

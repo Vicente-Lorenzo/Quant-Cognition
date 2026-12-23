@@ -128,11 +128,9 @@ def test_close_action_minimal_payload():
     assert len(data) == 5
 
 def test_complete_action_no_fields():
-    """A complete action is its action number alone."""
-    a = CompleteActionAPI()
-    data = a.serialize()
-    assert len(data) == 1
-    assert data[0] == ActionID.Complete.value
+    """A complete action is its action number alone, and one more byte asks the Connector to call again."""
+    assert CompleteActionAPI().serialize() == bytes((ActionID.Complete.value,))
+    assert CompleteActionAPI(Again=True).serialize() == bytes((ActionID.Complete.value, 1))
 
 def test_target_action_with_none_clears_target():
     """A target action without a price sends NaN, which reads as no target."""
@@ -269,11 +267,10 @@ def test_codec_init_round_trip():
     _, pid = codec.unpack(data)
     assert pid == 1234
 
-def test_the_handshake_carries_the_run_label_the_markets_and_the_tickers():
-    """The init action carries the label, markets and tickers, and empty ones read as `None`."""
-    data = InitActionAPI(ProcessID=1234, Label="9f2c4e", Markets="M1|H1|D1", Tickers="EURUSD|US 500").serialize()
-    assert BinaryAPI('B', 'i', 's', 's', 's').unpack(data) == (ActionID.Init.value, 1234, "9f2c4e", "M1|H1|D1", "EURUSD|US 500")
-    assert BinaryAPI('B', 'i', 's', 's', 's').unpack(InitActionAPI(ProcessID=1, Label="x").serialize())[3:] == (None, None)
+def test_the_handshake_carries_the_run_label_and_the_mandates():
+    """The init action carries the label and the mandates, a line for each."""
+    data = InitActionAPI(ProcessID=1234, Label="9f2c4e", Mandates="|EURUSD|EURUSD M1\nFade|US 500|US 500 H1").serialize()
+    assert BinaryAPI('B', 'i', 's', 's').unpack(data) == (ActionID.Init.value, 1234, "9f2c4e", "|EURUSD|EURUSD M1\nFade|US 500|US 500 H1")
 
 def test_a_realtime_run_labels_its_orders_with_its_run_folder():
     """A run's label is its run folder's name, or its instance id without one."""

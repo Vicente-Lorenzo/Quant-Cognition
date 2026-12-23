@@ -278,12 +278,12 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._raising_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._raising_))
     engine._watch_, engine._follow_, engine._overrun_, engine._log_ = partial(RealtimeAPI._watch_, engine), partial(RealtimeAPI._follow_, engine), partial(RealtimeAPI._overrun_, engine), Mock()
-    engine._worth_, engine._even_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), lambda: True, partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
+    engine._worth_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
     engine._outlook_, engine._parts_ = partial(RealtimeAPI._outlook_, engine), partial(RealtimeAPI._parts_, engine)
     engine._standing_, engine._addition_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._addition_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
-    engine._decisions_ = None
+    engine._decisions_, engine._clock_ = None, None
     engine._warn_ = lambda action, reason: answered.append((action.ActionID.name, reason))
     return engine
 
@@ -349,17 +349,6 @@ def test_an_order_without_a_conversion_rate_is_refused_and_never_stops_the_run()
     engine.mandates[0].Security = SimpleNamespace(Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage: volume * rate / leverage))
     engine._spread_of_, engine._view_ = lambda mandate, quote: 0.0001, ViewAPI(engine.mandates, engine.portfolio.Book)
     assert RealtimeAPI._limited_(engine, [_open_()]) == [] and [name for name, _ in engine.Answered] == ["OpenBuyPosition"] and engine.Answered[0][1].startswith("Exposure EUR")
-
-def test_a_live_loss_limit_waits_for_the_bar_of_every_product_that_holds():
-    """Products whose bars close at the same moment are told one after the other, so the loss is judged once all that hold have closed it; one that let a whole bar pass is not waited for."""
-    engine = _engine_(False, books=(_book_({1: 1000.0}), _book_({2: 1000.0}), _book_()))
-    engine._closed_ = (None, None)
-    def closes(*hours: int) -> bool:
-        """Set the hour each product last closed a bar at, and ask."""
-        for mandate, hour in zip(engine.mandates, hours): mandate.Market = SimpleNamespace(Bar=SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime(2026, 10, 21, hour))))
-        return RealtimeAPI._even_(engine)
-    assert closes(1, 1, 1) and not closes(2, 1, 1) and closes(2, 2, 1)
-    assert not closes(3, 2, 1) and closes(4, 2, 1) and closes(4, 4, 1)
 
 def test_an_action_about_no_product_passes_in_a_run_of_several():
     """The run's own actions name no product, so no book is looked up for them."""

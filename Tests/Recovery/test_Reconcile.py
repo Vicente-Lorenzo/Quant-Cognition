@@ -1,6 +1,8 @@
 """Tests of ReconcileAPI: it turns what the broker did while the system was down into the events the strategy would have received."""
 from datetime import datetime
 
+import pytest
+
 from Library.Recovery.Reconcile import ReconcileAPI
 from Library.System.Realtime import RealtimeAPI
 
@@ -258,3 +260,13 @@ def test_a_snapshot_with_the_old_names_is_read():
     renamed = RealtimeAPI._renamed_({"Lanes": [1], "Guard": {"Balance": 5.0}, "Targets": {}})
     assert renamed == {"Mandates": [1], "Limits": {"Balance": 5.0}, "Targets": {}}
     assert RealtimeAPI._renamed_(renamed) == renamed
+
+@pytest.mark.parametrize("comment, reference", [(None, None), ("", None), ("a1b2", "a1b2"), ("Normal|a1b2", "a1b2"), ("Continuation|a1b2|Fade", "a1b2"), ("Normal||Fade", None)])
+def test_a_reference_is_read_whether_or_not_the_comment_names_its_mandate(comment, reference):
+    """An order's comment is its reference alone, a position's its type and reference, and either has the mandate's name after both when that is not its product's."""
+    assert ReconcileAPI._reference_(comment) == reference
+
+@pytest.mark.parametrize("comment, reference", [(None, None), ("", None), ("a1b2", "a1b2"), ("Normal|a1b2", "a1b2"), ("Continuation|a1b2|Fade", "a1b2"), ("Normal||Fade", None)])
+def test_a_reference_is_read_whether_or_not_the_comment_names_its_mandate(comment, reference):
+    """An order's comment is its reference alone, a position's its type and reference, and either has the mandate's name after both when that is not its product's."""
+    assert ReconcileAPI._reference_(comment) == reference

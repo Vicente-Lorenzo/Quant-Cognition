@@ -14,6 +14,7 @@ from Library.Strategy.Strategy import StrategyAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.System.System import SystemType
 from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.Typing import MISSING
 
 class _Stub_(StrategyAPI):
     """Strategy without risk or signal management."""
@@ -60,6 +61,20 @@ def _make_system_(system: SystemType = SystemType.Live, database: str = "Quant",
     system._db_ = MagicMock()
     return system
 
+def _complete_(moment: int = 1_706_745_600_000, *held: tuple) -> bytes:
+    """Build the update that ends a batch.
+
+    Args:
+        moment: The platform's time in epoch milliseconds.
+        *held: For each mandate that holds a position, its index, its open result, and the ask and bid of its product.
+
+    Returns:
+        The packed bytes.
+    """
+    from Library.Protocol.Update import UpdateID
+    records = b"".join(RealtimeAPI._binary_held_.pack(index, result, moment, ask, bid, 1.0, 1.0, 0.9, 0.9, 1.0) for index, result, ask, bid in held)
+    return bytes([UpdateID.Complete.value, 0]) + BinaryAPI.INT64.pack(moment) + records
+
 @pytest.fixture
 def realtime_system():
     """A live realtime system over mocked transport and database."""
@@ -69,7 +84,7 @@ def test_receive_update_id_reads_one_record(realtime_system):
     """`receive_update_id` reads one record, keeps it as the last update and returns its identity."""
     from Library.Protocol.Update import UpdateID
     record = bytes([UpdateID.Tick.value, 1, 2, 3])
-    realtime_system._receive_ = MagicMock(side_effect=[record, bytes([UpdateID.Complete.value])])
+    realtime_system._receive_ = MagicMock(side_effect=[record, _complete_()])
     assert realtime_system.receive_update_id() == UpdateID.Tick
     assert realtime_system._last_update_data_ == record
     assert realtime_system.receive_update_id() == UpdateID.Complete
@@ -395,17 +410,33 @@ def test_a_wire_bar_names_its_market_and_carries_that_markets_timeframe(realtime
     name, bar = realtime_system._receive_update_market_bar_()
     assert name == "Daily" and bar.Timeframe.UID == "D1" and bar.ClosePoint.Bid.Price == ticks[8][2] and bar.Volume == 42.0
 
-def test_the_handshake_names_the_markets_and_the_tickers_in_order(realtime_system):
-    """The handshake lists the markets and the broker symbols in order."""
-    from types import SimpleNamespace
-    from Library.Strategy.Markets import MarketsAPI
-    realtime_system._markets_ = MarketsAPI.declare({"Signal": "H1", "Daily": "D1", "Minute": "M1"}, "M1")
-    realtime_system._securities_ = tuple(SimpleNamespace(Ticker=SimpleNamespace(UID=ticker)) for ticker in ("EURUSD", "US500"))
-    realtime_system._symbols_ = ("EURUSD", "US 500")
-    realtime_system.strategy = type("S", (), {"Subscription": 7})()
-    init = next(route for routes in realtime_system.system_management().state(name="Initialization")._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "init")
+def test_the_handshake_names_each_mandate_with_its_product_and_its_markets(monkeypatch):
+    """The handshake has a line for each mandate, under the platform's spelling of its product, and subscribes each to its own streams."""
+    from Library.Protocol.Action import Stream
+    markets = {"MarketManagement": {"Signal": "M1", "Hour": "H1", "Daily": "D1"}}
+    system = _mandates_system_(markets, ("EURUSD", "US500"), symbols=["EURUSD", "US 500"])
+    monkeypatch.setattr(type(system.mandates[1].Strategy), "Subscription", property(lambda strategy: Stream.BarClosed if strategy is system.mandates[1].Strategy else Stream.All), raising=False)
+    init = next(route for routes in system.system_management().state(name="Initialization")._transitions_ if routes for route in routes if getattr(route.Action, "__name__", "") == "init")
     actions = init.perform(MagicMock(ProcessID=1))
-    assert (actions[0].Markets, actions[0].Tickers) == ("H1|D1|M1", "EURUSD|US 500")
+    assert actions[0].Mandates == "|EURUSD|EURUSD M1|EURUSD H1|EURUSD D1\n|US 500|US 500 M1|US 500 H1|US 500 D1"
+    assert [(action.ActionID, action.Streams, action.Mandate) for action in actions[1:]] == [(ActionID.Subscribe, int(Stream.All), "EURUSD"), (ActionID.Subscribe, int(Stream.BarClosed), "US500"),
+                                                                                             (ActionID.Unsubscribe, int(Stream.All & ~Stream.BarClosed), "US500")]
+    system._names_, system.mandates[0].Name = ("Fade", "US500"), "Fade"
+    assert system._roster_().split("\n")[0].startswith("Fade|EURUSD|EURUSD M1")
+
+def test_a_batch_ends_with_the_platforms_time_and_what_each_mandate_is_worth():
+    """The limits follow the platform's clock and its open results: the account's is its balance and all of them, a mandate's own its balance and its own."""
+    from datetime import datetime
+    system = _mandates_system_()
+    system.account = MagicMock(Balance=10000.0)
+    system._receive_ = MagicMock(side_effect=[_complete_(1_706_745_600_000, (0, -12.5, 1.1001, 1.1), (1, 30.0, 1.2502, 1.25)), _complete_(1_706_745_601_000, (1, 25.0, 1.2502, 1.25))])
+    system.mandates[0].Book._initial_balance_ = system.mandates[1].Book._initial_balance_ = 5000.0
+    system.receive_update_id()
+    assert system._now_() == datetime(2024, 2, 1) and system._worth_() == 10017.5
+    assert (system._worth_(system.mandates[0]), system._worth_(system.mandates[1])) == (4987.5, 5030.0)
+    assert (system._quotes_[1].Ask.Price, system._quotes_[1].Bid.Price) == (1.2502, 1.25)
+    system.receive_update_id()
+    assert system._now_() == datetime(2024, 2, 1, 0, 0, 1) and system._worth_() == 10025.0 and system._worth_(system.mandates[0]) == 5000.0
 
 def test_a_refused_run_reads_the_handshake_and_answers_shutdown(realtime_system):
     """A refused run reads the handshake, arms the watchdog and answers shutdown, and tolerates a transport timeout."""
@@ -496,15 +527,21 @@ def test_a_currency_without_decimals_records_zero_digits(realtime_system, tmp_pa
     assert realtime_system.receive_update_account().AssetDigits == 0
     assert json.loads((tmp_path / "Run.json").read_text(encoding="utf-8"))["AssetDigits"] == 0
 
-def _mandates_system_() -> RealtimeAPI:
-    """Build a two-mandate realtime system for EURUSD and GBPUSD.
+def _mandates_system_(sections: dict = MISSING, tickers: tuple = ("EURUSD", "GBPUSD"), **kwargs) -> RealtimeAPI:
+    """Build a realtime system of several mandates.
+
+    Args:
+        sections: The parameters they share; none when missing.
+        tickers: The products.
+        **kwargs: Other arguments of the system.
 
     Returns:
         The assembled system.
     """
-    securities = [_stored_security_(), _stored_security_()]
-    securities[1].Ticker.UID = "GBPUSD"
-    system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=securities, timeframe=TimeframeAPI(UID="H1"), parameters=Parameter({}, "test.yml"), iid="12345", database="Quant")
+    securities = [_stored_security_() for _ in tickers]
+    for security, ticker in zip(securities, tickers): security.Ticker.UID = ticker
+    timeframe = TimeframeAPI(UID=sections["MarketManagement"]["Signal"] if sections else "H1")
+    system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=securities, timeframe=timeframe, parameters=Parameter(sections or {}, "test.yml"), iid="12345", database="Quant", **kwargs)
     system._transport_, system._db_ = MagicMock(), None
     system._assemble_()
     return system

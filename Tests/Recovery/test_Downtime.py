@@ -254,6 +254,13 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             executor._arm_version_ += 1
         return bytes((update_id.value,))
 
+    def _receive_update_complete_(self, offset: int = 1) -> None:
+        """Reads nothing: the time and the equity are asked of the broker itself."""
+
+    def _worth_(self, mandate=None) -> float:
+        """Returns the equity as the broker computes it."""
+        return _BrokerAPI_._worth_(self, mandate)
+
     def _receive_update_mandate_(self) -> int:
         """Pops the update's mandate from the replay or from the broker."""
         return super()._receive_update_mandate_() if self._replaying_ else _BrokerAPI_._receive_update_mandate_(self)

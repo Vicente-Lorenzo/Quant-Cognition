@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Globalization;
 using System.Text;
@@ -236,15 +237,15 @@ public class SystemAPI : IDisposable
         WriteString(ms, trade.Label);
     }
 
-    /// <summary>Starts a record with its update identifier and lane.</summary>
+    /// <summary>Starts a record with its update identifier and mandate.</summary>
     /// <param name="update_id">The kind of update.</param>
-    /// <param name="lane">The index of the symbol the update belongs to.</param>
+    /// <param name="mandate">The index of the mandate the update belongs to.</param>
     /// <returns>A stream positioned after the two header bytes.</returns>
-    private static MemoryStream Header(UpdateID update_id, byte lane)
+    private static MemoryStream Header(UpdateID update_id, byte mandate)
     {
         var ms = new MemoryStream();
         ms.WriteByte((byte)update_id);
-        ms.WriteByte(lane);
+        ms.WriteByte(mandate);
         return ms;
     }
 
@@ -258,9 +259,19 @@ public class SystemAPI : IDisposable
     }
 
     /// <summary>Sends the complete update, which closes a batch of records.</summary>
-    public void SendUpdateComplete()
+    /// <param name="time">The platform's time.</param>
+    /// <param name="held">For each mandate that holds a position, its index, the open result of what it holds and the quote of its product.</param>
+    public void SendUpdateComplete(DateTime time, List<(byte Index, double Result, RobotAPI.xTick Tick)> held)
     {
-        Send(new[] { (byte)UpdateID.Complete, (byte)0 });
+        using var ms = Header(UpdateID.Complete, 0);
+        ms.Write(BitConverter.GetBytes(((DateTimeOffset)time).ToUnixTimeMilliseconds()), 0, 8);
+        foreach (var (index, result, tick) in held)
+        {
+            ms.WriteByte(index);
+            ms.Write(BitConverter.GetBytes(result), 0, 8);
+            WriteTick(ms, tick);
+        }
+        Send(ms.ToArray());
     }
 
     /// <summary>Sends the execution update, which tells Python that trading is enabled.</summary>
@@ -285,66 +296,79 @@ public class SystemAPI : IDisposable
         Send(ms.ToArray());
     }
 
-    /// <summary>Sends the security update of a lane.</summary>
-    /// <param name="lane">The index of the lane.</param>
-    /// <param name="symbol">The symbol of the lane.</param>
-    public void SendUpdateSymbol(byte lane, Symbol symbol)
+    /// <summary>Sends the security update of a mandate.</summary>
+    /// <param name="mandate">The index of the mandate.</param>
+    /// <param name="symbol">The symbol it trades.</param>
+    public void SendUpdateSymbol(byte mandate, Symbol symbol)
     {
-        using var ms = Header(UpdateID.Security, lane);
+        using var ms = Header(UpdateID.Security, mandate);
         WriteSymbol(ms, symbol);
         Send(ms.ToArray());
     }
 
     /// <summary>Builds a tick update without sending it.</summary>
     /// <param name="update_id">The kind of tick update.</param>
-    /// <param name="lane">The index of the lane.</param>
+    /// <param name="mandate">The index of the mandate.</param>
     /// <param name="tick">The tick.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdateTick(UpdateID update_id, byte lane, RobotAPI.xTick tick)
+    public byte[] BuildUpdateTick(UpdateID update_id, byte mandate, RobotAPI.xTick tick)
     {
-        using var ms = Header(update_id, lane);
+        using var ms = Header(update_id, mandate);
         WriteTick(ms, tick);
         return ms.ToArray();
     }
 
     /// <summary>Builds a bar update without sending it.</summary>
     /// <param name="update_id">The kind of bar update.</param>
-    /// <param name="lane">The index of the lane.</param>
+    /// <param name="mandate">The index of the mandate.</param>
     /// <param name="market">The index of the market, the timeframe, the bar belongs to.</param>
     /// <param name="bar">The bar.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdateBar(UpdateID update_id, byte lane, byte market, RobotAPI.xBar bar)
+    public byte[] BuildUpdateBar(UpdateID update_id, byte mandate, byte market, RobotAPI.xBar bar)
     {
-        using var ms = Header(update_id, lane);
+        using var ms = Header(update_id, mandate);
         ms.WriteByte(market);
         WriteBar(ms, bar);
         return ms.ToArray();
     }
 
-    /// <summary>Builds an order update, carrying the lane's bar, without sending it.</summary>
+    /// <summary>Builds the update of a market that hears every tick: in place of a closed bar, the tick alone, from which Python builds the bars.</summary>
+    /// <param name="mandate">The index of the mandate.</param>
+    /// <param name="market">The index of the market.</param>
+    /// <param name="tick">The tick.</param>
+    /// <returns>The record.</returns>
+    public byte[] BuildUpdateTickBar(byte mandate, byte market, RobotAPI.xTick tick)
+    {
+        using var ms = Header(UpdateID.BarClosed, mandate);
+        ms.WriteByte(market);
+        WriteTick(ms, tick);
+        return ms.ToArray();
+    }
+
+    /// <summary>Builds an order update, carrying the mandate's bar, without sending it.</summary>
     /// <param name="update_id">The kind of order update.</param>
-    /// <param name="lane">The index of the lane.</param>
-    /// <param name="bar">The current bar of the lane.</param>
+    /// <param name="mandate">The index of the mandate.</param>
+    /// <param name="bar">The current bar of the mandate's first market.</param>
     /// <param name="order">The pending order.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdateOrder(UpdateID update_id, byte lane, RobotAPI.xBar bar, PendingOrder order)
+    public byte[] BuildUpdateOrder(UpdateID update_id, byte mandate, RobotAPI.xBar bar, PendingOrder order)
     {
-        using var ms = Header(update_id, lane);
+        using var ms = Header(update_id, mandate);
         WriteBar(ms, bar);
         WriteOrder(ms, order);
         return ms.ToArray();
     }
 
-    /// <summary>Builds a position update, carrying the lane's bar, without sending it.</summary>
+    /// <summary>Builds a position update, carrying the mandate's bar, without sending it.</summary>
     /// <param name="update_id">The kind of position update.</param>
-    /// <param name="lane">The index of the lane.</param>
-    /// <param name="bar">The current bar of the lane.</param>
+    /// <param name="mandate">The index of the mandate.</param>
+    /// <param name="bar">The current bar of the mandate's first market.</param>
     /// <param name="position">The position.</param>
     /// <param name="margin">The used margin of the account.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdatePosition(UpdateID update_id, byte lane, RobotAPI.xBar bar, Position position, double margin)
+    public byte[] BuildUpdatePosition(UpdateID update_id, byte mandate, RobotAPI.xBar bar, Position position, double margin)
     {
-        using var ms = Header(update_id, lane);
+        using var ms = Header(update_id, mandate);
         WriteBar(ms, bar);
         WritePosition(ms, position, margin);
         return ms.ToArray();
@@ -352,15 +376,15 @@ public class SystemAPI : IDisposable
 
     /// <summary>Builds an update that carries a position and the trade it produced, without sending it.</summary>
     /// <param name="update_id">The kind of update.</param>
-    /// <param name="lane">The index of the lane.</param>
-    /// <param name="bar">The current bar of the lane.</param>
+    /// <param name="mandate">The index of the mandate.</param>
+    /// <param name="bar">The current bar of the mandate's first market.</param>
     /// <param name="position">The position.</param>
     /// <param name="trade">The historical trade.</param>
     /// <param name="margin">The used margin of the account.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdatePositionTrade(UpdateID update_id, byte lane, RobotAPI.xBar bar, Position position, HistoricalTrade trade, double margin)
+    public byte[] BuildUpdatePositionTrade(UpdateID update_id, byte mandate, RobotAPI.xBar bar, Position position, HistoricalTrade trade, double margin)
     {
-        using var ms = Header(update_id, lane);
+        using var ms = Header(update_id, mandate);
         WriteBar(ms, bar);
         WritePosition(ms, position, margin);
         WriteTrade(ms, trade);
@@ -368,26 +392,26 @@ public class SystemAPI : IDisposable
     }
 
     /// <summary>Builds a margin call update without sending it.</summary>
-    /// <param name="lane">The index of the lane that was ticking.</param>
+    /// <param name="mandate">The index of a mandate of the product that was ticking.</param>
     /// <param name="level">The margin level of the account in percent.</param>
     /// <param name="threshold">The margin call threshold that was reached.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdateMarginCall(byte lane, double level, double threshold)
+    public byte[] BuildUpdateMarginCall(byte mandate, double level, double threshold)
     {
-        using var ms = Header(UpdateID.MarginCallTrigger, lane);
+        using var ms = Header(UpdateID.MarginCallTrigger, mandate);
         ms.Write(BitConverter.GetBytes(level), 0, 8);
         ms.Write(BitConverter.GetBytes(threshold), 0, 8);
         return ms.ToArray();
     }
 
     /// <summary>Builds an update that reports an action the broker refused, without sending it.</summary>
-    /// <param name="lane">The index of the lane of the action.</param>
+    /// <param name="mandate">The index of the mandate of the action.</param>
     /// <param name="action_id">The action that was denied.</param>
     /// <param name="reason">The reason of the refusal.</param>
     /// <returns>The record.</returns>
-    public byte[] BuildUpdateDenied(byte lane, ActionID action_id, string reason)
+    public byte[] BuildUpdateDenied(byte mandate, ActionID action_id, string reason)
     {
-        using var ms = Header(UpdateID.Denied, lane);
+        using var ms = Header(UpdateID.Denied, mandate);
         ms.WriteByte((byte)action_id);
         WriteString(ms, reason);
         return ms.ToArray();

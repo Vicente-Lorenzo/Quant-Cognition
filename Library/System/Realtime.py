@@ -43,6 +43,7 @@ from Library.System.Mandate import MandateAPI
 from Library.System.System import SystemAPI, SystemType
 from Library.Universe.Contract import ContractAPI, CommissionMode, SwapMode, TradingMode
 from Library.Universe.Security import SecurityAPI
+from Library.Universe.Ticker import TickerAPI
 from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime, timestamp_to_datetime, utc_now, Weekday
 from Library.Utility.File import PruneAPI
 from Library.Utility.Profiler import timer
@@ -93,6 +94,7 @@ class RealtimeAPI(SystemAPI):
     _binary_init_ = BinaryAPI('i')
     _binary_denied_ = BinaryAPI('B', 's')
     _binary_exception_ = BinaryAPI('s')
+    _binary_held_ = BinaryAPI('B', 'd', 'q', 'd', 'd', 'd', 'd', 'd', 'd', 'd')
 
     _binary_account_ = BinaryAPI('s', 's', 'B', 's', 'B', 'd', 'd', 'd', 'd', 'd', 'd', 'd', 'd', 'B')
     _binary_security_ = BinaryAPI('q', 's', 's', 's', 'i', 'd', 'd', 'q', 'd', 'd', 'd', 'B', 'd', 'B', 'd', 'd', 'i', 'B', 's')
@@ -133,7 +135,7 @@ class RealtimeAPI(SystemAPI):
             timeframe: The chart's timeframe.
             parameters: The resolved parameters.
             iid: The identifier of the shared memory the cBot opened.
-            symbols: The tickers the cBot is told to stream; the run's own when missing.
+            symbols: The products as the platform spells them, for those it does not spell as here.
             database: The database to read history from and save snapshots to.
             risk_free: The annual risk-free rate the ratios use.
             benchmark: The benchmark securities of the report.
@@ -151,7 +153,7 @@ class RealtimeAPI(SystemAPI):
         self._iid_: str = iid
         self._timeout_: float = timeout
         self._deployment_: Union[str, None] = deployment
-        self._symbols_: tuple = tuple(symbols) if symbols else tuple(security.Ticker.UID for security in self._securities_)
+        self._symbols_: dict = {TickerAPI.normalize(symbol): symbol for symbol in symbols or ()}
         self._database_: str = database
 
         self._db_: Union[DatabaseAPI, None] = None
@@ -196,7 +198,9 @@ class RealtimeAPI(SystemAPI):
         self._last_bar_: dict = {}
         self._intercepted_: list = []
         self._pending_: list = []
-        self._closed_: tuple = (None, None)
+        self._clock_: Union[datetime, None] = None
+        self._results_: dict[int, float] = {}
+        self._quotes_: dict[int, TickAPI] = {}
         self._targets_: dict = {}
         self._live_rates_: dict = {}
 
@@ -335,6 +339,16 @@ class RealtimeAPI(SystemAPI):
         if self._deployment_: return self._deployment_
         return self._run_.name if self._run_ is not None else self._iid_
 
+    def _roster_(self) -> str:
+        """Writes the mandates as the cBot is told of them (`InitActionAPI`)."""
+        lines = []
+        for mandate, (markets, timeframes, *_) in zip(self.mandates, self._declared_):
+            symbol = self._symbols_.get(mandate.Ticker, mandate.Ticker)
+            # The orders of a mandate carry its name, which one that is called like its product does not need
+            name = mandate.Name if self._several_ and mandate.Name != mandate.Ticker else ""
+            lines.append("|".join((name, symbol, *(f"{symbol} {timeframes[market.Name].UID}" for market in markets))))
+        return "\n".join(lines)
+
     @staticmethod
     def _framed_(action: ActionAPI, mandate: int) -> bytes:
         """Serializes an action and inserts its mandate after its identity byte.
@@ -387,7 +401,21 @@ class RealtimeAPI(SystemAPI):
             self._notify_(Severity.Info, f"Recovered · {len(self._intercepted_)} actions wanted while down · {len(self._pending_)} sent now")
         self._replaying_, self._detached_ = False, False
         self._last_update_data_ = self._receive_()
-        return UpdateID(self._last_update_data_[0])
+        update_id = UpdateID(self._last_update_data_[0])
+        if update_id is UpdateID.Complete: self._receive_update_complete_()
+        return update_id
+
+    def _receive_update_complete_(self, offset: int = 2) -> None:
+        """Decodes the end of a batch: the platform's time and, for each mandate that holds a position, its open result and its product's quote.
+
+        Args:
+            offset: Where the payload starts in the message.
+        """
+        self._clock_ = timestamp_to_datetime(BinaryAPI.INT64.unpack_from(self._last_update_data_, offset)[0], milliseconds=True)
+        self._results_, self._quotes_ = {}, {}
+        for start in range(offset + 8, len(self._last_update_data_), self._binary_held_._size_):
+            index, result = self._binary_held_.unpack(self._last_update_data_, start)[:2]
+            self._results_[index], self._quotes_[index] = result, self._deserialize_tick_(self._last_update_data_, start + 9)
 
     def _receive_update_mandate_(self) -> int:
         """Returns the mandate the update belongs to: from the queue when replaying, otherwise from the message."""
@@ -1249,19 +1277,17 @@ class RealtimeAPI(SystemAPI):
         self._notify_(Severity.Warning, f"Refused {action.ActionID.name} · {reason}")
 
     def _now_(self) -> datetime:
-        """Returns the current time, naive and in UTC."""
-        return utc_now()
+        """Returns the platform's time at the last batch, naive and in UTC; this computer's before the first."""
+        return utc_now() if self._clock_ is None else self._clock_
 
-    def _even_(self) -> bool:
-        """Tells whether every product that holds a position has closed the latest bar, so their results add up to an equity the account had.
+    def _worth_(self, mandate: Union[MandateAPI, None] = None) -> float:
+        """Returns the equity of the last batch, with the open results as the platform computes them, all at one moment.
 
-        A product that let a whole bar pass had no price in it and is not waited for.
+        Args:
+            mandate: The mandate whose own it is, as if it had the account alone; the account's when `None`.
         """
-        closes = {mandate.Index: mandate.Market.Bar.Timestamp.DateTime for mandate in self.mandates if mandate.Market.Bar is not None} if self._several_ else {}
-        latest = max(closes.values(), default=None)
-        if latest != self._closed_[1]: self._closed_ = self._closed_[1], latest
-        before = self._closed_[0]
-        return all(closes.get(mandate.Index) == latest or (before is not None and closes.get(mandate.Index, before) < before) for mandate in self.mandates if closes and (mandate.Book.BuyPositions or mandate.Book.SellPositions))
+        if mandate is None: return (self.account.Balance or 0.0) + sum(self._results_.values())
+        return mandate.Book.Balance + self._results_.get(mandate.Index, 0.0)
 
     def _blocked_(self) -> Union[str, None]:
         """Tells why the deployment opens nothing at this moment: it is paused, or its snapshot cannot be saved; `None` when neither."""
@@ -1385,14 +1411,15 @@ class RealtimeAPI(SystemAPI):
         termination = system_engine.state(name="Termination", end=True)
 
         def init(update: InitUpdateAPI):
-            """Answers the handshake with the run's label, markets and tickers and the streams the strategy subscribes to."""
+            """Answers the handshake with the run's label and mandates and the streams each strategy subscribes to."""
             self._transport_.watchdog(update.ProcessID)
             self._log_.debug(lambda: f"Handshake Operation: Exchanged PIDs (peer {update.ProcessID} · self {os.getpid()})")
-            subscribed = int(self.strategy.Subscription)
-            unsubscribed = int(Stream.All) & ~subscribed
-            actions = [InitActionAPI(ProcessID=os.getpid(), Label=self.label(), Markets="|".join(str(market.Timeframes[0]) for market in self._markets_), Tickers="|".join(self._symbols_))]
-            if subscribed: actions.append(SubscribeActionAPI(Streams=subscribed))
-            if unsubscribed: actions.append(UnsubscribeActionAPI(Streams=unsubscribed))
+            actions = [InitActionAPI(ProcessID=os.getpid(), Label=self.label(), Mandates=self._roster_())]
+            for mandate in self.mandates:
+                subscribed = int(mandate.Strategy.Subscription)
+                unsubscribed = int(Stream.All) & ~subscribed
+                if subscribed: actions.append(SubscribeActionAPI(Streams=subscribed, Mandate=mandate.Name, Security=mandate.Ticker))
+                if unsubscribed: actions.append(UnsubscribeActionAPI(Streams=unsubscribed, Mandate=mandate.Name, Security=mandate.Ticker))
             return actions
 
         def warmup(update: BarUpdateAPI):
