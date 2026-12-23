@@ -12,6 +12,7 @@ from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI, UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
 from Library.System.Dispatcher import DispatcherAPI
+from Library.System.View import ViewAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Parameter import Parameter
 from Library.Utility.Typing import MISSING
@@ -66,7 +67,7 @@ def _market_(closes: tuple = (1.0,)):
     Returns:
         A namespace shaped like a market.
     """
-    tick = SimpleNamespace(BidBaseConversion=1.0, BidQuoteConversion=1.0)
+    tick = SimpleNamespace(BidBaseConversion=1.0, BidQuoteConversion=1.0, Timestamp=SimpleNamespace(DateTime=datetime(2024, 1, 2, 1)))
     bar = SimpleNamespace(ClosePoint=SimpleNamespace(BidTick=tick), Timestamp=SimpleNamespace(DateTime=datetime(2024, 1, 2)), Timeframe=SimpleNamespace(Minutes=60.0))
     return SimpleNamespace(Bar=bar, ClosePoints=SimpleNamespace(Price=SimpleNamespace(tail=lambda n, closes=closes: pl.Series(list(closes)[-n:]))))
 
@@ -122,9 +123,11 @@ def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, u
     Returns:
         The proposals update.
     """
-    books, closes = books or {}, closes or {}
-    return ProposalsUpdateAPI(Account=SimpleNamespace(MarginUsed=used, Leverage=30.0, Balance=equity), Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=SimpleNamespace(Equity=equity), Event=event, Proposals=proposals,
-                              Books={ticker: books.get(ticker, _book_()) for ticker in PAIRS}, Markets={ticker: _market_(closes.get(ticker, (1.0,))) for ticker in PAIRS}, Securities={ticker: _security_(ticker) for ticker in PAIRS})
+    books, closes, account = books or {}, closes or {}, SimpleNamespace(MarginUsed=used, Leverage=30.0, Balance=equity)
+    total = SimpleNamespace(Equity=equity, Account=account)
+    mandates = [SimpleNamespace(Name=ticker, Ticker=ticker, Security=_security_(ticker), Markets={"Main": _market_(closes.get(ticker, (1.0,)))}, Reads={}, Tick=None, Book=books.get(ticker, _book_())) for ticker in PAIRS]
+    return ProposalsUpdateAPI(Account=account, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=total, Portfolio=ViewAPI(mandates, total), Event=event, Proposals=proposals,
+                              Books={each.Name: each.Book for each in mandates}, Markets={each.Name: each.Markets["Main"] for each in mandates}, Securities={each.Name: each.Security for each in mandates})
 
 def _open_(ticker: str, direction: Direction = Direction.Buy, stop: float = 50.0, volume: float = 10_000.0, signal: float = 1.0) -> ProposalAPI:
     """Builds a proposal that opens a normal position.

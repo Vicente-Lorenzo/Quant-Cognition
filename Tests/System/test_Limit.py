@@ -22,6 +22,7 @@ from Library.System import BacktestingAPI
 from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.System.System import SystemAPI
+from Library.System.View import ViewAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -272,7 +273,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     total._account_ = account
     engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
                              _task_={}, _underway_=[], _refused_=[], _answered_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
-    engine.mandates, engine._mandate_, engine._limiting_ = [SimpleNamespace(Book=book, Ticker=str(index), Index=index, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits)
+    engine.mandates, engine._mandate_, engine._limiting_ = [SimpleNamespace(Book=book, Name=str(index), Ticker=str(index), Index=index, Reads={}, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits)
     engine._refresh_ = lambda: None
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
@@ -343,8 +344,8 @@ def test_an_order_without_a_conversion_rate_is_refused_and_never_stops_the_run()
     engine = _engine_(False, limits={"Exposure": 200.0})
     tick = SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime.now()), BidBaseConversion=None)
     engine.account.MarginUsed, engine.account.Leverage, engine.mandates[0].Tick, engine.mandates[0].Markets = 0.0, 30.0, tick, {}
-    engine.mandates[0].Security = SimpleNamespace(Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"), Contract=SimpleNamespace(PipSize=0.0001))
-    engine._quote_of_, engine._spread_of_, engine._appraise_ = RealtimeAPI._quote_of_, lambda mandate, quote: 0.0001, partial(RealtimeAPI._appraise_, engine)
+    engine.mandates[0].Security = SimpleNamespace(Ticker=SimpleNamespace(BaseAsset="EUR", QuoteAsset="USD"), Contract=SimpleNamespace(PipSize=0.0001, margin=lambda volume, rate, leverage: volume * rate / leverage))
+    engine._spread_of_, engine._view_ = lambda mandate, quote: 0.0001, ViewAPI(engine.mandates, engine.portfolio.Book)
     assert RealtimeAPI._limited_(engine, [_open_()]) == [] and [name for name, _ in engine.Answered] == ["OpenBuyPosition"] and engine.Answered[0][1].startswith("Exposure EUR")
 
 def test_a_live_loss_limit_waits_for_the_bar_of_every_product_that_holds():

@@ -133,6 +133,7 @@ from Library.Strategy.Markets import MarketSpecAPI, MarketsAPI
 from Library.Strategy.Portfolio import ProductAPI
 from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
 from Library.System.Mandate import MandateAPI
+from Library.System.View import ViewAPI
 from Library.System.Dispatcher import DispatcherAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Ticker import TickerAPI
@@ -280,6 +281,7 @@ class SystemAPI(ServiceAPI, ABC):
         self.book: Union[BookAPI, None] = None
         self.strategy: Union[StrategyAPI, None] = None
         self.portfolio: Union[PortfolioAPI, None] = None
+        self._view_: Union[ViewAPI, None] = None
         self._reviewing_: bool = False
         self._approving_: bool = False
         self._underway_: list = []
@@ -462,6 +464,7 @@ class SystemAPI(ServiceAPI, ABC):
             self.portfolio.Book = BookAPI()
             self.portfolio.Book.RiskFree = self._risk_free_
             for each in self.mandates: self.portfolio.Book.join(each.Ticker, each.Book)
+        self._view_ = ViewAPI(self.mandates, self.portfolio.Book)
 
     def _products_(self) -> dict[str, ProductAPI]:
         """Builds what the portfolio reads on the markets of its own, and wires its machine by them.
@@ -2118,17 +2121,6 @@ class SystemAPI(ServiceAPI, ABC):
         reason = mandate.Limit.refuse(action, StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders) + awaited), opening)
         return f"Mandate {reason}" if reason is not None else None
 
-    @staticmethod
-    def _quote_of_(mandate: MandateAPI) -> Union[TickAPI, None]:
-        """Returns the last quote a mandate has seen: that of its last tick update or of the last bar that closed on any market of its security.
-
-        Args:
-            mandate: The mandate.
-        """
-        seen = [market.Bar.ClosePoint.BidTick for name, market in mandate.Markets.items() if market.Bar is not None and name not in mandate.Reads]
-        if mandate.Tick is not None: seen.append(mandate.Tick)
-        return max(seen, key=lambda tick: tick.Timestamp.DateTime, default=None)
-
     def _spread_of_(self, mandate: MandateAPI, quote: TickAPI) -> float:
         """Returns the spread of a quote, in price.
 
@@ -2137,21 +2129,6 @@ class SystemAPI(ServiceAPI, ABC):
             quote: The quote.
         """
         return quote.Ask.Price - quote.Bid.Price
-
-    def _appraise_(self, mandate: MandateAPI, volume: float) -> tuple[float, float]:
-        """Measures a volume of a mandate's security in the account's currency, at the last quote seen.
-
-        Args:
-            mandate: The mandate.
-            volume: The volume.
-
-        Returns:
-            Its value and its margin, neither a number while no quote or no rate was seen.
-        """
-        quote = self._quote_of_(mandate)
-        rate = getattr(quote.BidBaseConversion, "Price", None) if quote is not None else None
-        if not rate: return math.nan, math.nan
-        return volume * rate, mandate.Security.Contract.margin(volume, rate, self.account.Leverage)
 
     def _standing_(self, equity: float) -> StandingAPI:
         """Sums up what the account holds for the limits, with the orders let through that no answer has come for yet; the exposure and the waiting orders' margin only when a limit needs them.
@@ -2164,11 +2141,9 @@ class SystemAPI(ServiceAPI, ABC):
         for _, _, weight, opening in self._underway_: standing.grow(weight, opening)
         if not self._limit_.Weighing: return standing
         standing.Margin += self.account.MarginUsed or 0.0
+        for asset, amount in self._view_.Currencies.items(): standing.Exposure[asset] = standing.Exposure.get(asset, 0.0) + amount.Total
         for mandate in self.mandates:
-            ticker, orders = mandate.Security.Ticker, (*mandate.Book.BuyOrders, *mandate.Book.SellOrders)
-            for item in (*mandate.Book.BuyPositions, *mandate.Book.SellPositions, *orders):
-                for asset in (ticker.BaseAsset, ticker.QuoteAsset): standing.Exposure[asset] = standing.Exposure.get(asset, 0.0) + self._appraise_(mandate, item.Volume)[0]
-            for order in orders: standing.Margin += self._appraise_(mandate, order.Volume)[1]
+            for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders): standing.Margin += self._view_.margin(mandate.Name, order.Volume)
         return standing
 
     def _weight_(self, action: ActionAPI, now: datetime) -> Union[WeightAPI, None]:
@@ -2182,12 +2157,12 @@ class SystemAPI(ServiceAPI, ABC):
             The weight, or `None` while its security has no quote.
         """
         mandate = self._mandate_at_(action)
-        quote = self._quote_of_(mandate)
+        quote = self._view_.quote(mandate)
         if quote is None: return None
         (before, after), ticker = LimitAPI.moves(action, mandate.Book), mandate.Security.Ticker
         # A position turned around may end smaller than it was, which frees nothing: what an action gives back counts once it is told
-        value, margin = self._appraise_(mandate, max(abs(after) - before, 0.0))
-        return WeightAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=value, Margin=margin, Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
+        added = max(abs(after) - before, 0.0)
+        return WeightAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=self._view_.value(mandate.Name, added), Margin=self._view_.margin(mandate.Name, added), Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
                          Age=(now - quote.Timestamp.DateTime).total_seconds())
 
     @staticmethod
@@ -2467,7 +2442,8 @@ class SystemAPI(ServiceAPI, ABC):
             mandates=[(mandate.Strategy.strategy_management(), mandate.Strategy.signal_management(), mandate.Strategy.risk_management()) for mandate in self.mandates[1:]],
             tags=[(mandate.Name, mandate.Ticker) for mandate in self.mandates] if self._several_ else (),
             reads=[frozenset(mandate.Reads.values()) for mandate in self.mandates],
-            apart=self.portfolio is not None and bool(self.portfolio.Products)
+            apart=self.portfolio is not None and bool(self.portfolio.Products),
+            view=self._view_
         )
 
     def capture(self) -> dict:

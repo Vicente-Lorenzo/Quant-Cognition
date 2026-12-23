@@ -6,7 +6,7 @@ state the engine has built when the event was raised.
 from __future__ import annotations
 
 from typing import ClassVar, TYPE_CHECKING
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from Library.Market.Price import Direction
 from Library.Database.Dataclass import DataclassAPI
@@ -15,6 +15,7 @@ from Library.Book.Account import AccountAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Market.Bar import BarAPI
 from Library.Market.Tick import TickAPI
+from Library.Utility.Typing import MISSING
 
 if TYPE_CHECKING:
     from Library.Market.Market import MarketAPI
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from Library.Indicator.Fundamental import FundamentalAPI
     from Library.Indicator.Sentimental import SentimentalAPI
     from Library.Book.Book import BookAPI
+    from Library.System.View import ViewAPI
 
 class UpdateID(EnumerationAPI):
     """The wire number of each event; the C# Connector holds the same table."""
@@ -123,7 +125,10 @@ class UpdateID(EnumerationAPI):
 
 @dataclass(slots=True)
 class UpdateAPI(DataclassAPI):
-    """An event: the state of the run when it was raised and the trade `Direction` it concerns."""
+    """An event: the state of the run when it was raised and the trade `Direction` it concerns.
+
+    `Portfolio` shows the whole portfolio, read only; the dispatcher sets it on every event it hands to the machines.
+    """
 
     Direction: ClassVar[Direction] = Direction.Neutral
     Account: AccountAPI
@@ -133,6 +138,7 @@ class UpdateAPI(DataclassAPI):
     Fundamental: FundamentalAPI
     Sentimental: SentimentalAPI
     Book: BookAPI
+    Portfolio: ViewAPI = field(default=MISSING, kw_only=True, repr=False, compare=False)
 
 @dataclass(slots=True)
 class CompleteUpdateAPI(UpdateAPI):

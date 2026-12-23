@@ -3,6 +3,7 @@ from typing import Any, Sequence, Union
 
 from Library.Engine import EngineAPI, MachineAPI
 from Library.Protocol.Update import UpdateID
+from Library.System.View import ViewAPI
 from Library.Utility.Typing import MISSING
 
 class DispatcherAPI(EngineAPI):
@@ -13,7 +14,7 @@ class DispatcherAPI(EngineAPI):
     return is tagged with its security.
     """
 
-    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_", "_portfolio_", "_apart_")
+    __slots__ = ("_routes_", "_route_", "_every_", "_tags_", "_tag_", "_reads_", "_read_", "_portfolio_", "_apart_", "_view_")
 
     def __init__(self,
                  system_machine: Union[MachineAPI, None] = None,
@@ -24,7 +25,8 @@ class DispatcherAPI(EngineAPI):
                  mandates: Sequence[tuple] = (),
                  tags: Sequence[tuple] = (),
                  reads: Sequence[frozenset] = (),
-                 apart: bool = False) -> None:
+                 apart: bool = False,
+                 view: Union[ViewAPI, None] = None) -> None:
         """Builds the engine and the route of every mandate.
 
         Args:
@@ -37,6 +39,7 @@ class DispatcherAPI(EngineAPI):
             tags: The `(name, security)` of each mandate, mandate 0 first; empty leaves the actions untagged.
             reads: The products each mandate reads and does not trade, mandate 0 first.
             apart: Whether the portfolio machine hears the bars of markets of its own, and so none of the mandates'.
+            view: The portfolio as every update shows it, when the run has one to show.
 
         Raises:
             ValueError: If the logic of a machine is badly defined.
@@ -61,7 +64,7 @@ class DispatcherAPI(EngineAPI):
         self._tags_ = tuple(tags) if tags else (None,)
         self._reads_ = tuple(reads) if reads else (frozenset(),) * len(self._tags_)
         self._tag_, self._read_ = self._tags_[0], self._reads_[0]
-        self._apart_ = apart
+        self._apart_, self._view_ = apart, view
 
     @property
     def Deciders(self) -> list[MachineAPI]:
@@ -140,6 +143,7 @@ class DispatcherAPI(EngineAPI):
             The actions the machines produced, tagged with the mandate's name and security.
         """
         actions = []
+        if self._view_ is not None: args.Portfolio = self._view_
         for machine in self._route_:
             result = machine.perform(event, args, source)
             if result: actions.extend(result)
@@ -156,6 +160,7 @@ class DispatcherAPI(EngineAPI):
         Returns:
             Every action produced, those of a mandate tagged with its name and security.
         """
+        for update in updates if self._view_ is not None else (): update.Portfolio = self._view_
         actions = list(self._machines_[0].perform(event, updates[0]))
         for mandate, route in enumerate(self._routes_):
             for machine in route[1:4]: actions.extend(self._mark_(list(machine.perform(event, updates[mandate])), self._tags_[mandate], self._reads_[mandate]))
@@ -173,6 +178,7 @@ class DispatcherAPI(EngineAPI):
         Returns:
             What it orders, marked as its own so that it is not asked to approve it.
         """
+        if self._view_ is not None: args.Portfolio = self._view_
         actions = self._portfolio_.perform(event, args, source)
         for action in actions: action.Own = True
         return actions
@@ -189,6 +195,7 @@ class DispatcherAPI(EngineAPI):
             The actions produced, tagged with the mandate's name and security.
         """
         actions = []
+        if self._view_ is not None: args.Portfolio = self._view_
         for machine in self._route_[:2]: actions.extend(machine.perform(event, args, source))
         return self._mark_(actions, self._tag_, self._read_)
 
@@ -203,6 +210,7 @@ class DispatcherAPI(EngineAPI):
             The portfolio machine's actions, or every proposal's action unchanged when the run has no portfolio machine.
         """
         if self._portfolio_ is None: return [proposal.Action for proposal in args.Proposals]
+        if self._view_ is not None: args.Portfolio = self._view_
         return list(self._portfolio_.perform(event, args))
 
     def decide(self, event: Any, args: Any, source: Any = MISSING) -> list:
@@ -217,6 +225,7 @@ class DispatcherAPI(EngineAPI):
             The actions produced, tagged with the mandate's name and security.
         """
         actions = []
+        if self._view_ is not None: args.Portfolio = self._view_
         for machine in self._route_[2:]: actions.extend(machine.perform(event, args, source))
         if self._portfolio_ is not None and not self._apart_: actions.extend(self.oversee(event, args, source))
         return self._mark_(actions, self._tag_, self._read_)
