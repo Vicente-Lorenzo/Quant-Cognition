@@ -209,13 +209,13 @@ class CalendarAPI(DatapointAPI):
     @classmethod
     def _printed_(cls, events: list) -> list:
         """
-        Turns the releases of a page into table rows, each under the UID the export's own would have, so a week read both ways is stored once.
+        Turns the releases of a page into table rows, each under the UID it has when the export gives it, so a week read both ways is stored once.
 
         Args:
             events: The releases as the page holds them.
 
         Returns:
-            One row per release in the order of time, keyed by column, with empty values as None; `Number` is the source's own UID for it.
+            One row per release in the order of time, keyed by column, with empty values as None; `Number` is the source's own number for it.
         """
         impacts = {"icon--ff-impact-red": "High", "icon--ff-impact-ora": "Medium", "icon--ff-impact-yel": "Low", "icon--ff-impact-gra": "Holiday"}
         # The page calls a figure better, neither or worse than expected 1, 0 and 2
@@ -335,7 +335,7 @@ class CalendarAPI(DatapointAPI):
     @classmethod
     def _numbered_(cls, db: DatabaseAPI, rows: list) -> list:
         """
-        Gives the releases of a page the UID they are stored under: the export's when it was read before, else the source's own.
+        Gives the releases of a page the UID they are stored under: the source's own number for the weeks once stored by it, else the one the export's would have.
 
         Args:
             db: The database.
@@ -345,8 +345,8 @@ class CalendarAPI(DatapointAPI):
             The rows, without `Number`.
         """
         if not any("Number" in row for row in rows): return rows
-        held = {row["UID"] for row in db.records(schema=cls.Schema, table=cls.Table, columns=["UID"], condition='"UID" = ANY(:uids:)', parameters={"uids": [row["UID"] for row in rows]})}
-        return [{**{key: value for key, value in row.items() if key != "Number"}, "UID": row["UID"] if row["UID"] in held else row.get("Number", row["UID"])} for row in rows]
+        held = {row["UID"] for row in db.records(schema=cls.Schema, table=cls.Table, columns=["UID"], condition='"UID" = ANY(:uids:)', parameters={"uids": [row["Number"] for row in rows if "Number" in row]})}
+        return [{**{key: value for key, value in row.items() if key != "Number"}, "UID": row["Number"] if row.get("Number") in held else row["UID"]} for row in rows]
 
     @classmethod
     def store(cls, db: DatabaseAPI, rows: list, by: str) -> tuple[int, int]:
