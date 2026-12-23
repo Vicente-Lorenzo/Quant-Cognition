@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 4 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 5 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
@@ -35,75 +35,14 @@ Offline every bar and every mix run, in a backtest, an optimization and a learni
 - **The refusals left in `RealtimeAPI` go:** those of `_declare_`, with `_nests_`, and the stored warm-up of a tick run.
 - **To measure on demo:** the live feed may count ticks differently from the stored tape. Tick bars start again each day, which keeps such a difference within one day; Renko does not depend on the count.
 
-## 4. Talking
-
-- **Seeing:** `update.Portfolio`, read only, on every event: the total book, every mandate's book, weight and state, the exposure per product and per currency, and the risk measures of section 9. One exposure calculation serves this view, the soft limits and the hard limits.
-- **Speaking:** a message is one more action a machine can return, and it arrives as one more event, so a trigger can select it:
-
-```python
-# In one strategy
-long.on(event=UpdateID.BarClosed, trigger=self.losing_confidence, action=lambda update: [MessageActionAPI(To="Context EURUSD", Subject="Reduce", Value=0.5)])
-
-# In another
-long.on(event=UpdateID.Message, trigger=lambda update: update.Subject == "Reduce", action=self.reduce, to=reduced, reason="Asked to Reduce")
-```
-
-- `To` is a mandate, a strategy's name (all its mandates), `Portfolio`, or nothing for everyone. The portfolio speaks the same way, and can read every message, as a compliance desk would.
-- A message from a mandate is a request: the receiver decides. The portfolio and the hard limits impose.
-- Messages arrive at the same instant, in the order sent, for as many rounds as it takes. Nothing is capped unless the file sets `RoundsPerInstant` (section 6): an exchange that never settles is a mistake in a strategy or a portfolio. Live, the link's silence timeout already stops a run whose code never returns, and the deployment restarts it.
-- **Every answer is told, yes or no:** `Approved`, a new event, or `Denied`, which the broker and the hard limits already send, with the reason. Today a portfolio's answer is told to nobody.
-
 ## 5. The portfolio: soft limits
 
-It is written like a strategy, with markets and indicators of its own (built, offline). Soft limits are states, so they adapt:
+Built in both engines, and one runs in the backtest (`ARCHITECTURE.md`, `Library/Strategy`). Live from step 6. Left:
 
-```python
-normal.on(event=UpdateID.BarClosed, market="Daily", trigger=self.drawdown_above_five, action=self.halve_everyone, to=cautious, reason="Drawdown")
-cautious.on(event=UpdateID.BarClosed, market="Daily", trigger=self.recovered, to=normal, reason="Recovered")
-normal.on(event=UpdateID.Proposals, action=self.review)
-cautious.on(event=UpdateID.Proposals, action=self.review_cautiously)
-```
+- **Weights that follow performance** (step 9): a setting, off by default. On, the portfolio moves each weight from the one in the file over time, on its own clock, between a smallest and a largest weight, with performance measured per unit of risk so that a small share is no handicap. Equal weights are the start it must beat.
 
-### Who decides on an order (decided 2026-12-22)
-
-**Strategies order, the portfolio approves or refuses.** One rule for every order: market, limit, stop, stop-limit, increase, change, cancellation and close. No order skips the portfolio, not even a close: closing one side of a hedge can raise the account's risk.
-
-1. A mandate orders. Its weight is applied as the order leaves, so the portfolio judges the final volume.
-2. The portfolio answers in the same instant: yes or no, never a changed order, and it never holds one back.
-3. Approved, it goes through the hard limits to the broker in the same cycle.
-4. The mandate is told at once, whatever the answer. `Approved`: the portfolio and the limits let it through and it leaves in this instant. `Denied`: the reason, and it may order again. The answer is an event of its own that waits for no other, and there may be any number of them in one instant. The broker's own events, a fill or a rejection, follow as today.
-
-- **No waiting for other products.** Orders of a time bar once waited until each product had closed the same bar, up to a whole bar when one was silent. Over three weeks of 2024 the last of seven USD pairs ticked 0.6 s after the first in the median hour, over 5.7 s after in one hour of twenty, and never in the same instant.
-- **A limit, stop or stop-limit entry is judged when it is placed** and counts in full from then on, since the broker fills it without asking. A portfolio that suspends a mandate, or a limit that is breached, cancels its waiting entries.
-- **What already stands at the broker fills without asking:** stop losses and take profits. The portfolio judges a change to them, not their fill. A hard limit that closes, and a person's buttons, ask nobody.
-- **Protecting a hedge:** `Exposure` measures each side of a currency alone, so a close always looks like less risk. A new setting, `MaxNetCurrencyRisk`, measures both sides together and refuses the close that would pass it. When two mandates hold the two sides and neither may leave alone, the portfolio closes both.
-
-### Who gets the room when there is not enough (decided 2026-12-22)
-
-**Every mandate has its own share of the room, set by its weight.** The portfolio's preference decides how large a share is, never who may trade.
-
-- **An order is judged against its mandate's share alone,** so the answer needs no other order: nobody waits, nobody asks first, no position is closed for another, and the backtest and live agree.
-- **Each soft limit is divided by weight among the mandates that can use it:** `MaxCurrencyRisk` on the euro is shared by those whose products hold the euro. The weight already sizes the orders, so there is no second number to set.
-- **Each mandate starts from the weight the file gives it,** equal when none is given. With the performance adjustment off, the default, it stays there; with it on, the portfolio moves it from there over time, on its own clock. A changed weight applies to the next order and never touches what is held.
-- **A weak mandate keeps trading and can recover:** a smallest and a largest weight, both settings, bound its share, and performance is measured per unit of risk, so a small share is no handicap.
-- **Cost:** the share of an idle mandate stays unused. Since mandates seldom all trade at once, the soft limit can be set higher to make up for it; the hard limits still hold.
-- **A limit that counts positions cannot be divided.** `MaxPositions` and the hard `Positions` stay as a stop for the whole account, to be set high enough for every mandate, or the first to ask wins again when they fill. `Ranking` still orders what one instant brings, as today.
-
-Simulated on 2026-12-22, five mandates of equal skill over five years, 1,000 trials: letting only the best three trade shut some mandate out for over a year in every trial, and shares in none. Weights moved by performance did better than equal ones only when some mandates were really worthless (Sharpe 1.19 against 1.13), so equal weights are the start and step 9 must beat them.
-
-**Set aside:** closing a weaker mandate's position to make room (refused 2026-12-22), and keeping room for the best ranked, which freezes the record of the others.
-
-What it can do:
-
-| Lever | Effect |
-|---|---|
-| Approve · refuse | Every order; a refusal is told with its reason |
-| Weight (the main lever: slow, and it keeps each mandate's result its own) | Each mandate has one, 1 by default (today's behavior). What the mandate opens is multiplied by it before the portfolio sees it, so a mandate is scaled up or down without touching its code. It also sets its share of every soft limit |
-| Suspend · resume | A suspended mandate keeps running and managing what it holds, but only reductions pass and its waiting entries are cancelled |
-| Act | Reduce, close or open on any mandate's behalf; what it opens belongs to that mandate |
-| Speak | Messages, as in section 4 |
-
-`Exposure` (today `Limits`) and `Rotation` keep working.
+  Simulated on 2026-12-22, five mandates of equal skill over five years, 1,000 trials: letting only the best three trade shut some mandate out for over a year in every trial, and shares in none. Weights moved by performance did better than equal ones only when some mandates were really worthless (Sharpe 1.19 against 1.13).
+- **Set aside:** closing a weaker mandate's position to make room (refused 2026-12-22), and keeping room for the best ranked, which freezes the record of the others.
 
 ## 6. The limit: hard limits
 
@@ -112,18 +51,11 @@ The account's limits work in both engines and a mandate's own in the backtest (`
 | Limit | Scope |
 |---|---|
 | News windows (section 9) | Account |
-| Rounds per instant (`RoundsPerInstant`): how often orders or messages may go back and forth in one instant; past it the rest is refused, with a warning | Account. No limit unless set |
 
 - **A loss limit live is still checked once a cycle, and `Close` is refused there** (step 6): the Connector then watches its level of equity on every tick, as the backtest does.
 - **`Spread` and `Age` read the last price the run has seen:** the last tick it was told, or the last closed bar of any market. At step 6 the Connector checks both again at the moment the order goes out.
 - **cTrader's own cap:** a demo account that passes 500 new orders, 100 changes or 100 cancellations in a minute stops trading for a minute, closes included, so `Requests` keeps room for exits.
 - **People keep their buttons, live:** pausing a deployment, and the kill switch (`Script/Trading/Kill.py`), which flattens everything. A person can also suspend one mandate.
-
-## 7. Records
-
-- **Decisions,** in both engines (`Decisions.csv`): every proposal and what became of it at each stage (portfolio, limits, broker), with the reason, and every message. Each trade and each trade that did not happen can be explained.
-- **A report per mandate,** beside today's per product and account: net result, return, worst drawdown, costs, share of the total, correlation with the others, orders refused and the volume held against another mandate on the same product (on a hedged account both sides pay spread and swap).
-- Folders: `Export/<Mandate>/<Product>/`, `Export/<Mandate>/`, then `Export/Account/`. A run without the file keeps today's folders.
 
 ## 8. The backtest as a mirror
 
@@ -156,7 +88,6 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 
 | Step | What | Proof |
 |---|---|---|
-| 5 | Talking and control: the view, messages, answers told, weights, suspend, the decision log, the mandate report | Random runs with fixed seeds: two runs are identical, and nothing leaves without the portfolio and the limits |
 | 6 | The same live, with the Connector's tick and Renko bars, the equity watched on every tick so a loss limit can `Close`, and `mandate` where it still says `lane`: orders carry their mandate, restarts find it, a person can suspend one mandate | Crash laboratory, then a demo against its twin |
 | 7 | Costs as classes, delay and slippage, leverage tiers | The demo's fills reproduced within what was measured |
 | 8 | Risk measures, then news windows | Against an independent calculation; the news window against a calendar case by hand |
@@ -170,14 +101,18 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **Two identical mandates are refused:** same strategy, same parameters once the ladder is resolved, same products and timeframes. The same strategy with any other parameter is another mandate (2026-12-21).
 - Each mandate sizes from the account's starting balance plus its own result, as today, times its weight (2026-12-21).
 - **Netted accounts** hold one position per product, so two mandates on one product are refused there until step 12 (2026-12-21).
-- Every mandate has its own share of the soft limits, set by its weight; the portfolio favors by size, never by who gets in, and closes no position to make room (2026-12-22, section 5).
-- Strategies order, the portfolio approves or refuses, for every order and at once, and tells the answer, yes or no, as an event of its own. No number of rounds is built in (2026-12-22, section 5).
+- Every mandate has its own share of the soft limits, set by its weight; the portfolio favors by size, never by who gets in, and closes no position to make room (2026-12-22).
+- **An idle mandate's share stays unused.** Mandates seldom all trade at once, so a soft limit can be set higher to make up for it; the hard limits still hold.
+- **A limit that counts positions cannot be divided:** `MaxPositions` and the hard `Positions` stop the whole account, so set them high enough for every mandate, or the first to ask wins again when they fill.
+- Strategies order, the portfolio approves or refuses, for every order and at once, and tells the answer, yes or no, as an event of its own. No order skips the portfolio, not even a close, since closing one side of a hedge can raise the account's risk; what already stands at the broker (a stop, a target) fills without asking, and a hard limit that closes and a person's buttons ask nobody. No number of rounds is built in (2026-12-22).
+- **An order counts from the moment it is let through,** not from its fill, so no rule is passed by splitting an order in two (2026-12-23).
+- **An order waits for no other product.** Over three weeks of 2024 the last of seven USD pairs ticked 0.6 s after the first in the median hour, over 5.7 s after in one hour of twenty, and never in the same instant (2026-12-22).
 - One portfolio is one account; several accounts are `PLAN.md`, 11.10.
 
 ## 12. Choices made here, to correct if wrong
 
 - What the portfolio opens belongs to the mandate it names; it has no positions of its own.
-- **A mandate trades one product.** A pair traded on both legs is two mandates, each reading the other's product; messages and answers at once (step 5) let them act together. The first idea was one mandate over both.
+- **A mandate trades one product.** A pair traded on both legs is two mandates, each reading the other's product; messages and answers at once let them act together. The first idea was one mandate over both.
 - **One market is one product and one timeframe,** and a strategy's first market is the product it trades.
 - **A mandate begins at its own first full bar** and hears the products it only reads from then on. At one instant the read bars come first, then the mandates in the run's order, then the portfolio's own markets.
 - **A mandate's own loss limits count from the account's starting balance plus its own results,** as if it had traded alone; its day is the account's.
@@ -185,16 +120,19 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A trade closed inside a bar replaces the last point of the equity curve,** as before.
 - **Live, until step 6:** every product needs the same markets, and neither a read product nor a portfolio's own market is allowed.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
-- **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own.
+- **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own. Live, an order that adds may be told `Approved` and then `Denied` (`Snapshot Unsaved`), when that state cannot be saved.
 - The portfolio can read every message; mandates read only those sent to them.
 - **A message to a name the run does not have stops the run,** as an order for an unknown mandate does, so a strategy that names another cannot run or be optimized alone; one to everyone can. A message to `Portfolio` in a run without one is not heard.
 - **A mandate above its share keeps what it holds, and the others divide the rest,** so a soft cap holds as a whole also after a weight moved. While weights and prices stand still this is the plain share.
+- **What closes gives its room back in the same instant,** so a strategy can turn around under a full cap; after that instant, once the broker has told it. Live, a netted position that is closed and ordered against again before the broker answers could still open the other side.
 - **`MaxNetCurrencyRisk` is one cap for all,** since it measures the mandates against each other, so there the first to ask is judged first. A waiting order counts as risk but covers nothing until it fills.
 - **A refused close is wanted until the mandate's next bar.** When the other side asks to leave in that time, both go; after it, the mandate must ask again.
 - **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
 - **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
 - **A paused deployment keeps its waiting orders,** which may still fill; step 6 can have a pause cancel them, as a suspension does.
-- **The record of a live run's decisions begins with its process;** what was decided before a restart is in the log.
+- **A restart gives each mandate its state back by its place in the run,** so a deployment whose products changed or moved halts and says so. Step 6 saves the names and can then match them.
+- **The record of a live run's decisions begins with its process;** what was decided before a restart is in the log. Run in cTrader's backtester, it and the limits go by the PC's clock and not by the simulated one, so a minute's requests and a day's loss mean nothing there.
+- **No golden holds a message or a suspension,** since no strategy of the library uses them; the tests of both do.
 - **What a portfolio itself remembers is not saved yet** (the clock of `Rotation`, a close `Exposure` refused): step 6, which lets one run live.
 - **`RoundsPerInstant` counts the answers given before the orders leave.** A strategy that opens again on every fill is not stopped by it, but by the other limits. Past it a close still goes.
 - A total loss limit, once breached, stays until a person lifts it.
