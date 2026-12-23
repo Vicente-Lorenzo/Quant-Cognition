@@ -397,23 +397,6 @@ class TapeAPI:
         groups = -(-np.diff(np.append(days, size)) // count)
         return np.repeat(days - count * (np.cumsum(groups) - groups), groups) + count * np.arange(groups.sum(), dtype=np.int64)
 
-    @staticmethod
-    def _closes_(level: int, side: int, under: int, over: int) -> range:
-        """Gives the levels at which one price closes bricks: every box further on, or, from two boxes back, every box the other way.
-
-        Args:
-            level: The level the last brick closed at, in boxes.
-            side: The last brick's direction, 1 up or -1 down.
-            under: The price in boxes, rounded down.
-            over: The price in boxes, rounded up.
-
-        Returns:
-            The closing levels in order, stepping by the direction; empty when the price closes none.
-        """
-        if under > level and (side > 0 or under > level + 1): return range(level + (1 if side > 0 else 2), under + 1)
-        if over < level and (side < 0 or over < level - 1): return range(level - (1 if side < 0 else 2), over - 1, -1)
-        return range(0)
-
     def _bricks_(self, pool: ThreadPoolExecutor, box: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Cuts the bids into Renko bricks, the same ones wherever the tape starts.
 
@@ -442,18 +425,17 @@ class TapeAPI:
             moved = np.flatnonzero((under[1:] != under[:-1]) | (over[1:] != over[:-1])) + 1
             return first + moved, under[moved], over[moved]
         origin = round(float(self.Bids[0]) * 100_000)
-        under, over = origin // box, -(-origin // box)
-        states = {(level, 1) for level in range(under, over + 2)} | {(level, -1) for level in range(under - 1, over + 1)}
+        states = self.states(origin // box, -(-origin // box))
         visits = zip(*(np.concatenate(each).tolist() for each in zip(*pool.map(work, self._chunks_(0, self.Bids.size)))))
         for _, under, over in visits:
-            states = {(closes[-1], closes.step) if (closes := self._closes_(level, side, under, over)) else (level, side) for level, side in states}
+            states = {(closes[-1], closes.step) if (closes := self.closes(level, side, under, over)) else (level, side) for level, side in states}
             if len(states) == 1: break
         ends, levels, sides = [], [], []
         # The loop above leaves the visits at the tick where the states agreed, so this one starts right after it
         if len(states) == 1:
             level, side = states.pop()
             for index, under, over in visits:
-                closes = self._closes_(level, side, under, over)
+                closes = self.closes(level, side, under, over)
                 if not closes: continue
                 level, side = closes[-1], closes.step
                 ends.extend([index] * len(closes))
@@ -956,6 +938,46 @@ class TapeAPI:
         asks, bids = np.where(found, tape.Asks[index], np.nan), np.where(found, tape.Bids[index], np.nan)
         return (1.0 / bids, 1.0 / asks) if inverse else (asks, bids)
 
+    @staticmethod
+    def box(timeframe: TimeframeAPI, pip: float) -> int:
+        """Gives the height of a Renko brick in points.
+
+        Args:
+            timeframe: The timeframe.
+            pip: The security's pip size.
+        """
+        return max(round((timeframe.Value or 1) * pip * 100_000), 1)
+
+    @staticmethod
+    def states(under: int, over: int) -> set[tuple[int, int]]:
+        """Gives every state the bricks can be in at a price when nothing before it is known.
+
+        Args:
+            under: The price in boxes, rounded down.
+            over: The price in boxes, rounded up.
+
+        Returns:
+            The level the last brick can have closed at, in boxes, each with its direction, 1 up or -1 down.
+        """
+        return {(level, 1) for level in range(under, over + 2)} | {(level, -1) for level in range(under - 1, over + 1)}
+
+    @staticmethod
+    def closes(level: int, side: int, under: int, over: int) -> range:
+        """Gives the levels at which one price closes bricks: every box further on, or, from two boxes back, every box the other way.
+
+        Args:
+            level: The level the last brick closed at, in boxes.
+            side: The last brick's direction, 1 up or -1 down.
+            under: The price in boxes, rounded down.
+            over: The price in boxes, rounded up.
+
+        Returns:
+            The closing levels in order, stepping by the direction; empty when the price closes none.
+        """
+        if under > level and (side > 0 or under > level + 1): return range(level + (1 if side > 0 else 2), under + 1)
+        if over < level and (side < 0 or over < level - 1): return range(level - (1 if side < 0 else 2), over - 1, -1)
+        return range(0)
+
     def bars(self, timeframe: TimeframeAPI, zone: str = "America/New_York", roll: int = 17, workers: int = 32, pip: Union[float, Missing] = MISSING) -> pl.DataFrame:
         """Builds the bars of a timeframe as tick indexes.
 
@@ -984,7 +1006,7 @@ class TapeAPI:
         if not size: return pl.DataFrame(schema={"Timestamp": pl.Int64, **{name: pl.Int64 for name in indexes}, "Volume": pl.Float64, **({"OpenLevel": pl.Float64, "CloseLevel": pl.Float64} if timeframe.IsRenko else {})})
         with ThreadPoolExecutor(max_workers=workers) as pool:
             if timeframe.IsRenko:
-                starts, known, opens, closes = self._bricks_(pool, max(round((timeframe.Value or 1) * pip * 100_000), 1))
+                starts, known, opens, closes = self._bricks_(pool, self.box(timeframe, pip))
                 extremes, levels = self._brick_extremes_(pool, starts, known), {"OpenLevel": opens / 100_000, "CloseLevel": closes / 100_000}
                 ends = known
             else:
