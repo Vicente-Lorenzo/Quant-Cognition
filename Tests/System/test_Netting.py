@@ -18,8 +18,9 @@ from Library.Book.Trade import TradeAPI
 from Library.Database.Dataframe import np
 from Library.Protocol.Action import OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.System.Backtesting import BacktestingAPI
+from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
 from Library.System.Limit import LimitAPI
-from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SpreadType, SwapType
+from Library.Universe.Contract import CommissionMode, CommissionType, ContractAPI, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Utility.Datetime import Weekday
 from Library.Utility.Math import quantize
@@ -28,7 +29,7 @@ ASK, BID = 1.10002, 1.10000
 TOLERANCE = 1e-9
 
 class _Contract_:
-    """Stub contract with fixed specifications and the real margin and tier methods."""
+    """Stub contract with fixed specifications and the real lot, tier and margin methods."""
 
     PointSize = 0.00001
     PipSize = 0.0001
@@ -49,6 +50,7 @@ class _Contract_:
     SwapSummerTime = 21
     SwapExtraDay = Weekday.Wednesday
     Leverage = None
+    lots = ContractAPI.lots
     tiers = ContractAPI.tiers
     margin = ContractAPI.margin
 
@@ -101,9 +103,7 @@ def _engine_(commission=(CommissionType.Points, 3.5)):
     """
     engine = object.__new__(BacktestingAPI)
     engine._contract_ = _Contract_()
-    engine._spread_type_, engine._spread_value_ = SpreadType.Accurate, None
-    engine._commission_type_, engine._commission_value_ = commission
-    engine._swap_type_, engine._swap_long_, engine._swap_short_ = SwapType.Points, 0.0, 0.0
+    engine._spread_cost_, engine._commission_cost_, engine._swap_cost_ = SpreadAPI(), CommissionAPI(*commission), SwapAPI(SwapType.Points, 0.0, 0.0)
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
     engine._digits_, engine._account_digits_ = 5, 2
     engine._positions_, engine._lots_, engine._orders_, engine._relative_, engine._trailing_ = {}, {}, {}, {}, {}
@@ -296,7 +296,7 @@ def test_commission_is_conserved_across_a_partial_close():
     _fill_(engine, Direction.Sell, 500.0)
     trade = _trades_(engine)[-1]
     retained = engine._net_position_().CommissionPnL.PnL
-    charged = quantize(engine._commission_(500.0, engine._mid_rate_(engine._tick_), *engine._conversions_(engine._tick_)))
+    charged = quantize(engine._commission_cost_.amount(engine._contract_, 500.0, engine._mid_rate_(engine._tick_), *engine._conversions_(engine._tick_)))
     assert retained + (trade.CommissionPnL.PnL - charged) == pytest.approx(opened, abs=1e-6)
 
 def test_commission_accrues_on_added_volume_only():

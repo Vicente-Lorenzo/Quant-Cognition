@@ -31,6 +31,7 @@ from Library.Statistic.Label import (
 from Library.Strategy.Hybrid.DDPG import DDPGStrategyAPI
 from Library.Strategy.Model.Reward import RewardType
 from Library.System.Backtesting import BacktestingAPI, DatasetAPI
+from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, elect, select
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Utility.Datetime import utc_now, STAMP
@@ -65,9 +66,9 @@ class LearningAPI(BacktestingAPI):
                  start: Union[str, date, datetime],
                  stop: Union[str, date, datetime],
                  account: tuple[str, float, float],
-                 spread: tuple[SpreadType, Union[float, Missing, None]],
-                 commission: tuple[CommissionType, Union[float, Missing, None]],
-                 swap: tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]],
+                 spread: Union[tuple[SpreadType, Union[float, Missing, None]], SpreadAPI],
+                 commission: Union[tuple[CommissionType, Union[float, Missing, None]], CommissionAPI],
+                 swap: Union[tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]], SwapAPI],
                  reward: Union[str, RewardType],
                  episodes: int,
                  epochs: int = 1,

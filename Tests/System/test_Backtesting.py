@@ -1,6 +1,5 @@
 """Tests for `BacktestingAPI`: spread, commission and swap models, the roll schedule, stop levels, currency conversion, intrabar walking and its gate, dataset caching and sharing, account settings, deliverable scoping and the worker payload."""
 import pytest
-import random
 
 from collections import deque
 from datetime import datetime
@@ -17,6 +16,7 @@ from Library.Market.Tape import TapeAPI
 from Library.Market.Tick import TickAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.System.Backtesting import BacktestingAPI, DatasetAPI
+from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
 from Library.System.Limit import LimitAPI
 from Library.System.Learning import LearningAPI
 from Library.System.Optimization import OptimizationAPI
@@ -134,10 +134,7 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._contract_ = _contract_()
     engine._start_, engine._stop_ = datetime(2015, 1, 1), datetime(2024, 1, 1)
     engine._rolls_ = engine._schedule_()
-    engine._rng_ = random.Random(1)
-    engine._spread_type_, engine._spread_value_ = spread
-    engine._commission_type_, engine._commission_value_ = commission
-    engine._swap_type_, engine._swap_long_, engine._swap_short_ = swap
+    engine._spread_cost_, engine._commission_cost_, engine._swap_cost_ = SpreadAPI(*spread), CommissionAPI(*commission), SwapAPI(*swap)
     engine._account_asset_, engine._base_asset_, engine._quote_asset_ = "EUR", "EUR", "USD"
     engine._digits_, engine._account_digits_ = 5, 2
     engine._orders_, engine._relative_, engine._account_stop_out_, engine._trailing_, engine._armed_, engine._margin_calls_ = {}, {}, 0.0, {}, [], ()
@@ -145,73 +142,15 @@ def _engine_(spread=(SpreadType.Accurate, None), commission=(CommissionType.Accu
     engine._ticking_, engine._openings_, engine._built_, engine._raw_, engine._passed_ = False, deque(), (None, None), None, 0
     return engine
 
-def test_spread_points():
-    """A points spread is a fixed number of points above the bid."""
+def test_a_quote_carries_the_spread_of_the_run_above_its_bid():
+    """A points spread moves the ask to a fixed number of points above the bid, which stays."""
     engine = _engine_(spread=(SpreadType.Points, 2.0))
-    assert engine._spread_value_amount_(1.10005, 1.10000) == pytest.approx(2.0 * 0.00001)
-    assert engine._effective_ask_bid_(1.10005, 1.10000) == pytest.approx((1.10000 + 2.0 * 0.00001, 1.10000))
+    assert engine._effective_ask_bid_(1.10005, 1.10000, 0) == pytest.approx((1.10000 + 2.0 * 0.00001, 1.10000))
 
-def test_spread_percentage():
-    """A percentage spread is that percentage of the bid."""
-    engine = _engine_(spread=(SpreadType.Percentage, 0.01))
-    assert engine._spread_value_amount_(1.2, 1.1) == pytest.approx(0.01 / 100.0 * 1.1)
-
-def test_spread_accurate_takes_the_tape():
-    """An accurate spread is the recorded ask minus bid, and prices pass through unchanged."""
+def test_an_accurate_spread_leaves_the_quote_as_it_is():
+    """Under an accurate spread prices pass through unchanged."""
     engine = _engine_(spread=(SpreadType.Accurate, None))
-    assert engine._spread_value_amount_(1.10005, 1.10000) == pytest.approx(1.10005 - 1.10000)
-    assert engine._effective_ask_bid_(1.10005, 1.10000) == (1.10005, 1.10000)
-
-def test_spread_random_bounded_and_reproducible():
-    """A random spread stays within its bound and repeats for the same seed."""
-    engine = _engine_(spread=(SpreadType.Random, 3.0))
-    values = [engine._spread_value_amount_(1.1, 1.1) for _ in range(100)]
-    assert all(0.0 <= v <= 3.0 * 0.00001 for v in values)
-    assert _engine_(spread=(SpreadType.Random, 3.0))._spread_value_amount_(1.1, 1.1) == values[0]
-
-def test_commission_points():
-    """A points commission charges the points on the volume, converted to the account currency."""
-    engine = _engine_(commission=(CommissionType.Points, 1.0))
-    assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(10000.0 * (-1.0 * 0.00001) * (1.0 / 1.1))
-
-def test_commission_percentage():
-    """A percentage commission charges that percentage of the volume."""
-    engine = _engine_(commission=(CommissionType.Percentage, 1.0))
-    assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-1.0 / 100.0 * 10000.0)
-
-def test_commission_amount():
-    """An amount commission charges the same amount per deal."""
-    engine = _engine_(commission=(CommissionType.Amount, 5.0))
-    assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-5.0)
-
-def test_commission_per_unit_is_charged_on_the_volume_in_the_account_currency():
-    """A per-unit commission charges on the volume, in the account currency."""
-    engine = _engine_(commission=(CommissionType.Units, 0.000035))
-    assert engine._commission_(100000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-3.5)
-    assert engine._commission_(250000.0, 150.0, 1.0, 1.0 / 150.0) == pytest.approx(-8.75)
-
-def test_commission_per_lot_is_the_same_amount_on_every_pair():
-    """A per-lot commission charges the same amount on every pair."""
-    engine = _engine_(commission=(CommissionType.Lots, 3.5))
-    assert engine._commission_(100000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(-3.5)
-    assert engine._commission_(250000.0, 150.0, 1.0, 1.0 / 150.0) == pytest.approx(-8.75)
-
-def test_commission_accurate_base_per_million():
-    """An accurate base-asset-per-million commission follows the contract."""
-    engine = _engine_()
-    assert engine._commission_(10000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(10000.0 * (-45.0 / 1_000_000) * 1.0)
-
-def test_commission_accurate_per_lot():
-    """An accurate per-lot commission follows the contract."""
-    engine = _engine_()
-    engine._contract_.CommissionMode = CommissionMode.BaseAssetPerOneLot
-    assert engine._commission_(100000.0, 1.1, 1.0, 1.0 / 1.1) == pytest.approx(1.0 * -45.0 * 1.0)
-
-def test_commission_accurate_percentage_of_value():
-    """An accurate percentage-of-volume commission follows the contract."""
-    engine = _engine_()
-    engine._contract_.CommissionMode, engine._contract_.Commission = CommissionMode.PercentageOfVolume, 0.01
-    assert engine._commission_(10.0, 4000.0, 1.0, 0.9) == pytest.approx(-0.0001 * 10.0 * 4000.0 * 0.9)
+    assert engine._effective_ask_bid_(1.10005, 1.10000, 0) == (1.10005, 1.10000)
 
 def test_commission_minimum_is_charged_per_side_in_its_asset():
     """The minimum commission is charged per side, in its own asset, converted to the account currency."""
@@ -273,26 +212,9 @@ def test_skipped_periods_spare_a_position_its_first_charges():
     engine._accrue_(datetime_to_epoch(datetime(2015, 1, 7, 12)))
     assert len(charged) == 1
 
-def test_swap_amount_is_charged_per_day_in_the_account_currency():
-    """An amount swap is charged per day, per side, in the account currency."""
-    engine = _engine_(swap=(SwapType.Amount, -2.0, -3.0))
-    assert engine._swap_amount_(True, 10000.0, 1.1, 2, 0.5) == pytest.approx(-4.0)
-    assert engine._swap_amount_(False, 10000.0, 1.1, 3, 0.5) == pytest.approx(-9.0)
-
 def test_swap_zero_intraday():
     """A position held within one day is charged no swap."""
     assert _nights_(_engine_(), datetime(2023, 6, 5, 12), datetime(2023, 6, 5, 18)) == 0
-
-def test_swap_accurate_pips_are_converted_from_the_quote():
-    """An accurate swap in pips is converted from the quote currency."""
-    engine = _engine_()
-    assert engine._swap_amount_(True, 10000.0, 1.1, 1, 1.0 / 1.1) == pytest.approx(10000.0 * -2.445 * 0.0001 / 1.1)
-    assert engine._swap_amount_(False, 10000.0, 1.1, 3, 1.0 / 1.1) == pytest.approx(3 * 10000.0 * -0.105 * 0.0001 / 1.1)
-
-def test_swap_points_and_percentage_follow_their_own_terms():
-    """Points and percentage swaps follow their own formulas."""
-    assert _engine_(swap=(SwapType.Points, -5.0, 2.0))._swap_amount_(True, 10000.0, 1.1, 2, 1.0) == pytest.approx(10000.0 * -5.0 * 0.00001 * 2)
-    assert _engine_(swap=(SwapType.Percentage, -3.65, 1.0))._swap_amount_(True, 10000.0, 1.1, 1, 1.0) == pytest.approx(10000.0 * 1.1 * -0.0365 / 365.0)
 
 def test_the_roll_schedule_comes_from_the_contract():
     """The roll schedule follows the contract's weekend and extra-day settings."""
@@ -452,13 +374,6 @@ def test_tick_conversions_account_is_quote_uses_raw():
     engine._needs_conversion_ = False
     assert engine._tick_conversions_(0, 1.30010, 1.30000) == pytest.approx((1.30010, 1.30000, 1.0, 1.0))
 
-def test_commission_accurate_is_rounded_half_up_per_deal():
-    """An accurate commission is rounded half up per deal."""
-    engine = _engine_()
-    raw = engine._commission_(7000.0, 1.1, 1.0, 1.0 / 1.1)
-    assert raw == pytest.approx(7000.0 * (-45.0 / 1_000_000) * 1.0)
-    assert quantize(raw) == pytest.approx(-0.32)
-
 def test_a_partial_close_takes_the_rounded_share_of_its_lot_fee():
     """Partial closes take rounded shares of a lot's fee that add up to the whole fee."""
     engine = _engine_()
@@ -484,7 +399,7 @@ def test_effective_bounds_accurate_is_raw_ask():
     """With an accurate spread the effective bounds are the raw ask and bid."""
     engine = _walk_engine_()
     ask, bid = np.array([1.10002, 1.10502]), np.array([1.10000, 1.10500])
-    eb, ask_low, ask_high = engine._effective_bounds_(ask, bid)
+    eb, ask_low, ask_high = engine._spread_cost_.bounds(engine._contract_, ask, bid)
     assert eb.tolist() == bid.tolist()
     assert ask_low.tolist() == ask.tolist() and ask_high.tolist() == ask.tolist()
 
@@ -492,7 +407,7 @@ def test_nothing_is_reachable_when_nothing_is_armed():
     """No tick is reachable when no position or level is armed."""
     engine = _walk_engine_()
     bid = np.array([1.10000, 1.10500, 1.09500])
-    eb, ask_low, ask_high = engine._effective_bounds_(bid + 0.00002, bid)
+    eb, ask_low, ask_high = engine._spread_cost_.bounds(engine._contract_, bid + 0.00002, bid)
     assert not np.any(engine._reachable_(eb, eb, ask_low, ask_high))
 
 def test_only_the_ticks_that_reach_a_buy_stop_are_walked():
@@ -500,7 +415,7 @@ def test_only_the_ticks_that_reach_a_buy_stop_are_walked():
     engine = _walk_engine_()
     engine._positions_ = {1: _Position_(Direction.Buy, stop_loss=1.10000)}
     bid = np.array([1.10100, 1.10000, 1.10050])
-    eb, ask_low, ask_high = engine._effective_bounds_(bid + 0.00002, bid)
+    eb, ask_low, ask_high = engine._spread_cost_.bounds(engine._contract_, bid + 0.00002, bid)
     assert engine._reachable_(eb, eb, ask_low, ask_high).tolist() == [False, True, False]
 
 def _bar_(asks: np.ndarray, bids: np.ndarray) -> SimpleNamespace:
@@ -524,7 +439,7 @@ def test_the_auto_gate_skips_a_bar_only_when_no_tick_of_it_would_be_walked(sprea
     """
     generator = np.random.default_rng(7)
     engine = _walk_engine_()
-    engine._spread_type_, engine._spread_value_ = spread
+    engine._spread_cost_ = SpreadAPI(*spread)
     for _ in range(400):
         bids = np.round(1.1 + np.cumsum(generator.normal(0, 0.0002, 50)), 5)
         asks = np.round(bids + generator.integers(0, 30, 50) / 100000, 5)
@@ -535,7 +450,7 @@ def test_the_auto_gate_skips_a_bar_only_when_no_tick_of_it_would_be_walked(sprea
             case 1: engine._positions_ = {1: _Position_(Direction.Sell, stop_loss=level, take_profit=level - 0.004)}
             case 2: engine._ask_above_ = level
             case _: engine._bid_below_ = level
-        bid, ask_low, ask_high = engine._effective_bounds_(asks, bids)
+        bid, ask_low, ask_high = engine._spread_cost_.bounds(engine._contract_, asks, bids)
         assert engine._gate_(_bar_(asks, bids)) == bool(np.any(engine._reachable_(bid, bid, ask_low, ask_high)))
 
 def test_a_finer_bar_is_walked_open_then_its_extremes_in_time_then_close():
@@ -869,9 +784,7 @@ def test_auto_fee_types_resolve_to_accurate():
         report=False,
         export=False
     )
-    assert engine._spread_type_ == SpreadType.Accurate
-    assert engine._commission_type_ == CommissionType.Accurate
-    assert engine._swap_type_ == SwapType.Accurate
+    assert engine._spread_cost_.Accurate and engine._commission_cost_.Accurate
     assert engine._resolution_arg_ is MISSING
 
 def test_an_account_type_is_left_to_the_strategy_unless_its_settings_name_one():
@@ -962,8 +875,8 @@ def test_a_worker_payload_carries_the_contract_and_the_whole_account_and_the_wor
     import Library.System.Backtesting as module
     parent = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-9.0)).Contract
     engine = SimpleNamespace(_strategy_="Trend", _security_=SimpleNamespace(_provider_=parent._owner_.Provider, _ticker_=parent._owner_.Ticker, Contract=parent), _timeframe_=SimpleNamespace(UID="H1"),
-                             _account_asset_="EUR", _bridge_=MISSING, _account_type_=AccountType.Hedged, _account_digits_=2, _account_balance_=10000.0, _account_leverage_=30.0, _account_stop_out_=30.0, _account_margin_=MarginMode.Sum, _stop_out_mode_=StopOutMode.Loss, _margin_calls_=(100.0, 60.0), _spread_type_=SpreadType.Accurate, _spread_value_=None, _spread_seed_=None,
-                             _commission_type_=CommissionType.Accurate, _commission_value_=None, _swap_type_=SwapType.Accurate, _swap_long_=None, _swap_short_=None, _risk_free_=0.02)
+                             _account_asset_="EUR", _bridge_=MISSING, _account_type_=AccountType.Hedged, _account_digits_=2, _account_balance_=10000.0, _account_leverage_=30.0, _account_stop_out_=30.0, _account_margin_=MarginMode.Sum, _stop_out_mode_=StopOutMode.Loss, _margin_calls_=(100.0, 60.0), _spread_cost_=SpreadAPI(),
+                             _commission_cost_=CommissionAPI(), _swap_cost_=SwapAPI(), _risk_free_=0.02)
     payload = BacktestingAPI._dispatch_(engine, SimpleNamespace(data={}), datetime(2023, 1, 1), datetime(2024, 1, 1))
     assert payload["contract"] == parent.snapshot() and payload["risk_free"] == 0.02 and payload["account"][5:] == (2, 30.0, "Sum", "Loss", (100.0, 60.0))
     stored = SecurityAPI(Ticker="EURUSD", Provider="Spotware(cTrader)", Type=ContractType.Spot, Contract=ContractAPI(SwapLong=-2.445)).Contract

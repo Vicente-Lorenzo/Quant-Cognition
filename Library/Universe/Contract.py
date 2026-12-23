@@ -333,6 +333,10 @@ class ContractAPI(UniverseAPI):
             moment += step
         return rolls
 
+    def lots(self, volume: float) -> float:
+        """Converts a volume in units to lots; zero for a contract without a lot size."""
+        return volume / self.LotSize if self.LotSize else 0.0
+
     def tiers(self) -> list[tuple[float, float]]:
         """Parses the leverage text into tiers of numbers, each tier written `a:b` and joined by `|`.
 

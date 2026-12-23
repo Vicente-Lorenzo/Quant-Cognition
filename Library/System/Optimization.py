@@ -8,6 +8,7 @@ from typing import Union
 from Library.Market.Tape import ShareAPI
 from Library.Strategy.Strategy import StrategyAPI
 from Library.System.Backtesting import BacktestingAPI
+from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode, elect, select
 from Library.System.Space import CandidateAPI, SpaceAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
@@ -40,9 +41,9 @@ class OptimizationAPI(BacktestingAPI):
                  start: Union[str, date, datetime],
                  stop: Union[str, date, datetime],
                  account: tuple[str, float, float],
-                 spread: tuple[SpreadType, Union[float, Missing, None]],
-                 commission: tuple[CommissionType, Union[float, Missing, None]],
-                 swap: tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]],
+                 spread: Union[tuple[SpreadType, Union[float, Missing, None]], SpreadAPI],
+                 commission: Union[tuple[CommissionType, Union[float, Missing, None]], CommissionAPI],
+                 swap: Union[tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]], SwapAPI],
                  fitness: Union[str, FitnessType] = FitnessType.AnnualizedReturn,
                  selection: Union[str, SelectionMode] = SelectionMode.Best,
                  election: Union[str, ElectionMode] = ElectionMode.Frequency,

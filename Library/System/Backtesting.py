@@ -43,7 +43,7 @@ from Library.Book.Position import PositionAPI, PositionType
 from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import ActionAPI, ActionID, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import UpdateID, BarUpdateAPI, CompleteUpdateAPI, InitUpdateAPI
-from Library.Universe.Contract import CommissionMode, CommissionType, SpreadType, SwapType
+from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import datetime_to_epoch, epoch_to_datetime, parse_datetime
@@ -52,6 +52,7 @@ from Library.Utility.Memory import memory_to_string
 from Library.Utility.Progress import ProgressAPI
 from Library.Utility.Profiler import Timer, timer
 from Library.Utility.Typing import MISSING, Missing
+from Library.System.Cost import CommissionAPI, SpreadAPI, SwapAPI
 from Library.System.Selection import ElectionMode, FitnessType, SelectionMode
 from Library.System.System import SystemAPI
 
@@ -115,9 +116,9 @@ class BacktestingAPI(SystemAPI):
                  start: Union[str, date, datetime],
                  stop: Union[str, date, datetime],
                  account: tuple[str, float, float],
-                 spread: tuple[SpreadType, Union[float, Missing, None]],
-                 commission: tuple[CommissionType, Union[float, Missing, None]],
-                 swap: tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]],
+                 spread: Union[tuple[SpreadType, Union[float, Missing, None]], SpreadAPI],
+                 commission: Union[tuple[CommissionType, Union[float, Missing, None]], CommissionAPI],
+                 swap: Union[tuple[SwapType, Union[float, Missing, None], Union[float, Missing, None]], SwapAPI],
                  risk_free: float = 0.0,
                  benchmark: Union[str, list, None] = None,
                  report: bool = True,
@@ -147,9 +148,9 @@ class BacktestingAPI(SystemAPI):
             start: The first day.
             stop: The last day, taken to its end.
             account: The asset, the starting balance and the leverage, then optionally the bridge asset, the account type, its digits, the stop-out level, the margin mode, the stop-out mode and the margin-call levels.
-            spread: The spread type, its value and optionally a seed for the `Random` type.
-            commission: The commission type and its value.
-            swap: The swap type and the long and short values.
+            spread: The spread type, its value and optionally a seed for the `Random` type, or a model of its own.
+            commission: The commission type and its value, or a model.
+            swap: The swap type and the long and short values, or a model.
             risk_free: The annual risk-free rate the ratios use.
             benchmark: The benchmark securities of the report.
             report: Whether to print the report.
@@ -191,13 +192,9 @@ class BacktestingAPI(SystemAPI):
         self._stop_out_mode_: StopOutMode = StopOutMode.parse(rest[5]) if len(rest) > 5 and rest[5] else StopOutMode.Fair
         self._margin_calls_: tuple = tuple(sorted((float(level) for level in rest[6]), reverse=True)) if len(rest) > 6 and rest[6] else ()
         self._armed_: list = list(self._margin_calls_)
-        self._spread_type_, spread_value, *spread_seed = spread
-        self._commission_type_, commission_value = commission
-        self._swap_type_, swap_long, swap_short = swap
-        self._spread_value_: Union[float, None] = spread_value if spread_value is not MISSING else None
-        self._commission_value_: Union[float, None] = commission_value if commission_value is not MISSING else None
-        self._swap_long_: Union[float, None] = swap_long if swap_long is not MISSING else None
-        self._swap_short_: Union[float, None] = swap_short if swap_short is not MISSING else None
+        self._spread_cost_: SpreadAPI = spread if isinstance(spread, SpreadAPI) else SpreadAPI(*spread)
+        self._commission_cost_: CommissionAPI = commission if isinstance(commission, CommissionAPI) else CommissionAPI(*commission)
+        self._swap_cost_: SwapAPI = swap if isinstance(swap, SwapAPI) else SwapAPI(*swap)
 
         self._resolution_arg_: Union[str, TimeframeAPI, Missing, None] = resolution
         self._auto_: bool = False
@@ -207,8 +204,6 @@ class BacktestingAPI(SystemAPI):
         self._openings_: deque = deque()
         self._built_: tuple = (None, None)
         self._arm_version_: int = 0
-        self._spread_seed_: Union[int, None] = spread_seed[0] if spread_seed and isinstance(spread_seed[0], int) else None
-        self._rng_: np.random.Generator = np.random.default_rng(self._spread_seed_)
 
         self._stack_: Union[contextlib.ExitStack, None] = None
         self._contract_: Any = None
@@ -357,10 +352,8 @@ class BacktestingAPI(SystemAPI):
     def _reset_(self) -> None:
         """Returns the run's state to its beginning, so the same engine can replay a window again.
 
-        Clears the positions, orders, margin, armed levels and the walk's cursors, seeds the spread generator again and lists what the
-        machines wait for besides closed bars.
+        Clears the positions, orders, margin, armed levels and the walk's cursors, and lists what the machines wait for besides closed bars.
         """
-        self._rng_ = np.random.default_rng(self._spread_seed_)
         self._quote_ = None
         self._descended_, self._skipped_ = 0, 0
         self._earned_ = 0.0
@@ -590,7 +583,7 @@ class BacktestingAPI(SystemAPI):
         Returns:
             The asset, or `None` when commission is not accurate, has no minimum or is charged in an asset the run already converts.
         """
-        if self._commission_type_ != CommissionType.Accurate or contract is None or not contract.MinCommission: return None
+        if not self._commission_cost_.Accurate or contract is None or not contract.MinCommission: return None
         ticker = self._security_.Ticker
         return None if contract.MinCommissionAsset in (self._account_asset_, ticker.BaseAsset, ticker.QuoteAsset) else contract.MinCommissionAsset
 
@@ -1142,9 +1135,9 @@ class BacktestingAPI(SystemAPI):
             "stop": stop,
             "account": (self._account_asset_, self._account_balance_, self._account_leverage_, self._bridge_ or None, self._account_type_.name if self._account_type_ is not MISSING else None, self._account_digits_ if self._account_digits_ is not MISSING else None,
                         self._account_stop_out_, self._account_margin_.name, self._stop_out_mode_.name, self._margin_calls_),
-            "spread": (self._spread_type_, self._spread_value_, self._spread_seed_),
-            "commission": (self._commission_type_, self._commission_value_),
-            "swap": (self._swap_type_, self._swap_long_, self._swap_short_),
+            "spread": self._spread_cost_,
+            "commission": self._commission_cost_,
+            "swap": self._swap_cost_,
             "contract": self._security_.Contract.snapshot() if self._security_.Contract is not None else None,
             "risk_free": self._risk_free_,
         }
@@ -1231,24 +1224,6 @@ class BacktestingAPI(SystemAPI):
         if quote is None: quote = 1.0 / tick.Ask.Price if self._account_asset_ == self._base_asset_ else 1.0
         return base, quote
 
-    def _spread_value_amount_(self, raw_ask: float, raw_bid: float) -> float:
-        """Computes the spread the run's spread type produces.
-
-        Args:
-            raw_ask: The tape's ask.
-            raw_bid: The tape's bid.
-
-        Returns:
-            The spread in price: points, a percentage of the bid, a random one up to a number of points, the tape's plus a markup, none, or the tape's own for `Accurate`.
-        """
-        match self._spread_type_:
-            case SpreadType.Points: return (self._spread_value_ or 0.0) * self._contract_.PointSize
-            case SpreadType.Percentage: return (self._spread_value_ or 0.0) / 100.0 * raw_bid
-            case SpreadType.Random: return self._rng_.uniform(0.0, self._spread_value_ or 0.0) * self._contract_.PointSize
-            case SpreadType.Markup: return raw_ask - raw_bid + (self._spread_value_ or 0.0) * self._contract_.PointSize
-            case SpreadType.Off: return 0.0
-            case _: return raw_ask - raw_bid
-
     def _round_(self, price: float) -> float:
         """Rounds a price to the contract's digits.
 
@@ -1265,18 +1240,19 @@ class BacktestingAPI(SystemAPI):
         """
         return round(pips, max(0, round(math.log10(self._contract_.PipSize * 10 ** self._digits_)))) * self._contract_.PipSize
 
-    def _effective_ask_bid_(self, raw_ask: float, raw_bid: float) -> tuple[float, float]:
+    def _effective_ask_bid_(self, raw_ask: float, raw_bid: float, timestamp: Union[int, datetime]) -> tuple[float, float]:
         """Applies the run's spread to a raw quote.
 
         Args:
             raw_ask: The tape's ask.
             raw_bid: The tape's bid.
+            timestamp: The quote's own time.
 
         Returns:
             The ask and bid; the bid stays and the ask moves unless the spread is `Accurate`.
         """
-        if self._spread_type_ == SpreadType.Accurate: return self._round_(raw_ask), self._round_(raw_bid)
-        return self._round_(raw_bid + self._spread_value_amount_(raw_ask, raw_bid)), self._round_(raw_bid)
+        if self._spread_cost_.Accurate: return self._round_(raw_ask), self._round_(raw_bid)
+        return self._round_(raw_bid + self._spread_cost_.amount(self._contract_, raw_ask, raw_bid, self._epoch_(timestamp))), self._round_(raw_bid)
 
     def _ask_bid_(self, tick: TickAPI) -> tuple[float, float]:
         """Returns a tick's ask and bid with the run's spread, which a walked tick already carries.
@@ -1284,17 +1260,17 @@ class BacktestingAPI(SystemAPI):
         Args:
             tick: The tick.
         """
-        return self._effective_ask_bid_(tick.Ask.Price, tick.Bid.Price) if tick is self._raw_ else (tick.Ask.Price, tick.Bid.Price)
+        return self._effective_ask_bid_(tick.Ask.Price, tick.Bid.Price, tick.Timestamp.DateTime) if tick is self._raw_ else (tick.Ask.Price, tick.Bid.Price)
 
     def _charged_(self, tick: TickAPI) -> TickAPI:
-        """Returns a tick with the run's spread, to price what is held; a random one counts as its smallest, so no equity is lower than one the account had.
+        """Returns a tick with the run's spread, to price what is held.
 
         Args:
             tick: The tick; a walked one already carries the spread.
         """
-        if tick is not self._raw_ or self._spread_type_ == SpreadType.Accurate: return tick
-        bid, ask, _ = self._effective_bounds_(tick.Ask.Price, tick.Bid.Price)
-        return self._synth_tick_(datetime_to_epoch(tick.Timestamp.DateTime), self._round_(ask), self._round_(bid), tick.Ask.Price, tick.Bid.Price)
+        if tick is not self._raw_ or self._spread_cost_.Accurate: return tick
+        ask, bid = self._ask_bid_(tick)
+        return self._synth_tick_(datetime_to_epoch(tick.Timestamp.DateTime), ask, bid, tick.Ask.Price, tick.Bid.Price)
 
     def _minimum_(self, tick: TickAPI, base_conversion: float, quote_conversion: float) -> float:
         """Computes the minimum commission of a deal in the account's asset.
@@ -1308,48 +1284,11 @@ class BacktestingAPI(SystemAPI):
             The minimum, 0 when commission is not accurate or the contract has none; a minimum charged in another asset is converted at the tick's time.
         """
         amount, asset = self._contract_.MinCommission or 0.0, self._contract_.MinCommissionAsset
-        if not amount or self._commission_type_ != CommissionType.Accurate: return 0.0
+        if not amount or not self._commission_cost_.Accurate: return 0.0
         if asset == self._account_asset_: return amount
         if asset == self._quote_asset_: return amount * quote_conversion
         if asset == self._base_asset_: return amount * base_conversion
         return amount * float(TapeAPI.rates(np.array([datetime_to_epoch(tick.Timestamp.DateTime)], dtype=np.int64), self._dataset_.Conversions[2])[1][0])
-
-    def _commission_(self, volume: float, rate: float, base_conversion: float, quote_conversion: float, minimum: float = 0.0) -> float:
-        """Computes the commission of a deal in the account's asset.
-
-        Args:
-            volume: The deal's volume in units.
-            rate: The deal's price.
-            base_conversion: The base asset's rate.
-            quote_conversion: The quote asset's rate.
-            minimum: The minimum commission.
-
-        Returns:
-            The commission, negative; under `Accurate`, the contract's mode, never smaller in size than the minimum.
-        """
-        match self._commission_type_:
-            case CommissionType.Points:
-                return volume * (-(self._commission_value_ or 0.0) * self._contract_.PointSize) * quote_conversion
-            case CommissionType.Percentage:
-                return -(self._commission_value_ or 0.0) / 100.0 * volume * rate * quote_conversion
-            case CommissionType.Amount:
-                return -(self._commission_value_ or 0.0)
-            case CommissionType.Units:
-                return -(self._commission_value_ or 0.0) * volume
-            case CommissionType.Lots:
-                return -(self._commission_value_ or 0.0) * self._quantity_(volume)
-            case CommissionType.Accurate:
-                commission, amount = self._contract_.Commission or 0.0, 0.0
-                if commission:
-                    match self._contract_.CommissionMode:
-                        case CommissionMode.BaseAssetPerMillionVolume: amount = volume * (-commission / 1_000_000) * base_conversion
-                        case CommissionMode.BaseAssetPerOneLot: amount = self._quantity_(volume) * -commission * base_conversion
-                        case CommissionMode.PercentageOfVolume: amount = -commission / 100.0 * volume * rate * quote_conversion
-                        case CommissionMode.QuoteAssetPerOneLot: amount = self._quantity_(volume) * -commission * quote_conversion
-                return min(amount, -minimum)
-            case CommissionType.Off:
-                return 0.0
-        return 0.0
 
     def _fee_(self, volume: float, tick: TickAPI) -> float:
         """Computes the commission of a deal at a tick, quantized to the account's digits.
@@ -1359,7 +1298,7 @@ class BacktestingAPI(SystemAPI):
             tick: The tick of the deal.
         """
         base_conversion, quote_conversion = self._conversions_(tick)
-        return quantize(self._commission_(volume, self._mid_rate_(tick), base_conversion, quote_conversion, self._minimum_(tick, base_conversion, quote_conversion)), self._account_digits_)
+        return quantize(self._commission_cost_.amount(self._contract_, volume, self._mid_rate_(tick), base_conversion, quote_conversion, self._minimum_(tick, base_conversion, quote_conversion)), self._account_digits_)
 
     def _schedule_(self) -> tuple[np.ndarray, np.ndarray]:
         """Lists the swap rolls inside the run.
@@ -1369,28 +1308,6 @@ class BacktestingAPI(SystemAPI):
         """
         rolls = self._contract_.rolls(self._start_, self._stop_) if self._contract_ is not None else []
         return np.array([datetime_to_epoch(moment) for moment, _ in rolls], dtype=np.int64), np.array([days for _, days in rolls], dtype=np.int64)
-
-    def _swap_amount_(self, long: bool, volume: float, price: float, days: int, quote_conversion: float) -> float:
-        """Computes the swap of one roll for a position.
-
-        Args:
-            long: Whether the position is a buy.
-            volume: The position's volume.
-            price: The price the percentage type applies to.
-            days: The days the roll charges.
-            quote_conversion: The quote asset's rate.
-
-        Returns:
-            The swap in the account's asset, by the run's swap type.
-        """
-        match self._swap_type_:
-            case SwapType.Points: return volume * ((self._swap_long_ if long else self._swap_short_) or 0.0) * self._contract_.PointSize * days * quote_conversion
-            case SwapType.Percentage: return volume * price * (((self._swap_long_ if long else self._swap_short_) or 0.0) / 100.0) * (days / 365.0) * quote_conversion
-            case SwapType.Amount: return ((self._swap_long_ if long else self._swap_short_) or 0.0) * days
-            case SwapType.Lots: return ((self._swap_long_ if long else self._swap_short_) or 0.0) * self._quantity_(volume) * days
-            case SwapType.Accurate: return self._contract_.swap(long, volume, price, days) * quote_conversion
-            case SwapType.Off: return 0.0
-        return 0.0
 
     def _charge_(self) -> None:
         """Applies the next swap roll to the open positions.
@@ -1413,7 +1330,7 @@ class BacktestingAPI(SystemAPI):
         for position in self._positions_.values():
             entry = datetime_to_epoch(position.EntryTimestamp.DateTime)
             if entry < moment and index - int(np.searchsorted(stamps, entry, side="right")) >= skip:
-                owed.append((position, quantize(self._swap_amount_(position.Direction == Direction.Buy, position.Volume, price, count, quote if quote == quote else 1.0), self._account_digits_)))
+                owed.append((position, quantize(self._swap_cost_.amount(self._contract_, position.Direction == Direction.Buy, position.Volume, price, count, quote if quote == quote else 1.0), self._account_digits_)))
         return owed
 
     def _due_(self, stamp: int) -> float:
@@ -1466,7 +1383,7 @@ class BacktestingAPI(SystemAPI):
         Args:
             volume: The volume in units.
         """
-        return volume / self._contract_.LotSize if self._contract_.LotSize else 0.0
+        return self._contract_.lots(volume)
 
     def _build_position_(self, direction: Direction, position_type: PositionType, volume: float, tick: TickAPI, sl_price: Union[float, None], tp_price: Union[float, None]) -> PositionAPI:
         """Builds a position as it opens, charged its spread and commission.
@@ -1676,7 +1593,7 @@ class BacktestingAPI(SystemAPI):
         # The price in force at the first instant is the last one before it
         start = max(int(np.searchsorted(source.Stamps, first, side="right")) - 1, 0)
         stop = max(int(np.searchsorted(source.Stamps, last, side="right")), start + 1)
-        bid, _, ask = self._effective_bounds_(source.Asks[start:stop], source.Bids[start:stop])
+        bid, _, ask = self._spread_cost_.bounds(self._contract_, source.Asks[start:stop], source.Bids[start:stop])
         constant, longs, shorts, _ = self._line_()
         lowest = constant + min(self._due_(last), 0.0) + longs * float(np.min(bid)) - shorts * float(np.max(ask))
         self._bound_ = key, lowest - 0.1 * abs(lowest)
@@ -1963,24 +1880,22 @@ class BacktestingAPI(SystemAPI):
         return held is not None and action.Volume > held.Volume + EPSILON
 
     def _leaving_(self) -> tuple[float, float]:
-        """Returns the spread in pips and the age in seconds of the quote an order leaves on; a random spread counts as its largest, so the limit never draws from the run's numbers."""
-        tick, stamp = self._tick_, datetime_to_epoch(self._tick_.Timestamp.DateTime)
-        bid, _, ask = self._effective_bounds_(tick.Ask.Price, tick.Bid.Price) if tick is self._raw_ else (tick.Bid.Price, None, tick.Ask.Price)
+        """Returns the spread in pips and the age in seconds of the quote an order leaves on."""
+        stamp, (ask, bid) = datetime_to_epoch(self._tick_.Timestamp.DateTime), self._ask_bid_(self._tick_)
         # The quote of a product that is not the one ticking came some time before this instant
         stamps = self._span_(self._walked_)[0]
         place = int(np.searchsorted(stamps, stamp, side="right")) - 1
         return (ask - bid) / self._contract_.PipSize, (stamp - int(stamps[place])) / 1000.0 if place >= 0 else 0.0
 
     def _spread_of_(self, mandate: MandateAPI, quote: TickAPI) -> float:
-        """Returns the spread the run charges on a quote, in price; a random one counts as its largest, so the limit never draws from the run's numbers.
+        """Returns the spread the run charges on a quote, in price.
 
         Args:
             mandate: The mandate of the quote.
             quote: The quote; a tick the mandate was told of already carries the spread.
         """
         if quote is mandate.Tick: return super()._spread_of_(mandate, quote)
-        bid, _, ask = (self._executors_[mandate.Index] if self._executors_ else self)._effective_bounds_(quote.Ask.Price, quote.Bid.Price)
-        return ask - bid
+        return self._spread_cost_.amount((self._executors_[mandate.Index] if self._executors_ else self)._contract_, quote.Ask.Price, quote.Bid.Price, datetime_to_epoch(quote.Timestamp.DateTime))
 
     def _lots_of_(self, position: PositionAPI) -> list:
         """Returns a position's lots, the fills it is made of, creating the record from the position on first use.
@@ -2892,9 +2807,9 @@ class BacktestingAPI(SystemAPI):
         Yields:
             After each update queued, so the caller can hand it to the strategy before the walk goes on.
         """
-        ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
-        spread = (raw_ask - raw_bid) if self._spread_type_ == SpreadType.Accurate else self._spread_value_amount_(raw_ask, raw_bid)
+        ask, bid = self._effective_ask_bid_(raw_ask, raw_bid, timestamp)
         stamp = self._epoch_(timestamp)
+        spread = self._spread_cost_.amount(self._contract_, raw_ask, raw_bid, stamp)
         if self._openings_ and stamp >= self._openings_[0][0]:
             self._tick_ = self._synth_tick_(timestamp, ask, bid, raw_ask, raw_bid)
             self._enqueue_bars_([], self._opened_by_(stamp, self._synth_tick_(timestamp, raw_ask, raw_bid, raw_ask, raw_bid))); yield
@@ -2958,33 +2873,6 @@ class BacktestingAPI(SystemAPI):
         if array.size == 0: return 0, 0
         return int(np.searchsorted(array, cls._epoch_(open_ts), side="left")), int(np.searchsorted(array, cls._epoch_(close_ts), side="right"))
 
-    def _effective_bounds_(self, raw_ask: Union[float, np.ndarray], raw_bid: Union[float, np.ndarray]) -> tuple:
-        """Bounds the spread-adjusted prices by the raw ones, for the tick filter.
-
-        Args:
-            raw_ask: The tape's ask, or an array of them.
-            raw_bid: The tape's bid, or an array of them.
-
-        Returns:
-            The bid, the lowest the adjusted ask can be and the highest it can be, so the filter never misses a tick; `Random` is bounded by its largest spread.
-        """
-        match self._spread_type_:
-            case SpreadType.Points:
-                ask = raw_bid + (self._spread_value_ or 0.0) * self._contract_.PointSize
-                return raw_bid, ask, ask
-            case SpreadType.Percentage:
-                ask = raw_bid + (self._spread_value_ or 0.0) / 100.0 * raw_bid
-                return raw_bid, ask, ask
-            case SpreadType.Random:
-                return raw_bid, raw_bid, raw_bid + (self._spread_value_ or 0.0) * self._contract_.PointSize
-            case SpreadType.Markup:
-                ask = raw_ask + (self._spread_value_ or 0.0) * self._contract_.PointSize
-                return raw_bid, ask, ask
-            case SpreadType.Off:
-                return raw_bid, raw_bid, raw_bid
-            case _:
-                return raw_bid, raw_ask, raw_ask
-
     def _reachable_(self, bid_low: Union[float, np.ndarray], bid_high: Union[float, np.ndarray], ask_low: Union[float, np.ndarray], ask_high: Union[float, np.ndarray]) -> Union[bool, np.ndarray]:
         """Tells which prices could reach something armed; all of them when a machine waits for every tick.
 
@@ -3043,8 +2931,8 @@ class BacktestingAPI(SystemAPI):
             `True` when the bar may reach an armed level or hold an expiry, so its ticks must be walked.
         """
         marks = bar.marks()
-        bid_low, ask_low, _ = self._effective_bounds_(marks.LowAsk, marks.LowBid)
-        bid_high, _, ask_high = self._effective_bounds_(marks.HighAsk, marks.HighBid)
+        bid_low, ask_low, _ = self._spread_cost_.bounds(self._contract_, marks.LowAsk, marks.LowBid)
+        bid_high, _, ask_high = self._spread_cost_.bounds(self._contract_, marks.HighAsk, marks.HighBid)
         expiry = self._expiry_()
         return bool(self._reachable_(bid_low, bid_high, ask_low, ask_high)) or (expiry is not None and expiry <= marks.Closed)
 
@@ -3069,7 +2957,7 @@ class BacktestingAPI(SystemAPI):
         if since is not None: start = max(start, int(np.searchsorted(ticks.Stamps, since, side="right")))
         if stop <= start: return
         times, asks, bids = ticks.Stamps[start:stop], ticks.Asks[start:stop], ticks.Bids[start:stop]
-        bid, ask_low, ask_high = self._effective_bounds_(asks, bids)
+        bid, ask_low, ask_high = self._spread_cost_.bounds(self._contract_, asks, bids)
         size, cursor, version, candidates, pointer = stop - start, 0, None, None, 0
         while cursor < size:
             if version != self._arm_version_:
@@ -3208,12 +3096,12 @@ class BacktestingAPI(SystemAPI):
         stamps, asks, bids = self._span_(self._walked_)
         index = int(np.searchsorted(stamps, stamp, side="right" if heard else "left")) - 1
         if index < 0: return self._tick_
-        raw_ask, raw_bid = float(asks[index]), float(bids[index])
+        raw_ask, raw_bid, quoted = float(asks[index]), float(bids[index]), int(stamps[index])
         # The tick that ends the walked bar opens the next one, which this mandate may not have come to when another is heard first
         if heard and index == len(stamps) - 1 and self._place_ + 1 < len(bars):
             opening = bars[self._place_ + 1].OpenPoint.BidTick
-            if datetime_to_epoch(opening.Timestamp.DateTime) <= stamp: raw_ask, raw_bid = opening.Ask.Price, opening.Bid.Price
-        ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
+            if datetime_to_epoch(opening.Timestamp.DateTime) <= stamp: raw_ask, raw_bid, quoted = opening.Ask.Price, opening.Bid.Price, datetime_to_epoch(opening.Timestamp.DateTime)
+        ask, bid = self._effective_ask_bid_(raw_ask, raw_bid, quoted)
         return self._synth_tick_(stamp, ask, bid, raw_ask, raw_bid)
 
     def _catch_up_(self, stamp: int, security: Union[SecurityAPI, Missing]) -> None:

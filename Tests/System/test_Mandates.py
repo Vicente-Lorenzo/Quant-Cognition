@@ -284,7 +284,7 @@ def _mixed_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str 
         balance: The account's balance.
         kind: The account's type.
         until: The last day.
-        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode; its `limits`, the `own` ones of each mandate, and the name of the `portfolio`.
+        **settings: Further settings of the account, in their order after its type: its digits, the stop-out level and the margin mode; its `limits`, the `own` ones of each mandate, the name of the `portfolio` and the `spread`.
 
     Returns:
         The finished engine.
@@ -292,7 +292,7 @@ def _mixed_(quant: tuple, mandates: dict, balance: float = 100_000.0, kind: str 
     securities = {security.Ticker.UID: security for security in quant[0]}
     tickers, strategies, timeframes, parameters = zip(*mandates.values())
     system = BacktestingAPI(strategy=list(strategies), security=[securities[ticker] for ticker in tickers], timeframe=[TimeframeAPI(UID=uid) for uid in timeframes], resolution=MISSING, start="2023-01-02", stop=until, names=list(mandates),
-                            account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=(SpreadType.Accurate, MISSING), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING),
+                            account=("USD", balance, 30.0, None, kind, settings.get("digits"), settings.get("stop"), settings.get("mode")), spread=settings.get("spread", (SpreadType.Accurate, MISSING)), commission=(CommissionType.Accurate, MISSING), swap=(SwapType.Accurate, MISSING, MISSING),
                             report=False, export=False, parameters=[Parameter(each, "Mandate.yml") for each in parameters], limits=settings.get("limits"), mandate_limits=settings.get("own", MISSING),
                             portfolio=Parameter({"Portfolio": [settings["portfolio"]]}, "Portfolio.yml") if settings.get("portfolio") else MISSING)
     with system: system.run()
@@ -325,6 +325,13 @@ def test_two_mandates_that_never_meet_equal_their_single_runs(quant):
     assert _dealt_(together) == [deals for system in alone for deals in _dealt_(system)] and all(len(deals) >= 2 for deals in _dealt_(together))
     earned = [system.account.Balance - 100_000.0 for system in alone]
     assert together.account.Balance == pytest.approx(100_000.0 + sum(earned), abs=1e-6)
+
+def test_a_random_spread_is_the_same_for_every_mandate_of_a_product(quant):
+    """A quote has one random spread, so a mandate trades at the prices it would have alone, whoever trades beside it."""
+    spread = {"spread": (SpreadType.Random, 20.0, 5)}
+    together = _scripted_(quant, {"First": ("EURUSD", FIRST), "Second": ("EURUSD", SECOND)}, **spread)
+    alone = [_scripted_(quant, {name: ("EURUSD", steps)}, **spread) for name, steps in (("First", FIRST), ("Second", SECOND))]
+    assert _dealt_(together) == [deals for system in alone for deals in _dealt_(system)] and _dealt_(together) != _dealt_(_scripted_(quant, {"First": ("EURUSD", FIRST), "Second": ("EURUSD", SECOND)}))
 
 BUSY = "2 Buy 30000", "3 Buy 10000", "3 Sell 10000", "3 StopLoss P1 40", "4 SellStop 10000 12 Stop 20", "20 Close P2", "30 Sell 40000", "50 Buy 20000", "75 Sell 30000", "80 BuyLimit 10000 4"
 

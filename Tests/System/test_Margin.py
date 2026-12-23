@@ -10,7 +10,8 @@ from Library.Database.Dataframe import np
 from Library.Market.Price import Direction
 from Library.Protocol.Action import ActionID, IncreaseBuyPositionVolumeActionAPI, DecreaseBuyPositionVolumeActionAPI
 from Library.Protocol.Update import UpdateID
-from Library.Universe.Contract import ContractAPI
+from Library.System.Cost import CommissionAPI
+from Library.Universe.Contract import CommissionType, ContractAPI
 from Library.Universe.Security import SecurityAPI
 from Tests.System.test_Hedging import _hedging_, _open_
 from Tests.System.test_Netting import _Tick_
@@ -267,7 +268,7 @@ def _two_sells_(mode: StopOutMode):
 def test_a_smart_stop_out_closes_the_least_volume_in_steps_that_lifts_the_level_above_the_stop_out():
     """A smart stop-out reduces the position by the least volume, in steps, that lifts the margin level above the stop-out."""
     engine = _stop_out_(1_000.0)
-    engine._stop_out_mode_, engine._commission_value_ = StopOutMode.Smart, 0.0
+    engine._stop_out_mode_, engine._commission_cost_ = StopOutMode.Smart, CommissionAPI(CommissionType.Off)
     uid = _open_(engine, Direction.Sell, 90_000.0, ask=1.06618, bid=1.06616)
     list(engine._liquidate_(datetime(2024, 1, 2), 1.0750, 1.0749, 1.0750, 1.0749))
     assert _calls_(engine) == [UpdateID.MarginCallDecreasedSellPositionVolume]
@@ -324,7 +325,7 @@ def test_an_order_fills_at_the_quote_of_its_instant_only_on_the_security_being_h
     _open_(engine, Direction.Sell, 1_000.0, ask=1.0700, bid=1.0699)
     stamp, engine._walked_, engine._cut_ = engine._epoch_(moment), None, lambda stamp: None
     engine._dataset_, engine._place_ = SimpleNamespace(ExecutionBars=[None]), 0
-    engine._effective_ask_bid_ = lambda ask, bid: (ask, bid)
+    engine._effective_ask_bid_ = lambda ask, bid, timestamp: (ask, bid)
     engine._span_ = lambda bar: (np.array([stamp - 5, stamp, stamp + 5]), np.array([1.0701, 1.0702, 1.0703]), np.array([1.0700, 1.0701, 1.0702]))
     engine._catch_up_(stamp, SecurityAPI(UID=security))
     assert engine._tick_.Ask.Price == ask and engine._epoch_(engine._tick_.Timestamp.DateTime) == stamp
