@@ -3,7 +3,8 @@ import shutil
 
 import pytest
 
-from Library.Utility.IO import copy, copy_tree, hardlink, is_readable, is_writable, mkdir, read_json, read_text, remove, smartlink, symlink, tail_text, write_json, write_text
+from Library.Utility.IO import copy, copy_tree, hardlink, is_readable, is_writable, mkdir, read_json, read_text, read_yaml, remove, smartlink, symlink, tail_text, write_json, write_text
+from Library.Utility.Typing import MISSING
 
 def test_remove_deletes_files_and_folders(tmp_path):
     """`remove` deletes a single file and a nested folder tree, returning True for each."""
@@ -119,3 +120,23 @@ def test_readability_and_writability_are_probed(tmp_path):
     assert is_readable(target)
     assert is_writable(tmp_path)
     assert not is_readable(tmp_path / "Missing.txt")
+
+@pytest.mark.parametrize("text, key", [("a: 1\nb: 2\na: 3", "a is written twice · Line 3"), ("top:\n  a: 1\n  a: 1", "a is written twice · Line 3"), ("{a: 1, a: 2}", "a is written twice · Line 1")])
+def test_a_yaml_key_written_twice_is_refused_only_when_asked(tmp_path, text, key):
+    """`read_yaml(unique=True)` refuses a repeated key at any depth and names its line; without it the last value wins.
+
+    Args:
+        tmp_path: Folder that receives the file.
+        text: The file's content.
+        key: Text the error must hold.
+    """
+    (tmp_path / "File.yml").write_text(text, encoding="utf-8")
+    assert read_yaml(tmp_path / "File.yml", safe=False)
+    with pytest.raises(ValueError, match=key): read_yaml(tmp_path / "File.yml", safe=False, unique=True)
+    with pytest.raises(ValueError, match=key): read_yaml(tmp_path / "File.yml", safe=False, unique=True, sets=set)
+    assert read_yaml(tmp_path / "File.yml", unique=True) == {}
+
+def test_a_yaml_file_with_unique_keys_reads_the_same_either_way(tmp_path):
+    """Asking for unique keys changes nothing for a file that has them, sets included."""
+    (tmp_path / "File.yml").write_text("a: {x, y}\nb: {x: 1}\nc: [1, 2]", encoding="utf-8")
+    for sets in (MISSING, lambda *items: frozenset(items)): assert read_yaml(tmp_path / "File.yml", safe=False, unique=True, sets=sets) == read_yaml(tmp_path / "File.yml", safe=False, sets=sets)

@@ -199,3 +199,19 @@ def test_expired_limit_order_removes_order():
     eng.perform(UpdateID.ExpiredBuyLimitOrder, update)
     book.close_order.assert_called_once_with(order)
     assert order.OrderStatus == OrderStatus.Expired
+
+def test_a_strategy_declares_every_setting_it_reads():
+    """Every money, risk and signal setting a strategy's code names has a default or stands in `Extras`, so a file that names another can be refused."""
+    import inspect
+    import re
+    from Library.Strategy.Catalog import CatalogAPI
+    found = 0
+    for strategy in (each for each in CatalogAPI.STRATEGIES if each.Defaults):
+        code = "".join(inspect.getsource(each) for each in strategy.__mro__ if each.__module__.startswith("Library.Strategy"))
+        for section in ("MoneyManagement", "RiskManagement", "SignalManagement"):
+            # A strategy without the section never reaches the code of a base class that reads it
+            if strategy.defaults("Backtesting").get(section) is None: continue
+            named = {first or name for first, name in re.findall(section + r"\.(?:first\(\"(\w+)\"|(\w+))", code)} - {"first"}
+            found += len(named)
+            assert named <= set(strategy.settings("Backtesting", section)), (strategy.key(), section)
+    assert found > 40

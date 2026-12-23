@@ -410,6 +410,9 @@ class DDPGStrategyAPI(StrategyAPI):
     configure an externally built agent, the weights folder and the learning loop. It sizes by itself, so it has no risk machine.
     """
 
+    Extras: ClassVar[dict] = {
+        "SignalManagement": ("Weights", "NeutralizeReward", "NeutralizeScale", "TurnoverCost", "SignalSmoothing", "DecisionInterval", "RewardScale", "RewardClip", "WarmupSteps")
+    }
     Defaults: ClassVar[dict] = {
         "Realtime": {
             'FundamentalManagement': None,

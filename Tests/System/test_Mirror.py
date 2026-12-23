@@ -188,6 +188,7 @@ APART = {
         "rehearsal": "The backtest that comes before a deployment",
         "paused": "A person's button",
         "database": "Where the deployment's records go"},
+    "offline": {"portfolio": "A deployment runs one strategy, so only a backtest takes a file of several"},
     "scenario": {"bricks": "The Connector does not build bricks yet, so the live engine refuses them"}}
 
 class _NotesAPI_:
@@ -336,11 +337,12 @@ def test_a_scenario_apart_is_refused_live(label):
     with pytest.raises(ValueError, match="Refused"): _traced_(label, True)
 
 def test_every_setting_of_a_deployment_is_one_of_the_backtest():
-    """A setting that only a deployment takes stands in `APART` with its reason, and some scenario uses every limit there is."""
+    """A setting that only a deployment takes stands in `APART` with its reason, as does the file only a backtest takes, and some scenario uses every limit there is."""
     parser = ArgumentParser()
     SystemCommandAPI().arguments(parser)
     offline = {option.dest for option in parser._subparsers._group_actions[0].choices[SystemType.Backtesting.name]._actions}
-    assert {option.dest for option in DeploymentAPI.parser()._actions} - offline == set(APART["setting"])
+    online = {option.dest for option in DeploymentAPI.parser()._actions}
+    assert online - offline == set(APART["setting"]) and set(APART["offline"]) <= offline - online
     assert {key for _, given in SCENARIOS.values() for key in given.get("limits", {})} == {key for key, *_ in LimitAPI._entries_()}
 
 def test_every_event_and_action_is_met_in_both_engines():

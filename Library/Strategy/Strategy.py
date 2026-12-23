@@ -80,7 +80,7 @@ class StrategyAPI(ABC):
     The base of every strategy: it holds the seven parameter sections and builds the machines the engine runs.
 
     `Subscription` is the update stream it listens to, `Pricing` the price mode, `Recording` whether it records its signals,
-    `Defaults` the default parameter sections by run kind, and `_EQUIVALENT_` and `_INHERITS_` relate the run kinds
+    `Defaults` the default parameter sections by run kind, `Extras` the settings read without a default by section, and `_EQUIVALENT_` and `_INHERITS_` relate the run kinds
     (a backtest stands in for a realtime run and refines it).
     """
 
@@ -88,6 +88,7 @@ class StrategyAPI(ABC):
     Pricing = PriceMode.Bid
     Recording: bool = False
     Defaults: ClassVar[dict] = {}
+    Extras: ClassVar[dict] = {}
 
     _EQUIVALENT_: ClassVar[dict] = {"Backtesting": "Realtime", "Realtime": "Backtesting"}
     _INHERITS_: ClassVar[dict] = {"Backtesting": "Realtime"}
@@ -134,6 +135,20 @@ class StrategyAPI(ABC):
         if kind in table: return deepcopy(table[kind])
         alias = cls._EQUIVALENT_.get(kind)
         return deepcopy(table[alias]) if alias in table else {}
+
+    @classmethod
+    def settings(cls, kind: str, section: str) -> tuple[str, ...]:
+        """
+        Lists the settings of a section the strategy knows, so that a misspelled one can be refused.
+
+        Args:
+            kind: The run kind.
+            section: The parameter section.
+
+        Returns:
+            Those that have a default, then those of `Extras`.
+        """
+        return (*(cls.defaults(kind).get(section) or ()), *cls.Extras.get(section, ()))
 
     def __init__(self,
                  money_management: Parameter,

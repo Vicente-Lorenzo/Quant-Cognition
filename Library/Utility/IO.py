@@ -176,24 +176,29 @@ def write_json(path: Path, data: dict, *, safe: bool = True, encoding: str = "ut
         raise
 
 @cache
-def _yaml_loader_(sets: type) -> type:
+def _yaml_loader_(sets: Union[type, Missing], unique: bool = False) -> type:
     """
     Returns a safe YAML loader that reads a flow mapping whose values are all null (`{a, b}`) as the given set type.
 
-    Built once per set type and cached, so repeated reads do not rebuild the class.
+    Built once per choice and cached, so repeated reads do not rebuild the class.
 
     Args:
-        sets: The set type, called with the keys as positional arguments.
+        sets: The set type, called with the keys as positional arguments; `MISSING` leaves every mapping a dictionary.
+        unique: Whether a key written twice in one mapping raises `ValueError`.
     """
     import yaml
     null = "tag:yaml.org,2002:null"
     class _SetLoader_(yaml.SafeLoader):
-        """A `SafeLoader` subclass, so the set constructor never leaks into the shared `SafeLoader`."""
+        """A `SafeLoader` subclass, so its constructor never leaks into the shared `SafeLoader`."""
         pass
     def mapping(loader, node):
         """Constructs a set from an all-null flow mapping and a dictionary from any other mapping."""
+        if unique:
+            keys = [loader.construct_object(key, deep=True) for key, _ in node.value]
+            twice = next((place for place, key in enumerate(keys) if key in keys[:place]), None)
+            if twice is not None: raise ValueError(f"{keys[twice]} is written twice · Line {node.value[twice][0].start_mark.line + 1}")
         # Only the flow style marks a set; a block mapping of nulls stays a dictionary
-        if node.flow_style and node.value and all(value.tag == null for _, value in node.value):
+        if sets is not MISSING and node.flow_style and node.value and all(value.tag == null for _, value in node.value):
             return sets(*(loader.construct_object(key, deep=True) for key, _ in node.value))
         return loader.construct_mapping(node, deep=True)
     _SetLoader_.add_constructor("tag:yaml.org,2002:map", mapping)
@@ -239,7 +244,7 @@ def _yaml_dumper_(sets: type) -> type:
     _SetDumper_.add_representer(sets, represent)
     return _SetDumper_
 
-def read_yaml(path: Path, *, safe: bool = True, encoding: str = "utf-8", sets: Union[type, Missing] = MISSING) -> dict:
+def read_yaml(path: Path, *, safe: bool = True, encoding: str = "utf-8", sets: Union[type, Missing] = MISSING, unique: bool = False) -> dict:
     """
     Returns a YAML file's mapping; an empty dictionary for an empty file, a non-mapping top level, or a failure when safe.
 
@@ -248,11 +253,12 @@ def read_yaml(path: Path, *, safe: bool = True, encoding: str = "utf-8", sets: U
         safe: Whether a failure returns an empty dictionary instead of raising.
         encoding: The text encoding.
         sets: A set type that all-null flow mappings (`{a, b}`) are read as; plain safe loading when omitted.
+        unique: Whether a key written twice in one mapping is a failure, instead of the last one winning.
     """
     import yaml
     try:
         text = path.read_text(encoding=encoding)
-        data = (yaml.safe_load(text) if sets is MISSING else yaml.load(text, Loader=_yaml_loader_(sets))) or {}
+        data = (yaml.safe_load(text) if sets is MISSING and not unique else yaml.load(text, Loader=_yaml_loader_(sets, unique))) or {}
         return data if isinstance(data, dict) else {}
     except Exception:
         if safe:

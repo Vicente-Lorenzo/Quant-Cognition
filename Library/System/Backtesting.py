@@ -129,7 +129,8 @@ class BacktestingAPI(SystemAPI):
                  spans: Union[dict, Missing] = MISSING,
                  revival: int = 0,
                  limits: Union[dict, None] = None,
-                 names: Union[list, Missing] = MISSING) -> None:
+                 names: Union[list, Missing] = MISSING,
+                 portfolio: Union[Parameter, None, Missing] = MISSING) -> None:
         """Reads the run's settings and starts empty.
 
         Args:
@@ -159,8 +160,9 @@ class BacktestingAPI(SystemAPI):
             revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
             limits: The hard limits given beside the parameters, which win over those of the `LimitManagement` section.
             names: The name of each mandate, by which several may trade one security; without them each is named after its security.
+            portfolio: The section that names the run's portfolio and its settings; the first mandate's `PortfolioManagement` when missing.
         """
-        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits, names=names)
+        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits, names=names, portfolio=portfolio)
         self._injected_: Union[DatasetAPI, None] = dataset
         self._readers_: int = max(1, readers)
         self._shelf_: dict = shelf if shelf is not MISSING else {}

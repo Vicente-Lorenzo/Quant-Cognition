@@ -47,6 +47,7 @@ class PortfolioAPI:
             portfolio_management: The portfolio parameter section; None for the defaults.
         """
         self.PortfolioManagement: Union[Parameter, None] = portfolio_management
+        self._settings_: list[str] = []
         self.Markets: dict = {}
         self.Mandates: list[MandateAPI] = []
         self.Book: Union[BookAPI, None] = None
@@ -62,8 +63,18 @@ class PortfolioAPI:
         Returns:
             The parameter's first value, or the default.
         """
+        if key not in self._settings_: self._settings_.append(key)
         value = self.PortfolioManagement.first(key) if self.PortfolioManagement else None
         return default if value is None else value
+
+    def settings(self) -> tuple[str, ...]:
+        """
+        Lists the settings this portfolio reads, so that a misspelled one can be refused.
+
+        Returns:
+            Their names, in the order they were read.
+        """
+        return tuple(self._settings_)
 
     @staticmethod
     def _opening_(action: ActionAPI) -> bool:

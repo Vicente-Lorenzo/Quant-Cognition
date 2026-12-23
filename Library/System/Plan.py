@@ -1,0 +1,156 @@
+"""The file of a run of several strategies: `PlanAPI` reads it and lists the mandates it asks for, each an `EntryAPI`."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Collection, Union
+
+from Library.Strategy.Catalog import CatalogAPI
+from Library.Strategy.Strategy import StrategyAPI
+from Library.Strategy.Syntax import SweepAPI
+from Library.System.Limit import LimitAPI
+from Library.Universe.Ticker import TickerAPI
+from Library.Universe.Timeframe import TimeframeAPI
+from Library.Utility.IO import read_yaml
+from Library.Utility.Parameter import Parameter
+
+@dataclass(frozen=True, slots=True)
+class EntryAPI:
+    """One mandate a file asks for: its name, its strategy, the product it trades, its timeframe and what the file changes in its parameters."""
+
+    Name: str
+    Strategy: type[StrategyAPI]
+    Product: str
+    Timeframe: str
+    Changes: dict
+
+class PlanAPI:
+    """
+    The file given with `--portfolio`: a `Portfolio` that reviews every order, the account's `Limits` and the `Mandates` by name.
+
+    A mandate gives its `Strategy`, its `Products` and its `Timeframe`, and may change any section of the strategy's parameters. Each of its
+    products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
+    """
+
+    def __init__(self, path: Union[str, Path]) -> None:
+        """
+        Reads the file.
+
+        Args:
+            path: The file.
+
+        Raises:
+            ValueError: If the file is missing, cannot be read or says something it cannot mean.
+        """
+        self.Path: Path = Path(path)
+        if not self.Path.is_file(): raise ValueError(f"Portfolio File: Refused · {self.Path} does not exist")
+        try: document = read_yaml(self.Path, safe=False, sets=SweepAPI, unique=True)
+        except Exception as error: raise self._refusal_(f"It cannot be read · {' '.join(str(error).split())}") from error
+        self.Content: bytes = self.Path.read_bytes()
+        self._check_("", document, ("Portfolio", "Limits", "Mandates"))
+        self.Portfolio: Union[Parameter, None] = self._review_(document.get("Portfolio"))
+        self.Limits: dict = LimitAPI.collect(section=Parameter(self._mapping_("Limits", document["Limits"]), self.Path) if document.get("Limits") else None)
+        self.Mandates: list[EntryAPI] = [entry for name, body in self._mapping_("Mandates", document.get("Mandates") or {}).items() for entry in self._entries_(f"Mandate {name}", str(name), body)]
+        if not self.Mandates: raise self._refusal_("It has no mandates")
+        known = {}
+        for entry in self.Mandates:
+            traded = (entry.Strategy.key(), entry.Product, entry.Timeframe, repr(entry.Changes))
+            if traded in known: raise self._refusal_(f"{known[traded]} and {entry.Name} are the same")
+            # Each mandate has a folder of its own, and some systems do not tell capitals apart in a folder's name
+            if entry.Name.casefold() in known: raise self._refusal_(f"{known[entry.Name.casefold()]} and {entry.Name} would share a folder")
+            known[traded] = known[entry.Name.casefold()] = entry.Name
+
+    def _refusal_(self, reason: str) -> ValueError:
+        """Builds the error that names the file and what is wrong in it."""
+        return ValueError(f"Portfolio File: Refused · {reason} · {self.Path.name}")
+
+    def _mapping_(self, place: str, value: Any) -> dict:
+        """
+        Returns a part of the file that holds names and their settings.
+
+        Args:
+            place: The part, for the refusal.
+            value: What the file holds there.
+        """
+        if not isinstance(value, dict): raise self._refusal_(f"{place} is not a list of names, each with its settings")
+        return value
+
+    def _check_(self, place: str, given: Collection, known: Collection, whose: str = "") -> None:
+        """
+        Refuses a key that nothing reads.
+
+        Args:
+            place: The part of the file, for the refusal; empty for the file itself.
+            given: The keys found there.
+            known: The keys that are read.
+            whose: Whose keys they are, when naming that says more than listing them.
+        """
+        for key in given:
+            if key not in known: raise self._refusal_(f"{f'{place} · ' if place else ''}{key} is not one of {whose or ' · '.join(known) or 'its settings, for it has none'}")
+
+    def _review_(self, section: Union[dict, None]) -> Union[Parameter, None]:
+        """
+        Reads the portfolio.
+
+        Args:
+            section: The `Portfolio` part: its `Strategy`, and settings given alone or as a list.
+
+        Returns:
+            The section a strategy's `PortfolioManagement` would hold, or `None` when the file names no portfolio.
+        """
+        if section is None: return None
+        settings = dict(self._mapping_("Portfolio", section))
+        name = settings.pop("Strategy", None)
+        if not name: raise self._refusal_("Portfolio has no Strategy")
+        found = Parameter({"Portfolio": [name], **{key: value if isinstance(value, (list, dict)) else [value] for key, value in settings.items()}}, self.Path)
+        portfolio = CatalogAPI.portfolio(found)(portfolio_management=found)
+        self._check_("Portfolio", settings, portfolio.settings(), f"{name}'s settings · {' · '.join(portfolio.settings())}")
+        return found
+
+    def _entries_(self, place: str, name: str, body: Any) -> list[EntryAPI]:
+        """
+        Reads a mandate, once for each of its products.
+
+        Args:
+            place: The part of the file, for the refusals.
+            name: The mandate's name.
+            body: Its settings.
+        """
+        body = self._mapping_(place, body)
+        for key in ("Strategy", "Products", "Timeframe"):
+            if not body.get(key): raise self._refusal_(f"{place} has no {key}")
+        if str(body["Strategy"]) not in CatalogAPI.CATALOG: raise self._refusal_(f"{place} · {body['Strategy']} is not one of the strategies · {' · '.join(CatalogAPI.CATALOG)}")
+        strategy = CatalogAPI.CATALOG[body["Strategy"]]
+        sections = list(strategy.defaults("Backtesting"))
+        self._check_(place, body, ("Strategy", "Products", "Timeframe", *sections))
+        changes = {key: self._mapping_(f"{place} · {key}", body[key]) for key in sections if body.get(key) is not None}
+        # The names in the other sections are the author's own: markets and indicators
+        for section in ("MoneyManagement", "RiskManagement", "SignalManagement"): self._check_(f"{place} · {section}", changes.get(section, {}), strategy.settings("Backtesting", section))
+        # The other settings of that section choose a portfolio and its tickers, which the file gives elsewhere
+        self._check_(f"{place} · PortfolioManagement", changes.get("PortfolioManagement", {}), ("PositionMode",))
+        try: timeframe = str(TimeframeAPI(UID=str(body["Timeframe"])).UID)
+        except ValueError as error: raise self._refusal_(f"{place} · {error}") from error
+        products = [TickerAPI.normalize(str(product)) for product in (body["Products"] if isinstance(body["Products"], list) else [body["Products"]])]
+        named = next((product for product in products if re.search(r'[<>:"/\\|?*]', f"{name} {product}")), None)
+        if named: raise self._refusal_(f"{place} · {name} {named} cannot name a folder")
+        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes) for product in products]
+
+    def portfolio(self, parameters: list[Parameter]) -> Union[Parameter, None]:
+        """
+        Finds the portfolio of the run: the file's, else the one the mandates' own parameters ask for.
+
+        Args:
+            parameters: The resolved parameters of every mandate, in order.
+
+        Raises:
+            ValueError: If the file names none and the mandates ask for different ones.
+        """
+        if self.Portfolio is not None or not parameters: return self.Portfolio
+        # What a mandate says about its own positions and tickers is not about the portfolio
+        asked = [{key: value for key, value in (each.PortfolioManagement.data if each.PortfolioManagement else {}).items() if key not in ("PositionMode", "Tickers")} for each in parameters]
+        other = next((place for place, each in enumerate(asked) if each != asked[0]), None)
+        if other is not None: raise self._refusal_(f"{self.Mandates[0].Name} and {self.Mandates[other].Name} ask for different portfolios · name one in it")
+        return parameters[0].PortfolioManagement
+
+__all__ = ["EntryAPI", "PlanAPI"]

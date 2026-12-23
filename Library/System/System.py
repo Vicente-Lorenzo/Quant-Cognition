@@ -179,6 +179,7 @@ class SystemAPI(ServiceAPI, ABC):
     MANIFEST: str = "Run.json"
     PARAMETERS: str = "Parameters.yml"
     CONTRACT: str = "Contract.yml"
+    PORTFOLIO: str = "Portfolio.yml"
 
     def __init__(self,
                  strategy: Union[type[StrategyAPI], Sequence[type[StrategyAPI]]],
@@ -194,7 +195,8 @@ class SystemAPI(ServiceAPI, ABC):
                  description: Union[str, None] = None,
                  revival: int = 0,
                  limits: Union[dict, None] = None,
-                 names: Union[Sequence[str], Missing] = MISSING) -> None:
+                 names: Union[Sequence[str], Missing] = MISSING,
+                 portfolio: Union[Parameter, None, Missing] = MISSING) -> None:
         """Reads the run's settings; nothing is built until the system connects.
 
         Args:
@@ -212,6 +214,7 @@ class SystemAPI(ServiceAPI, ABC):
             revival: Crashes the strategy every this many cycles and restores it from its saved state; 0 disables it.
             limits: The hard limits given beside the parameters (`LimitAPI.collect`), which win over those of the `LimitManagement` section.
             names: The name of each mandate, by which several may trade one security; without them each is named after its security.
+            portfolio: The section that names the run's portfolio and its settings; the first mandate's `PortfolioManagement` when missing.
 
         Raises:
             ValueError: If the parameter sets are not one per security, or two mandates have the same name.
@@ -221,6 +224,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._revival_: int = revival
         self._cycles_: int = 0
         self._limits_: dict = dict(limits or {})
+        self._reviewer_: Union[Parameter, None, Missing] = portfolio
         self._limit_: LimitAPI = LimitAPI({})
         self._run_: Union[Path, None] = Path(run) if run else None
         self._reporting_: bool = report
@@ -432,7 +436,8 @@ class SystemAPI(ServiceAPI, ABC):
         self.mandates = [self._mandate_of_(index, security, each) for index, (security, each) in enumerate(zip(self._securities_, parameters))]
         mandate, self._mandate_ = self.mandates[0], 0
         self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
-        self.portfolio = self._portfolio_(self._parameters_.PortfolioManagement)(portfolio_management=self._parameters_.PortfolioManagement)
+        section = self._parameters_.PortfolioManagement if self._reviewer_ is MISSING else self._reviewer_
+        self.portfolio = self._portfolio_(section)(portfolio_management=section)
         self.portfolio.Markets = self.strategy.Markets
         self.portfolio.Mandates, self.portfolio.Book = self.mandates, self.book
         if self._several_:
