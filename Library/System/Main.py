@@ -251,16 +251,18 @@ class SystemCommandAPI(CommandAPI):
             The file, or `None` for a run the command line describes.
 
         Raises:
-            ValueError: If the file is refused, or a flag stands beside it that says what the file says.
+            ValueError: If the file is refused, a flag stands beside it that says what the file says, or a trial is asked for without it.
         """
+        trial = getattr(args, "trial", MISSING)
         if getattr(args, "portfolio", MISSING) is MISSING:
+            if trial is not MISSING: raise ValueError("Backtesting: Refused · --trial names a mandate of a file · Give it with --portfolio")
             for key, default in (("strategy", StrategyType.Trend.name), ("ticker", "EURUSD"), ("timeframe", "Daily")):
                 if getattr(args, key) is MISSING: setattr(args, key, default)
             return None
         beside = next((key for key in ("strategy", "ticker", "chart", "timeframe") if getattr(args, key) is not MISSING), None)
         if beside: raise ValueError(f"Portfolio File: Refused · --{beside} is given beside it · Its mandates name theirs")
         if args.parameters is not MISSING and not Path(args.parameters).is_dir(): raise ValueError(f"Portfolio File: Refused · --parameters is not a folder with a file for each mandate · {args.parameters}")
-        return PlanAPI(args.portfolio)
+        return PlanAPI(args.portfolio, trial=trial)
 
     @staticmethod
     def _pinned_(pinned: str, ticker: str) -> Union[str, Path]:
@@ -472,6 +474,8 @@ class SystemCommandAPI(CommandAPI):
         resolution_parser.add_argument("--resolution", type=str, default=MISSING)
         limit_parser = ArgumentParser(add_help=False)
         LimitAPI.declare(limit_parser)
+        trial_parser = ArgumentParser(add_help=False)
+        trial_parser.add_argument("--trial", type=str, default=MISSING, metavar="NAME", help="with --portfolio, run one of its mandates on trial, alone and with its own limits and weight")
         laboratory_parser = ArgumentParser(add_help=False)
         laboratory_parser.add_argument("--revive", type=int, default=0, metavar="CYCLES", help="Crash the strategy every CYCLES cycles and bring it back from its saved state · the crash laboratory")
         input_parser = ArgumentParser(add_help=False)
@@ -560,7 +564,7 @@ class SystemCommandAPI(CommandAPI):
         system_parser.add_parser(SystemType.Live.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Simulation.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Testing.name, parents=[identity_parser, portfolio_parser, realtime_parser, output_parser, logging_parser])
-        system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, portfolio_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, limit_parser, laboratory_parser, output_parser, logging_parser])
+        system_parser.add_parser(SystemType.Backtesting.name, parents=[identity_parser, portfolio_parser, trial_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, limit_parser, laboratory_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Optimization.name, parents=[identity_parser, portfolio_parser, period_parser, resolution_parser, input_parser, account_parser, cost_parser, walk_parser, optimization_scoring_parser, worker_parser, output_parser, logging_parser])
         system_parser.add_parser(SystemType.Learning.name, parents=[identity_parser, period_parser, input_parser, account_parser, cost_parser, walk_parser, learning_scoring_parser, learning_parser, worker_parser, thread_parser, output_parser, logging_parser])
 

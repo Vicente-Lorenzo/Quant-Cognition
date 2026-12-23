@@ -1,6 +1,7 @@
 """Tests for the file of a run of several strategies: what `PlanAPI` reads and refuses, and the runs made from it."""
 import filecmp
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -9,10 +10,11 @@ from Library.Database.Dataframe import pl
 from Library.Strategy.Portfolio import ExposureAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.Strategy.Rule.Test import TestStrategyAPI
+from Library.Strategy.Syntax import SweepAPI
 from Library.System import Main
 from Library.System.Main import SystemCommandAPI
 from Library.System.Plan import PlanAPI
-from Library.Utility.IO import read_yaml
+from Library.Utility.IO import read_yaml, write_yaml
 from Library.Utility.Parameter import Parameter
 
 FLOOR = """
@@ -81,7 +83,42 @@ def test_a_weight_may_differ_by_product(tmp_path):
     text = "Mandates:\n  A: {Strategy: Test, Products: [EURUSD, GBPUSD, USDJPY], Timeframe: H1, Weight: {eurusd: 1.5, USDJPY: 0}}\n  B: {Strategy: Trend, Products: [EURUSD, GBPUSD], Timeframe: H1, Weight: 2}"
     assert [(each.Name, each.Weight) for each in PlanAPI(_written_(tmp_path, text)).Mandates] == [("A EURUSD", 1.5), ("A GBPUSD", 1.0), ("A USDJPY", 0.0), ("B EURUSD", 2.0), ("B GBPUSD", 2.0)]
 
+TRIAL = """
+Portfolio: {Strategy: Exposure, MaxPositions: 1}
+Limits: {Positions: 1}
+Mandates:
+  Fast: {Strategy: Test, Products: [EURUSD], Timeframe: H1}
+  Late: {Strategy: Test, Products: [EURUSD, USDJPY], Timeframe: M30, Weight: {USDJPY: 0.5}, Limits: {Positions: 2}, Trial: 2023-01-04}
+"""
+
+def test_a_mandate_on_trial_stands_apart(tmp_path):
+    """A mandate with the first day of its trial is not among those that trade; it is listed on its own, once for each product, with all that the file says of it."""
+    plan = PlanAPI(_written_(tmp_path, TRIAL))
+    assert [(each.Name, each.Trial) for each in plan.Mandates] == [("Fast EURUSD", None)]
+    assert [(each.Name, each.Trial, each.Weight, each.Limits) for each in plan.Trials] == [("Late EURUSD", date(2023, 1, 4), 1.0, {"Positions": 2}), ("Late USDJPY", date(2023, 1, 4), 0.5, {"Positions": 2})]
+    assert PlanAPI(_written_(tmp_path, FLOOR)).Trials == []
+
+def test_a_trial_is_read_as_a_file_of_its_own(tmp_path):
+    """Asked for one trial, the file gives that mandate alone, without the portfolio and the limits that judge the others together; a name that is not on trial is refused."""
+    plan = PlanAPI(_written_(tmp_path, TRIAL), trial="Late USDJPY")
+    assert [each.Name for each in plan.Mandates] == ["Late USDJPY"] and plan.Portfolio is None and plan.Limits == {}
+    for name in ("Fast EURUSD", "Late", "Later USDJPY"):
+        with pytest.raises(ValueError, match=f"Portfolio File: Refused · {name} is not on trial · Late EURUSD · Late USDJPY"): PlanAPI(tmp_path / "Floor.yml", trial=name)
+    with pytest.raises(ValueError, match="Fast EURUSD is not on trial · No mandate is"): PlanAPI(_written_(tmp_path, FLOOR), trial="Fast EURUSD")
+
+def test_new_weights_leave_a_trial_as_it_is(tmp_path):
+    """The file written with other weights keeps what it says of a mandate on trial, its first day included."""
+    content = PlanAPI(_written_(tmp_path, TRIAL)).weighted({"Fast EURUSD": 1.25})
+    write_yaml(tmp_path / "New.yml", content, safe=False, sets=SweepAPI)
+    plan = PlanAPI(tmp_path / "New.yml")
+    assert plan.Mandates[0].Weight == 1.25 and plan.Trials == PlanAPI(tmp_path / "Floor.yml").Trials
+
 @pytest.mark.parametrize("text, refusal", [
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Trial: true}", "Mandate A · Trial · True is not a day, as 2026-12-23"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Trial: }", "Mandate A · Trial · None is not a day"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Trial: 2023-01-04 10:00:00}", "Mandate A · Trial · 2023-01-04 10:00:00 is not a day"),
+    ("Mandates:\n  A: {Strategy: Test, Products: [EURUSD], Timeframe: H1, Trial: 2023-01-04}", "Every mandate is on trial, so none trades"),
+    (f"Mandates:\n  Fast: {ENTRY}\n  fast: {{Strategy: Test, Products: [EURUSD], Timeframe: M30, Trial: 2023-01-04}}", "Fast EURUSD and fast EURUSD would share a folder"),
     (f"Mandates:\n  A: {ENTRY}\n  A: {ENTRY}", "A is written twice"),
     (f"Mandate:\n  A: {ENTRY}", "Mandate is not one of Portfolio · Limits · Mandates"),
     ("Limits: {Positions: 3}", "It has no mandates"),
@@ -174,6 +211,25 @@ def test_a_file_of_one_mandate_equals_the_run_without_it(tmp_path):
     """One mandate in a file exports, byte for byte, what the same strategy exports when the command line names it."""
     file = _written_(tmp_path, "Mandates:\n  Only: {Strategy: Test, Products: [EURUSD], Timeframe: H1}")
     assert _different_(_run_(tmp_path / "File", "--portfolio", str(file)), _run_(tmp_path / "Flags", "--strategy", "Test", "--ticker", "EURUSD", "--timeframe", "H1")) == []
+
+def test_a_trial_equals_the_run_of_its_strategy_alone(tmp_path):
+    """`--trial` runs one mandate of the file on its own, byte for byte as the command line runs that strategy, whatever the portfolio and the limits of the others allow; a refusal only says that the limit is the mandate's."""
+    file = _written_(tmp_path, TRIAL)
+    alone, flags = _run_(tmp_path / "Trial", "--portfolio", str(file), "--trial", "Late EURUSD"), _run_(tmp_path / "Flags", "--strategy", "Test", "--ticker", "EURUSD", "--timeframe", "M30", "--max-positions", "2")
+    decisions = alone / "Output" / "Export" / "Decisions.csv"
+    told = decisions.read_bytes()
+    assert b",Mandate Positions 2 at 2" in told
+    decisions.write_bytes(told.replace(b",Mandate Positions", b",Positions"))
+    assert _different_(alone, flags) == []
+
+def test_a_trial_changes_nothing_for_the_others(tmp_path):
+    """The run of a file is the same with a mandate on trial in it and without that mandate."""
+    without = "\n".join(line for line in TRIAL.splitlines() if "Late" not in line)
+    assert _different_(_run_(tmp_path / "With", "--portfolio", str(_written_(tmp_path / "A", TRIAL))), _run_(tmp_path / "Without", "--portfolio", str(_written_(tmp_path / "B", without)))) == []
+
+def test_a_trial_needs_its_file(tmp_path):
+    """`--trial` names a mandate of a file, so without one it is refused."""
+    with pytest.raises(ValueError, match="--trial names a mandate of a file · Give it with --portfolio"): _run_(tmp_path / "Run", "--trial", "Late EURUSD")
 
 def test_a_run_folder_replays_itself(tmp_path):
     """The folder of a run keeps the file as it was read and every mandate's parameters, and running from them alone gives the same exports."""
