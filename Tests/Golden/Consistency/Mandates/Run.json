@@ -1,0 +1,119 @@
+{
+  "System": "Backtesting",
+  "Strategy": "Trend,Test,Context",
+  "Provider": "Spotware",
+  "Ticker": "EURUSD,GBPUSD,USDJPY",
+  "Chart": "EURUSD",
+  "Timeframe": "H1,M30,M15",
+  "Mandates": {
+    "Steady EURUSD": {
+      "Strategy": "Trend",
+      "Ticker": "EURUSD",
+      "Timeframe": "H1"
+    },
+    "Steady GBPUSD": {
+      "Strategy": "Trend",
+      "Ticker": "GBPUSD",
+      "Timeframe": "H1"
+    },
+    "Fast EURUSD": {
+      "Strategy": "Test",
+      "Ticker": "EURUSD",
+      "Timeframe": "M30"
+    },
+    "Filtered USDJPY": {
+      "Strategy": "Context",
+      "Ticker": "USDJPY",
+      "Timeframe": "M15"
+    }
+  },
+  "Start": "2023-01-02",
+  "Stop": "2023-02-03",
+  "Description": "Several Mandates",
+  "StartedAt": "2026-12-23T01:42:20.138322",
+  "Command": "Backtesting --portfolio Tests/Golden/Consistency/Mandates/Portfolio.yml --parameters Tests/Golden/Consistency/Mandates/Parameters --contract Tests/Golden/Consistency/Mandates/Contract --start 2023-01-02 --stop 2023-02-03 --account-asset EUR --account-balance 10000 --account-leverage 30 --account-type Hedged --account-digits 2 --console Warning --file Warning --storage Warning --export --description \"Several Mandates\" --run Run",
+  "Parameters": {
+    "Steady EURUSD": {
+      "Backtesting": [
+        "Defaults",
+        "Tests\\Golden\\Consistency\\Mandates\\Parameters\\Steady EURUSD.yml"
+      ]
+    },
+    "Steady GBPUSD": {
+      "Backtesting": [
+        "Defaults",
+        "Tests\\Golden\\Consistency\\Mandates\\Parameters\\Steady GBPUSD.yml"
+      ]
+    },
+    "Fast EURUSD": {
+      "Backtesting": [
+        "Defaults",
+        "Tests\\Golden\\Consistency\\Mandates\\Parameters\\Fast EURUSD.yml",
+        "Portfolio.yml"
+      ]
+    },
+    "Filtered USDJPY": {
+      "Backtesting": [
+        "Defaults",
+        "Tests\\Golden\\Consistency\\Mandates\\Parameters\\Filtered USDJPY.yml",
+        "Portfolio.yml"
+      ]
+    }
+  },
+  "Contract": "Tests/Golden/Consistency/Mandates/Contract",
+  "Scope": {
+    "Steady EURUSD": [
+      "Spotware(cTrader)",
+      "Forex(Major)",
+      "EURUSD",
+      "H1"
+    ],
+    "Steady GBPUSD": [
+      "Spotware(cTrader)",
+      "Forex(Major)",
+      "GBPUSD",
+      "H1"
+    ],
+    "Fast EURUSD": [
+      "Spotware(cTrader)",
+      "Forex(Major)",
+      "EURUSD",
+      "M30"
+    ],
+    "Filtered USDJPY": [
+      "Spotware(cTrader)",
+      "Forex(Major)",
+      "USDJPY",
+      "M15"
+    ]
+  },
+  "Revision": {
+    "Commit": "d3832d66391974449f45cb8f1106faf9cf913b43",
+    "Modified": [
+      "Library/Strategy/Portfolio/Portfolio.py",
+      "Library/System/Backtesting.py",
+      "Library/System/Dispatcher.py",
+      "Library/System/Learning.py",
+      "Library/System/Realtime.py",
+      "Library/System/System.py",
+      "Tests/Golden/test_Golden.py",
+      "Tests/System/test_Plan.py",
+      "Tests/System/test_Portfolio.py"
+    ]
+  },
+  "Packages": {
+    "Python": "3.12.16",
+    "torch": "2.16.0",
+    "numpy": "2.5.5",
+    "polars": "2.2.0",
+    "pandas": "3.1.2"
+  },
+  "Currency": "EUR",
+  "AccountType": "Hedged",
+  "AssetDigits": 2,
+  "Leverage": 30.0,
+  "StopOut": 50.0,
+  "MarginMode": "Max",
+  "StopOutMode": "Fair",
+  "MarginCall": []
+}

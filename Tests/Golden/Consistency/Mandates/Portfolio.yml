@@ -1,0 +1,15 @@
+Portfolio:
+  Strategy: Exposure
+  MaxCurrencyRisk: 1.5
+  MaxPositions: 4
+  MarketManagement: {Daily: D1}
+  TechnicalManagement: {Daily: {Volatility: [ATR, 14]}}
+Limits: {Positions: 4, DailyLoss: 3.0, TotalLoss: [20.0, Close], Zone: Europe/Prague}
+Mandates:
+  Steady: {Strategy: Trend, Products: [EURUSD, GBPUSD], Timeframe: H1}
+  Fast: {Strategy: Test, Products: [EURUSD], Timeframe: M30, MoneyManagement: {RiskPercentage: [0.5]}, Limits: {DailyLoss: 1.0}}
+  Filtered:
+    Strategy: Context
+    Products: [USDJPY]
+    Timeframe: M15
+    MarketManagement: {Signal: M15, Daily: [GBPJPY, D1], Minute: M1}

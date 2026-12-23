@@ -51,13 +51,14 @@ def test_every_golden_folder_is_complete():
     """Every golden folder holds its manifest, its inputs and its exports."""
     assert GOLDENS
     for golden in GOLDENS:
-        mandates = _mandates_(golden)
-        inputs = [f"{kind}/{mandate}.yml" for kind in ("Parameters", "Contract") for mandate in mandates] if mandates else ["Parameters.yml", "Contract.yml"]
+        mandates, products = _mandates_(golden), json.loads((golden / "Run.json").read_text(encoding="utf-8"))["Ticker"].split(",")
+        inputs = [*(f"Parameters/{mandate}.yml" for mandate in mandates), *(f"Contract/{product}.yml" for product in products)] if mandates else ["Parameters.yml", "Contract.yml"]
         assert all((golden / name).is_file() for name in ("Run.json", *inputs, *_exports_(golden))), golden
 
 def test_a_golden_of_several_securities_is_gated():
-    """At least one golden covers several securities."""
+    """At least one golden covers several securities, and one several mandates of which two trade the same."""
     assert any(len(_mandates_(golden)) > 1 for golden in GOLDENS)
+    assert any(len({mandate.split()[-1] for mandate in _mandates_(golden)}) < len(_mandates_(golden)) for golden in GOLDENS)
 
 @pytest.mark.parametrize("golden", GOLDENS, ids=lambda golden: f"{golden.parent.name}/{golden.name}")
 def test_a_golden_replays_byte_identically(golden, tmp_path):
