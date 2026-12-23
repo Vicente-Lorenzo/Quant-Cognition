@@ -188,6 +188,10 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own.
 - The portfolio can read every message; mandates read only those sent to them.
 - **A message to a name the run does not have stops the run,** as an order for an unknown mandate does, so a strategy that names another cannot run or be optimized alone; one to everyone can. A message to `Portfolio` in a run without one is not heard.
+- **A mandate above its share keeps what it holds, and the others divide the rest,** so a soft cap holds as a whole also after a weight moved. While weights and prices stand still this is the plain share.
+- **`MaxNetCurrencyRisk` is one cap for all,** since it measures the mandates against each other, so there the first to ask is judged first. A waiting order counts as risk but covers nothing until it fills.
+- **A refused close is wanted until the mandate's next bar.** When the other side asks to leave in that time, both go; after it, the mandate must ask again.
+- **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
 - **`RoundsPerInstant` counts the answers given before the orders leave.** A strategy that opens again on every fill is not stopped by it, but by the other limits. Past it a close still goes.
 - A total loss limit, once breached, stays until a person lifts it.
 - An opening stop inside the spread is left out by the broker, which says nothing: 8 positions of the demo ran without one, all in the hour after the daily rollover. Both engines do the same, and the strategy sees a position without a stop; the `Spread` limit of section 6 is what prevents it. The other way would be to refuse such an order.

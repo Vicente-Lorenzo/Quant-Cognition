@@ -5,6 +5,7 @@ the markets of its own.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Union, TYPE_CHECKING
 
@@ -73,6 +74,8 @@ class PortfolioAPI:
     A portfolio may read markets of its own, declared as a strategy's are, in its parameters or in `Defaults`: `MarketManagement` and the
     indicator sections. One that names no security covers every product of the run. `Products` then holds what it reads, by ticker, and its machine
     hears the closed bars of those markets in place of the mandates'.
+
+    `MinWeight` and `MaxWeight` bound every weight; by default a weight is any number of zero or more.
     """
 
     Defaults: ClassVar[dict] = {}
@@ -96,6 +99,9 @@ class PortfolioAPI:
         """
         self.PortfolioManagement: Union[Parameter, None] = portfolio_management
         self._settings_: list[str] = []
+        self.MinWeight: float = self._setting_("MinWeight", 0.0)
+        self.MaxWeight: float = self._setting_("MaxWeight", math.inf)
+        if not 0.0 <= self.MinWeight <= self.MaxWeight: raise ValueError(f"Portfolio MinWeight: Refused · {self.MinWeight:g} is not between 0 and the MaxWeight of {self.MaxWeight:g}")
         self.MarketManagement: Union[Parameter, None] = self._declared_("MarketManagement")
         self.TechnicalManagement: Union[Parameter, None] = self._declared_("TechnicalManagement")
         self.FundamentalManagement: Union[Parameter, None] = self._declared_("FundamentalManagement")
@@ -146,6 +152,15 @@ class PortfolioAPI:
             Their names, in the order they were read, then the sections of the portfolio's own markets.
         """
         return *self._settings_, "MarketManagement", "TechnicalManagement", "FundamentalManagement", "SentimentalManagement"
+
+    def bound(self, weight: float) -> float:
+        """
+        Brings a weight within `MinWeight` and `MaxWeight`.
+
+        Args:
+            weight: The weight.
+        """
+        return min(max(weight, self.MinWeight), self.MaxWeight)
 
     @staticmethod
     def _opening_(action: ActionAPI) -> bool:

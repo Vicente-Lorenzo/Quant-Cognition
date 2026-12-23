@@ -34,6 +34,7 @@ from Library.Book.Order import OrderAPI, OrderType
 from Library.Book.PnL import PnLAPI
 from Library.Book.Book import BookAPI
 from Library.Book.Position import PositionAPI, PositionMode, PositionStatus, PositionType
+from Library.Book.Sizing import calculate_normalized_volume
 from Library.Book.Statistic import aggregate_trades, denominate, generate_benchmark_report, generate_margin_report, generate_net_report, metric_breaks, order_view, position_view, trade_view, deal_view, unitize
 from Library.Book.Trade import TradeAPI
 from Library.Protocol.Action import ActionAPI, ActionID, CloseBuyPositionActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, DecreaseSellPositionVolumeActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI, ShutdownActionAPI, Stream
@@ -132,7 +133,7 @@ from Library.Protocol.Update import (
 )
 from Library.Strategy.Markets import MarketSpecAPI, MarketsAPI
 from Library.Strategy.Portfolio import ProductAPI
-from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
+from Library.System.Limit import LimitAPI, StandingAPI, AdditionAPI
 from Library.System.Mandate import MandateAPI
 from Library.System.View import ViewAPI
 from Library.System.Dispatcher import DispatcherAPI
@@ -203,7 +204,8 @@ class SystemAPI(ServiceAPI, ABC):
                  limits: Union[dict, None] = None,
                  names: Union[Sequence[str], Missing] = MISSING,
                  portfolio: Union[Parameter, None, Missing] = MISSING,
-                 mandate_limits: Union[dict, Sequence[dict], Missing] = MISSING) -> None:
+                 mandate_limits: Union[dict, Sequence[dict], Missing] = MISSING,
+                 weights: Union[float, Sequence[float], Missing] = MISSING) -> None:
         """Reads the run's settings; nothing is built until the system connects.
 
         Args:
@@ -223,6 +225,7 @@ class SystemAPI(ServiceAPI, ABC):
             names: The name of each mandate, by which several may trade one security; without them each is named after its security.
             portfolio: The section that names the run's portfolio and its settings; the first mandate's `PortfolioManagement` when missing.
             mandate_limits: The hard limits of each mandate over its own book, checked after those of the account; none when missing.
+            weights: The weight each mandate starts with; one when missing.
 
         Raises:
             ValueError: If the parameter sets are not one per security, or two mandates have the same name.
@@ -248,6 +251,7 @@ class SystemAPI(ServiceAPI, ABC):
         self._several_: bool = len(self._securities_) > 1
         self._mandate_parameters_: tuple = self._each_(parameters, "parameter sets")
         self._mandate_limits_: tuple = self._each_({} if mandate_limits is MISSING else mandate_limits, "sets of limits")
+        self._mandate_weights_: tuple = self._each_(1.0 if weights is MISSING else weights, "weights")
         self._mandate_strategies_: tuple = self._each_(strategy, "strategies")
         self._mandate_timeframes_: tuple = self._each_(timeframe, "timeframes")
         self._strategy_: type[StrategyAPI] = self._mandate_strategies_[0]
@@ -438,7 +442,7 @@ class SystemAPI(ServiceAPI, ABC):
         book = BookAPI()
         book.RiskFree = self._risk_free_
         first = names[0]
-        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Timeframes=timeframes, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first], Reads=self._reads_(declared))
+        return MandateAPI(Index=index, Name=self._names_[index], Ticker=self._ticker_(security), Security=security, Parameters=parameters, Strategy=strategy, Markets=markets, Timeframes=timeframes, Indicators=indicators, Book=book, Market=markets[first], Indicator=indicators[first], Reads=self._reads_(declared), Weight=self._mandate_weights_[index])
 
     def _assemble_(self) -> None:
         """Builds the mandates and the portfolio, and makes mandate 0 the run's own.
@@ -446,7 +450,7 @@ class SystemAPI(ServiceAPI, ABC):
         The portfolio holds the total of the mandates' books, which with one mandate is that mandate's own book.
 
         Raises:
-            ValueError: If the securities' parameters give different hard limits, which hold for the account and not for one of them.
+            ValueError: If the securities' parameters give different hard limits, which hold for the account and not for one of them, or if a mandate starts with a weight outside the portfolio's bounds.
         """
         self._declare_()
         parameters = self._mandate_parameters_ if self._several_ else (self._parameters_,)
@@ -458,6 +462,8 @@ class SystemAPI(ServiceAPI, ABC):
         self.security, self.strategy, self.markets, self.indicators, self.market, self.indicator, self.book = mandate.Security, mandate.Strategy, mandate.Markets, mandate.Indicators, mandate.Market, mandate.Indicator, mandate.Book
         section = self._parameters_.PortfolioManagement if self._reviewer_ is MISSING else self._reviewer_
         self.portfolio = self._portfolio_(section)(portfolio_management=section)
+        for each in self.mandates:
+            if self.portfolio.bound(each.Weight) != each.Weight: raise ValueError(f"Weight {each.Name}: Refused · {each.Weight:g} is not between {self.portfolio.MinWeight:g} and {self.portfolio.MaxWeight:g}")
         self.portfolio.Markets = self.strategy.Markets
         self.portfolio.Mandates, self.portfolio.Book = self.mandates, self.book
         self.portfolio.Products = self._products_()
@@ -1988,7 +1994,7 @@ class SystemAPI(ServiceAPI, ABC):
     def _decide_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> list[ActionAPI]:
         """Passes a cycle's actions through the portfolio and the hard limits, tells every mandate at once what became of its orders and hands on what was said.
 
-        What a mandate answers takes the same way in the same instant, until nobody has anything to add or the rounds the file allows are spent; only then does
+        What is answered takes the same way in the same instant, until nobody has anything to add or the rounds the file allows are spent; only then does
         everything that was let through leave, in the order it was decided. Each round tells its refusals, then its approvals, then its messages.
 
         Args:
@@ -1999,8 +2005,7 @@ class SystemAPI(ServiceAPI, ABC):
             The actions to send.
         """
         self._answered_, self._refused_ = (), []
-        actions, messages = self._apart_(actions)
-        allowed = self._limited_(self._review_(engine, actions) if self._reviewing_ else actions)
+        allowed, messages = self._judge_(engine, actions)
         # Most cycles order and say nothing, and most runs have nobody who waits for an approval
         if not self._refused_ and not messages and not (allowed and self._approving_): return allowed
         running, leaving, told, rounds, turn, late = self._mandate_, [], deque(), self._limit_.Rounds, 0, []
@@ -2011,33 +2016,94 @@ class SystemAPI(ServiceAPI, ABC):
             refused = [(action, f"RoundsPerInstant {rounds} reached") for action in late] if spent else self._refused_
             told.extend((action, reason, (*self._answered_, action), turn + 1) for action, reason in refused)
             if not spent and self._heeding_(): told.extend((action, None, (), turn + 1) for action in allowed if self._trading_(action))
-            told.extend((message, listener, (), turn + 1) for message in messages for listener in self._listeners_(message))
+            if not spent: told.extend((message, listener, (), turn + 1) for message in messages for listener in self._listeners_(message))
             actions = []
             while told and not actions and not engine.IsTerminated:
                 action, word, self._answered_, turn = told.popleft()
                 actions = self._pass_on_(engine, action, word) if action.ActionID is ActionID.Message else self._tell_(engine, action, word)
             if not actions: break
             self._refused_ = []
-            actions, messages = self._apart_(actions)
-            if rounds is not None and turn > rounds: actions, messages, late = self._curtail_(actions, turn - rounds == 1)
-            allowed = self._limited_(self._review_(engine, actions) if self._reviewing_ else actions)
+            if rounds is not None and turn > rounds: actions, late = self._curtail_(actions, turn - rounds == 1)
+            allowed, messages = self._judge_(engine, actions)
         if self._several_: self._enter_(running)
         return leaving
 
-    @staticmethod
-    def _apart_(actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
-        """Tells what is said from what is done.
+    def _judge_(self, engine: DispatcherAPI, actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
+        """Weighs what was ordered and passes it through the portfolio and the hard limits, and keeps what was said apart.
+
+        Args:
+            engine: The dispatcher engine.
+            actions: The actions the machines produced.
+
+        Returns:
+            The actions let through, and the messages to hand on, those of the portfolio's review among them.
+        """
+        if not actions: return self._limited_(actions), []
+        actions, messages = self._apart_(actions)
+        actions = self._weighted_(actions)
+        if self._reviewing_:
+            actions, spoken = self._apart_(self._review_(engine, actions))
+            messages = messages + spoken
+        return self._limited_(actions), messages
+
+    def _apart_(self, actions: list[ActionAPI]) -> tuple[list[ActionAPI], list[ActionAPI]]:
+        """Takes out what never leaves the run: a weight is moved at once, so that whatever is not judged yet feels it, and the messages are handed over.
 
         Args:
             actions: The actions.
 
         Returns:
-            The actions without the messages, and the messages.
+            The other actions, and the messages.
         """
-        messages = [action for action in actions if action.ActionID is ActionID.Message]
-        return ([action for action in actions if action.ActionID is not ActionID.Message], messages) if messages else (actions, messages)
+        if not any(action.ActionID in (ActionID.Message, ActionID.Weigh) for action in actions): return actions, []
+        for action in actions:
+            if action.ActionID is ActionID.Weigh: self._reweigh_(action)
+        return [action for action in actions if action.ActionID not in (ActionID.Message, ActionID.Weigh)], [action for action in actions if action.ActionID is ActionID.Message]
 
-    def _curtail_(self, actions: list[ActionAPI], first: bool) -> tuple[list[ActionAPI], list[ActionAPI], list[ActionAPI]]:
+    def _reweigh_(self, action: ActionAPI) -> None:
+        """Moves the weight of a mandate, within the portfolio's bounds; nothing it holds is touched.
+
+        Args:
+            action: The action, with the mandate and its new weight.
+
+        Raises:
+            ValueError: If a mandate and not the portfolio asks for it, or if the weight is not a number of zero or more.
+        """
+        mandate = self._mandate_at_(action)
+        if not action.Own: raise ValueError(f"Weight {mandate.Name}: Refused · Only the portfolio weighs")
+        if not 0.0 <= action.Weight < math.inf: raise ValueError(f"Weight {mandate.Name}: Refused · {action.Weight:g} is not a number of zero or more")
+        before, mandate.Weight = mandate.Weight, self.portfolio.bound(action.Weight)
+        if mandate.Weight != before: self._log_.info(lambda: f"Weight Operation: Moved ({mandate.Name} · From {before:g} to {mandate.Weight:g})")
+
+    def _weighted_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
+        """Multiplies what the mandates open by their weights, down to the volume step; the portfolio's own orders and what only closes go as they were given.
+
+        Args:
+            actions: The actions.
+
+        Returns:
+            The actions with their final volumes, without those that fall below the smallest volume, which are refused.
+        """
+        if all(mandate.Weight == 1.0 for mandate in self.mandates): return actions
+        kept, taken = [], {}
+        for action in actions:
+            if action.Own or not action.ActionID.name.startswith("Open") or self._mandate_at_(action).Weight == 1.0:
+                kept.append(action)
+                continue
+            mandate = self._mandate_at_(action)
+            contract, opened = mandate.Security.Contract, action.Volume
+            # Where an order closes the other side first, only what it leaves to open is weighed
+            if action.ActionID in (ActionID.OpenBuyPosition, ActionID.OpenSellPosition) and (action.Net or self.account.AccountType is AccountType.Netted):
+                plan, opened = mandate.Book.offsets(action.Direction, action.Volume, taken)
+                for position, volume in plan: taken[position.UID] = taken.get(position.UID, 0.0) + volume
+            closed, weighted, smallest = action.Volume - opened, opened * mandate.Weight, contract.VolumeMin or 0.0
+            # A decimal weight may land a hair below a whole step, which would lose one
+            weighted = calculate_normalized_volume(weighted, contract, lambda steps: math.floor(steps + EPSILON)) if weighted >= smallest - EPSILON else 0.0
+            if closed + weighted > EPSILON: kept.append(replace(action, Volume=closed + weighted))
+            else: self._refuse_order_(action, f"Weight {mandate.Weight:g} leaves {opened * mandate.Weight:g} below {smallest:g}")
+        return kept
+
+    def _curtail_(self, actions: list[ActionAPI], first: bool) -> tuple[list[ActionAPI], list[ActionAPI]]:
         """Stops an exchange whose rounds are spent; what only takes exposure away still goes.
 
         Args:
@@ -2045,11 +2111,11 @@ class SystemAPI(ServiceAPI, ABC):
             first: Whether this is the first answer past the rounds, whose orders are told as refused.
 
         Returns:
-            The actions that may go on, no messages, and the orders to refuse.
+            The actions that may go on, without what was said, and the orders to refuse.
         """
         late = [action for action in actions if self._trading_(action) and not LimitAPI.exits(action, self._book_of_(action))]
         if first: self._log_.warning(lambda: f"Exchange Operation: Stopped · More than {self._limit_.Rounds} Rounds in one instant ({self._where_()})")
-        return [action for action in actions if not any(action is each for each in late)], [], late if first else []
+        return [action for action in actions if action.ActionID is not ActionID.Message and not any(action is each for each in late)], late if first else []
 
     def _begun_(self, mandate: MandateAPI) -> bool:
         """Tells whether a mandate has a price to act on, so that it can be told something.
@@ -2218,15 +2284,15 @@ class SystemAPI(ServiceAPI, ABC):
         """
         book = self.portfolio.Book
         standing = StandingAPI(Positions=len(book.BuyPositions) + len(book.SellPositions) + len(book.BuyOrders) + len(book.SellOrders), Equity=equity)
-        for _, _, weight, opening in self._underway_: standing.grow(weight, opening)
-        if not self._limit_.Weighing: return standing
+        for _, _, addition, opening in self._underway_: standing.grow(addition, opening)
+        if not self._limit_.Measuring: return standing
         standing.Margin += self.account.MarginUsed or 0.0
         for asset, amount in self._view_.Currencies.items(): standing.Exposure[asset] = standing.Exposure.get(asset, 0.0) + amount.Total
         for mandate in self.mandates:
             for order in (*mandate.Book.BuyOrders, *mandate.Book.SellOrders): standing.Margin += self._view_.margin(mandate.Name, order.Volume)
         return standing
 
-    def _weight_(self, action: ActionAPI, now: datetime) -> Union[WeightAPI, None]:
+    def _addition_(self, action: ActionAPI, now: datetime) -> Union[AdditionAPI, None]:
         """Works out what an action that raises exposure adds to the account, and the quote it was decided on.
 
         Args:
@@ -2234,7 +2300,7 @@ class SystemAPI(ServiceAPI, ABC):
             now: The moment of the cycle.
 
         Returns:
-            The weight, or `None` while its security has no quote.
+            The addition, or `None` while its security has no quote.
         """
         mandate = self._mandate_at_(action)
         quote = self._view_.quote(mandate)
@@ -2242,7 +2308,7 @@ class SystemAPI(ServiceAPI, ABC):
         (before, after), ticker = LimitAPI.moves(action, mandate.Book), mandate.Security.Ticker
         # A position turned around may end smaller than it was, which frees nothing: what an action gives back counts once it is told
         added = max(abs(after) - before, 0.0)
-        return WeightAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=self._view_.value(mandate.Name, added), Margin=self._view_.margin(mandate.Name, added), Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
+        return AdditionAPI(Assets=(ticker.BaseAsset, ticker.QuoteAsset), Exposure=self._view_.value(mandate.Name, added), Margin=self._view_.margin(mandate.Name, added), Spread=self._spread_of_(mandate, quote) / mandate.Security.Contract.PipSize,
                          Age=(now - quote.Timestamp.DateTime).total_seconds())
 
     @staticmethod
@@ -2259,15 +2325,15 @@ class SystemAPI(ServiceAPI, ABC):
         if asked.startswith("Open"): return told in (asked.replace("Open", "Opened", 1), f"{asked.replace('Open', 'Increased', 1)}Volume")
         return told == asked.replace("Increase", "Increased", 1).replace("Modify", "Increased", 1)
 
-    def _await_(self, action: ActionAPI, weight: Union[WeightAPI, None], opening: bool) -> None:
+    def _await_(self, action: ActionAPI, addition: Union[AdditionAPI, None], opening: bool) -> None:
         """Counts an order let through from now on, though the book does not hold it before its answer comes.
 
         Args:
             action: The action.
-            weight: What it adds, or `None` when no limit needs it.
+            addition: What it adds, or `None` when no limit needs it.
             opening: Whether it takes a place.
         """
-        self._underway_.append((self._mandate_at_(action).Index, action.ActionID, weight, opening))
+        self._underway_.append((self._mandate_at_(action).Index, action.ActionID, addition, opening))
 
     def _heard_(self, update_id: UpdateID, action_id: Union[ActionID, None] = None) -> None:
         """Stops awaiting the first order of the running mandate that an update answers, since the book holds it from here on.
@@ -2288,7 +2354,7 @@ class SystemAPI(ServiceAPI, ABC):
             order: The order.
         """
         action = (OpenBuyPositionActionAPI if order.Direction == Direction.Buy else OpenSellPositionActionAPI)(PositionType=PositionType.Normal, Volume=order.Volume, StopLoss=None, TakeProfit=None, Mandate=self.mandates[self._mandate_].Name)
-        if LimitAPI.adds(action, self.book): self._await_(action, self._weight_(action, self._now_()) if self._limit_.Weighing else None, LimitAPI.opens(action, self.book))
+        if LimitAPI.adds(action, self.book): self._await_(action, self._addition_(action, self._now_()) if self._limit_.Measuring else None, LimitAPI.opens(action, self.book))
 
     def _refuse_order_(self, action: ActionAPI, reason: str) -> bool:
         """Refuses an action before it is sent, to be told to its mandate, unless it is the order whose refusal the mandate is answering: it would be refused and answered without end.
@@ -2316,7 +2382,7 @@ class SystemAPI(ServiceAPI, ABC):
             The actions that may go.
         """
         kept, blocked, now = [], self._blocked_(), self._now_()
-        equity = self._worth_() if self._limit_.Watching or self._limit_.Weighing else 0.0
+        equity = self._worth_() if self._limit_.Watching or self._limit_.Measuring else 0.0
         # The limits follow the account on every cycle, so a loss booked while nothing opens still counts in its day
         if self.account is not None:
             self._watch_(equity, now)
@@ -2328,10 +2394,10 @@ class SystemAPI(ServiceAPI, ABC):
             if not self._trading_(action):
                 kept.append(action)
                 continue
-            reason, weight, book = None, None, self._book_of_(action)
+            reason, addition, book = None, None, self._book_of_(action)
             adds, opening = LimitAPI.adds(action, book), LimitAPI.opens(action, book)
-            if adds and blocked is None and self._limit_.Weighing: weight = self._weight_(action, now)
-            if adds: reason = blocked or self._limit_.refuse(action, standing, opening, weight) or self._overrun_(action, opening)
+            if adds and blocked is None and self._limit_.Measuring: addition = self._addition_(action, now)
+            if adds: reason = blocked or self._limit_.refuse(action, standing, opening, addition) or self._overrun_(action, opening)
             own = self._mandate_at_(action).Limit
             if reason is None and not LimitAPI.exits(action, book): reason = self._limit_.full(now) or own.full(now)
             if reason is not None:
@@ -2341,8 +2407,8 @@ class SystemAPI(ServiceAPI, ABC):
             self._limit_.count(now)
             own.count(now)
             if not adds: continue
-            standing.grow(weight, opening)
-            self._await_(action, weight, opening)
+            standing.grow(addition, opening)
+            self._await_(action, addition, opening)
         return kept
 
     def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:

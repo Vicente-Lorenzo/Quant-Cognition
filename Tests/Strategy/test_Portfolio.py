@@ -1,5 +1,7 @@
 """Tests of the portfolio strategies: catalog resolution, the portfolio machine, the `Exposure` review and what `Rotation` holds and when it rotates."""
 from datetime import datetime
+from itertools import permutations
+from random import Random
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +9,7 @@ import pytest
 from Library.Book.Position import PositionAPI, PositionType
 from Library.Database.Dataframe import pl
 from Library.Market.Price import Direction
-from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
+from Library.Protocol.Action import ActionID, CloseBuyPositionActionAPI, CloseSellLimitOrderActionAPI, CloseSellPositionActionAPI, CompleteActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI, UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Portfolio import ExposureAPI, PortfolioAPI, RotationAPI
@@ -109,23 +111,26 @@ def _book_(*positions):
     """
     return SimpleNamespace(BuyPositions=[p for p in positions if p.Direction == Direction.Buy], SellPositions=[p for p in positions if p.Direction == Direction.Sell], BuyOrders=[], SellOrders=[])
 
-def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, used: float = 0.0, event: UpdateID = UpdateID.BarClosed, closes: dict = MISSING) -> ProposalsUpdateAPI:
-    """Builds a proposals update for the three `PAIRS` with an account, books, markets and securities.
+def _update_(proposals: list, books: dict = MISSING, equity: float = 10_000.0, weights: dict = MISSING, event: UpdateID = UpdateID.BarClosed, closes: dict = MISSING, traded: tuple = tuple(PAIRS), hour: int = 0) -> ProposalsUpdateAPI:
+    """Builds a proposals update with an account, and a mandate with its book, market and security for each pair traded.
 
     Args:
         proposals: The mandate proposals under review.
         books: The books by ticker; a ticker without one gets an empty book.
         equity: The account equity and balance.
-        used: The margin in use.
+        weights: The weights by ticker; a ticker without one gets a weight of one.
         event: The event that triggered the review.
         closes: The close series by ticker; a ticker without one gets a single close of 1.0.
+        traded: The pairs of the run.
+        hour: The hour of the bar every market closed last.
 
     Returns:
         The proposals update.
     """
-    books, closes, account = books or {}, closes or {}, SimpleNamespace(MarginUsed=used, Leverage=30.0, Balance=equity)
+    books, closes, weights, account = books or {}, closes or {}, weights or {}, SimpleNamespace(Leverage=30.0, Balance=equity)
     total = SimpleNamespace(Equity=equity, Account=account)
-    mandates = [SimpleNamespace(Name=ticker, Ticker=ticker, Security=_security_(ticker), Markets={"Main": _market_(closes.get(ticker, (1.0,)))}, Reads={}, Tick=None, Book=books.get(ticker, _book_())) for ticker in PAIRS]
+    mandates = [SimpleNamespace(Name=ticker, Ticker=ticker, Security=_security_(ticker), Markets={"Main": _market_(closes.get(ticker, (1.0,)))}, Reads={}, Tick=None, Book=books.get(ticker, _book_()), Weight=weights.get(ticker, 1.0)) for ticker in traded]
+    for each in mandates: each.Markets["Main"].Bar.Timestamp.DateTime = datetime(2024, 1, 2, hour)
     return ProposalsUpdateAPI(Account=account, Security=None, Market=None, Technical=None, Fundamental=None, Sentimental=None, Book=total, Portfolio=ViewAPI(mandates, total), Event=event, Proposals=proposals,
                               Books={each.Name: each.Book for each in mandates}, Markets={each.Name: each.Markets["Main"] for each in mandates}, Securities={each.Name: each.Security for each in mandates})
 
@@ -170,19 +175,130 @@ def test_a_close_passes_and_frees_its_slot_in_the_same_review():
     close = ProposalAPI(Mandate="EURUSD", Action=CloseBuyPositionActionAPI(PositionID=1, Security="EURUSD"))
     assert [action.ActionID for action in _exposure_(MaxPositions=1).review(_update_([close, _open_("GBPUSD")], held))] == [ActionID.CloseBuyPosition, ActionID.OpenBuyPosition]
 
-def test_the_currency_risk_adds_up_by_currency_and_side():
-    """Currency risk sums over the positions of the same currency and side and rejects an open that would exceed the limit."""
-    held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
-    exposure = _exposure_(MaxCurrencyRisk=1.0)
-    assert exposure.review(_update_([_open_("EURJPY", stop=50.0)], held)) == []
-    assert [action.Security for action in exposure.review(_update_([_open_("GBPUSD", direction=Direction.Sell, stop=50.0)], held))] == ["GBPUSD"]
-    assert [action.Security for action in exposure.review(_update_([_open_("EURJPY", stop=30.0)], held))] == ["EURJPY"]
+def _asked_(exposure: ExposureAPI, update: ProposalsUpdateAPI) -> list:
+    """Reviews an update and returns, for each proposal, True when it was let through, otherwise the reason.
 
-def test_the_margin_usage_counts_what_the_open_would_hold():
-    """An open is rejected when the margin in use plus the margin it would hold exceeds the limit."""
+    Args:
+        exposure: The portfolio.
+        update: The proposals update.
+    """
+    approved = exposure.review(update)
+    return [True if any(action is proposal.Action for action in approved) else proposal.Reason for proposal in update.Proposals]
+
+def test_the_currency_risk_is_shared_by_the_mandates_that_trade_the_currency():
+    """Two of three pairs trade the euro, so each has half of its cap, a side at a time, whatever the other holds; the yen is traded by one, which has it all."""
+    held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
+    exposure = _exposure_(MaxCurrencyRisk=2.0)
+    assert _asked_(exposure, _update_([_open_("EURUSD", stop=50.0)], held)) == ["MaxCurrencyRisk 2% on Long EUR · Share 1%"]
+    assert _asked_(exposure, _update_([_open_("EURUSD", stop=40.0)], held)) == [True]
+    assert _asked_(exposure, _update_([_open_("EURUSD", direction=Direction.Sell, stop=90.0)], held)) == [True]
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=100.0)], held)) == [True]
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=150.0)], held)) == ["MaxCurrencyRisk 2% on Long EUR · Share 1%"]
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=150.0)], held, traded=("EURJPY", "GBPUSD"))) == [True]
+
+def test_a_share_follows_the_weight():
+    """A mandate with three times the weight of another has three times its share of what both can use."""
+    exposure, weights = _exposure_(MaxCurrencyRisk=2.0), {"EURUSD": 3.0, "GBPUSD": 9.0}
+    assert _asked_(exposure, _update_([_open_("EURUSD", stop=50.0)], weights=weights)) == [True]
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=50.0)], weights=weights)) == [True]
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=51.0)], weights=weights)) == ["MaxCurrencyRisk 2% on Long EUR · Share 0.5%"]
+
+def test_what_one_holds_above_its_share_is_taken_from_the_others():
+    """Once weights move, a mandate may hold more than its new share; the others then divide what is left, so the whole cap still holds."""
+    held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0850))}
+    exposure = _exposure_(MaxCurrencyRisk=2.0)
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=50.0)], held)) == [True]
+    assert _asked_(exposure, _update_([_open_("EURJPY", stop=51.0)], held)) == ["MaxCurrencyRisk 2% on Long EUR · Share 0.5%"]
+
+def test_the_margin_usage_is_shared_by_every_mandate():
+    """Half of the equity is 5,000 for three mandates, so a third of it each, and what a mandate holds and has waiting counts."""
+    held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940, volume=30_000.0))}
     exposure = _exposure_(MaxMarginUsage=50.0)
-    assert exposure.review(_update_([_open_("EURUSD", volume=45_000.0)], used=4_000.0)) == []
-    assert len(exposure.review(_update_([_open_("EURUSD", volume=15_000.0)], used=4_000.0))) == 1
+    assert _asked_(exposure, _update_([_open_("EURUSD", volume=21_000.0)], held)) == ["MaxMarginUsage 50% · Share 16.7%"]
+    assert _asked_(exposure, _update_([_open_("EURUSD", volume=20_000.0), _open_("GBPUSD", volume=50_000.0), _open_("GBPUSD", volume=1_000.0)], held)) == [True, True, "MaxMarginUsage 50% · Share 16.7%"]
+    assert _asked_(exposure, _update_([_open_("EURUSD", volume=120_000.0)], held, traded=("EURUSD",))) == [True]
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_share_is_the_same_whoever_asks_first(seed):
+    """Random orders, weights and holdings, some above their share, get the same answers in every order of the mandates, and no cap is passed that was not passed before."""
+    source = Random(seed)
+    side = lambda: source.choice((Direction.Buy, Direction.Sell))
+    held, uid = {}, 0
+    for ticker in PAIRS:
+        positions = []
+        for _ in range(source.randrange(3)):
+            uid, direction = uid + 1, side()
+            positions.append(_position_(uid, direction, 1.1, 1.1 - (0.0001 if direction is Direction.Buy else -0.0001) * source.randrange(5, 90), volume=source.randrange(1, 30) * 1_000.0))
+        held[ticker] = _book_(*positions)
+    weights = {ticker: source.choice((0.25, 0.5, 1.0, 2.0)) for ticker in PAIRS}
+    orders = {ticker: [(side(), float(source.randrange(5, 90)), source.randrange(1, 40) * 1_000.0) for _ in range(source.randrange(1, 4))] for ticker in PAIRS}
+    exposure, answers = _exposure_(MaxCurrencyRisk=2.0, MaxMarginUsage=40.0), []
+    for asking in permutations(PAIRS):
+        update = _update_([_open_(ticker, direction, stop, volume) for ticker in asking for direction, stop, volume in orders[ticker]], held, weights=weights)
+        told = _asked_(exposure, update)
+        answers.append(sorted((proposal.Mandate, place, str(answer)) for ticker in PAIRS for place, (proposal, answer) in enumerate(each for each in zip(update.Proposals, told) if each[0].Mandate == ticker)))
+        before, after = {}, {}
+        for name, book in held.items():
+            for item in (*book.BuyPositions, *book.SellPositions):
+                for key in update.Portfolio.sides(name, item.Direction): before[key] = before.get(key, 0.0) + update.Portfolio.risk(name, item.Direction, *update.Portfolio.levels(item), item.Volume)
+        after = dict(before)
+        for proposal, answer in zip(update.Proposals, told):
+            if answer is not True: continue
+            for key in update.Portfolio.sides(proposal.Mandate, proposal.Action.Direction): after[key] = after.get(key, 0.0) + proposal.Action.StopLoss * 0.0001 * proposal.Action.Volume
+        assert all(risk <= max(200.0, before.get(key, 0.0)) + 1e-6 for key, risk in after.items())
+    assert all(each == answers[0] for each in answers)
+
+def _closing_(ticker: str, uid: int, direction: Direction = Direction.Buy) -> ProposalAPI:
+    """Builds a proposal that closes a position.
+
+    Args:
+        ticker: The pair ticker.
+        uid: The position.
+        direction: Its side.
+    """
+    return ProposalAPI(Mandate=ticker, Action=(CloseBuyPositionActionAPI if direction is Direction.Buy else CloseSellPositionActionAPI)(PositionID=uid, Security=ticker))
+
+HEDGED = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0900)), "EURJPY": _book_(_position_(2, Direction.Sell, 1.1000, 1.1100))}
+
+def test_a_close_that_uncovers_a_hedge_is_refused():
+    """A euro bought by one mandate and sold by another cancel out, so neither may leave the other alone past the cap; without that cap, or on a wider one, a close always goes."""
+    for ticker, uid, direction, left in (("EURUSD", 1, Direction.Buy, "Short EUR"), ("EURJPY", 2, Direction.Sell, "Long EUR")):
+        assert _asked_(_exposure_(MaxNetCurrencyRisk=0.7), _update_([_closing_(ticker, uid, direction)], HEDGED)) == [f"MaxNetCurrencyRisk 0.7% on {left}"]
+        assert _asked_(_exposure_(MaxNetCurrencyRisk=1.0), _update_([_closing_(ticker, uid, direction)], HEDGED)) == [True]
+        assert _asked_(_exposure_(MaxCurrencyRisk=0.1), _update_([_closing_(ticker, uid, direction)], HEDGED)) == [True]
+    smaller = lambda volume: _change_("EURUSD", DecreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=volume, Security="EURUSD"))
+    assert _asked_(_exposure_(MaxNetCurrencyRisk=0.7), _update_([smaller(3_000.0)], HEDGED)) == [True]
+    assert _asked_(_exposure_(MaxNetCurrencyRisk=0.7), _update_([smaller(2_000.0)], HEDGED)) == ["MaxNetCurrencyRisk 0.7% on Short EUR"]
+
+def test_both_sides_of_a_hedge_leave_together():
+    """Two mandates that both want out are let out at once, though neither may leave alone, also when the second asks after the first was refused; that wish ends with the next bar of its mandate."""
+    first, second = lambda: _closing_("EURUSD", 1), lambda: _closing_("EURJPY", 2, Direction.Sell)
+    assert _asked_(_exposure_(MaxNetCurrencyRisk=0.7), _update_([first(), second()], HEDGED)) == [True, True]
+    exposure, wish = _exposure_(MaxNetCurrencyRisk=0.7), first()
+    assert exposure.review(_update_([wish], HEDGED)) == [] and exposure.review(_update_([_open_("GBPUSD", Direction.Sell, stop=10.0)], HEDGED)) != []
+    assert {id(wish.Action)} < {id(action) for action in exposure.review(_update_([second()], HEDGED))}
+    late = _exposure_(MaxNetCurrencyRisk=0.7)
+    assert late.review(_update_([first()], HEDGED)) == [] and late.review(_update_([second()], HEDGED, hour=1)) == []
+
+def test_an_order_that_waits_covers_nothing_yet():
+    """A waiting order counts where it would add once filled and not where it would cover, so what stands uncovered today is never hidden by it and it can always be cancelled."""
+    order = SimpleNamespace(UID=9, Direction=Direction.Sell, Volume=10_000.0, StopPrice=None, LimitPrice=SimpleNamespace(Price=1.1000), StopLossPrice=SimpleNamespace(Price=1.1100))
+    book = _book_()
+    book.SellOrders = [order]
+    exposure, held = _exposure_(MaxNetCurrencyRisk=0.7), {"EURJPY": book}
+    assert _asked_(exposure, _update_([_open_("EURUSD", stop=80.0)], held)) == ["MaxNetCurrencyRisk 0.7% on Long EUR"]
+    assert _asked_(exposure, _update_([_open_("EURUSD", stop=60.0)], held)) == [True]
+    cancel = ProposalAPI(Mandate="EURJPY", Action=CloseSellLimitOrderActionAPI(OrderID=9, Security="EURJPY"))
+    assert _asked_(exposure, _update_([cancel], {**held, "EURUSD": HEDGED["EURUSD"]})) == [True]
+
+def test_a_close_never_waits_for_a_rate():
+    """What cannot be measured for want of a rate is refused when it opens and let go when it closes."""
+    def blind(proposals: list) -> ProposalsUpdateAPI:
+        """Builds an update whose markets know no rate to the account's currency."""
+        update = _update_(proposals, HEDGED)
+        for market in update.Markets.values(): market.Bar.ClosePoint.BidTick.BidBaseConversion = market.Bar.ClosePoint.BidTick.BidQuoteConversion = None
+        return update
+    assert _asked_(_exposure_(MaxNetCurrencyRisk=0.7), blind([_closing_("EURUSD", 1), _open_("EURUSD", stop=1.0)])) == [True, "MaxNetCurrencyRisk 0.7% on Long EUR"]
 
 def _change_(ticker: str, action) -> ProposalAPI:
     """Builds a proposal that changes an existing position.
@@ -200,28 +316,28 @@ def test_a_larger_volume_counts_in_the_currency_risk_and_a_smaller_one_passes():
     """A volume increase counts toward the currency risk and a volume decrease passes."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
     exposure = _exposure_(MaxCurrencyRisk=1.0)
-    assert exposure.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=20_000.0, Security="EURUSD"))], held)) == []
-    assert len(exposure.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=15_000.0, Security="EURUSD"))], held))) == 1
+    assert exposure.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=20_000.0, Security="EURUSD"))], held, traded=("EURUSD",))) == []
+    assert len(exposure.review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=15_000.0, Security="EURUSD"))], held, traded=("EURUSD",)))) == 1
     assert len(_exposure_(MaxCurrencyRisk=0.1).review(_update_([_change_("EURUSD", DecreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=5_000.0, Security="EURUSD"))], held))) == 1
 
 def test_a_larger_volume_counts_in_the_margin_usage_but_not_in_the_position_count():
     """A volume increase counts toward the margin usage but takes no position slot."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
-    assert len(_exposure_(MaxMarginUsage=50.0, MaxPositions=1).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=40_000.0, Security="EURUSD"))], held, used=4_000.0))) == 1
-    assert _exposure_(MaxMarginUsage=50.0).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=45_000.0, Security="EURUSD"))], held, used=4_000.0)) == []
+    assert len(_exposure_(MaxMarginUsage=50.0, MaxPositions=1).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=150_000.0, Security="EURUSD"))], held, traded=("EURUSD",)))) == 1
+    assert _exposure_(MaxMarginUsage=50.0).review(_update_([_change_("EURUSD", IncreaseBuyPositionVolumeActionAPI(PositionID=1, Volume=151_000.0, Security="EURUSD"))], held, traded=("EURUSD",))) == []
 
 def test_a_wider_or_removed_stop_counts_in_the_currency_risk_and_a_tighter_one_passes():
     """A wider or removed stop counts toward the currency risk and a tighter one passes."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.0940))}
     exposure = _exposure_(MaxCurrencyRisk=1.0)
-    assert exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0890, Security="EURUSD"))], held)) == []
-    assert exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=None, Security="EURUSD"))], held)) == []
-    assert len(exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0960, Security="EURUSD"))], held))) == 1
+    assert exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0890, Security="EURUSD"))], held, traded=("EURUSD",))) == []
+    assert exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=None, Security="EURUSD"))], held, traded=("EURUSD",))) == []
+    assert len(exposure.review(_update_([_change_("EURUSD", ModifyBuyPositionStopLossActionAPI(PositionID=1, StopLoss=1.0960, Security="EURUSD"))], held, traded=("EURUSD",)))) == 1
 
 def test_a_stop_beyond_the_entry_risks_nothing():
     """A position whose stop is beyond its entry price adds no currency risk."""
     held = {"EURUSD": _book_(_position_(1, Direction.Buy, 1.1000, 1.1020))}
-    assert [action.Security for action in _exposure_(MaxCurrencyRisk=0.6).review(_update_([_open_("EURJPY", stop=50.0)], held))] == ["EURJPY"]
+    assert [action.Security for action in _exposure_(MaxCurrencyRisk=0.6).review(_update_([_open_("EURUSD", stop=50.0)], held, traded=("EURUSD",)))] == ["EURUSD"]
 
 def _rotation_(books: dict = MISSING, stamp: datetime = datetime(2024, 1, 2), **settings) -> tuple:
     """Builds a running `Rotation` over the three `PAIRS`, of which EURUSD is the strongest and GBPUSD the weakest.

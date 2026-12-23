@@ -14,6 +14,8 @@ import Library.Protocol.Action as Actions
 from Library.Database import PostgresDatabaseAPI
 from Library.Protocol.Action import ActionID
 from Library.Protocol.Update import UpdateID
+from Library.Strategy.Catalog import CatalogAPI
+from Library.Strategy.Portfolio import ExposureAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Deployment import DeploymentAPI
@@ -122,6 +124,22 @@ class _TalkingAPI_(_ProbeAPI_):
         machine._states_["Running"].on(event=UpdateID.Message, action=lambda update: self._act_(update, ["Say", "Ping"]))
         return machine
 
+class _BalancingAPI_(ExposureAPI):
+    """An `Exposure` that moves a weight on every closed bar: that of the mandate whose bar it is, down to a half and up to twice in turn."""
+
+    def _balance_(self, update) -> list:
+        """Move the weight of the mandate whose bar closed.
+
+        Args:
+            update: The closed bar.
+        """
+        name = next(name for name, each in update.Portfolio.Mandates.items() if each.Ticker == update.Security.Ticker.UID)
+        return [Actions.WeighActionAPI(Mandate=name, Weight=2.0 if update.Portfolio.Mandates[name].Weight == 0.5 else 0.5)]
+
+    def portfolio_management(self):
+        """Build the reviewing machine, with the bars."""
+        return self._reviewer_(self._balance_)
+
 def _amended_(orders: tuple = ORDERS) -> tuple:
     """Return the steps that place every kind of order far away, change each of its fields and take it back.
 
@@ -166,6 +184,8 @@ SCENARIOS = {
     "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [1]}}),
     "a portfolio answered": (("2 Buy 10000", "4 Sell 20000", "9 Buy 10000"), {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Close P1", Approved="Buy 3000"), "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [2]}}),
     "approvals answered": (("2 Buy 10000 Stop 30 Target 30", "5 SellLimit 10000 300", "8 Close P1"), {"strategy": _replying_(Approved="Buy 5000")}),
+    "weights": (("2 Buy 10000", "3 Buy 10000", "4 SellLimit 10000 5", "6 Sell 3000", "7 Increase P1 20000", "9 Buy 1000", "12 Close P1"),
+                {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Sell 5000"), "portfolio": {"Portfolio": ["_BalancingAPI_"], "MaxCurrencyRisk": [15.0], "MaxNetCurrencyRisk": [12.0]}}),
     "messages": (("2 Buy 10000", "4 Say Ping", "9 Say Pong", "12 Close P1"), {"ticker": "EURUSD,USDJPY", "strategy": _TalkingAPI_, "limits": {"RoundsPerInstant": [3], "Positions": [9]}}),
     "exits answered": (("2 Buy 10000 Stop 10 Target 10", "2 Sell 10000 Stop 10 Target 10", "6 Sell 10000", "8 Close P3"), {"strategy": _replying_(StopLossBuyPosition="Buy 5000", StopLossSellPosition="Sell 5000", TakeProfitBuyPosition="Buy 6000 Stop 10", TakeProfitSellPosition="Sell 6000 Stop 10", ClosedSellPosition="Buy 7000")}),
     "orders answered": (("2 BuyLimit 10000 5", "2 SellLimit 10000 300 Expiry 200", "2 Buy 10000 Stop 10 Trail"), {"strategy": _replying_(FilledBuyLimitOrder="Sell 5000", ExpiredSellLimitOrder="Buy 6000", ModifiedBuyPositionStopLoss="Sell 7000")}),
@@ -200,7 +220,8 @@ APART = {
         "Subscribe": "The Connector sends the ticks and opens it is asked for; the backtest reads what the machines wait for",
         "Unsubscribe": "The same, taken back",
         "Complete": "It ends a cycle and asks for nothing; a refusal decided here needs no answer from the Connector",
-        "Message": "It goes from one machine to another and never to the broker"},
+        "Message": "It goes from one machine to another and never to the broker",
+        "Weigh": "The portfolio moves a weight, which never leaves the run"},
     "setting": {
         "account": "The broker's account, which the backtest describes with its `--account-*` flags",
         "transport": "How the cBot is reached",
@@ -300,6 +321,7 @@ def _traced_(label: str, live: bool) -> tuple:
     if "limits" in given: parameters["LimitManagement"] = given["limits"]
     with pytest.MonkeyPatch.context() as patch:
         notes.listen(patch)
+        patch.setattr(CatalogAPI, "PORTFOLIOS", (*CatalogAPI.PORTFOLIOS, _BalancingAPI_))
         if live: system = _run_(patch, given["strategy"], parameters, given["start"], given["stop"], ticker=given["ticker"], timeframe=given["timeframe"], account=given["account"])
         else:
             with PostgresDatabaseAPI(database="Quant") as db:

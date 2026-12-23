@@ -88,6 +88,7 @@ class ActionID(EnumerationAPI):
     ModifyBuyStopLimitOrderExpiry = 66
     ModifySellStopLimitOrderExpiry = 67
     Message = 68
+    Weigh = 69
 
 @dataclass(slots=True)
 class ActionAPI(DataclassAPI):
@@ -196,6 +197,17 @@ class MessageActionAPI(ActionAPI):
     To: Union[str, None] = None
     Subject: str = ""
     Value: Any = None
+
+@dataclass(slots=True)
+class WeighActionAPI(ActionAPI):
+    """Action with which the portfolio moves the weight of the mandate it names; it never leaves for the broker, and nothing held is touched.
+
+    Attributes:
+        Weight: What the volumes the mandate opens are multiplied by from now on, zero or more.
+    """
+
+    ActionID: ClassVar[ActionID] = ActionID.Weigh
+    Weight: float = 1.0
 
 @dataclass(slots=True)
 class InitActionAPI(ActionAPI):
@@ -346,6 +358,7 @@ __all__ = [
     "CompleteActionAPI",
     "ShutdownActionAPI",
     "MessageActionAPI",
+    "WeighActionAPI",
     "InitActionAPI",
     "ExecutionActionAPI",
     "AskAboveTargetActionAPI",

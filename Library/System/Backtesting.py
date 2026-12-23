@@ -134,7 +134,8 @@ class BacktestingAPI(SystemAPI):
                  limits: Union[dict, None] = None,
                  names: Union[list, Missing] = MISSING,
                  portfolio: Union[Parameter, None, Missing] = MISSING,
-                 mandate_limits: Union[dict, list, Missing] = MISSING) -> None:
+                 mandate_limits: Union[dict, list, Missing] = MISSING,
+                 weights: Union[float, list, Missing] = MISSING) -> None:
         """Reads the run's settings and starts empty.
 
         Args:
@@ -166,8 +167,9 @@ class BacktestingAPI(SystemAPI):
             names: The name of each mandate, by which several may trade one security; without them each is named after its security.
             portfolio: The section that names the run's portfolio and its settings; the first mandate's `PortfolioManagement` when missing.
             mandate_limits: The hard limits of each mandate over its own book, checked after those of the account; none when missing.
+            weights: The weight each mandate starts with; one when missing.
         """
-        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits, names=names, portfolio=portfolio, mandate_limits=mandate_limits)
+        super().__init__(strategy=strategy, security=security, timeframe=timeframe, parameters=parameters, risk_free=risk_free, benchmark=benchmark, report=report, export=export, plot=plot, run=run, description=description, revival=revival, limits=limits, names=names, portfolio=portfolio, mandate_limits=mandate_limits, weights=weights)
         self._injected_: Union[DatasetAPI, None] = dataset
         self._readers_: int = max(1, readers)
         self._shelf_: dict = shelf if shelf is not MISSING else {}
@@ -1876,7 +1878,7 @@ class BacktestingAPI(SystemAPI):
             terminated: Whether the strategy has terminated.
         """
         # A market order executes here, so from now on the account's margin holds it
-        if self._underway_: self._underway_ = [(mandate, asked, replace(weight, Margin=0.0) if weight is not None and "Order" not in asked.name else weight, opening) for mandate, asked, weight, opening in self._underway_]
+        if self._underway_: self._underway_ = [(mandate, asked, replace(addition, Margin=0.0) if addition is not None and "Order" not in asked.name else addition, opening) for mandate, asked, addition, opening in self._underway_]
         super()._process_actions_(actions, terminated)
 
     def _breach_(self, timestamp: Union[int, datetime], raw_ask: float, raw_bid: float, ask: float, bid: float, mandate: Union[MandateAPI, None] = None) -> Iterator:

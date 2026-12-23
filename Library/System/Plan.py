@@ -1,6 +1,7 @@
 """The file of a run of several strategies: `PlanAPI` reads it and lists the mandates it asks for, each an `EntryAPI`."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +18,7 @@ from Library.Utility.Parameter import Parameter
 
 @dataclass(frozen=True, slots=True)
 class EntryAPI:
-    """One mandate a file asks for: its name, its strategy, the product it trades, its timeframe, what the file changes in its parameters and its own hard limits."""
+    """One mandate a file asks for: its name, its strategy, the product it trades, its timeframe, what the file changes in its parameters, its own hard limits and its weight."""
 
     Name: str
     Strategy: type[StrategyAPI]
@@ -25,13 +26,14 @@ class EntryAPI:
     Timeframe: str
     Changes: dict
     Limits: dict = field(default_factory=dict)
+    Weight: float = 1.0
 
 class PlanAPI:
     """
     The file given with `--portfolio`: a `Portfolio` that reviews every order, the account's `Limits` and the `Mandates` by name.
 
     A mandate gives its `Strategy`, its `Products` and its `Timeframe`, and may change any section of the strategy's parameters. It may also have
-    `Limits` of its own, over what it alone holds and earns. Each of its products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
+    `Limits` of its own, over what it alone holds and earns, and a `Weight`, one when missing, that multiplies what it opens. Each of its products becomes a mandate of its own, named after both. Whatever the file misspells, repeats or leaves out is refused by name.
     """
 
     def __init__(self, path: Union[str, Path]) -> None:
@@ -138,7 +140,9 @@ class PlanAPI:
         if str(body["Strategy"]) not in CatalogAPI.CATALOG: raise self._refusal_(f"{place} · {body['Strategy']} is not one of the strategies · {' · '.join(CatalogAPI.CATALOG)}")
         strategy = CatalogAPI.CATALOG[body["Strategy"]]
         sections = list(strategy.defaults("Backtesting"))
-        self._check_(place, body, ("Strategy", "Products", "Timeframe", "Limits", *sections))
+        self._check_(place, body, ("Strategy", "Products", "Timeframe", "Weight", "Limits", *sections))
+        weight = body.get("Weight", 1.0)
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0.0 <= weight < math.inf: raise self._refusal_(f"{place} · Weight · {weight} is not a number of zero or more")
         changes = {key: self._mapping_(f"{place} · {key}", body[key]) for key in sections if body.get(key) is not None}
         # The names in the other sections are the author's own: markets and indicators
         for section in ("MoneyManagement", "RiskManagement", "SignalManagement"): self._check_(f"{place} · {section}", changes.get(section, {}), strategy.settings("Backtesting", section))
@@ -151,7 +155,7 @@ class PlanAPI:
         products = [TickerAPI.normalize(str(product)) for product in (body["Products"] if isinstance(body["Products"], list) else [body["Products"]])]
         named = next((product for product in products if re.search(r'[<>:"/\\|?*]', f"{name} {product}")), None)
         if named: raise self._refusal_(f"{place} · {name} {named} cannot name a folder")
-        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes, limits) for product in products]
+        return [EntryAPI(f"{name} {product}", strategy, product, timeframe, changes, limits, float(weight)) for product in products]
 
     @classmethod
     def _plain_(cls, value: Any) -> Any:

@@ -9,12 +9,6 @@ The build plan of `DESIGN.md`, step 5 (sections 4, 5, 6 and 7). It is deleted wh
 
 ## Tasks
 
-### 4. Weights and shares
-- `Weight` of a mandate in the file (1 by default). What it opens is multiplied by it and brought to the product's volume step before the portfolio sees it; a volume that falls below the smallest is refused with that reason. A change of volume of what it holds is not multiplied, since it starts from the weighted volume.
-- `WeighActionAPI(Mandate, Weight)`: the portfolio moves a weight, within its `MinWeight` and `MaxWeight`; the next order feels it.
-- `ExposureAPI`: `MaxCurrencyRisk` and `MaxMarginUsage` are divided by weight among the mandates that can use them, and an order is judged against its mandate's share alone. `MaxPositions` stays whole, with `Ranking`. `MaxNetCurrencyRisk` measures both sides of a currency together and refuses the close that would pass it.
-- **Tests:** `test_a_weight_scales_what_a_mandate_opens` · `test_a_weight_of_one_changes_nothing` · `test_a_share_is_the_same_whoever_asks_first` (random orders, every permutation of the mandates) · `test_a_close_that_uncovers_a_hedge_is_refused` · `test_a_portfolio_halves_everyone_in_drawdown`.
-
 ### 5. Suspend and resume
 - `SuspendActionAPI(Mandate, Reason)` and `ResumeActionAPI(Mandate)`, the portfolio's: a suspended mandate runs on, only reductions pass (`Denied` with the reason) and its waiting entries are cancelled. A loss limit that is reached cancels the waiting entries it holds for too, which today still fill.
 - Weights and suspensions are in the live snapshot, so a restart finds them.

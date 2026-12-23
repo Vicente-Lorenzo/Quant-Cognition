@@ -66,11 +66,12 @@ class AmountAPI:
 
 @dataclass(slots=True, frozen=True)
 class MemberAPI:
-    """What one mandate shows of itself: its name, the product it trades and its book. Its parameters and memory stay its own."""
+    """What one mandate shows of itself: its name, the product it trades, its book and its weight. Its parameters and memory stay its own."""
 
     Name: str
     Ticker: str
     Book: BookAPI
+    Weight: float
 
 class ViewAPI:
     """The portfolio as it stands, read only: the total book, the mandates and what is held per product and per currency.
@@ -205,7 +206,7 @@ class ViewAPI:
     @property
     def Mandates(self) -> dict[str, MemberAPI]:
         """What each mandate shows of itself, by name."""
-        return {name: MemberAPI(Name=name, Ticker=mandate.Ticker, Book=mandate.Book) for name, mandate in self._mandates_.items()}
+        return {name: MemberAPI(Name=name, Ticker=mandate.Ticker, Book=mandate.Book, Weight=mandate.Weight) for name, mandate in self._mandates_.items()}
 
     @property
     def Book(self) -> BookAPI:

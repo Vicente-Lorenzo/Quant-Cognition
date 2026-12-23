@@ -19,7 +19,7 @@ from Library.Database import PostgresDatabaseAPI
 from Library.Market.Tape import TapeAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System import BacktestingAPI
-from Library.System.Limit import LimitAPI, StandingAPI, WeightAPI
+from Library.System.Limit import LimitAPI, StandingAPI, AdditionAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.System.System import SystemAPI
 from Library.System.View import ViewAPI
@@ -82,7 +82,7 @@ def _book_(positions: dict = None, orders: dict = None) -> BookAPI:
     book._orders_ = {uid: SimpleNamespace(UID=uid, Volume=volume, IsBuy=True, IsSell=False) for uid, volume in (orders or {}).items()}
     return book
 
-def _refuse_(limit: LimitAPI, action, positions: int, balance: float, equity: float, now: datetime, **weight) -> str:
+def _refuse_(limit: LimitAPI, action, positions: int, balance: float, equity: float, now: datetime, **addition) -> str:
     """Bring the limits to a moment of the account and ask about an action, as one cycle does.
 
     Args:
@@ -92,14 +92,14 @@ def _refuse_(limit: LimitAPI, action, positions: int, balance: float, equity: fl
         balance: The account's balance.
         equity: The account's equity.
         now: The moment.
-        **weight: The fields of the action's weight, when a limit needs one.
+        **addition: The fields of the action's addition, when a limit needs one.
 
     Returns:
         The reason of the refusal, or `None`.
     """
     limit.track(balance, now)
     limit.breach(equity)
-    return limit.refuse(action, StandingAPI(Positions=positions, Equity=equity), True, WeightAPI(**weight) if weight else None)
+    return limit.refuse(action, StandingAPI(Positions=positions, Equity=equity), True, AdditionAPI(**addition) if addition else None)
 
 def test_an_action_adds_exposure_when_it_opens_or_raises_a_volume():
     """Opening and raising the volume of a position or a waiting order add exposure; closing and lowering do not."""
@@ -158,23 +158,23 @@ def test_a_snapshot_saved_before_the_last_balance_was_kept_is_still_read():
 def test_a_limit_lets_through_up_to_its_number_and_refuses_beyond(limits, under, over, reason):
     """Each limit counts what the account holds plus what the order adds, and its own number is still allowed."""
     limit, standing = LimitAPI(limits), StandingAPI(Equity=10000.0, Margin=3000.0, Exposure={"EUR": 4000.0, "USD": 15000.0})
-    assert limit.Weighing and limit.refuse(_open_(), standing, True, WeightAPI(**under)) is None and limit.refuse(_open_(), standing, True, WeightAPI(**over)) == reason
+    assert limit.Measuring and limit.refuse(_open_(), standing, True, AdditionAPI(**under)) is None and limit.refuse(_open_(), standing, True, AdditionAPI(**over)) == reason
 
 def test_longs_and_shorts_of_a_currency_add_up_and_orders_let_through_count_at_once():
     """10,000 bought and 10,000 sold are 20,000 of exposure, and an order let through takes its room before the next one is asked about."""
     limit, standing = LimitAPI({"Exposure": 150.0, "Margin": 50.0}), StandingAPI(Equity=10000.0)
-    weight = WeightAPI(Assets=("EUR", "USD"), Exposure=10000.0, Margin=300.0)
-    assert limit.refuse(_open_(), standing, True, weight) is None
-    standing.grow(weight, True)
+    addition = AdditionAPI(Assets=("EUR", "USD"), Exposure=10000.0, Margin=300.0)
+    assert limit.refuse(_open_(), standing, True, addition) is None
+    standing.grow(addition, True)
     assert (standing.Positions, standing.Margin, standing.Exposure) == (1, 300.0, {"EUR": 10000.0, "USD": 10000.0})
-    assert limit.refuse(_open_(), standing, True, weight) == "Exposure EUR 200% above 150%"
+    assert limit.refuse(_open_(), standing, True, addition) == "Exposure EUR 200% above 150%"
 
-def test_what_cannot_be_weighed_is_refused():
+def test_what_cannot_be_measured_is_refused():
     """Without a quote or without equity nothing can be measured against the limits, so nothing opens."""
     limit = LimitAPI({"Exposure": 200.0})
     assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), True, None) == "Quote Missing"
-    assert limit.refuse(_open_(), StandingAPI(Equity=0.0), True, WeightAPI(Assets=("EUR", "USD"), Exposure=1.0)).startswith("Exposure EUR")
-    assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), True, WeightAPI(Assets=("EUR", "USD"), Exposure=float("nan"))).startswith("Exposure EUR")
+    assert limit.refuse(_open_(), StandingAPI(Equity=0.0), True, AdditionAPI(Assets=("EUR", "USD"), Exposure=1.0)).startswith("Exposure EUR")
+    assert limit.refuse(_open_(), StandingAPI(Equity=10000.0), True, AdditionAPI(Assets=("EUR", "USD"), Exposure=float("nan"))).startswith("Exposure EUR")
 
 def test_requests_count_over_the_last_minute():
     """The number of requests is counted over any 60 seconds, not over the minute of the clock."""
@@ -279,7 +279,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     engine._mandate_at_, engine._book_of_, engine._adds_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._adds_))
     engine._watch_, engine._follow_, engine._overrun_, engine._log_ = partial(RealtimeAPI._watch_, engine), partial(RealtimeAPI._follow_, engine), partial(RealtimeAPI._overrun_, engine), Mock()
     engine._worth_, engine._even_, engine._offset_, engine._await_ = partial(SystemAPI._worth_, engine), lambda: True, partial(RealtimeAPI._offset_, engine), partial(RealtimeAPI._await_, engine)
-    engine._standing_, engine._weight_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._weight_, engine)
+    engine._standing_, engine._addition_ = partial(RealtimeAPI._standing_, engine), partial(RealtimeAPI._addition_, engine)
     engine._now_, engine._blocked_, engine._enforce_, engine._kind_ = partial(RealtimeAPI._now_, engine), partial(RealtimeAPI._blocked_, engine), partial(RealtimeAPI._enforce_, engine), RealtimeAPI._kind_
     engine._refuse_order_ = partial(RealtimeAPI._refuse_order_, engine)
     engine._warn_ = lambda action, reason: answered.append((action.ActionID.name, reason))
@@ -340,7 +340,7 @@ def test_the_positions_of_every_product_count():
     assert RealtimeAPI._limited_(engine, [opening]) == [] and engine.Answered == [("OpenBuyPosition", "Positions 2 at 2")]
 
 def test_an_order_without_a_conversion_rate_is_refused_and_never_stops_the_run():
-    """A quote that came without the rate to the account's currency cannot be weighed, so the order is refused by the limit it would be measured with."""
+    """A quote that came without the rate to the account's currency cannot be measured, so the order is refused by the limit it would be measured with."""
     engine = _engine_(False, limits={"Exposure": 200.0})
     tick = SimpleNamespace(Timestamp=SimpleNamespace(DateTime=datetime.now()), BidBaseConversion=None)
     engine.account.MarginUsed, engine.account.Leverage, engine.mandates[0].Tick, engine.mandates[0].Markets = 0.0, 30.0, tick, {}

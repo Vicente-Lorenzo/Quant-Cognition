@@ -25,7 +25,8 @@ class MandateAPI:
     `Index` is the mandate's position in the run (mandate 0 is the chart's security) and `Name` what the run knows it by. `Timeframes` holds each
     market's by its name, the main market's first, and `Reads` the product of each market that belongs to another one, which the mandate reads and
     never trades. The optional fields are the mandate's main market and indicators, the technical, fundamental and
-    sentimental ones, which a run fills in once built, the last tick an update brought and the hard limits of the mandate alone.
+    sentimental ones, which a run fills in once built, the last tick an update brought and the hard limits of the mandate alone. `Weight` multiplies the
+    volumes it opens and sets its share of the portfolio's limits.
     """
 
     Index: int
@@ -46,5 +47,6 @@ class MandateAPI:
     Tick: Union[TickAPI, None] = None
     Limit: LimitAPI = field(default_factory=lambda: LimitAPI({}))
     Reads: dict = field(default_factory=dict)
+    Weight: float = 1.0
 
 __all__ = ["MandateAPI"]

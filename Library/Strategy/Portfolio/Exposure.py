@@ -1,10 +1,11 @@
-"""The exposure portfolio: approves proposals within caps on positions, currency risk and margin usage.
+"""The exposure portfolio: approves proposals within caps on positions, currency risk and margin usage, each mandate within its own share.
 
-Main classes: `Ranking` (the order proposals compete in) and `ExposureAPI`.
+Main classes: `Ranking` (the order proposals compete in), `TallyAPI` (what is held, as the caps count it) and `ExposureAPI`.
 """
 from __future__ import annotations
 
-from typing import Union, TYPE_CHECKING
+from copy import copy
+from typing import Iterable, Union, TYPE_CHECKING
 
 from Library.Logging import LoggingAPI
 from Library.Market.Price import Direction
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     from Library.Book.Position import PositionAPI
     from Library.Engine import MachineAPI
     from Library.Protocol.Update import ProposalAPI, ProposalsUpdateAPI
+    from Library.System.View import ViewAPI
     from Library.Utility.Parameter import Parameter
 
 class Ranking(EnumerationAPI):
@@ -31,12 +33,101 @@ class Ranking(EnumerationAPI):
     Signal = 1
     Risk = 2
 
+class TallyAPI:
+    """
+    What the mandates hold as the caps count it, waiting orders and what a review lets through included.
+
+    `Count` is the number of positions and orders, `Margins` the margin of each mandate and `Risks` the risk on each side of a currency by mandate;
+    a side lists every mandate whose product has that currency, at zero when it holds nothing of it.
+    """
+
+    def __init__(self, view: ViewAPI) -> None:
+        """
+        Starts with nothing held.
+
+        Args:
+            view: The view of the portfolio, which measures.
+        """
+        self._view_ = view
+        self.Weights: dict[str, float] = {name: each.Weight for name, each in view.Mandates.items()}
+        self.Count: int = 0
+        self.Margins: dict[str, float] = dict.fromkeys(self.Weights, 0.0)
+        self.Risks: dict[tuple[str, Direction], dict[str, float]] = {}
+        self._filled_: dict[tuple[str, Direction], float] = {}
+        for name in self.Weights:
+            for direction in (Direction.Buy, Direction.Sell):
+                for side in view.sides(name, direction): self.Risks.setdefault(side, {})[name] = 0.0
+
+    def add(self, mandate: str, direction: Direction, risk: float, margin: float, count: int, filled: bool = False) -> None:
+        """
+        Adds something held, or takes it away with negative numbers.
+
+        Args:
+            mandate: The mandate.
+            direction: The side of its product.
+            risk: The risk.
+            margin: The margin.
+            count: The positions and orders.
+            filled: Whether it stands in the market, so that it covers the other side of its currencies.
+        """
+        self.Count += count
+        self.Margins[mandate] += margin
+        for side in self._view_.sides(mandate, direction):
+            self.Risks[side][mandate] += risk
+            if filled: self._filled_[side] = self._filled_.get(side, 0.0) + risk
+
+    def after(self, changes: Iterable[tuple]) -> TallyAPI:
+        """
+        Returns what would be held after some changes, which leaves this one as it is.
+
+        Args:
+            changes: What `add` takes, for each.
+        """
+        later = copy(self)
+        later.Margins, later.Risks, later._filled_ = dict(self.Margins), {side: dict(held) for side, held in self.Risks.items()}, dict(self._filled_)
+        for change in changes: later.add(*change)
+        return later
+
+    def net(self, currency: str, direction: Direction) -> float:
+        """
+        Returns the risk on one side of a currency that its other side does not cover; an order that waits adds to its side but covers nothing yet.
+
+        Args:
+            currency: The currency.
+            direction: The side.
+        """
+        return sum(self.Risks[currency, direction].values()) - self._filled_.get((currency, Direction.Sell if direction is Direction.Buy else Direction.Buy), 0.0)
+
+    def share(self, mandate: str, held: dict[str, float], whole: float) -> float:
+        """
+        Divides a cap by weight among the mandates that can use it. One that already holds more than its share, since weights and prices move, keeps it
+        and the others divide what is left, so the cap holds as a whole and nobody gains by asking first.
+
+        Args:
+            mandate: The mandate that asks.
+            held: What each mandate that can use the cap holds of it.
+            whole: The cap.
+
+        Returns:
+            The mandate's share, zero when the others already hold the whole cap.
+        """
+        rest = dict(held)
+        while True:
+            total = sum(self.Weights[name] for name in rest)
+            portion = {name: whole * self.Weights[name] / total if total else 0.0 for name in rest}
+            # Written so that a mandate whose holding cannot be measured leaves no share that can
+            over = [name for name in rest if name != mandate and not rest[name] <= portion[name]]
+            if not over: return 0.0 if portion[mandate] < 0.0 else portion[mandate]
+            for name in over: whole -= rest.pop(name)
+
 class ExposureAPI(PortfolioAPI):
     """
     A portfolio that rejects the proposals that would breach a limit.
 
-    Each limit is optional: `MaxPositions` caps the open positions and orders, `MaxCurrencyRisk` the risk per currency side
-    (percent of balance) and `MaxMarginUsage` the margin used (percent of equity). `Ranking` orders the proposals competing for the room.
+    Each limit is optional. `MaxCurrencyRisk` caps the risk per currency side (percent of balance) and `MaxMarginUsage` the margin (percent of equity);
+    both are shared by weight among the mandates that can use them, and an order is judged against its mandate's share alone. `MaxNetCurrencyRisk` caps
+    the risk on a currency that nothing on its other side covers (percent of balance), so it also holds back a close that would uncover a hedge.
+    `MaxPositions` caps the open positions and orders of all, and `Ranking` orders the proposals competing for them.
     """
 
     def __init__(self, portfolio_management: Union[Parameter, None] = None) -> None:
@@ -44,13 +135,15 @@ class ExposureAPI(PortfolioAPI):
         Reads the limits.
 
         Args:
-            portfolio_management: The portfolio parameters: `MaxPositions`, `MaxCurrencyRisk`, `MaxMarginUsage` and `Ranking`.
+            portfolio_management: The portfolio parameters: `MaxPositions`, `MaxCurrencyRisk`, `MaxNetCurrencyRisk`, `MaxMarginUsage` and `Ranking`.
         """
         super().__init__(portfolio_management)
         self.MaxPositions: Union[int, None] = self._setting_("MaxPositions", None)
         self.MaxCurrencyRisk: Union[float, None] = self._setting_("MaxCurrencyRisk", None)
+        self.MaxNetCurrencyRisk: Union[float, None] = self._setting_("MaxNetCurrencyRisk", None)
         self.MaxMarginUsage: Union[float, None] = self._setting_("MaxMarginUsage", None)
         self.Ranking: Ranking = Ranking.parse(self._setting_("Ranking", Ranking.Mandate.name))
+        self._leaving_: list[tuple] = []
         self._log_: LoggingAPI = LoggingAPI("Portfolio Management")
 
     def _risk_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> float:
@@ -107,8 +200,9 @@ class ExposureAPI(PortfolioAPI):
         item = self._target_(update, proposal)
         if item is None: return None
         risk, margin = self._change_(update, proposal, item)
-        # What cannot be measured for want of a rate is not a number, and is reviewed like what adds
-        return None if risk <= EPSILON and margin <= EPSILON else (risk, margin, 0)
+        # What cannot be measured for want of a rate is not a number, and is reviewed like what adds, unless it plainly takes away
+        if (risk <= EPSILON and margin <= EPSILON) or proposal.Action.ActionID.name.endswith("Volume") and proposal.Action.Volume <= item.Volume: return None
+        return risk, margin, 0
 
     def _rank_(self, costs: list) -> list:
         """
@@ -125,37 +219,144 @@ class ExposureAPI(PortfolioAPI):
             case Ranking.Risk: return sorted(costs, key=lambda each: each[1][0])
         return costs
 
-    def _breach_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI, count: int, adds: int, risks: dict, margin: float, risk: float) -> Union[str, None]:
+    def _tally_(self, update: ProposalsUpdateAPI) -> TallyAPI:
+        """
+        Adds up what the mandates hold and have waiting.
+
+        Args:
+            update: The proposals update.
+        """
+        view = update.Portfolio
+        tally = TallyAPI(view)
+        for mandate, book in update.Books.items():
+            for item in (*book.BuyPositions, *book.SellPositions): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1, True)
+            for item in (*book.BuyOrders, *book.SellOrders): tally.add(mandate, item.Direction, view.risk(mandate, item.Direction, *view.levels(item), item.Volume), view.margin(mandate, item.Volume), 1)
+        return tally
+
+    def _freed_(self, update: ProposalsUpdateAPI, proposal: ProposalAPI) -> Union[tuple, None]:
+        """
+        Computes what a close or a smaller volume gives back.
+
+        Args:
+            update: The proposals update.
+            proposal: The proposal.
+
+        Returns:
+            The position or order it gives back from, and what `TallyAPI.add` takes; None for a proposal that gives nothing back.
+        """
+        action, mandate, view = proposal.Action, proposal.Mandate, update.Portfolio
+        name, book = action.ActionID.name, update.Books[mandate]
+        filled = "Position" in name
+        if name.startswith("Close"):
+            held, uid = ((*book.BuyPositions, *book.SellPositions), action.PositionID) if filled else ((*book.BuyOrders, *book.SellOrders), action.OrderID)
+            item = next((each for each in held if each.UID == uid), None)
+            return None if item is None else ((mandate, filled, uid), (mandate, item.Direction, -view.risk(mandate, item.Direction, *view.levels(item), item.Volume), -view.margin(mandate, item.Volume), -1, filled))
+        item = self._target_(update, proposal) if name.endswith("Volume") else None
+        return None if item is None else ((mandate, filled, item.UID), (mandate, item.Direction, *self._change_(update, proposal, item), 0, filled))
+
+    def _uncovered_(self, update: ProposalsUpdateAPI, tally: TallyAPI, changes: list[tuple], opening: bool = False) -> Union[str, None]:
+        """
+        Finds the limit that some changes would pass together by leaving a currency uncovered; one already past it only counts when it gets worse.
+
+        Args:
+            update: The proposals update.
+            tally: What is held.
+            changes: What `TallyAPI.add` takes, for each.
+            opening: Whether they open something, which must be measured; a close is not held back for want of a rate.
+
+        Returns:
+            A description of the limit, or None when it holds.
+        """
+        if self.MaxNetCurrencyRisk is None: return None
+        cap, later = self.MaxNetCurrencyRisk / 100.0 * (update.Account.Balance or 0.0), tally.after(changes)
+        for currency in dict.fromkeys(side[0] for change in changes for side in update.Portfolio.sides(*change[:2])):
+            for direction in (Direction.Buy, Direction.Sell):
+                room, net = max(cap, tally.net(currency, direction)) + EPSILON, later.net(currency, direction)
+                if (not net <= room) if opening else net > room: return f"MaxNetCurrencyRisk {self.MaxNetCurrencyRisk:g}% on {'Long' if direction is Direction.Buy else 'Short'} {currency}"
+        return None
+
+    def _breach_(self, update: ProposalsUpdateAPI, tally: TallyAPI, proposal: ProposalAPI, risk: float, margin: float, adds: int) -> Union[str, None]:
         """
         Finds the limit a proposal would breach.
 
         Args:
             update: The proposals update.
+            tally: What is held, including what was already approved.
             proposal: The proposal.
-            count: The positions and orders held, including those already approved.
-            adds: The positions and orders the proposal adds.
-            risks: The risk held per currency side.
-            margin: The margin used if the proposal is approved.
-            risk: The risk the proposal adds.
+            risk: The risk it adds.
+            margin: The margin it adds.
+            adds: The positions and orders it adds.
 
         Returns:
             A description of the first limit breached, or None when the proposal fits.
         """
-        equity = update.Book.Equity
-        if self.MaxPositions is not None and adds and count + adds > self.MaxPositions: return f"MaxPositions {self.MaxPositions}"
+        mandate, direction, equity, balance = proposal.Mandate, proposal.Action.Direction, update.Book.Equity, update.Account.Balance or 0.0
+        if self.MaxPositions is not None and adds and tally.Count + adds > self.MaxPositions: return f"MaxPositions {self.MaxPositions}"
         if equity <= 0.0: return "No Equity"
         if self.MaxCurrencyRisk is not None:
-            for side in update.Portfolio.sides(proposal.Mandate, proposal.Action.Direction):
-                if not risks.get(side, 0.0) + risk <= self.MaxCurrencyRisk / 100.0 * (update.Account.Balance or 0.0): return f"MaxCurrencyRisk {self.MaxCurrencyRisk:g}% on {'Long' if side[1] is Direction.Buy else 'Short'} {side[0]}"
-        if self.MaxMarginUsage is not None and not margin / equity * 100.0 <= self.MaxMarginUsage: return f"MaxMarginUsage {self.MaxMarginUsage:g}%"
-        return None
+            for side in update.Portfolio.sides(mandate, direction):
+                share = tally.share(mandate, tally.Risks[side], self.MaxCurrencyRisk / 100.0 * balance)
+                if not tally.Risks[side][mandate] + risk <= share + EPSILON: return f"MaxCurrencyRisk {self.MaxCurrencyRisk:g}% on {'Long' if side[1] is Direction.Buy else 'Short'} {side[0]} · Share {share / balance * 100.0 if balance else 0.0:.3g}%"
+        if self.MaxMarginUsage is not None:
+            share = tally.share(mandate, tally.Margins, self.MaxMarginUsage / 100.0 * equity)
+            if not tally.Margins[mandate] + margin <= share + EPSILON: return f"MaxMarginUsage {self.MaxMarginUsage:g}% · Share {share / equity * 100.0:.3g}%"
+        return self._uncovered_(update, tally, [(mandate, direction, risk, margin, adds)], True)
+
+    def _reject_(self, proposal: ProposalAPI, reason: str) -> None:
+        """
+        Notes why a proposal is not let through.
+
+        Args:
+            proposal: The proposal.
+            reason: The limit it would breach.
+        """
+        proposal.Reason = reason
+        self._log_.info(lambda: f"Portfolio Operation: Rejected ({proposal.Action.ActionID.name} · {proposal.Mandate} · {reason})")
+
+    def _release_(self, update: ProposalsUpdateAPI, tally: TallyAPI, proposals: list[ProposalAPI]) -> list:
+        """
+        Lets through what adds nothing and takes what it gives back out of the tally, except what would leave a currency uncovered.
+
+        Those who may not leave alone leave together once they all want to. A close that is held back stays wanted until the next bar of its mandate.
+
+        Args:
+            update: The proposals update.
+            tally: What is held.
+            proposals: The proposals that need no review.
+
+        Returns:
+            The approved actions.
+        """
+        bar = lambda proposal: update.Markets[proposal.Mandate].Bar.Timestamp.DateTime
+        earlier = [proposal for proposal, stamp in self._leaving_ if stamp == bar(proposal) and not any(proposal.Mandate == each.Mandate and proposal.Action == each.Action for each in proposals)]
+        approved, waiting = [], {}
+        for proposal in (*earlier, *proposals):
+            freed = self._freed_(update, proposal)
+            if freed is None:
+                if not any(proposal is each for each in earlier): approved.append(proposal.Action)
+                continue
+            # A position asked to shrink and to close in one review gives itself back once
+            change, asked = waiting.get(freed[0], (freed[1], []))
+            waiting[freed[0]] = min(change, freed[1], key=lambda each: each[4]), [*asked, proposal]
+        while waiting:
+            alone = next(([item] for item, (change, _) in waiting.items() if self._uncovered_(update, tally, [change]) is None), None)
+            group = alone or list(waiting)
+            if alone is None and self._uncovered_(update, tally, [change for change, _ in waiting.values()]) is not None: break
+            for item in group:
+                change, asked = waiting.pop(item)
+                tally.add(*change)
+                approved += [proposal.Action for proposal in asked]
+        for change, asked in waiting.values():
+            for proposal in asked:
+                if not any(proposal is each for each in earlier): self._reject_(proposal, self._uncovered_(update, tally, [change]))
+        self._leaving_ = [(proposal, bar(proposal)) for _, asked in waiting.values() for proposal in asked if proposal.Action.ActionID.name.startswith("Close")]
+        return approved
 
     def review(self, update: ProposalsUpdateAPI) -> list:
         """
         Reviews the proposals against the limits.
 
-        Proposals that need no review pass at once and the closes among them free their room; the rest are approved in rank order
-        while each one fits, and every rejection is logged.
+        What adds nothing goes first and gives its room back; the rest are approved in rank order while each one fits, and every rejection is logged.
 
         Args:
             update: The proposals update.
@@ -163,26 +364,15 @@ class ExposureAPI(PortfolioAPI):
         Returns:
             The approved actions.
         """
-        costs = [(proposal, self._cost_(update, proposal)) for proposal in update.Proposals]
-        passing = [proposal for proposal, cost in costs if cost is None]
-        # Closes that pass free their position or order, so the held set below leaves out what is about to close
-        positions = {proposal.Action.PositionID for proposal in passing if proposal.Action.ActionID in (ActionID.CloseBuyPosition, ActionID.CloseSellPosition)}
-        orders = {proposal.Action.OrderID for proposal in passing if proposal.Action.ActionID.name.startswith("Close") and proposal.Action.ActionID.name.endswith("Order")}
-        held = [(mandate, item) for mandate, book in update.Books.items() for item in (*book.BuyPositions, *book.SellPositions) if item.UID not in positions]
-        held += [(mandate, item) for mandate, book in update.Books.items() for item in (*book.BuyOrders, *book.SellOrders) if item.UID not in orders]
-        risks, view = {}, update.Portfolio
-        for mandate, item in held:
-            for side in view.sides(mandate, item.Direction): risks[side] = risks.get(side, 0.0) + view.risk(mandate, item.Direction, *view.levels(item), item.Volume)
-        count, margin, approved = len(held), update.Account.MarginUsed or 0.0, [proposal.Action for proposal in passing]
-        for proposal, (risk, needed, adds) in self._rank_([(proposal, cost) for proposal, cost in costs if cost is not None]):
-            reason = self._breach_(update, proposal, count, adds, risks, margin + needed, risk)
+        tally, costs = self._tally_(update), [(proposal, self._cost_(update, proposal)) for proposal in update.Proposals]
+        approved = self._release_(update, tally, [proposal for proposal, cost in costs if cost is None])
+        for proposal, (risk, margin, adds) in self._rank_([(proposal, cost) for proposal, cost in costs if cost is not None]):
+            reason = self._breach_(update, tally, proposal, risk, margin, adds)
             if reason is not None:
-                proposal.Reason = reason
-                self._log_.info(lambda proposal=proposal, reason=reason: f"Portfolio Operation: Rejected ({proposal.Action.ActionID.name} · {proposal.Mandate} · {reason})")
+                self._reject_(proposal, reason)
                 continue
             approved.append(proposal.Action)
-            count, margin = count + adds, margin + needed
-            for side in view.sides(proposal.Mandate, proposal.Action.Direction): risks[side] = risks.get(side, 0.0) + risk
+            tally.add(proposal.Mandate, proposal.Action.Direction, risk, margin, adds)
         return approved
 
     def portfolio_management(self) -> MachineAPI:
@@ -194,4 +384,4 @@ class ExposureAPI(PortfolioAPI):
         """
         return self._reviewer_()
 
-__all__ = ["Ranking", "ExposureAPI"]
+__all__ = ["Ranking", "TallyAPI", "ExposureAPI"]

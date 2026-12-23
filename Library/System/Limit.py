@@ -1,7 +1,7 @@
 """Hard limits of a run, live and offline.
 
 `LimitAPI` refuses an action that would break a configured limit and tells when a loss limit is reached. `StandingAPI` is what the
-account holds as the limits count it, and `WeightAPI` what one action adds to it.
+account holds as the limits count it, and `AdditionAPI` what one action adds to it.
 """
 import math
 
@@ -17,7 +17,7 @@ from Library.Utility.Math import EPSILON
 from Library.Utility.Parameter import Parameter
 
 @dataclass(slots=True)
-class WeightAPI:
+class AdditionAPI:
     """What one action adds to the account, and the quote it was decided on.
 
     `Assets` are the two currencies its `Exposure` counts against; `Exposure` and `Margin` are in the account's currency, `Spread`
@@ -42,17 +42,17 @@ class StandingAPI:
     Margin: float = 0.0
     Exposure: dict = field(default_factory=dict)
 
-    def grow(self, weight: Union[WeightAPI, None], opening: bool) -> None:
+    def grow(self, addition: Union[AdditionAPI, None], opening: bool) -> None:
         """Counts an action let through at once, so those sent together cannot pass a limit together.
 
         Args:
-            weight: What the action adds, or `None` when no limit needs it.
+            addition: What the action adds, or `None` when no limit needs it.
             opening: Whether it takes a place, instead of raising the volume of one.
         """
         if opening: self.Positions += 1
-        if weight is None: return
-        self.Margin += weight.Margin
-        for asset in weight.Assets: self.Exposure[asset] = self.Exposure.get(asset, 0.0) + weight.Exposure
+        if addition is None: return
+        self.Margin += addition.Margin
+        for asset in addition.Assets: self.Exposure[asset] = self.Exposure.get(asset, 0.0) + addition.Exposure
 
 class LimitAPI:
     """Refuses the actions of a run that raise its exposure and would break its limits.
@@ -93,8 +93,8 @@ class LimitAPI:
         self._given_: Union[float, None] = limits.get("StartBalance")
         self._start_: Union[float, None] = self._given_
         self._zone_ = ZoneInfo(limits.get("Zone") or "UTC")
-        self._weighing_: bool = any(limit is not None for limit in (self._exposure_, self._margin_, self._spread_, self._age_))
-        self._active_: bool = self._weighing_ or any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_, self._requests_))
+        self._measuring_: bool = any(limit is not None for limit in (self._exposure_, self._margin_, self._spread_, self._age_))
+        self._active_: bool = self._measuring_ or any(limit is not None for limit in (self._volume_, self._positions_, self._daily_, self._total_, self._requests_))
         self._day_: Union[date, None] = None
         self._opening_: Union[float, None] = None
         self._balance_: Union[float, None] = None
@@ -112,9 +112,9 @@ class LimitAPI:
         return self._rounds_
 
     @property
-    def Weighing(self) -> bool:
+    def Measuring(self) -> bool:
         """Whether a limit needs to know what an action adds and the quote it was decided on."""
-        return self._weighing_
+        return self._measuring_
 
     @property
     def Watching(self) -> bool:
@@ -418,14 +418,14 @@ class LimitAPI:
         while self._sent_ and self._sent_[0] <= now - timedelta(seconds=60): self._sent_.popleft()
         return f"Requests {len(self._sent_)} at {self._requests_} a minute" if len(self._sent_) >= self._requests_ else None
 
-    def refuse(self, action, standing: StandingAPI, opening: bool = True, weight: Union[WeightAPI, None] = None) -> Union[str, None]:
+    def refuse(self, action, standing: StandingAPI, opening: bool = True, addition: Union[AdditionAPI, None] = None) -> Union[str, None]:
         """Checks an action that raises exposure (`adds`) against the limits, after `track` and `breach` were given the same moment.
 
         Args:
             action: The action about to be sent.
             standing: What the account holds.
             opening: Whether it takes a place (`opens`).
-            weight: What the action adds, needed when `Weighing`; `None` without a quote to measure it with.
+            addition: What the action adds, needed when `Measuring`; `None` without a quote to measure it with.
 
         Returns:
             `None` when every limit holds, otherwise the reason it breaks one.
@@ -435,16 +435,16 @@ class LimitAPI:
         if self._positions_ is not None and opening and standing.Positions >= self._positions_: return f"Positions {standing.Positions} at {self._positions_}"
         if self._daily_reached_: return f"Daily Loss {self._daily_:g}% reached"
         if self._total_reached_: return f"Total Loss {self._total_:g}% reached"
-        if not self._weighing_: return None
-        if weight is None: return "Quote Missing"
-        if self._age_ is not None and weight.Age > self._age_: return f"Quote Age {weight.Age:.0f}s above {self._age_:g}s"
-        if self._spread_ is not None and weight.Spread > self._spread_ + 1e-6: return f"Spread {weight.Spread:.3g} above {self._spread_:g}"
+        if not self._measuring_: return None
+        if addition is None: return "Quote Missing"
+        if self._age_ is not None and addition.Age > self._age_: return f"Quote Age {addition.Age:.0f}s above {self._age_:g}s"
+        if self._spread_ is not None and addition.Spread > self._spread_ + 1e-6: return f"Spread {addition.Spread:.3g} above {self._spread_:g}"
         # Written so that a share that cannot be measured, for want of equity or of a rate, is refused
         if self._exposure_ is not None:
-            for asset in weight.Assets:
-                share = self._share_(standing.Exposure.get(asset, 0.0) + weight.Exposure, standing.Equity)
+            for asset in addition.Assets:
+                share = self._share_(standing.Exposure.get(asset, 0.0) + addition.Exposure, standing.Equity)
                 if not share <= self._exposure_ + 1e-9: return f"Exposure {asset} {share:.5g}% above {self._exposure_:g}%"
         if self._margin_ is not None:
-            share = self._share_(standing.Margin + weight.Margin, standing.Equity)
+            share = self._share_(standing.Margin + addition.Margin, standing.Equity)
             if not share <= self._margin_ + 1e-9: return f"Margin {share:.4g}% above {self._margin_:g}%"
         return None

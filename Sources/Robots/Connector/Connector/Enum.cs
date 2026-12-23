@@ -211,6 +211,7 @@ public enum ActionID
     ModifyBuyStopLimitOrderExpiry = 66,
     ModifySellStopLimitOrderExpiry = 67,
     Message = 68,
+    Weigh = 69,
 }
 
 [System.Flags]

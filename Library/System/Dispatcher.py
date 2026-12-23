@@ -224,11 +224,14 @@ class DispatcherAPI(EngineAPI):
             args: The payload carrying the `Proposals`.
 
         Returns:
-            The portfolio machine's actions, or every proposal's action unchanged when the run has no portfolio machine.
+            The portfolio machine's actions, those that nobody proposed marked as its own, or every proposal's action unchanged when the run has no portfolio machine.
         """
         if self._portfolio_ is None: return [proposal.Action for proposal in args.Proposals]
         if self._view_ is not None: args.Portfolio = self._view_
-        return list(self._portfolio_.perform(event, args))
+        actions = list(self._portfolio_.perform(event, args))
+        for action in actions:
+            if not any(action is proposal.Action for proposal in args.Proposals): action.Own = True
+        return actions
 
     def decide(self, event: Any, args: Any, source: Any = MISSING) -> list:
         """Hands a closed bar to the signal, risk and portfolio machines of the focused mandate.
