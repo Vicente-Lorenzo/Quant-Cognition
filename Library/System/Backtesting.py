@@ -243,6 +243,8 @@ class BacktestingAPI(SystemAPI):
         self._held_: float = 0.0
         self._stale_: bool = False
         self._passed_: int = 0
+        self._place_: int = 0
+        self._ends_: int = 0
         self._bound_: Union[tuple, None] = None
         self._priced_: dict[int, float] = {}
         self._ask_above_: Union[float, None] = None
@@ -917,7 +919,8 @@ class BacktestingAPI(SystemAPI):
             The security, the window, the timeframes and the quiet ones, what is only read and which of it a machine waits for, the resolution, the account asset and the bridge; everything the data depends on except the warmups.
         """
         reads = self._reads_(self._markets_)
-        foreign = tuple(self._key_(name) for name in reads), frozenset(reads) & (self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened)) if reads else None
+        awaited = self._awaited_(UpdateID.BarClosed) | self._awaited_(UpdateID.BarOpened) if reads else set()
+        foreign = tuple((self._key_(name), name in awaited) for name in reads)
         return self._security_.UID, self._start_, self._stop_, tuple(self._clocks_()), self._mandate_timeframes_[self._mandate_].UID, self._quiet_(), foreign, self._resolution_.UID, self._account_asset_, self._bridge_ or None
 
     def extract(self) -> DatasetAPI:
@@ -959,11 +962,14 @@ class BacktestingAPI(SystemAPI):
 
     def _build_dataset_(self) -> DatasetAPI:
         """Builds the dataset of the run from its tape data and its warmup."""
+        # They were copied before the run's tapes were read, and take their bars, their warmup and their conversion pairs from those too
+        for engine in self._foreign_: engine._shelf_ = self._shelf_
         clock, known, bars, steps, window, conversions, points, histories = self._tape_()
         warmups = {name: self._load_warmup_(timeframe, known[name], histories) for name, timeframe in self._clocks_().items()}
         for engine in self._foreign_:
             past = histories.setdefault(engine._security_.UID, {})
             warmups.update({self._key_(name): engine._load_warmup_(timeframe, known[self._key_(name)], past) for name, timeframe in engine._timeframes_.items()})
+            engine._shelf_ = {}
         return DatasetAPI(WarmupBars=warmups, MarketBars=bars, ExecutionBars=steps, Clock=clock, Ticks=window, Conversions=conversions, Points=points)
 
     def _metric_(self, label: str, column: str = NET_TOTAL_AGGREGATED) -> float:
@@ -1385,14 +1391,36 @@ class BacktestingAPI(SystemAPI):
 
         A position pays only if it opened before the roll and has seen more rolls than the contract skips.
         """
-        moment, count, quote = int(self._rolls_[0][self._roll_index_]), int(self._rolls_[1][self._roll_index_]), float(self._roll_rates_[self._roll_index_])
+        index = self._roll_index_
         self._roll_index_ += 1
-        if not self._positions_: return
-        price, skip, stamps = self._tick_.Bid.Price if self._tick_ is not None else 0.0, int(self._contract_.SwapSkip or 0), self._rolls_[0]
+        for position, swap in self._owed_(index): self.book.charge(position, swap=swap)
+
+    def _owed_(self, index: int) -> list[tuple[PositionAPI, float]]:
+        """Lists what a swap roll charges each open position.
+
+        Args:
+            index: The roll's place in the schedule.
+        """
+        if not self._positions_: return []
+        moment, count, quote = int(self._rolls_[0][index]), int(self._rolls_[1][index]), float(self._roll_rates_[index])
+        price, skip, stamps, owed = self._tick_.Bid.Price if self._tick_ is not None else 0.0, int(self._contract_.SwapSkip or 0), self._rolls_[0], []
         for position in self._positions_.values():
             entry = datetime_to_epoch(position.EntryTimestamp.DateTime)
-            if entry < moment and self._roll_index_ - 1 - int(np.searchsorted(stamps, entry, side="right")) >= skip:
-                self.book.charge(position, swap=quantize(self._swap_amount_(position.Direction == Direction.Buy, position.Volume, price, count, quote if quote == quote else 1.0), self._account_digits_))
+            if entry < moment and index - int(np.searchsorted(stamps, entry, side="right")) >= skip:
+                owed.append((position, quantize(self._swap_amount_(position.Direction == Direction.Buy, position.Volume, price, count, quote if quote == quote else 1.0), self._account_digits_)))
+        return owed
+
+    def _due_(self, stamp: int) -> float:
+        """Sums the swap of the rolls that have passed by an instant and that the walk has not come to yet.
+
+        Args:
+            stamp: The instant.
+        """
+        stamps, index, due = self._rolls_[0], self._roll_index_, 0.0
+        while index < stamps.size and stamps[index] <= stamp:
+            due += sum(swap for _, swap in self._owed_(index))
+            index += 1
+        return due
 
     def _accrue_(self, stamp: int) -> None:
         """Applies every roll up to an instant.
@@ -1417,7 +1445,7 @@ class BacktestingAPI(SystemAPI):
             moment = int(stamps[self._roll_index_])
             if self._positions_ and moment > self._mark_:
                 segment = self._segment_(bar, self._mark_, moment - 1)
-                if segment is not None: self.book.update_data(segment)
+                if segment is not None: self.book.update_data(segment, False)
                 self._mark_, self._segmented_ = moment, True
             self._charge_()
 
@@ -1593,14 +1621,14 @@ class BacktestingAPI(SystemAPI):
         return move * position.Volume * quote + (position.CommissionPnL.PnL if position.CommissionPnL else 0.0) + (position.SwapPnL.PnL if position.SwapPnL else 0.0)
 
     def _floating_(self, tick: TickAPI) -> float:
-        """Sums the net P&L of this security's open positions at a tick.
+        """Sums the net P&L of this security's open positions at a tick, with the swap due by then.
 
         Args:
             tick: The tick.
         """
         tick = self._charged_(tick)
         quote = self._conversions_(tick)[1]
-        return sum(self._pnl_at_(position, tick, quote) for position in self._positions_.values())
+        return sum(self._pnl_at_(position, tick, quote) for position in self._positions_.values()) + self._due_(datetime_to_epoch(tick.Timestamp.DateTime))
 
     def _booked_(self) -> float:
         """Returns the account's equity without any floating P&L, with the trades the book is still to be told of."""
@@ -1649,7 +1677,7 @@ class BacktestingAPI(SystemAPI):
         stop = max(int(np.searchsorted(source.Stamps, last, side="right")), start + 1)
         bid, _, ask = self._effective_bounds_(source.Asks[start:stop], source.Bids[start:stop])
         constant, longs, shorts, _ = self._line_()
-        lowest = constant + longs * float(np.min(bid)) - shorts * float(np.max(ask))
+        lowest = constant + min(self._due_(last), 0.0) + longs * float(np.min(bid)) - shorts * float(np.max(ask))
         self._bound_ = key, lowest - 0.1 * abs(lowest)
         return self._bound_[1]
 
@@ -1669,6 +1697,9 @@ class BacktestingAPI(SystemAPI):
         used = (self.account.MarginUsed or 0.0) if self._positions_ and (self._account_stop_out_ or self._armed_) else 0.0
         if used <= EPSILON and level is None and own is None: return None
         (constant, longs, shorts, fees), bounds = self._line_(), []
+        # A roll inside the bar charges its swap before the level is reached, so what it takes is counted from the start
+        due = min(self._due_(self._ends_), 0.0)
+        constant, fees = constant + due, fees + due
         if own is not None: bounds.append((self.book.InitialBalance + self._earned_, own))
         if used > EPSILON or level is not None:
             settled, others = self._booked_(), [sibling for sibling in self._siblings_ if sibling is not self and sibling._positions_]
@@ -1785,7 +1816,10 @@ class BacktestingAPI(SystemAPI):
             self._tick_ = tick
             match self._stop_out_mode_:
                 case StopOutMode.All: chosen = held
-                case StopOutMode.Loss: chosen = [min(held, key=lambda pair: pair[0]._pnl_at_(pair[1], pair[0]._tick_, pair[0]._conversions_(pair[0]._tick_)[1]))]
+                case StopOutMode.Loss:
+                    # Every position at its product's price of this instant, whoever holds it
+                    ticks = {executor._mandate_: tick if executor is self else executor._tick_at_(self._epoch_(timestamp)) for executor, _ in held}
+                    chosen = [min(held, key=lambda pair: pair[0]._pnl_at_(pair[1], ticks[pair[0]._mandate_], pair[0]._conversions_(ticks[pair[0]._mandate_])[1]))]
                 case _: chosen = [max(held, key=lambda pair: pair[0]._priced_.get(pair[1].UID, 0.0))]
             for executor, position in chosen:
                 if executor is not self:
@@ -1952,9 +1986,10 @@ class BacktestingAPI(SystemAPI):
         self._enqueue_(UpdateID.Denied, action.ActionID, reason)
 
     def _now_(self) -> datetime:
-        """Returns the time of the tick the run has reached, or its start before the first one."""
+        """Returns the time the run has reached: that of its last tick or of the last bar only the portfolio reads, or its start before the first one."""
         tick = (self._executors_[self._running_] if self._executors_ else self)._tick_
-        return tick.Timestamp.DateTime if tick is not None else self._start_
+        now = tick.Timestamp.DateTime if tick is not None else self._start_
+        return max(now, epoch_to_datetime(self._summoned_)) if self._summoned_ else now
 
     def _spread_of_(self, mandate: MandateAPI, quote: TickAPI) -> float:
         """Returns the spread the run charges on a quote, in price; a random one counts as its largest, so the limit never draws from the run's numbers.
@@ -2612,9 +2647,8 @@ class BacktestingAPI(SystemAPI):
         if not self._executors_: return self
         executor = self._executors_[self._mandate_at_(action).Index]
         if executor._mandate_ != self._running_:
-            running = self._executors_[self._running_]
-            now = datetime_to_epoch(running._tick_.Timestamp.DateTime)
-            executor._catch_up_(now, running._security_)
+            now = datetime_to_epoch(self._now_())
+            executor._catch_up_(now, self._executors_[self._running_]._security_)
             self._resend_[executor._mandate_] = now
         return executor
 
@@ -2625,9 +2659,10 @@ class BacktestingAPI(SystemAPI):
             action: The action. One for a mandate that has not reached its first bar is denied, as it has no price yet.
         """
         if self._executors_ and action.ActionID not in (ActionID.Complete, ActionID.Init, ActionID.Execution, ActionID.Shutdown):
-            executor = self._executor_of_(action)
-            if executor._tick_ is None: executor._deny_(action, "NotBegun")
-            else: executor.send_action(action)
+            self._executor_of_(action).send_action(action)
+            return
+        if self._tick_ is None and self._trading_(action):
+            self._deny_(action, "NotBegun")
             return
         match action.ActionID:
             case ActionID.Complete | ActionID.Init: pass
@@ -2850,7 +2885,7 @@ class BacktestingAPI(SystemAPI):
         if self._segmented_ and self._mark_ == stamp: return
         segment = self._segment_(self._walked_, self._mark_, stamp)
         if segment is not None:
-            self.book.update_data(segment)
+            self.book.update_data(segment, False)
             self._bar_ = segment
         self._mark_, self._segmented_ = stamp, True
 
@@ -3179,19 +3214,25 @@ class BacktestingAPI(SystemAPI):
         return (yield close)
 
     def _tick_at_(self, stamp: int, heard: bool = True) -> TickAPI:
-        """Returns the quote in force at an instant of the walked bar, stamped at that instant.
+        """Returns the quote in force at an instant of the walked bar, or at the tick that ends it, stamped at that instant.
 
         Args:
             stamp: The instant.
             heard: Whether a quote of that very instant counts.
 
         Returns:
-            The last quote by then, or the mandate's current tick when none came since.
+            The last quote by then, or the mandate's current tick when none came since; `None` for a mandate without a price yet.
         """
+        bars = self._dataset_.ExecutionBars
+        if not len(bars) or (self._tick_ is not None and stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime)): return self._tick_
         stamps, asks, bids = self._span_(self._walked_)
         index = int(np.searchsorted(stamps, stamp, side="right" if heard else "left")) - 1
-        if index < 0 or (self._tick_ is not None and stamp <= datetime_to_epoch(self._tick_.Timestamp.DateTime)): return self._tick_
+        if index < 0: return self._tick_
         raw_ask, raw_bid = float(asks[index]), float(bids[index])
+        # The tick that ends the walked bar opens the next one, which this mandate may not have come to when another is heard first
+        if heard and index == len(stamps) - 1 and self._place_ + 1 < len(bars):
+            opening = bars[self._place_ + 1].OpenPoint.BidTick
+            if datetime_to_epoch(opening.Timestamp.DateTime) <= stamp: raw_ask, raw_bid = opening.Ask.Price, opening.Bid.Price
         ask, bid = self._effective_ask_bid_(raw_ask, raw_bid)
         return self._synth_tick_(stamp, ask, bid, raw_ask, raw_bid)
 
@@ -3220,6 +3261,16 @@ class BacktestingAPI(SystemAPI):
         yield from self._traverse_(tracker, False)
         tracker.close()
 
+    def _start_bar_(self, bar: BarAPI, place: int) -> None:
+        """Makes a bar the walked one, none of it handed to the book yet.
+
+        Args:
+            bar: The bar.
+            place: Its place among the run's bars.
+        """
+        marks = bar.marks()
+        self._walked_, self._place_, self._ends_, self._mark_, self._passed_ = bar, place, marks.Closed, marks.Opened, 0
+
     def _traverse_(self, tracker: ProgressAPI, paced: bool) -> Iterator[Union[int, None]]:
         """Walks the run step by step.
 
@@ -3241,7 +3292,7 @@ class BacktestingAPI(SystemAPI):
         for uid in names:
             if uid not in clock.Quiet | clock.Read: heard.append((names[uid], self._dataset_.MarketBars[uid], (clock.Revealed[uid] - clock.known(uid)).tolist()))
         following = bars[0] if total else MISSING
-        if total: self._walked_, self._mark_, self._passed_ = following, following.marks().Opened, 0
+        if total: self._start_bar_(following, 0)
         for index in range(total):
             bar, following = following, bars[index + 1] if index + 1 < total else MISSING
             close = bar.marks().Closed
@@ -3276,7 +3327,8 @@ class BacktestingAPI(SystemAPI):
                 self._enqueue_bars_([], opens)
                 yield
             if following is MISSING: continue
-            self._walked_, self._mark_, self._walking_, self._passed_ = following, following.marks().Opened, True, 0
+            self._start_bar_(following, index + 1)
+            self._walking_ = True
             if paced: yield from self._paced_walk_(following)
             else:
                 for timestamp, raw_ask, raw_bid in self._intrabar_source_(following):
@@ -3340,12 +3392,12 @@ class BacktestingAPI(SystemAPI):
             What the portfolio asks for on them.
         """
         if not self._agenda_: return []
-        now, actions = max(self._summoned_, datetime_to_epoch(self._now_())), []
+        now, actions = datetime_to_epoch(self._now_()), []
         if self._agenda_[0][0] > now: return actions
         source = self.portfolio.Products[self._agenda_[0][4]].Security
         for executor in self._executors_ or [self]:
             # The mandate whose cycle this is stands at its own tick already
-            if executor._mandate_ == self._running_ and self._summoned_ < now or not executor._dataset_.Clock.Moments.size: continue
+            if executor._mandate_ == self._running_ and self._summoned_ < now: continue
             executor._catch_up_(now, source)
             self._resend_[executor._mandate_] = now
         while self._agenda_ and self._agenda_[0][0] <= now:
@@ -3370,7 +3422,7 @@ class BacktestingAPI(SystemAPI):
             if not executor._stale_: continue
             executor._stale_ = False
             if executor._mandate_ == self._running_: executor._arm_version_ += 1
-            else: self._resend_.setdefault(executor._mandate_, datetime_to_epoch(self._executors_[self._running_]._tick_.Timestamp.DateTime) - 1)
+            else: self._resend_.setdefault(executor._mandate_, datetime_to_epoch(self._now_()) - 1)
 
     def _merge_(self) -> Iterator:
         """Generates the updates of a run of several mandates, or of one that waits for the bars of a product it only reads, on one clock.

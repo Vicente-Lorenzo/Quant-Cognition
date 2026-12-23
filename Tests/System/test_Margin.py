@@ -273,6 +273,7 @@ def test_an_order_fills_at_the_quote_of_its_instant_only_on_the_security_being_h
     engine, moment = _stop_out_(1_000.0), datetime(2024, 1, 2)
     _open_(engine, Direction.Sell, 1_000.0, ask=1.0700, bid=1.0699)
     stamp, engine._walked_, engine._cut_ = engine._epoch_(moment), None, lambda stamp: None
+    engine._dataset_, engine._place_ = SimpleNamespace(ExecutionBars=[None]), 0
     engine._effective_ask_bid_ = lambda ask, bid: (ask, bid)
     engine._span_ = lambda bar: (np.array([stamp - 5, stamp, stamp + 5]), np.array([1.0701, 1.0702, 1.0703]), np.array([1.0700, 1.0701, 1.0702]))
     engine._catch_up_(stamp, SecurityAPI(UID=security))

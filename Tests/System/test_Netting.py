@@ -15,6 +15,7 @@ from Library.Book.Account import AccountAPI, MarginMode, StopOutMode
 from Library.Logging import LoggingAPI
 from Library.Book.Position import PositionType
 from Library.Book.Trade import TradeAPI
+from Library.Database.Dataframe import np
 from Library.Protocol.Action import OpenBuyPositionActionAPI, OpenSellPositionActionAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Limit import LimitAPI
@@ -109,6 +110,7 @@ def _engine_(commission=(CommissionType.Points, 3.5)):
     engine._arm_version_ = 0
     engine._uid_queue_, engine._arg_queue_ = [], []
     engine._tag_ = None
+    engine._rolls_, engine._roll_index_, engine._ends_ = (np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)), 0, 0
     engine._pids_, engine._tids_ = itertools.count(1), itertools.count(1)
     engine.account = AccountAPI(MarginMode=MarginMode.Max, MarginUsed=0.0)
     engine.portfolio = SimpleNamespace(Book=SimpleNamespace(Equity=1_000_000.0, UnrealizedPnL=0.0))

@@ -473,10 +473,13 @@ class SystemAPI(ServiceAPI, ABC):
             Each product by ticker, in the run's order and then as named; none when the portfolio declares no market.
 
         Raises:
-            ValueError: If a market spans several timeframes, or the portfolio has no machine to hear it.
+            ValueError: If a market spans several timeframes, the portfolio has no machine to hear it, or it declares indicators and no market to compute them on.
         """
         portfolio, products = self.portfolio, {}
-        if not portfolio.MarketManagement: return products
+        if not portfolio.MarketManagement:
+            lost = next((key for key in ("TechnicalManagement", "FundamentalManagement", "SentimentalManagement") if getattr(portfolio, key)), None)
+            if lost: raise ValueError(f"Portfolio {lost}: Refused · It declares no market in MarketManagement to compute them on")
+            return products
         portfolio.Markets = {market.Name: market for market in MarketsAPI.declare(portfolio.MarketManagement, self._timeframe_.UID)}
         names, traded = list(portfolio.Markets), dict.fromkeys(mandate.Ticker for mandate in self.mandates)
         for name, market in portfolio.Markets.items():
@@ -2305,11 +2308,12 @@ class SystemAPI(ServiceAPI, ABC):
         Raises:
             ValueError: If a machine of a strategy or of the portfolio waits for an update outside the run's subscription, which live would never arrive.
         """
-        # One subscription serves the run; the bookkeeping machine is left out, as it books whatever the strategy chose to hear
-        unheard = [event for event in UpdateID if (stream := Stream.of(event.name)) is not None and not stream & self.strategy.Subscription]
-        for machine in (*(machine for mandate in self.mandates for machine in engine.mandate(mandate.Index)[1:]), *((engine.Portfolio,) if engine.Portfolio is not None else ())):
-            waiting = [event.name for event in unheard if machine.wiring(event)]
-            if waiting: raise ValueError(f"Strategy Wiring: Refused · {machine.Name} waits for {' · '.join(waiting)} · Add the stream to the Subscription of {type(self.strategy).__name__}")
+        # Each strategy asks for its own updates and the portfolio hears what any of them does; the bookkeeping machine is left out, as it books whatever the strategy chose to hear
+        listeners = [(machine, [mandate.Strategy]) for mandate in self.mandates for machine in engine.mandate(mandate.Index)[1:]]
+        if engine.Portfolio is not None: listeners.append((engine.Portfolio, [mandate.Strategy for mandate in self.mandates]))
+        for machine, strategies in listeners:
+            waiting = [event.name for event in UpdateID if (stream := Stream.of(event.name)) is not None and not any(stream & strategy.Subscription for strategy in strategies) and machine.wiring(event)]
+            if waiting: raise ValueError(f"Strategy Wiring: Refused · {machine.Name} waits for {' · '.join(waiting)} · Add the stream to the Subscription of {type(strategies[0]).__name__}")
         if self.portfolio is not None and self.portfolio.Products and engine.Portfolio is not None and engine.Portfolio.wiring(UpdateID.BarOpened):
             raise ValueError(f"Strategy Wiring: Refused · {engine.Portfolio.Name} waits for a bar to open · A portfolio is told only of the closed bars of its own markets")
         for machine in engine.Deciders:

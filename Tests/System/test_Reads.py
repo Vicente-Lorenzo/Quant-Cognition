@@ -290,6 +290,16 @@ class StrayingStrategyAPI(HearingStrategyAPI):
         """
         return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=10_000.0, StopLoss=None, TakeProfit=None, Security="USDJPY")]
 
+def test_two_mandates_that_name_the_same_products_the_other_way_round_hear_their_own(quant):
+    """Mandates that read the same two products under swapped names, and wait for one of the names, are each told of the product that name is to them."""
+    swapped = {"First": ("EURUSD", "H1", {"Main": "H1", "Slow": ["GBPUSD", "H4"], "Filter": ["USDJPY", "H4"]}), "Second": ("EURUSD", "H1", {"Main": "H1", "Filter": ["GBPUSD", "H4"], "Slow": ["USDJPY", "H4"]})}
+    heard = []
+    for mandates in (swapped, *({name: each} for name, each in swapped.items())):
+        HearingStrategyAPI.Told = []
+        _run_(quant, mandates, listens=True)
+        heard.append(sum(1 for name, *_ in HearingStrategyAPI.Told if name == "Filter"))
+    assert heard[0] == heard[1] + heard[2] and min(heard) > 20
+
 def test_an_opening_on_a_read_product_is_refused_by_name(quant):
     """An order for a product the mandate only reads is refused by name, alone and beside a mandate that trades that product."""
     markets = {"Main": "H1", "Filter": ["USDJPY", "H4"]}

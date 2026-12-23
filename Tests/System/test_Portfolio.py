@@ -4,8 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from Library.Book.Position import PositionType
 from Library.Database import PostgresDatabaseAPI
 from Library.Engine import MachineAPI
+from Library.Protocol.Action import ActionID, OpenBuyPositionActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
 from Library.Strategy.Portfolio import PortfolioAPI
@@ -238,12 +240,50 @@ def test_the_indicators_of_a_portfolio_are_read_per_product_with_their_warmup(qu
     assert {ticker for ticker, _ in seen} == {"EURUSD", "GBPUSD"} and len(seen) >= 8
     for average, closes in seen.values(): assert len(closes) == 5 and average == pytest.approx(sum(closes) / 5, abs=1e-9)
 
+@pytest.mark.parametrize("section", ["TechnicalManagement", "FundamentalManagement", "SentimentalManagement"])
+def test_indicators_of_a_portfolio_without_a_market_are_refused(quant, section):
+    """Indicators are computed on the portfolio's own markets, so without one they would be left out in silence."""
+    with pytest.raises(ValueError, match=f"Portfolio {section}: Refused"): _run_(quant, "Passing", {"First": ("EURUSD", "H1", BUSY)}, **{section: {"Daily": {"Slow": ["SMA", 5]}}})
+
 def test_workers_share_the_tapes_of_the_portfolio(quant):
     """The tapes that a run publishes for its workers include those only its portfolio reads."""
     system = _run_(quant, "Watching", {"First": ("EURUSD", "H1", BUSY)}, MarketManagement={"Cross": [["USDJPY"], ["H4"]]})
     share = system._share_(datetime(2023, 1, 2), datetime(2023, 1, 7))
     try: assert set(share.tapes()) == {quant[ticker].UID for ticker in ("EURUSD", "USDJPY")}
     finally: share.close()
+
+class EagerAPI(WatchingAPI):
+    """A portfolio that opens a position for the mandate its setting `For` names as the first hour of the first mandate's product closes."""
+
+    Defaults = {"MarketManagement": {"Clock": ["H1"]}}
+
+    def _hear_(self, update) -> list:
+        """Orders on the first bar.
+
+        Args:
+            update: The bar's update.
+        """
+        super()._hear_(update)
+        first = self.Mandates[0].Ticker
+        return [OpenBuyPositionActionAPI(PositionType=PositionType.Normal, Volume=1000.0, StopLoss=None, TakeProfit=None, Mandate=self._setting_("For", "Late"))] if [each[1] for each in self.Told].count(first) == 1 and update.Security.Ticker.UID == first else []
+
+@pytest.mark.parametrize("mandates", [{"Late": ("EURUSD", "D1", ())}, {"Late": ("GBPUSD", "D1", ()), "Early": ("EURUSD", "M30", ())}, {"Early": ("EURUSD", "M30", ()), "Late": ("GBPUSD", "D1", ())}], ids=["alone", "first", "second"])
+def test_an_order_of_the_portfolio_for_a_mandate_that_has_not_begun_is_refused(quant, monkeypatch, mandates):
+    """A portfolio on hourly bars that orders for a daily mandate before its first day is told there is no price yet, wherever the mandate stands in the run."""
+    denied = []
+    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (EagerAPI,))
+    monkeypatch.setattr(BacktestingAPI, "_deny_", lambda self, action, reason, deny=BacktestingAPI._deny_: (denied.append((action.ActionID, reason)), deny(self, action, reason))[1])
+    EagerAPI.Told = []
+    system = _run_(quant, "Eager", mandates)
+    assert denied == [(ActionID.OpenBuyPosition, "NotBegun")] and len(EagerAPI.Told) > 80 and not any(_dealt_(system)[0])
+
+def test_the_portfolio_orders_for_a_mandate_that_has_begun_before_the_first_one_has(quant, monkeypatch):
+    """While the first mandate of a run still waits for its first day, an order of the portfolio for another one fills at that instant's price."""
+    monkeypatch.setattr(CatalogAPI, "PORTFOLIOS", (EagerAPI,))
+    EagerAPI.Told = []
+    system = _run_(quant, "Eager", {"Late": ("GBPUSD", "D1", ()), "Early": ("EURUSD", "M30", ())}, For=["Early"])
+    late, early = (mandate.Book for mandate in system.mandates)
+    assert not late.BuyPositions and len(early.BuyPositions) == 1 and early.BuyPositions[0].EntryTimestamp.DateTime < datetime(2023, 1, 2, 2)
 
 class OpeningAPI(WatchingAPI):
     """A portfolio that waits for a bar to open."""

@@ -68,6 +68,7 @@ class BookAPI(DatapointAPI):
     _equity_peak_: Union[float, None] = field(default=None, init=False)
     _equity_trough_: Union[float, None] = field(default=None, init=False)
     _equity_stamp_: Union[datetime, None] = field(default=None, init=False)
+    _margin_stamp_: Union[datetime, None] = field(default=None, init=False)
     _through_: Union[datetime, None] = field(default=None, init=False)
     _equity_curve_: CurveAPI = field(default_factory=CurveAPI, init=False)
     _buy_equity_curve_: CurveAPI = field(default_factory=CurveAPI, init=False)
@@ -243,12 +244,15 @@ class BookAPI(DatapointAPI):
         if self._margin_track_ and self._margin_track_[-1][0] == stamp: self._margin_track_[-1] = mark
         else: self._margin_track_.append(mark)
 
-    def _added_(self) -> tuple[float, float, float]:
+    def _added_(self, stamp: datetime = MISSING) -> tuple[float, float, float]:
         """
         Adds up the last point of every joined book's curves, so a total's curves are the sum of theirs whatever has happened since.
 
+        Args:
+            stamp: The time whose points are added instead of the last ones.
+
         Returns:
-            The total's equity, long and short points; a book without a point yet counts as it stands.
+            The total's equity, long and short points; a book without any point yet counts as it stands.
         """
         origin = self._initial_balance_ or 0.0
         equity = longs = shorts = origin
@@ -259,11 +263,42 @@ class BookAPI(DatapointAPI):
                 equity += book._buy_realized_ + book._sell_realized_ + book.BuyUnrealizedPnL + book.SellUnrealizedPnL
                 longs += book._buy_realized_ + book.BuyUnrealizedPnL
                 shorts += book._sell_realized_ + book.SellUnrealizedPnL
-            else:
+            elif stamp is MISSING:
                 equity += last - start
                 longs += book._buy_equity_curve_.Last - start
                 shorts += book._sell_equity_curve_.Last - start
+            elif (last := book._equity_curve_.at(stamp)) is not None:
+                equity += last - start
+                longs += book._buy_equity_curve_.at(stamp) - start
+                shorts += book._sell_equity_curve_.at(stamp) - start
         return equity, longs, shorts
+
+    def _add_up_(self, stamp: datetime) -> tuple[float, float, float]:
+        """
+        Records the sum of the joined books' curves at the time one of them has just recorded.
+
+        A book may close a bar after another went on to the next, when its security ticks later or a portfolio held an order: the
+        total's point of that bar is then corrected, and the later ones with it. A time the total never recorded, which Renko and
+        tick bars of several securities bring, counts as the last one.
+
+        Args:
+            stamp: The time.
+
+        Returns:
+            The total's last equity, long and short points.
+        """
+        curves, last = (self._equity_curve_, self._buy_equity_curve_, self._sell_equity_curve_), self._equity_stamp_
+        if last is not None and stamp < last:
+            later = self._equity_curve_.since(stamp)
+            if later[0] == stamp:
+                for each in later:
+                    points = self._added_(each)
+                    for curve, value in zip(curves, points): curve.amend(each, value)
+                return points
+            stamp = last
+        self._equity_stamp_, points = stamp, self._added_()
+        for curve, value in zip(curves, points): curve.record(stamp, value)
+        return points
 
     def _record_equity_(self, equity: float) -> None:
         """
@@ -275,7 +310,7 @@ class BookAPI(DatapointAPI):
         if self._total_ is None: self._gauge_margin_(equity)
         if self._equity_stamp_ is None: return
         if self._books_:
-            for curve, value in zip((self._equity_curve_, self._buy_equity_curve_, self._sell_equity_curve_), self._added_()): curve.record(self._equity_stamp_, value)
+            self._add_up_(self._equity_stamp_)
             self._record_margin_(self._equity_stamp_)
             return
         origin = self._initial_balance_ or 0.0
@@ -283,35 +318,33 @@ class BookAPI(DatapointAPI):
         self._buy_equity_curve_.record(self._equity_stamp_, origin + self._buy_realized_ + self.BuyUnrealizedPnL)
         self._sell_equity_curve_.record(self._equity_stamp_, origin + self._sell_realized_ + self.SellUnrealizedPnL)
         if self._total_ is None: self._record_margin_(self._equity_stamp_)
+        else: self._total_._add_up_(self._equity_stamp_)
 
     def _add_tick_(self) -> None:
         """Tracks the total's equity peak and trough after a tick of a joined book."""
         self._track_equity_(self.Equity)
 
-    def _add_bar_(self, timestamp: datetime, total: tuple, buy: tuple, sell: tuple, firsts: tuple) -> None:
+    def _add_bar_(self, timestamp: datetime, total: tuple, buy: tuple, sell: tuple, firsts: tuple, whole: bool = True) -> None:
         """
         Records the total's equity, curves and margin after a bar of a joined book.
 
         The points are those of the books' own curves, since a mandate heard earlier may have ordered at this bar's end already. The margin of a
-        bar is the one the first book to close it finds, for the same reason.
+        bar is the one the first book to close it finds, for the same reason; until then each part of the bar brings it up to date.
 
         Args:
-            timestamp: The bar's time; an earlier one than the last recorded counts as the last.
+            timestamp: The bar's time.
             total: The highest and lowest open P&L of the joined book over the bar, relative to its P&L at the close.
             buy: The same for its long positions.
             sell: The same for its short positions.
             firsts: Whether the high came before the low for the total, the long and the short curves.
+            whole: Whether the bar has closed; a part of one still being walked has not.
         """
         equity = self.Equity
         self._track_equity_(equity)
-        # Tick and Renko bars of several securities open at different moments, so one that closes later may have opened earlier
-        if self._equity_stamp_ is not None: timestamp = max(timestamp, self._equity_stamp_)
-        if timestamp != self._equity_stamp_: self._record_margin_(timestamp)
-        self._equity_stamp_ = timestamp
-        close, buy_close, sell_close = self._added_()
-        self._equity_curve_.record(timestamp, close)
-        self._buy_equity_curve_.record(timestamp, buy_close)
-        self._sell_equity_curve_.record(timestamp, sell_close)
+        if (self._equity_stamp_ is None or timestamp >= self._equity_stamp_) and timestamp != self._margin_stamp_:
+            self._record_margin_(timestamp)
+            if whole: self._margin_stamp_ = timestamp
+        close, buy_close, sell_close = self._add_up_(timestamp)
         self._observe_(self._equity_curve_, close + total[0], close + total[1], close, firsts[0])
         self._observe_(self._buy_equity_curve_, buy_close + buy[0], buy_close + buy[1], buy_close, firsts[1])
         self._observe_(self._sell_equity_curve_, sell_close + sell[0], sell_close + sell[1], sell_close, firsts[2])
@@ -362,7 +395,7 @@ class BookAPI(DatapointAPI):
         self._track_equity_(equity)
         self._record_equity_(equity)
 
-    def update_data(self, data: Union[TickAPI, BarAPI]) -> None:
+    def update_data(self, data: Union[TickAPI, BarAPI], whole: bool = True) -> None:
         """
         Marks every open position to a tick or a bar.
 
@@ -372,6 +405,7 @@ class BookAPI(DatapointAPI):
 
         Args:
             data: The tick or the bar.
+            whole: Whether the bar has closed; a part of one still being walked has not.
         """
         if isinstance(data, TickAPI):
             close = timestamp = data.Timestamp.DateTime
@@ -477,7 +511,7 @@ class BookAPI(DatapointAPI):
             self._gauge_margin_(min(equity, base + high_pnl, base + low_pnl))
         self._observe_(self._buy_equity_curve_, buy_base + buy_high_pnl, buy_base + buy_low_pnl, buy_base + buy_pnl, bid_first)
         self._observe_(self._sell_equity_curve_, sell_base + sell_high_pnl, sell_base + sell_low_pnl, sell_base + sell_pnl, ask_first)
-        if self._total_ is not None: self._total_._add_bar_(timestamp, (high_pnl - buy_pnl - sell_pnl, low_pnl - buy_pnl - sell_pnl), (buy_high_pnl - buy_pnl, buy_low_pnl - buy_pnl), (sell_high_pnl - sell_pnl, sell_low_pnl - sell_pnl), (bid_first if longs else ask_first, bid_first, ask_first))
+        if self._total_ is not None: self._total_._add_bar_(timestamp, (high_pnl - buy_pnl - sell_pnl, low_pnl - buy_pnl - sell_pnl), (buy_high_pnl - buy_pnl, buy_low_pnl - buy_pnl), (sell_high_pnl - sell_pnl, sell_low_pnl - sell_pnl), (bid_first if longs else ask_first, bid_first, ask_first), whole)
 
     def join(self, ticker: str, book: BookAPI) -> None:
         """

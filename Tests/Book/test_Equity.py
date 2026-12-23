@@ -185,6 +185,35 @@ def test_a_total_answers_for_every_book_it_joins():
     assert total.position(1) is position and total.order(2) is order
     assert total.position(2) is None and total.order(1) is None
 
+def test_a_total_corrects_the_moment_a_late_book_closes_after_another_went_on():
+    """A book that closes a bar once another is already in the next one still counts in that bar: its point and the later ones become the sum of every book's by then, whatever was read in between."""
+    total, first, second = _book_(), _book_(), _book_()
+    total.join("EURUSD", first)
+    total.join("USDJPY", second)
+    moments, flat = [datetime(2024, 1, 1, hour) for hour in range(8, 13)], ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (True, True, True))
+    for book, moment, value in ((first, 8, 10.0), (second, 8, 1.0), (first, 9, 20.0), (second, 9, 2.0), (first, 10, 30.0), (first, 11, 40.0), (second, 10, 3.0), (second, 11, 4.0), (first, 12, 50.0)):
+        for curve in (book.EquityCurve, book.BuyEquityCurve, book.SellEquityCurve): curve.record(datetime(2024, 1, 1, moment), 10_000.0 + value)
+        total._add_bar_(datetime(2024, 1, 1, moment), *flat)
+        total.EquityCurve.metrics()
+    expected = [10_011.0, 10_022.0, 10_033.0, 10_044.0, 10_054.0]
+    assert list(total.EquityCurve.Track) == list(total.BuyEquityCurve.Track) == list(total.SellEquityCurve.Track) == list(zip(moments, expected))
+    fresh = type(total.EquityCurve)()
+    for moment, value in zip(moments, expected): fresh.record(moment, value)
+    names = [name for name in fresh.metrics() if "Drawdown" not in name and "Runup" not in name and "Calmar" not in name and "Sterling" not in name]
+    assert len(names) > 5 and {name: total.EquityCurve.metrics()[name] for name in names} == {name: fresh.metrics()[name] for name in names}
+
+def test_a_total_records_the_margin_of_a_bar_at_its_first_close():
+    """A part of a bar still being walked only updates the margin; the first book to close the bar settles it, and what is ordered after that belongs to the next."""
+    total, first, second = _book_(1000.0), _book_(1000.0), _book_(1000.0)
+    total.Account = first.Account = second.Account
+    total.join("EURUSD", first)
+    total.join("USDJPY", second)
+    flat = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (True, True, True))
+    for moment, used, whole in ((3, 0.0, False), (3, 500.0, True), (3, 800.0, True), (3, 700.0, False), (4, 800.0, False), (4, 900.0, True), (3, 999.0, True)):
+        total.Account.MarginUsed = used
+        total._add_bar_(datetime(2024, 1, 1, moment), *flat, whole)
+    assert total.MarginTrack == [(datetime(2024, 1, 1, 3), 500.0), (datetime(2024, 1, 1, 4), 900.0)]
+
 def test_a_total_never_records_a_moment_before_its_last_one():
     """Bars of two securities that open at different moments reach the total in the order they close, and its curves and margin keep one rising moment each."""
     total, first, second = _book_(), _book_(), _book_()

@@ -4,6 +4,7 @@
 """
 import math
 from array import array
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 from typing import Union
 
@@ -517,6 +518,34 @@ class CurveAPI:
         else:
             self._stamps_.append(stamp)
             self._values_.append(value)
+
+    def at(self, stamp: datetime) -> Union[float, None]:
+        """Returns the equity in force at a time, or `None` before the first point.
+
+        Args:
+            stamp: The timestamp.
+        """
+        index = bisect_right(self._stamps_, stamp)
+        return self._values_[index - 1] if index else None
+
+    def since(self, stamp: datetime) -> list:
+        """Lists the timestamps of the track from one on.
+
+        Args:
+            stamp: The timestamp.
+        """
+        return self._stamps_[bisect_left(self._stamps_, stamp):]
+
+    def amend(self, stamp: datetime, value: float) -> None:
+        """Replaces the equity of any point of the track; returns already summed from it are summed again when next read.
+
+        Args:
+            stamp: The timestamp of the point.
+            value: The equity.
+        """
+        index = bisect_left(self._stamps_, stamp)
+        self._values_[index] = value
+        if index <= self._settled_: self._settled_, self._sum_, self._squares_, self._gains_, self._losses_ = 0, 0.0, 0.0, 0.0, 0.0
 
     def observe(self, *values: float) -> None:
         """Adds raw equity points to the path used for the drawdowns and run-ups.
