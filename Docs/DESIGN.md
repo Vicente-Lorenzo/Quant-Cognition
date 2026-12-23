@@ -1,6 +1,6 @@
 # Strategies, Mandates and the Portfolio
 
-How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 9 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
+How several strategies run together under one portfolio on one account, and how the backtest mirrors live. Asked 2026-12-17, approved 2026-12-21, reviewed 2026-12-22. **Only what is not built yet is here:** steps 1 to 10 are done; each step that closes moves its facts to `ARCHITECTURE.md` and leaves this file, which is deleted with the last one.
 
 ## 1. The classes
 
@@ -49,7 +49,6 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 | Step | Design |
 |---|---|
-| Trial mandates | `Trial: true` runs a mandate on live prices with the backtest's fill rules: its orders are never sent, its book and report are its own, and it counts in neither the account nor the limits. Promoting it removes the flag; it starts with nothing held |
 | Adding a mandate live | The deployment reads its file again. A mandate on products it already streams starts after its warm-up; one on a new product restarts the deployment from its snapshot in seconds, since the Connector names its products at the start. A mandate is removed only once it holds nothing; the portfolio can close what it holds first. Every change is in the decision log |
 | Crossing inside the portfolio | `Crossing: On`: opposite orders of two mandates on one product, or an order against another mandate's position, send only the difference to the broker. Each mandate is filled at the price it would have had alone; the spread saved goes to a `Crossing` line, so everything still adds up. Mandates then hold shares of one broker position, which also lets two mandates share a product on a netted account. **Risk:** live, the stop of a crossed share is watched by the program, so it cannot fire while the program is down |
 
@@ -57,12 +56,11 @@ The account's limits and a mandate's own work in both engines (`ARCHITECTURE.md`
 
 Each step is useful alone, keeps every golden identical unless a difference is explained first, and is committed by itself. Its tasks are planned when its turn comes, because the code they touch will have changed by then, and the plan is deleted with the step.
 
-- **Steps 9 to 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
+- **Steps 11 and 12 are built without stopping for answers** (asked 2026-12-22): a doubt that is easy to change later takes the simplest option and is recorded in section 12; one that is costly to undo stops only its own part, and is recorded there too.
 - **Every task:** its test first, seen failing; then the whole suite and the goldens. `--noconftest` lets the goldens, which only read `Quant`, run beside the suite.
 
 | Step | What | Proof |
 |---|---|---|
-| 10 | Trial mandates | A trial mandate equals the same mandate backtested over the same span |
 | 11 | Adding a mandate live | On demo: added, warmed up, trading; removed only when flat |
 | 12 | Crossing inside the portfolio, then netted accounts | Each mandate's result equals its run without crossing; the `Crossing` line equals the spread saved |
 
@@ -117,6 +115,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A performance of zero is a neutral score:** when the others lose, a mandate with too few days gains weight against them. Its period is counted in days heard, from the start of the run.
 - **The rules learn from the day every mandate has begun,** so one that starts late shortens the past for all, and a warning says by how much.
 - **`Tilt` asks for a `MinWeight` above zero,** or a mandate that fell to zero could never trade its way back.
+- **A mandate on trial runs offline once a day, and not inside the live run:** the stored ticks are the ones that streamed, so the figures are those of the live prices, without a second engine that fills orders. Given up: they are as old as the last daily run, and the live mandates cannot hear a trial.
 - **The day of `Tilt` is the platform's daily bar,** the one a chart shows, and not the day of the value at risk, which ends at 17:00 in New York.
 - The portfolio can read every message; mandates read only those sent to them.
 - **A message to a name the run does not have stops the run,** as an order for an unknown mandate does, so a strategy that names another cannot run or be optimized alone; one to everyone can. A message to `Portfolio` in a run without one is not heard.
