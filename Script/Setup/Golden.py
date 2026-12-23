@@ -21,6 +21,7 @@ from Library.Database import PostgresDatabaseAPI
 from Library.Utility.Command import CommandAPI
 from Library.Logging import LoggingAPI, VerboseLevel
 from Library.Strategy.Catalog import CatalogAPI
+from Library.Strategy.Markets import MarketsAPI
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
 from Library.Utility.Datetime import epoch_to_datetime
@@ -153,15 +154,24 @@ class GoldenCommandAPI(CommandAPI):
         tickers, log = manifest["Ticker"].split(","), (run / "Run.log").read_text(encoding="utf-8", errors="replace")
         several, offline = len(tickers) > 1, self._golden_ / "Offline" / name
         minutes = TimeframeAPI(UID=TimeframeAPI.normalize(manifest["Timeframe"])).Minutes
-        start = self._bar_(log, "Phase Execution: First Bar") - timedelta(minutes=minutes) if several else self._bar_(log, "Phase Warmup: First Bar")
-        scope = manifest["Scope"][tickers[0]] if several else manifest["Scope"]
-        stop = until or self._closing_(scope[0], tickers[0], self._bar_(log, "Phase Execution: Last Bar") + timedelta(minutes=minutes))
         self._clear_(offline)
         self._inputs_(run, offline, several)
+        scope = manifest["Scope"][tickers[0]] if several else manifest["Scope"]
+        # A run that starts from the stored ticks goes on from the last bar of its history until the last thing it was told; one that waits for bars has its first and last
+        chart = manifest["Timeframe"]
+        if "Phase Warmup: Loaded" in log:
+            # The engine always steps on its chart too, which may be finer or coarser than anything the strategy hears
+            markets = read_yaml(offline / ("Parameters" if several else "") / f"{tickers[0] if several else 'Parameters'}.yml", safe=False).get("MarketManagement")
+            chart = min(TimeframeAPI(UID=market.Timeframes[0]) for market in MarketsAPI.declare(markets, TimeframeAPI.normalize(chart)) if not market.Securities).UID
+            start, last = (datetime.fromisoformat(re.search(rf"{label} (\S+ \S+)", log).group(1)) for label in ("Phase Warmup: Last Bar", "Phase Execution: Last Batch"))
+            stop = until or last + timedelta(milliseconds=1)
+        else:
+            start = self._bar_(log, "Phase Execution: First Bar") - timedelta(minutes=minutes) if several else self._bar_(log, "Phase Warmup: First Bar")
+            stop = until or self._closing_(scope[0], tickers[0], self._bar_(log, "Phase Execution: Last Bar") + timedelta(minutes=minutes))
         relative = offline.relative_to(traceback_root()).as_posix()
         parameters, contract = (f"{relative}/Parameters", f"{relative}/Contract") if several else (f"{relative}/Parameters.yml", f"{relative}/Contract.yml")
         build = inspect_temporary("Golden", uuid.uuid4().hex)
-        command = ["Backtesting", "--strategy", manifest["Strategy"], "--provider", manifest["Provider"], "--ticker", manifest["Ticker"], "--timeframe", manifest["Timeframe"], "--start", f"{start:%Y-%m-%d %H:%M:%S}", "--stop", stop.isoformat(sep=" "),
+        command = ["Backtesting", "--strategy", manifest["Strategy"], "--provider", manifest["Provider"], "--ticker", manifest["Ticker"], "--timeframe", chart, "--start", start.isoformat(sep=" "), "--stop", stop.isoformat(sep=" "),
                    "--account-asset", manifest["Currency"], "--account-balance", f"{balance:g}", "--account-leverage", f"{manifest['Leverage']:g}", "--account-stop-out-level", f"{manifest['StopOut']:g}", "--account-margin-mode", manifest["MarginMode"],
                    "--account-type", manifest["AccountType"], "--account-digits", str(manifest["AssetDigits"]), "--console", "Warning", "--file", "Warning", "--storage", "Warning", "--export", "--parameters", parameters, "--contract", contract, "--description", name, "--run", str(build)]
         process = subprocess.run([sys.executable, "-m", "Library.System.Main", *command], cwd=traceback_root(), capture_output=True, text=True, encoding="utf-8", errors="replace")

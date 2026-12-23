@@ -83,19 +83,8 @@ def test_an_unknown_market_name_is_still_an_attribute_error():
     with pytest.raises(AttributeError, match="no attribute or market 'Daily'"):
         system.market.Daily
 
-def test_securities_of_a_live_run_declare_the_same_markets():
-    """The Connector feeds every security of a live run the same markets, so a run whose securities declare others is refused."""
-    securities = [MagicMock(), MagicMock()]
-    for security, ticker in zip(securities, ("EURUSD", "USDJPY")): security.Ticker.UID = ticker
-    parameters = [Parameter({"MarketManagement": {"Signal": "H1", "Daily": timeframe}}, "test.yml") for timeframe in ("D1", "H4")]
-    system = RealtimeAPI(system=SystemType.Live, strategy=_Stub_, security=securities, timeframe=TimeframeAPI(UID="H1"), parameters=parameters, iid="12345", database="Quant")
-    with pytest.raises(ValueError, match="Every security of a live run declares the same markets"): system._declare_()
-
 @pytest.mark.parametrize("sections, refusal", [({"MarketManagement": {"Signal": "H1", "Pair": [["EURUSD", "GBPUSD"], "H1"]}}, "One market on several securities"),
-                                               ({"MarketManagement": {"Signal": "D1"}}, "must be the finest declared · D1"),
                                                ({"MarketManagement": {"Signal": "H1", "Daily": "D1"}, "TechnicalManagement": {"ATR": ["ATR", 14]}}, "every indicator nests under its market"),
-                                               ({"MarketManagement": {"Signal": "M45", "Hour": "H1"}}, "must be the finest declared · M45"),
-                                               ({"MarketManagement": {"Signal": "H1", "Ticks": "T10"}}, "must be the finest declared · T10"),
                                                ({"MarketManagement": {"Context": ["EURUSD", ["H1", "D1"]]}}, "One market on several timeframes"),
                                                ({"MarketManagement": {"Signal": ["GBPUSD", "H1"]}}, "Market Signal: Refused · The first market must be of the security traded, EURUSD"),
                                                ({"MarketManagement": {"Signal": "H1"}, "TechnicalManagement": {"Daily": {"ATR": ["ATR", 14]}}}, "Daily names no market"),
@@ -177,11 +166,6 @@ def test_a_gap_of_several_bricks_gives_one_decision():
     system._process_updates_(engine)
     assert calls == [("settle", "first brick"), ("settle", "second brick"), ("settle", "third brick"), ("settle", "daily bar"), ("decide", "third brick"), ("decide", "daily bar")]
     assert system.markets["Signal"].Bar == "third brick"
-
-def test_a_timeframe_that_would_close_inside_the_finest_is_refused():
-    """A timeframe that does not nest in the finest raises `ValueError`."""
-    with pytest.raises(ValueError, match="M45 does not nest in M30"):
-        _system_({"MarketManagement": {"Fast": "M30", "Slow": "M45"}}, "M30")._assemble_()
 
 def test_a_strategy_whose_machine_never_ends_is_refused_before_the_run_starts():
     """A machine without an end state is refused when the strategy is deployed, before any update is read."""

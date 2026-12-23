@@ -1,6 +1,5 @@
 """Tests for the markets of a portfolio's own: its machine hears their closed bars, on every product of the run, before it reviews any order."""
 from datetime import datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +13,6 @@ from Library.Strategy.Portfolio import PortfolioAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Learning import LearningAPI
-from Library.System.Realtime import RealtimeAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -315,10 +313,3 @@ def test_mirrored_training_data_refuses_the_markets_of_a_portfolio(quant):
 def test_a_product_the_provider_does_not_have_is_refused_by_name(quant):
     """A portfolio's market on an unknown product stops the run, naming the market and the product."""
     with pytest.raises(ValueError, match="Market Cross: Refused · NOTHING is not a product of Spotware"): _run_(quant, "Watching", {"First": ("EURUSD", "H1", BUSY)}, MarketManagement={"Cross": [["NOTHING"], ["H4"]]})
-
-def test_a_live_run_refuses_a_portfolio_with_markets_of_its_own():
-    """A live run whose portfolio reads markets of its own is refused by name, as the cBot sends no bars for them."""
-    system = object.__new__(RealtimeAPI)
-    system.portfolio, system.mandates, system._timeframe_ = WatchingAPI(), [SimpleNamespace(Ticker="EURUSD")], TimeframeAPI(UID="H1")
-    system.strategy = SimpleNamespace(Pricing=ScriptStrategyAPI.Pricing)
-    with pytest.raises(ValueError, match="Market Daily: Refused · A portfolio reads markets of its own offline only for now"): system._products_()

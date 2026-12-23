@@ -3378,16 +3378,11 @@ class BacktestingAPI(SystemAPI):
             executor._catch_up_(now, source)
             self._resend_[executor._mandate_] = now
         while self._agenda_ and self._agenda_[0][0] <= now:
-            stamp, updates = self._agenda_[0][0], []
+            stamp, told = self._agenda_[0][0], []
             while self._agenda_ and self._agenda_[0][0] == stamp:
                 *_, row, ticker, name, bars = self._agenda_.popleft()
-                product, bar = self.portfolio.Products[ticker], bars[row]
-                market, indicator = product.Markets[name], product.Indicators[name]
-                market.Bar = bar
-                market.update_data(bar)
-                indicator.update_data(market)
-                updates.append(BarUpdateAPI(Account=self.account, Security=product.Security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.portfolio.Book, Bar=bar))
-            for update in updates: actions.extend(engine.oversee(UpdateID.BarClosed, update, update.Market.Name))
+                told.append((ticker, name, bars[row]))
+            actions += self._inform_(engine, told)
         return actions
 
     def _refilter_(self) -> None:

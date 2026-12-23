@@ -62,12 +62,12 @@ class MarketsAPI:
             The distinct timeframes in declaration order.
 
         Raises:
-            ValueError: A value is neither one of cTrader's timeframes nor a Renko box, or none is given.
+            ValueError: A value is not a unit and a count, or none is given.
         """
         found = []
         for given in (tuple(timeframes) if isinstance(timeframes, (list, tuple)) else (timeframes,)):
             timeframe = TimeframeAPI.normalize(given) if given is not None else ""
-            if not isinstance(timeframe, Timeframe) and not (isinstance(timeframe, str) and re.fullmatch(r"R[1-9]\d*", timeframe)): raise ValueError(f"Market {name}: Refused · {given!r} is not one of cTrader's timeframes")
+            if not re.fullmatch(r"(T|R|S|M|H|D|W|MN)[1-9]\d*", timeframe): raise ValueError(f"Market {name}: Refused · {given!r} is not a timeframe")
             if timeframe not in found: found.append(timeframe)
         if not found: raise ValueError(f"Market {name}: Refused · No timeframe")
         return tuple(found)

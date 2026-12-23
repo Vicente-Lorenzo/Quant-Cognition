@@ -1349,13 +1349,24 @@ class SystemAPI(ServiceAPI, ABC):
         return BarUpdateAPI(Account=self.account, Security=self.security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.book, Bar=bar)
 
     def _initialize_(self, warmups: dict) -> None:
-        """Starts the markets and their indicators from their warmup bars.
+        """Starts the running mandate's markets and their indicators from their warmup bars.
 
         Args:
             warmups: The warmup table of each market by name; a market without one starts empty.
         """
-        for name, market in self.markets.items():
-            warmup, indicator = warmups.get(name), self.indicators[name]
+        self._warm_(self.markets, self.indicators, warmups)
+
+    @staticmethod
+    def _warm_(markets: dict, indicators: dict, warmups: dict) -> None:
+        """Starts markets and their indicators from their warmup bars.
+
+        Args:
+            markets: The markets by name.
+            indicators: The indicators of each by name.
+            warmups: The warmup table of each by name; a market without one starts empty.
+        """
+        for name, market in markets.items():
+            warmup, indicator = warmups.get(name), indicators[name]
             if warmup is not None and warmup.height: market.init_data(warmup)
             indicator.Technical.init_data(market)
             indicator.Fundamental.init_data(market)
@@ -2043,6 +2054,26 @@ class SystemAPI(ServiceAPI, ABC):
             What the portfolio asks for on them; nothing here, as an engine that feeds such markets does it its own way.
         """
         return []
+
+    def _inform_(self, engine: DispatcherAPI, bars: list[tuple]) -> list[ActionAPI]:
+        """Tells the portfolio of the bars of one instant, each in its market before its machine hears the first of them.
+
+        Args:
+            engine: The dispatcher engine.
+            bars: The `(ticker, market name, bar)` of each, in the order they are told.
+
+        Returns:
+            What the portfolio asks for on them.
+        """
+        updates = []
+        for ticker, name, bar in bars:
+            product = self.portfolio.Products[ticker]
+            market, indicator = product.Markets[name], product.Indicators[name]
+            market.Bar = bar
+            market.update_data(bar)
+            indicator.update_data(market)
+            updates.append(BarUpdateAPI(Account=self.account, Security=product.Security, Market=market, Technical=indicator.Technical, Fundamental=indicator.Fundamental, Sentimental=indicator.Sentimental, Book=self.portfolio.Book, Bar=bar))
+        return [action for update in updates for action in engine.oversee(UpdateID.BarClosed, update, update.Market.Name)]
 
     @staticmethod
     def _trading_(action: ActionAPI) -> bool:

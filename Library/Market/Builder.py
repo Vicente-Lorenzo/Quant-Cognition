@@ -125,6 +125,24 @@ class BuilderAPI:
         table = self._table_(self._ticks_[1][0] if self._timeframe_.Seconds is None else self._heading_, self._ticks_)
         return table.opening(0, table.point("OpenPoint", 0).BidTick)
 
+    def convert(self, rates: tuple) -> None:
+        """Gives the ticks held the rates of another, for ticks that were stored without any.
+
+        Args:
+            rates: The ask and bid rates of the base currency, then those of the quote currency.
+        """
+        self._ticks_ = [(*tick[:3], *rates, tick[7]) for tick in self._ticks_]
+        if self._last_ is not None: self._last_ = (*self._last_[:3], *rates, self._last_[7])
+
+    def bar(self, volume: float) -> BarAPI:
+        """Gives the bar being built as it stands.
+
+        Args:
+            volume: The volume to give it.
+        """
+        self._volume_ = volume
+        return self._closed_()
+
     def _closed_(self) -> BarAPI:
         """Gives the bar of time or ticks being built, complete."""
         return self._table_(self._ticks_[1][0] if self._timeframe_.IsTick else self._heading_, self._ticks_)[0]

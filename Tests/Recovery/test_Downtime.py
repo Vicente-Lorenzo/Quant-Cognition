@@ -254,6 +254,19 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             executor._arm_version_ += 1
         return bytes((update_id.value,))
 
+    def _fetch_batch_(self) -> None:
+        """Reads one update, whose arguments the broker hands over only when it is their turn."""
+        data = self._receive_()
+        self._inbox_.append((UpdateID(data[0]), data, MISSING))
+
+    def _brief_(self, engine) -> list:
+        """Tells the portfolio of its own markets as the simulated broker does.
+
+        Args:
+            engine: The dispatcher engine.
+        """
+        return _BrokerAPI_._brief_(self, engine)
+
     def _receive_update_complete_(self, offset: int = 1) -> None:
         """Reads nothing: the time and the equity are asked of the broker itself."""
 

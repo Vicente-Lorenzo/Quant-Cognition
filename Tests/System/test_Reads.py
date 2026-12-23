@@ -1,6 +1,5 @@
 """Tests for the products a mandate only reads: a market that names another security feeds bars and indicators, and nothing of it is ever traded."""
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +14,6 @@ from Library.Protocol.Update import UpdateID
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System.Backtesting import BacktestingAPI
 from Library.System.Learning import LearningAPI
-from Library.System.Realtime import RealtimeAPI
 from Library.Universe.Contract import CommissionType, SpreadType, SwapType
 from Library.Universe.Security import SecurityAPI
 from Library.Universe.Timeframe import TimeframeAPI
@@ -310,11 +308,3 @@ def test_an_opening_on_a_read_product_is_refused_by_name(quant):
 def test_a_product_the_provider_does_not_have_is_refused_by_name(quant):
     """A market on an unknown product stops the run before anything is loaded, naming the market and the product."""
     with pytest.raises(ValueError, match="Market Filter: Refused · NOTHING is not a product of Spotware"): _run_(quant, {"Only": ("EURUSD", "H1", {"Main": "H1", "Filter": ["NOTHING", "H4"]})})
-
-def test_a_live_run_refuses_a_read_product():
-    """A live run whose strategy reads a product it does not trade is refused by name, as the cBot sends no bars of it."""
-    security = SimpleNamespace(Ticker=SimpleNamespace(UID="EURUSD"))
-    system = object.__new__(RealtimeAPI)
-    system._securities_, system._mandate_timeframes_, system._several_, system._timeframe_ = (security,), (TimeframeAPI(UID="H1"),), False, TimeframeAPI(UID="H1")
-    system._parameters_ = Parameter({"MarketManagement": {"Main": "H1", "Filter": ["USDJPY", "H4"]}}, "Mandate.yml")
-    with pytest.raises(ValueError, match="Market Filter: Refused · USDJPY is only read, which runs offline only for now"): system._declare_()

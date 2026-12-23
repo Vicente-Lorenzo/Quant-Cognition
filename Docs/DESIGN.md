@@ -118,7 +118,11 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A mandate's own loss limits count from the account's starting balance plus its own results,** as if it had traded alone; its day is the account's.
 - **An order that needs no margin is still refused while the free margin is negative,** and `Account.MarginFree` and `MarginLevel` offline are brought up to date only when a volume changes.
 - **A trade closed inside a bar replaces the last point of the equity curve,** as before.
-- **Live, until step 6:** every product needs the same markets, and neither a read product nor a portfolio's own market is allowed.
+- **Live, tick and Renko bars and the time bars cTrader cuts differently are built in Python,** not in the Connector as first planned: one rule, the backtest's. The price is a message at every tick of that product, about 15 000 a second in cTrader's backtester.
+- **A live run starts from the stored ticks,** which `Data.Market` keeps. Without them it waits for the platform's bars as before, or is refused with the reason when it hears anything those cannot give.
+- **A live tick bar can drift from the stored one** by the ticks the platform does not deliver, until the session day ends. To measure on the demo.
+- **A market may name any whole number of a unit** (`H5`, `M90`), not only cTrader's timeframes.
+- **cTrader's backtester no longer rounds commissions to the cent** (seen 2026-12-23), while the committed online goldens hold rounded ones; for step 7.
 - Optimization and training keep one mandate at a time; a trained model can trade in a portfolio.
 - **`Approved` is told just before the order leaves, not after,** so what a mandate adds in answer leaves with it, in one send and one saved state. The fill still comes as an event of its own. Live, an order that adds may be told `Approved` and then `Denied` (`Snapshot Unsaved`), when that state cannot be saved.
 - The portfolio can read every message; mandates read only those sent to them.
@@ -131,7 +135,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
 - **A paused deployment keeps its waiting orders,** which may still fill; step 6 can have a pause cancel them, as a suspension does.
 - **A restart gives each mandate its state back by its place in the run,** so a deployment whose products changed or moved halts and says so. Step 6 saves the names and can then match them.
-- **The record of a live run's decisions begins with its process;** what was decided before a restart is in the log. Run in cTrader's backtester, it and the limits go by the PC's clock and not by the simulated one, so a minute's requests and a day's loss mean nothing there.
+- **The record of a live run's decisions begins with its process;** what was decided before a restart is in the log.
 - **No golden holds a message or a suspension,** since no strategy of the library uses them; the tests of both do.
 - **What a portfolio itself remembers is not saved yet** (the clock of `Rotation`, a close `Exposure` refused): step 6, which lets one run live.
 - **`RoundsPerInstant` counts the answers given before the orders leave.** A strategy that opens again on every fill is not stopped by it, but by the other limits. Past it a close still goes.

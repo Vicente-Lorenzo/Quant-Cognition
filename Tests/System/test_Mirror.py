@@ -201,6 +201,7 @@ SCENARIOS = {
     "two timeframes": (("3 Buy 10000 Stop 20 Target 20",), {"strategy": _HearingAPI_, "timeframe": "M15", "start": "2023-01-02", "stop": "2023-01-02", "markets": {"Signal": "M15", "Filter": "H1"}}),
     "tick bars": (("3 Buy 10000 Stop 10 Target 10", "9 SellStop 10000 3"), {"timeframe": "T500", "stop": "2023-01-10"}),
     "bricks": (("3 Buy 10000 Stop 10 Target 10", "9 SellStop 10000 3"), {"timeframe": "R5", "stop": "2023-01-10"}),
+    "a product read": (("3 Buy 10000 Stop 20 Target 20", "9 Sell 10000 Stop 20 Target 20"), {"start": "2023-01-02", "stop": "2023-01-03", "markets": {"Signal": "H1", "Yen": ["USDJPY", "M90"], "Brick": ["USDJPY", "R10"]}}),
     "two securities": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30", "9 BuyLimit 10000 5"), {"ticker": "EURUSD,USDJPY"}),
     "a portfolio": (("2 Buy 10000 Stop 30 Target 30", "4 Sell 20000 Stop 30 Target 30"), {"ticker": "EURUSD,USDJPY", "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [1]}}),
     "a portfolio answered": (("2 Buy 10000", "4 Sell 20000", "9 Buy 10000"), {"ticker": "EURUSD,USDJPY", "strategy": _replying_(Denied="Close P1", Approved="Buy 3000"), "portfolio": {"Portfolio": ["Exposure"], "MaxPositions": [2]}}),
@@ -257,8 +258,7 @@ APART = {
         "rehearsal": "The backtest that comes before a deployment",
         "paused": "A person's button",
         "database": "Where the deployment's records go"},
-    "offline": {"portfolio": "A deployment runs one strategy, so only a backtest takes a file of several"},
-    "scenario": {"bricks": "The Connector does not build bricks yet, so the live engine refuses them"}}
+    "offline": {"portfolio": "A deployment runs one strategy, so only a backtest takes a file of several"}}
 
 class _NotesAPI_:
     """What a run tells its strategy and what the strategy sends, as plain values taken at that moment."""
@@ -364,7 +364,7 @@ def _traced_(label: str, live: bool) -> tuple:
     decided = [(each.Sender, each.Mandate, each.Action, re.sub(r"ID -?\d+", "ID", each.Details), each.Asked, each.Weighted, each.Portfolio, each.Limits, each.Broker, each.Reason) for each in system._decisions_.Decisions]
     return notes.Told, notes.Sent, (notes.figures(system.account, "Balance"), notes.figures(system.portfolio.Book, "Equity"), held, closed, decided)
 
-@pytest.mark.parametrize("label", [label for label in SCENARIOS if label not in APART["scenario"]])
+@pytest.mark.parametrize("label", SCENARIOS)
 def test_both_engines_give_the_same_answers(label):
     """All that the strategy is told, with the state each update shows, all that it sends and all that the run ends with are the same in both engines."""
     (told, sent, ended), (told_live, sent_live, ended_live) = _traced_(label, False), _traced_(label, True)
@@ -409,11 +409,6 @@ def test_both_engines_give_the_same_answers_to_a_random_script(monkeypatch, seed
     (told, *rest), (told_live, *rest_live) = _traced_(f"random {seed}", False), _traced_(f"random {seed}", True)
     for place, (offline, live) in enumerate(zip(told, told_live)): assert offline == live, f"Update {place} differs"
     assert len(told) == len(told_live) and rest == rest_live
-
-@pytest.mark.parametrize("label", APART["scenario"])
-def test_a_scenario_apart_is_refused_live(label):
-    """What stands apart is refused by the live engine, never run differently."""
-    with pytest.raises(ValueError, match="Refused"): _traced_(label, True)
 
 def test_every_setting_of_a_deployment_is_one_of_the_backtest():
     """A setting that only a deployment takes stands in `APART` with its reason, as does the file only a backtest takes, and some scenario uses every limit there is."""

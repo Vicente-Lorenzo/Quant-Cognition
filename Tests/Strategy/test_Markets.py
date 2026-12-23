@@ -28,7 +28,7 @@ def test_every_form_of_a_declaration_reads_as_securities_and_timeframes():
     assert specs["Context"].Timeframes == (Timeframe.H4, Timeframe.D1) and specs["Basket"].Securities == ("EURUSD", "GBPUSD")
     assert list(specs) == ["Signal", "Daily", "Context", "Basket"]
 
-@pytest.mark.parametrize("declared, refusal", [({"Signal": "H5"}, "not one of cTrader's timeframes"), ({"1H": "H1"}, "must read as an attribute"),
+@pytest.mark.parametrize("declared, refusal", [({"Signal": "5X"}, "'5X' is not a timeframe"), ({"1H": "H1"}, "must read as an attribute"),
                                                ({"Signal": ["EURUSD", "H1", "D1"]}, "Expected"), ({"Signal": [["EURUSD", 7], "H1"]}, "tickers or categories")])
 def test_a_malformed_declaration_is_refused_by_name(declared, refusal):
     """A malformed declaration raises a `ValueError` stating the reason."""
