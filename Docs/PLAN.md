@@ -514,8 +514,9 @@ Live already runs several accounts at once, one cTrader instance each, nothing s
 
 Decided 2026-10-21 (Appendix B): this machine hosts everything for good, so its reliability is part of live trading.
 
+- **Wanted, at a later stage** (the user, 2026-12-24). The machine stopped without warning on 25 and 26 November and on 7, 14, 17 and 23 December 2026 (Kernel-Power 41), so check BIOS, processor and memory too: a UPS does not help if the fault is inside.
 - **Power:** restarts by itself when power returns; a UPS rides out short cuts and shuts Windows down cleanly on long ones.
-- **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation.
+- **Starting without a hand:** automatic logon (the Scheduler starts at logon); no sleep, no hibernation; a longer start wait for the Postgres service, which recovers after a power loss.
 - **Windows Update:** restarts only in a set window outside market hours, announced to `Operations`.
 - **Internet:** the broker-side stops protect during a cut; a second line (a mobile router) shortens it.
 - **OneDrive:** a pinned deployment runs from its own code copy, so editing or syncing the repository never touches a running strategy.

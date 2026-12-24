@@ -133,8 +133,10 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **`MaxNetCurrencyRisk` is one cap for all,** since it measures the mandates against each other, so there the first to ask is judged first. A waiting order counts as risk but covers nothing until it fills.
 - **A refused close is wanted until the mandate's next bar.** When the other side asks to leave in that time, both go; after it, the mandate must ask again.
 - **A suspended or idle mandate keeps its share,** so the caps hold when it comes back.
-- **A suspended mandate may still move its stops and targets,** wider too, as a paused deployment may.
-- **A paused deployment keeps its waiting orders,** which may still fill; a mandate a person suspends loses them. The pause could do the same.
+- **A suspended mandate may still move its stops and targets,** wider too.
+- **Pausing a deployment suspends every mandate** (the user's word, 2026-12-24), so its waiting orders are cancelled, within about a minute.
+- **What a person suspends, the portfolio cannot open either,** by orders of its own; what the portfolio itself suspends, it can.
+- **A reached loss limit is told to `Operations`, once** (the user's yes, 2026-12-24).
 - **An unknown name in `--suspended`** is a warning, told once: a mandate that has left stays named there until a person takes it out.
 - **A mandate joins or leaves by a restart of some seconds, for any product,** and not inside the running engine: a restart already restores everything exactly, so one way is enough. Given up: those seconds, in which only the stops at the broker watch.
 - **A mandate leaves only when a person suspended it before and it holds nothing.** The change waits and says why; the program closes nothing by itself.
