@@ -21,6 +21,7 @@ from Library.Market.Tick import TickAPI
 from Library.Strategy.Rule.Script import ScriptStrategyAPI
 from Library.System import BacktestingAPI
 from Library.System.Limit import LimitAPI, StandingAPI, AdditionAPI
+from Library.System.Mandate import MandateAPI
 from Library.System.Realtime import RealtimeAPI
 from Library.System.System import SystemAPI
 from Library.System.View import ViewAPI
@@ -258,7 +259,7 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     """Build a minimal stand-in for a realtime engine that records the answers given to refused actions.
 
     Args:
-        paused: Whether the deployment is paused.
+        paused: Whether a person paused the deployment, which suspends every mandate.
         unsaved: Whether the latest snapshot is unsaved.
         limits: The deployment's limits.
         books: The book of each product, one empty book by default.
@@ -273,9 +274,9 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
         book._account_ = account
         if len(books) > 1: total.join(str(index), book)
     total._account_ = account
-    engine = SimpleNamespace(_paused_=paused, _unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
+    engine = SimpleNamespace(_unsaved_=unsaved, _several_=len(books) > 1, book=books[0], portfolio=SimpleNamespace(Book=total), account=account, _limit_=LimitAPI(limits or {}), Answered=answered,
                              _task_={}, _underway_=[], _refused_=[], _answered_=(), _denied_=(), _event_=None, _detached_=False, _pending_=[], _replaying_=False, _recovering_=False, _engine_=SimpleNamespace(System=SimpleNamespace(At=SimpleNamespace(Name="Execution"))))
-    engine.mandates, engine._mandate_, engine._limiting_, engine._tracking_ = [SimpleNamespace(Book=book, Name=str(index), Ticker=str(index), Index=index, Security=None, Tick=None, Markets={}, Reads={}, Limit=LimitAPI({})) for index, book in enumerate(books)], 0, bool(limits), False
+    engine.mandates, engine._mandate_, engine._limiting_, engine._tracking_ = [MandateAPI(Index=index, Name=str(index), Ticker=str(index), Security=None, Parameters=None, Strategy=None, Markets={}, Timeframes={}, Indicators={}, Book=book, Stopped=paused) for index, book in enumerate(books)], 0, bool(limits), False
     engine._acting_ = lambda: True
     engine._trading_ = RealtimeAPI._trading_
     engine._mandate_at_, engine._book_of_, engine._raising_ = (partial(method, engine) for method in (RealtimeAPI._mandate_at_, RealtimeAPI._book_of_, RealtimeAPI._raising_))
@@ -290,11 +291,21 @@ def _engine_(paused: bool, unsaved: bool = False, limits: dict = None, books: tu
     return engine
 
 def test_a_paused_deployment_refuses_new_risk_and_still_manages_what_it_holds():
-    """A paused deployment answers an open with `Paused` and still lets a close through."""
+    """The last check refuses an open for a mandate a person suspended, whoever ordered it, and still lets a close through."""
     engine = _engine_(paused=True)
-    kept = RealtimeAPI._limited_(engine, [_open_(), CloseBuyPositionActionAPI(PositionID=1)])
+    own = _open_()
+    own.Own = True
+    kept = RealtimeAPI._limited_(engine, [_open_(), own, CloseBuyPositionActionAPI(PositionID=1)])
     assert [action.ActionID.name for action in kept] == ["CloseBuyPosition"]
-    assert engine.Answered == [("OpenBuyPosition", "Paused")]
+    assert engine.Answered == [("OpenBuyPosition", "Suspended · By a Person")] * 2
+
+def test_only_the_mandates_a_person_suspended_are_held_back():
+    """The order of another mandate of the same run goes."""
+    engine = _engine_(paused=False, books=(_book_(), _book_()))
+    engine.mandates[1].Stopped = True
+    first, second = _open_(), _open_()
+    first.Security, second.Security = "0", "1"
+    assert RealtimeAPI._limited_(engine, [first, second]) == [first] and engine.Answered == [("OpenBuyPosition", "Suspended · By a Person")]
 
 def test_an_unsaved_snapshot_and_the_limits_refuse_new_risk_in_that_order():
     """An unsaved snapshot is refused before the limits are consulted."""
@@ -329,7 +340,7 @@ def test_a_paused_deployment_raises_no_volume():
     engine = _engine_(paused=True, books=(_book_(positions={1: 8000.0}),))
     lowered, raised = ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=5000.0), ModifyBuyPositionVolumeActionAPI(PositionID=1, Volume=9000.0)
     assert RealtimeAPI._limited_(engine, [lowered, raised]) == [lowered]
-    assert engine.Answered == [("ModifyBuyPositionVolume", "Paused")]
+    assert engine.Answered == [("ModifyBuyPositionVolume", "Suspended · By a Person")]
 
 def test_a_waiting_order_takes_a_place():
     """A waiting order counts as a position, since the broker fills it without asking again."""

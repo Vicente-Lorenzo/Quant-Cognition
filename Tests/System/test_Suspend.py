@@ -236,9 +236,9 @@ def _pressed_(names: str, *mandates: str) -> SimpleNamespace:
         names: The value of `--suspended`.
         *mandates: The names of the mandates.
     """
-    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _paused_=False, _strangers_=[], _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
+    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _strangers_=[], _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
     engine._log_ = SimpleNamespace(info=lambda text: None, warning=lambda text: engine.Warned.append(text()))
-    engine._pause_ = lambda asked: RealtimeAPI._pause_(engine, asked)
+    engine._pause_ = lambda *asked: RealtimeAPI._pause_(engine, *asked)
     engine.Settings = SimpleNamespace(paused=False, suspended=names)
     return engine
 
@@ -258,6 +258,17 @@ def test_a_live_run_reads_the_suspensions_again(monkeypatch):
         engine.Settings.suspended, engine._checked_ = "First, Thrid", 0.0
         RealtimeAPI._refresh_(engine)
     assert [mandate.Stopped for mandate in engine.mandates] == [True, False] and engine.Warned == ["Mandate Operation: Ignored (Thrid) · Not in the Run · First · Second"]
+
+def test_pausing_a_deployment_suspends_every_mandate(monkeypatch):
+    """The pause is the suspension of all, so their waiting orders go too; lifting it lets go all but those a person suspended by name."""
+    engine = _pressed_("Second", "First", "Second")
+    engine.Settings.paused = True
+    monkeypatch.setattr(Realtime.DeploymentAPI, "load", classmethod(lambda cls, db, uid: ({}, engine.Settings)))
+    RealtimeAPI._refresh_(engine)
+    assert [mandate.Stopped for mandate in engine.mandates] == [True, True] and engine._halting_ and not engine.Warned
+    engine.Settings.paused, engine._checked_ = False, 0.0
+    RealtimeAPI._refresh_(engine)
+    assert [mandate.Stopped for mandate in engine.mandates] == [False, True]
 
 def test_a_mandate_cannot_suspend(quant):
     """Only the portfolio suspends and resumes, and it names one of the run's mandates."""

@@ -2324,6 +2324,10 @@ class SystemAPI(ServiceAPI, ABC):
         if self._withdrawing_ is None: return now
         return None if self._limit_.News is None else self._limit_.News.next(mandate.Assets, now)
 
+    def _aiming_(self) -> bool:
+        """Tells whether the run has anything for the broker side to look for between two events."""
+        return self._limiting_ and self._acting_()
+
     def _aims_(self) -> list[ActionAPI]:
         """Tells the broker side the open results at which the loss limits act and when their day ends or the run wants to look again, those that changed since it was last told, so it can compare them at every tick.
 
@@ -2502,9 +2506,22 @@ class SystemAPI(ServiceAPI, ABC):
         """
         return self.portfolio.Book.Equity if mandate is None else mandate.Book.Balance + mandate.Book.UnrealizedPnL
 
-    def _blocked_(self) -> Union[str, None]:
-        """Tells why every action that raises exposure is refused at this moment; `None` when nothing holds them back."""
+    def _blocked_(self, mandate: MandateAPI) -> Union[str, None]:
+        """Tells why every action of a mandate that raises exposure is refused at this moment, whoever ordered it; `None` when nothing holds them back.
+
+        Args:
+            mandate: The mandate.
+        """
         return None
+
+    def _breached_(self, limit: LimitAPI, text: str) -> None:
+        """Logs the loss limits that were just reached.
+
+        Args:
+            limit: The limits they belong to.
+            text: Whose they are, which ones and at what equity.
+        """
+        self._log_.info(lambda: f"Limit Operation: Reached ({text})")
 
     def _raising_(self, actions: Iterable[ActionAPI]) -> list[ActionAPI]:
         """Returns the actions that raise the exposure of their product, each taken after those before it that do not; the run's own actions name no product and raise none.
@@ -2535,8 +2552,9 @@ class SystemAPI(ServiceAPI, ABC):
         limit, balance = (self._limit_, self.account.Balance) if mandate is None else (mandate.Limit, mandate.Book.Balance)
         limit.track(balance, now)
         reached = limit.breach(equity)
-        if reached is not None: self._halting_ = True
-        if reached is not None: self._log_.info(lambda: f"Limit Operation: Reached ({f'{mandate.Name} · ' if mandate is not None else ''}{reached} · Equity {equity:.2f})")
+        if reached is not None:
+            self._halting_ = True
+            self._breached_(limit, " · ".join(filter(None, (None if mandate is None else mandate.Name, reached, f"Equity {equity:.2f}"))))
         return limit.Closing
 
     def _follow_(self, actions: list[ActionAPI], now: datetime) -> None:
@@ -2766,7 +2784,7 @@ class SystemAPI(ServiceAPI, ABC):
         Returns:
             The actions that may go.
         """
-        kept, blocked, now = [], self._blocked_(), self._now_()
+        kept, now = [], self._now_()
         equity = self._worth_() if self._limit_.Watching or self._limit_.Measuring else 0.0
         # The limits follow the account on every cycle, so a loss booked while nothing opens still counts in its day
         if self.account is not None:
@@ -2781,6 +2799,7 @@ class SystemAPI(ServiceAPI, ABC):
                 kept.append(action)
                 continue
             mandate, outlook = self._mandate_at_(action), self._outlook_(action, outlooks)
+            blocked = self._blocked_(mandate)
             # A `Net` order goes out as several requests, and only what it leaves to open adds anything
             for part in self._parts_(action, outlook):
                 reason, addition, adds = None, None, LimitAPI.adds(part, outlook)
@@ -2796,7 +2815,7 @@ class SystemAPI(ServiceAPI, ABC):
                     continue
                 kept.append(part)
                 outlook.add(part)
-                # A deployed run passes here without limits too, for its pause and its snapshot
+                # A deployed run passes here without limits too, for its suspensions and its snapshot
                 if self._decisions_ is not None and self._limiting_: self._decisions_.approve(part, "Limits")
                 self._limit_.count(now)
                 mandate.Limit.count(now)
@@ -2829,7 +2848,7 @@ class SystemAPI(ServiceAPI, ABC):
                 self._note_([action])
                 self._decisions_.send(action, self._mandate_at_(action).Index)
             self.send_action(action)
-        for target in self._aims_() if self._limiting_ and self._acting_() and not terminated else ():
+        for target in self._aims_() if self._aiming_() and not terminated else ():
             self._log_.debug(lambda target=target: self._action_line_(target))
             self.send_action(target)
         self.send_action(ShutdownActionAPI() if terminated else CompleteActionAPI())

@@ -350,7 +350,7 @@ def _traced_(label: str, live: bool, waking: bool = False) -> tuple:
     Args:
         label: The scenario.
         live: Whether to run the live engine on the simulated broker instead of the backtest.
-        waking: Whether a live run with a news limit also wakes every fifteen minutes to read the calendar again, which a backtest, whose calendar never changes, does not.
+        waking: Whether a live run also wakes between two bars, to read the calendar again and what a person asks, neither of which changes in a backtest.
 
     Returns:
         What was told, in order, the names of the actions sent, in order, and what the run ended with, its record of decisions included.
@@ -384,9 +384,9 @@ def test_both_engines_give_the_same_answers(label):
     for place, (offline, live) in enumerate(zip(told, told_live)): assert offline == live, f"Update {place} differs"
     assert len(told) == len(told_live) and sent == sent_live and ended == ended_live
 
-@pytest.mark.parametrize("label", ["limit of news", "news that closes"])
-def test_reading_the_calendar_again_changes_nothing_a_run_does(label):
-    """The wake that reads it tells the strategies nothing and moves no order: what they hear, what they send and what the run ends with stay the same."""
+@pytest.mark.parametrize("label", ["limit of news", "news that closes", "orders filled", "orders expired", "two securities", "a suspension"])
+def test_looking_again_between_two_bars_changes_nothing_a_run_does(label):
+    """The wake that reads the calendar, or while an order waits what a person asks, tells the strategies nothing and moves no order: what they hear, what they send and what the run ends with stay the same."""
     (told, sent, ended), (told_waking, sent_waking, ended_waking) = _traced_(label, True), _traced_(label, True, True)
     trading = lambda names: [name for name in names if name != "EquityBelowTarget"]
     assert len(sent_waking) > len(sent) and trading(sent_waking) == trading(sent)

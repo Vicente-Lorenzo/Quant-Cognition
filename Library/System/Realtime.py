@@ -195,7 +195,6 @@ class RealtimeAPI(SystemAPI):
         self._layout_: Union[str, None] = None
         self._layouts_: dict[str, str] = {}
         self._joined_: tuple = ()
-        self._paused_: bool = False
         self._strangers_: list[str] = []
         self._announced_: bool = False
         self._checked_: float = 0.0
@@ -1057,18 +1056,19 @@ class RealtimeAPI(SystemAPI):
         self._checked_ = now
         try:
             settings = DeploymentAPI.load(self._db_, self._deployment_)[1]
-            self._paused_ = settings.paused
-            self._pause_(DeploymentAPI.suspended(settings))
+            self._pause_(DeploymentAPI.suspended(settings), settings.paused)
         except (Exception, SystemExit) as error: self._log_.warning(lambda error=error: f"Deployment Refresh: Failed · {error}")
 
-    def _pause_(self, names: list[str]) -> None:
-        """Suspends the mandates a person names and lets go those named no more; what the portfolio suspends is apart.
+    def _pause_(self, names: list[str], paused: bool = False) -> None:
+        """Suspends the mandates a person names, or all of them while the deployment is paused, and lets go the others; what the portfolio suspends is apart.
 
         Args:
             names: The mandates; one the run does not have, as one that has left it, is told once.
+            paused: Whether the whole deployment is paused.
         """
         for mandate in self.mandates:
-            asked, before, mandate.Stopped = mandate.Name in names, mandate.Stopped, mandate.Name in names
+            asked, before = paused or mandate.Name in names, mandate.Stopped
+            mandate.Stopped = asked
             if asked != before: self._log_.info(lambda mandate=mandate, asked=asked: f"Mandate Operation: {'Suspended' if asked else 'Released'} ({mandate.Name} · By a Person)")
             # Its waiting orders are taken back in this same cycle
             if asked: self._halting_ = True
@@ -1262,8 +1262,7 @@ class RealtimeAPI(SystemAPI):
         if self._latest_ is not None: self._db_.remove(schema=SnapshotAPI.Schema, table=SnapshotAPI.Table, condition='"Task" = :task: AND "Sequence" < :sequence: AND "CreatedAt" < :horizon:', parameters={"task": self._deployment_, "sequence": self._sequence_, "horizon": utc_now() - timedelta(days=PruneAPI.DAYS)})
         self._limits_ = {**self._limits_, **LimitAPI.collect(self._settings_)}
         self._notification_ = NotificationAPI(database=self._database_)
-        self._paused_ = self._settings_.paused
-        self._pause_(DeploymentAPI.suspended(self._settings_))
+        self._pause_(DeploymentAPI.suspended(self._settings_), self._settings_.paused)
 
     def _behind_(self, stop: datetime, timeframe: TimeframeAPI) -> int:
         """Counts the bars of a timeframe since the last snapshot, plus a margin of two, so the history read covers the time the run was down.
@@ -1764,13 +1763,27 @@ class RealtimeAPI(SystemAPI):
         if mandate is None: return (self.account.Balance or 0.0) + sum(self._results_.values())
         return mandate.Book.Balance + self._results_.get(mandate.Index, 0.0)
 
-    def _blocked_(self) -> Union[str, None]:
-        """Tells why the deployment opens nothing at this moment: it is paused, or its snapshot cannot be saved; `None` when neither."""
-        if self._paused_: return "Paused"
+    def _blocked_(self, mandate: MandateAPI) -> Union[str, None]:
+        """Tells why a mandate opens nothing at this moment: a person suspended it, which holds for the portfolio's orders too, or the snapshot cannot be saved; `None` when neither.
+
+        Args:
+            mandate: The mandate.
+        """
+        if mandate.Stopped: return f"Suspended · {mandate.Halt}"
         return "Snapshot Unsaved" if self._unsaved_ else None
 
+    def _breached_(self, limit: LimitAPI, text: str) -> None:
+        """Logs the loss limits that were just reached and notifies.
+
+        Args:
+            limit: The limits they belong to.
+            text: Whose they are, which ones and at what equity.
+        """
+        super()._breached_(limit, text)
+        self._notify_(Severity.Critical, f"Limit Reached · {text} · {'What Is Held Closes' if limit.Closing else 'Nothing New Opens'}")
+
     def _limited_(self, actions: list[ActionAPI]) -> list[ActionAPI]:
-        """Passes the actions of a deployed run through the pause, the snapshot's state and the hard limits.
+        """Passes the actions of a deployed run through what a person suspended, the snapshot's state and the hard limits.
 
         Nothing is checked while the run replays or recovers, since nothing is sent then.
 
@@ -1802,17 +1815,24 @@ class RealtimeAPI(SystemAPI):
         try: self._look_ahead_()
         except Exception as error: self._log_.warning(lambda error=error: f"Limit News: Not Refreshed · {error}")
 
+    def _aiming_(self) -> bool:
+        """Tells whether the run has anything for the cBot to look for between two events: a deployed one always, since a person may suspend a mandate whose orders wait."""
+        return (self._limiting_ or self._task_ is not None) and self._acting_()
+
     def _look_(self, mandate: MandateAPI, now: datetime) -> Union[datetime, None]:
-        """Returns when a mandate that holds something must be looked at again: with a news limit also when the calendar is next read, or nothing would read it between two bars.
+        """Returns when a mandate that holds something must be looked at again, since nothing else would look between two bars.
+
+        With a news limit it is also when the calendar is next read, and while its orders wait the next minute, to read what a person asks.
 
         Args:
             mandate: The mandate.
             now: The moment, naive and in UTC.
         """
-        moment = super()._look_(mandate, now)
-        if self._limit_.News is None or self._looked_ is None: return moment
-        again = self._looked_ + timedelta(minutes=15)
-        return again if moment is None else min(moment, again)
+        moments = [super()._look_(mandate, now)]
+        if self._limit_.News is not None and self._looked_ is not None: moments.append(self._looked_ + timedelta(minutes=15))
+        # A whole minute, so the cBot is told anew once a minute at most
+        if self._task_ is not None and (mandate.Book.BuyOrders or mandate.Book.SellOrders): moments.append(now.replace(second=0, microsecond=0) + timedelta(minutes=1))
+        return min((moment for moment in moments if moment is not None), default=None)
 
     def _daily_bids_(self, ticker: str, edges: list[int]) -> Union[np.ndarray, None]:
         """Reads the last bid of each of some spans of a product; `None` while the database fails, which refuses what would open and ends nothing.

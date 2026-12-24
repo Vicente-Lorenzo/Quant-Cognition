@@ -20,6 +20,7 @@ from Library.Database.Dataframe import pl
 from Library.Indicator.Fundamental.Calendar import CalendarAPI
 from Library.Market.Bars import BarsAPI
 from Library.Market.Tape import TapeAPI
+from Library.Notification import Severity
 from Library.Protocol.Action import AskAboveTargetActionAPI, CloseBuyPositionActionAPI, DecreaseBuyPositionVolumeActionAPI, IncreaseBuyPositionVolumeActionAPI, ModifyBuyPositionStopLossActionAPI, OpenBuyPositionActionAPI, WeighActionAPI
 from Library.Protocol.Update import ExecutionUpdateAPI, UpdateID
 from Library.Strategy import ScriptStrategyAPI, TrendStrategyAPI, Rule
@@ -188,7 +189,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             lost: Whether the crashes hit after the snapshot and before the actions leave.
             hand: Builds, from the open positions, the action someone takes by hand halfway through the first downtime.
             others: The records of another deployment on the same account.
-            stops: The mandates a person suspends, by the moment from which they are the ones.
+            stops: The mandates a person suspends, or `True` while the whole deployment is paused, by the moment from which it is so.
             before: Changes the state each crash leaves into that of a run with other mandates, which the file had until then.
             **kwargs: The arguments of both engines.
         """
@@ -198,7 +199,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         super().__init__(system=SystemType.Simulation, iid=LABEL, deployment=LABEL, report=False, export=False, **kwargs)
         self._downs_, self._fallen_ = list(downs), None
         self._lost_, self._hand_, self._others_, self._mute_, self._severed_ = lost, hand, others or {}, False, False
-        self._task_, self._settings_, self._checked_ = {"Name": LABEL}, SimpleNamespace(catch_up=policy, account=0, paused=False), float("inf")
+        self._task_, self._settings_, self._checked_ = {"Name": LABEL}, SimpleNamespace(catch_up=policy, account=0), float("inf")
         self._limit_, self._notification_ = LimitAPI({}), SimpleNamespace(notify=lambda *args, **kwargs: None)
         self.Snapshots, self.Missed, self.Replayed, self.Sent = [], [], [], []
         self._known_: set = set()
@@ -208,7 +209,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
     def _refresh_(self) -> None:
         """Looks at what a person has asked for by now, in place of the task's arguments."""
         asked = [names for moment, names in self._stops_.items() if moment <= self.now()]
-        if asked: self._pause_(asked[-1])
+        if asked: self._pause_([], True) if asked[-1] is True else self._pause_(asked[-1])
 
     def now(self) -> datetime:
         """Returns the simulated moment, the start of the window before the first tick."""
@@ -290,7 +291,8 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
             for _ in range(2 if self._several_ else 1): self._arg_queue_.popleft()
             self._uid_queue_.popleft()
             update_id = _BrokerAPI_.receive_update_id(self)
-        if self._mute_ and update_id not in (UpdateID.BarClosed, UpdateID.Complete): self.Missed.append(update_id.name)
+        # What only wakes the run, `EquityBelowTarget`, is told to no strategy
+        if self._mute_ and update_id not in (UpdateID.BarClosed, UpdateID.EquityBelowTarget, UpdateID.Complete): self.Missed.append(update_id.name)
         # A target is told once while its answers are refused, until the strategy moves it
         if self._mute_ and update_id.name.startswith(("Ask", "Bid")):
             executor, field = self._executors_[self._running_] if self._executors_ else self, self._watched_(update_id.name)
@@ -498,7 +500,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         for mandate, executor, balance in zip(self.mandates, self._executors_ or [self], balances): executor._earned_ -= mandate.Book.InitialBalance - balance
         # The cycle in which a run recovers tells the broker side what to watch for, before anything is replayed
         self._detached_ = False
-        for target in self._aims_() if self._limiting_ and self._acting_() else (): self.send_action(target)
+        for target in self._aims_() if self._aiming_() else (): self.send_action(target)
 
     def _replayed_(self, event: dict) -> None:
         """Notes the name of a replayed event, then queues it.
@@ -987,6 +989,28 @@ def test_a_person_suspends_one_mandate(monkeypatch, downs):
     assert [(deal["Direction"], deal["Volume"]) for deal in system.Deals if not deal["Closing"]] == [("Buy", 10000.0), ("Sell", 1000.0), ("Sell", 6000.0), ("Buy", 2000.0)]
     assert [deal["Volume"] for deal in system.Deals if deal["Closing"]][:1] == [10000.0]
     assert [(order["OrderStatus"], order["LimitPrice"]) for order in system.History.values() if order["OrderType"] == "Limit"][0][0] == "Cancelled"
+
+@pytest.mark.parametrize("fast, slow, asked", [("1 BuyLimit 5000 900", (), ["Fast"]), ("1 SellLimit 5000 900", (), ["Fast"]), ("1 BuyLimit 5000 900", ("1 SellLimit 6000 900",), True)], ids=["a buy", "a sell", "paused"])
+def test_a_waiting_order_goes_within_minutes_of_the_button(monkeypatch, fast, slow, asked):
+    """Between two bars of a slow strategy the run still looks at what a person asks while an order waits, so it does not stay until the next bar; a pause takes back those of every mandate."""
+    pressed = datetime(2023, 1, 12, 14, 20)
+    system = _crew_(monkeypatch, [("Fast", "EURUSD", "D1", _script_(fast)), ("Slow", "EURUSD", "D1", _script_(*slow, "2 Buy 1000"))], None, stop="2023-01-14", stops={pressed: asked})
+    gone = {order["Volume"]: order["LastUpdateTimestamp"] for order in system.History.values() if order["OrderStatus"] == "Cancelled"}
+    assert set(gone) == ({5000.0, 6000.0} if asked is True else {5000.0}) and all(pressed <= moment < pressed + timedelta(minutes=2) for moment in gone.values())
+    assert [deal["Volume"] for deal in system.Deals] == ([] if asked is True else [1000.0])
+
+@pytest.mark.parametrize("scope", ["limits", "mandate_limits"])
+@pytest.mark.parametrize("closes", [False, True])
+def test_a_reached_loss_limit_is_told_to_a_person_once(monkeypatch, scope, closes):
+    """Whoever runs the deployment hears which limit was reached, whose it is and what follows, once, also after a restart."""
+    told = []
+    limit = {"TotalLoss": [0.2, "Close"] if closes else 0.2}
+    monkeypatch.setattr(RealtimeAPI, "_notify_", lambda system, severity, text: told.append((severity, text)))
+    _crew_(monkeypatch, [("Fast", "EURUSD", "H1", _script_("2 Sell 50000", "30 Sell 1000")), ("Slow", "EURUSD", "H1", _script_("2 Buy 1000"))], None, (_at_(11, 5), _at_(11, 7)), stop="2023-01-12",
+           **{scope: limit if scope == "limits" else [limit, {}]})
+    reached = [(severity, text) for severity, text in told if text.startswith("Limit Reached")]
+    assert len(reached) == 1 and reached[0][0] is Severity.Critical
+    assert reached[0][1].startswith("Limit Reached · " + ("" if scope == "limits" else "Fast · ") + "Total Loss 0.2% · Equity ") and reached[0][1].endswith("What Is Held Closes" if closes else "Nothing New Opens")
 
 def _calendar_(patch, *releases: tuple) -> None:
     """Gives the runs a calendar of their own, in which a release appears at a moment of the simulated broker.
