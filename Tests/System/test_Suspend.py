@@ -6,6 +6,7 @@ import pytest
 from Library.Book.Position import PositionType
 from Library.Database.Dataframe import np
 from Library.Logging import LoggingAPI
+from Library.Notification import Severity
 from Library.Protocol.Action import ActionID, AskAboveTargetActionAPI, CompleteActionAPI, OpenBuyPositionActionAPI, ResumeActionAPI, SuspendActionAPI
 from Library.Protocol.Update import UpdateID
 from Library.Strategy.Catalog import CatalogAPI
@@ -236,9 +237,10 @@ def _pressed_(names: str, *mandates: str) -> SimpleNamespace:
         names: The value of `--suspended`.
         *mandates: The names of the mandates.
     """
-    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _strangers_=[], _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
+    engine = SimpleNamespace(mandates=[SimpleNamespace(Name=name, Stopped=False, Suspended=None) for name in mandates], _halting_=False, _strangers_=[], _untold_=[], _checked_=0.0, _db_=None, _deployment_="Task", Warned=[])
     engine._log_ = SimpleNamespace(info=lambda text: None, warning=lambda text: engine.Warned.append(text()))
     engine._pause_ = lambda *asked: RealtimeAPI._pause_(engine, *asked)
+    engine._retell_ = lambda: RealtimeAPI._retell_(engine)
     engine.Settings = SimpleNamespace(paused=False, suspended=names)
     return engine
 
@@ -258,6 +260,21 @@ def test_a_live_run_reads_the_suspensions_again(monkeypatch):
         engine.Settings.suspended, engine._checked_ = "First, Thrid", 0.0
         RealtimeAPI._refresh_(engine)
     assert [mandate.Stopped for mandate in engine.mandates] == [True, False] and engine.Warned == ["Mandate Operation: Ignored (Thrid) · Not in the Run · First · Second"]
+
+def test_what_the_database_could_not_take_is_told_once_it_is_back(monkeypatch):
+    """A notification that cannot be written, as while the database is down, waits for the next look at the buttons and goes once, in its turn."""
+    engine, told, up = _pressed_(None, "First"), [], []
+    engine._task_ = {"Name": "Twin"}
+    engine._notification_ = SimpleNamespace(notify=lambda audience, severity, text, source: told.append((severity, text)) or "Told" if up else None)
+    monkeypatch.setattr(Realtime.DeploymentAPI, "load", classmethod(lambda cls, db, uid: ({}, engine.Settings)))
+    for severity, text in ((Severity.Critical, "Limit Reached"), (Severity.Warning, "Refused")): RealtimeAPI._notify_(engine, severity, text)
+    RealtimeAPI._refresh_(engine)
+    assert told == []
+    up.append(True)
+    for _ in range(3):
+        engine._checked_ = 0.0
+        RealtimeAPI._refresh_(engine)
+    assert told == [(Severity.Critical, "Twin · Limit Reached"), (Severity.Warning, "Twin · Refused")]
 
 def test_pausing_a_deployment_suspends_every_mandate(monkeypatch):
     """The pause is the suspension of all, so their waiting orders go too; lifting it lets go all but those a person suspended by name."""

@@ -200,6 +200,7 @@ class RealtimeAPI(SystemAPI):
         self._checked_: float = 0.0
         self._looked_: Union[datetime, None] = None
         self._notification_: Union[NotificationAPI, None] = None
+        self._untold_: list[tuple[Severity, str]] = []
         self._unsaved_: bool = False
         self._uids_: deque = deque()
         self._args_: deque = deque()
@@ -1027,13 +1028,19 @@ class RealtimeAPI(SystemAPI):
         return True
 
     def _notify_(self, severity: Severity, text: str) -> None:
-        """Sends a notification about the deployment; a run without a deployment sends none.
+        """Sends a notification about the deployment, after those that still wait; a run without a deployment sends none.
 
         Args:
             severity: The notification's severity.
             text: The message.
         """
-        if self._task_ is not None: self._notification_.notify("Operations", severity, f"{self._task_['Name']} · {text}", source=self._deployment_)
+        if self._task_ is None: return
+        self._untold_.append((severity, f"{self._task_['Name']} · {text}"))
+        self._retell_()
+
+    def _retell_(self) -> None:
+        """Sends the notifications in their order, up to the first the database cannot take, which waits for the next time."""
+        while self._untold_ and self._notification_.notify("Operations", *self._untold_[0], source=self._deployment_) is not None: del self._untold_[0]
 
     def _halt_(self, reason: str) -> None:
         """Halts the deployment, so it is not restarted, and stops the run.
@@ -1050,10 +1057,11 @@ class RealtimeAPI(SystemAPI):
         raise RuntimeError(f"Recovery Operation: Halted · {reason}")
 
     def _refresh_(self) -> None:
-        """Reads again what a person asks of the deployment, a pause or the suspension of some mandates, at most every ten seconds."""
+        """Reads again what a person asks of the deployment, a pause or the suspension of some mandates, at most every ten seconds, and sends the notifications that could not be sent."""
         now = time.monotonic()
         if now - self._checked_ < 10.0: return
         self._checked_ = now
+        self._retell_()
         try:
             settings = DeploymentAPI.load(self._db_, self._deployment_)[1]
             self._pause_(DeploymentAPI.suspended(settings), settings.paused)

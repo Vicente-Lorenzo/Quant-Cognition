@@ -200,7 +200,7 @@ class _DowntimeAPI_(RealtimeAPI, _BrokerAPI_):
         self._downs_, self._fallen_ = list(downs), None
         self._lost_, self._hand_, self._others_, self._mute_, self._severed_ = lost, hand, others or {}, False, False
         self._task_, self._settings_, self._checked_ = {"Name": LABEL}, SimpleNamespace(catch_up=policy, account=0), float("inf")
-        self._limit_, self._notification_ = LimitAPI({}), SimpleNamespace(notify=lambda *args, **kwargs: None)
+        self._limit_, self._notification_ = LimitAPI({}), SimpleNamespace(notify=lambda *args, **kwargs: "Told")
         self.Snapshots, self.Missed, self.Replayed, self.Sent = [], [], [], []
         self._known_: set = set()
         self._told_: dict = {}
