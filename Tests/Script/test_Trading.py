@@ -464,6 +464,8 @@ def test_a_neighbor_on_a_netting_account_whose_products_are_unknown_refuses_the_
 
 def test_a_file_that_only_newer_code_reads_is_refused_before_anything_starts(monkeypatch, tmp_path):
     """The run reads the file with the code it is pinned to, so the start asks that code too and not only its own."""
+    # The Scheduler puts the repository on the path of what it runs, this suite included, where a folder without code would find it
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     service = DeploymentServiceAPI(settings=DeploymentAPI.parse(_floor_(tmp_path)))
     monkeypatch.setattr(service, "_tested_", lambda settings: None)
     monkeypatch.setattr(DeploymentAPI, "taken", staticmethod(lambda uid: tmp_path / "Own"))
