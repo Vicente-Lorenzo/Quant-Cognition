@@ -136,7 +136,7 @@ Each step is useful alone, keeps every golden identical unless a difference is e
 - **A suspended mandate may still move its stops and targets,** wider too.
 - **Pausing a deployment suspends every mandate** (the user's word, 2026-12-24), so its waiting orders are cancelled, within about a minute.
 - **What a person suspends, the portfolio cannot open either,** by orders of its own; what the portfolio itself suspends, it can.
-- **A reached loss limit is told to `Operations`, once** (the user's yes, 2026-12-24).
+- **A reached loss limit is told to `Operations`** (the user's yes, 2026-12-24), a daily one again the next day when an open position still holds the loss, since a day counts from the balance without open results.
 - **An unknown name in `--suspended`** is a warning, told once: a mandate that has left stays named there until a person takes it out.
 - **A mandate joins or leaves by a restart of some seconds, for any product,** and not inside the running engine: a restart already restores everything exactly, so one way is enough. Given up: those seconds, in which only the stops at the broker watch.
 - **A mandate leaves only when a person suspended it before and it holds nothing.** The change waits and says why; the program closes nothing by itself.
